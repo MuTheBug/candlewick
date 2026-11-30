@@ -16,7 +16,9 @@ optional, risk-limited **autopilot**.
 **Charts**
 - Every Bybit market: Spot, USDT perpetuals and inverse contracts, with symbol search.
 - All 13 Bybit timeframes: 1m, 3m, 5m, 15m, 30m, 1h, 2h, 4h, 6h, 12h, 1D, 1W, 1M.
-- Eight chart types: candles, hollow candles, Heikin Ashi, OHLC bars, line, step line, area, baseline.
+- Ten chart types: candles, hollow candles, volume candles (body width follows volume), Heikin Ashi,
+  Renko (ATR or fixed box size, set with **Box...**), OHLC bars, line, step line, area, baseline.
+  In Renko mode the time axis is replaced by one slot per brick, and indicators are computed on the bricks.
 - Live updates over Bybit's WebSocket; older history loads automatically as you scroll left.
 - Pan (drag), zoom (mouse wheel), crosshair with OHLC readout, auto-scaling price axis,
   double-click to reset the view, resizable indicator panes.

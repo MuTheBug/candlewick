@@ -75,8 +75,20 @@ std::pair<size_t, size_t> ChartView::visibleRange() const {
     return {static_cast<size_t>(lo - xs_.begin()), static_cast<size_t>(hi - xs_.begin())};
 }
 
+int ChartView::indexTimeFormatter(double value, char* buf, int size, void* self) {
+    const auto* v = static_cast<const ChartView*>(self);
+    long i = std::lround(value);
+    if (std::fabs(value - static_cast<double>(i)) > 0.01 || i < 0 || static_cast<size_t>(i) >= v->times_.size())
+        return std::snprintf(buf, static_cast<size_t>(size), "%s", "");
+    std::string t = fmtTime(v->times_[static_cast<size_t>(i)], ImPlot::GetStyle().UseLocalTime);
+    // "MM-DD HH:MM", or just "MM-DD" when many days are on screen.
+    return std::snprintf(buf, static_cast<size_t>(size), "%s", t.substr(5, v->dateOnlyLabels_ ? 5 : 11).c_str());
+}
+
 void ChartView::rebuild(const MarketData& md, const ChartSettings& s) {
-    std::string key;
+    std::string renkoKey = std::to_string(s.renkoUseAtr) + "/" + std::to_string(s.renkoAtrLength) + "/" +
+                           std::to_string(s.renkoBox);
+    std::string key = renkoKey + "|";
     for (const auto& in : s.indicators) {
         key += in.id + ":" + std::to_string(in.color) + (in.visible ? "v" : "h");
         for (double p : in.params) key += "," + std::to_string(p);
@@ -84,41 +96,74 @@ void ChartView::rebuild(const MarketData& md, const ChartSettings& s) {
     }
     if (md.version() == cacheVersion_ && md.seriesId() == cacheSeries_ && s.type == cacheType_ && key == cacheKey_)
         return;
+    const auto& c = md.candles();
+    const bool sameSeries = md.seriesId() == cacheSeries_;
+    const bool prepended = sameSeries && !c.empty() && cacheFirstRawT_ > 0 && c.front().t < cacheFirstRawT_;
+    const bool wasIndex = indexMode_;
+    const size_t oldCount = disp_.size();
+    const bool renkoChanged = renkoKey != cacheRenkoKey_;
     cacheVersion_ = md.version();
     cacheSeries_ = md.seriesId();
     cacheType_ = s.type;
     cacheKey_ = key;
+    cacheRenkoKey_ = renkoKey;
+    cacheFirstRawT_ = c.empty() ? 0 : c.front().t;
 
-    const auto& c = md.candles();
-    disp_ = s.type == ChartType::HeikinAshi ? ind::heikinAshi(c) : c;
+    indexMode_ = s.type == ChartType::Renko;
+    if (indexMode_) {
+        double box = !s.renkoUseAtr && s.renkoBox > 0 ? s.renkoBox : ind::renkoAtrBox(c, s.renkoAtrLength);
+        if (const Instrument* ins = md.currentInstrument(); ins && ins->tickSize > 0)
+            box = std::max(ins->tickSize, roundToStep(box, ins->tickSize));
+        // A box far smaller than price would produce an unreadable wall of bricks.
+        if (!c.empty()) box = std::max(box, c.back().c * 0.0002);
+        renkoBox_ = box;
+        disp_ = ind::renko(c, box);
+    } else {
+        disp_ = s.type == ChartType::HeikinAshi ? ind::heikinAshi(c) : c;
+    }
     xs_.resize(disp_.size());
+    times_.resize(disp_.size());
     closes_.resize(disp_.size());
     for (size_t i = 0; i < disp_.size(); ++i) {
-        xs_[i] = disp_[i].t;
+        times_[i] = disp_[i].t;
+        xs_[i] = indexMode_ ? static_cast<double>(i) : disp_[i].t;
         closes_[i] = disp_[i].c;
     }
+    if (indexMode_ != wasIndex || (indexMode_ && renkoChanged)) {
+        needsInitialView_ = true;  // the x units changed
+    } else if (indexMode_ && prepended && disp_.size() > oldCount) {
+        // Older history adds bricks at the front; keep the same bricks on screen.
+        double d = static_cast<double>(disp_.size() - oldCount);
+        xMin_ += d;
+        xMax_ += d;
+        lastBarT_ += d;
+    }
+    // Indicators follow what is drawn for Renko (bricks), and the real candles otherwise.
+    const std::vector<Candle>& src = indexMode_ ? disp_ : c;
     inds_.clear();
     for (const auto& in : s.indicators) {
         if (!in.visible) continue;
         const ind::IndicatorDef* def = ind::find(in.id);
         if (!def) continue;
-        inds_.push_back({in, def->compute(c, in.params, in.color), def->pane});
+        inds_.push_back({in, def->compute(src, in.params, in.color), def->pane});
     }
 }
 
 void ChartView::draw(MarketData& md, ChartSettings& s, const std::vector<PriceLine>& lines,
                      const std::vector<ChartMarker>& markers) {
-    tf_ = md.timeframe().seconds;
     if (const Instrument* ins = md.currentInstrument()) priceDecimals_ = decimalsOf(ins->tickSizeStr);
     else if (!md.candles().empty()) priceDecimals_ = md.candles().back().c < 1 ? 6 : (md.candles().back().c < 100 ? 4 : 2);
     std::snprintf(yFmt_, sizeof(yFmt_), "%%.%df", std::clamp(priceDecimals_, 0, 10));
 
     rebuild(md, s);
+    tf_ = indexMode_ ? 1.0 : md.timeframe().seconds;  // width of one slot in x units
 
     ImVec2 avail = ImGui::GetContentRegionAvail();
     if (disp_.empty()) {
         std::string msg = md.error().empty() ? (md.loading() ? "Loading " + md.symbol() + " ..." : "No data yet")
                                              : md.error();
+        if (indexMode_ && !md.candles().empty())
+            msg = "No Renko bricks yet: price has not moved one box (" + fmt(renkoBox_, priceDecimals_) + ")";
         ImVec2 ts = ImGui::CalcTextSize(msg.c_str());
         ImGui::SetCursorPos(ImVec2(ImGui::GetCursorPosX() + (avail.x - ts.x) / 2,
                                    ImGui::GetCursorPosY() + avail.y / 2 - ts.y));
@@ -132,7 +177,7 @@ void ChartView::draw(MarketData& md, ChartSettings& s, const std::vector<PriceLi
         needsInitialView_ = true;
         lastBarT_ = 0;
     }
-    double lastT = disp_.back().t;
+    double lastT = xs_.back();
     if (needsInitialView_) {
         xMin_ = lastT - tf_ * 140;
         xMax_ = lastT + tf_ * 12;
@@ -143,7 +188,7 @@ void ChartView::draw(MarketData& md, ChartSettings& s, const std::vector<PriceLi
         xMax_ += d;
     }
     lastBarT_ = lastT;
-    if (xMin_ < disp_.front().t + tf_ * 10 && !md.historyExhausted() && !md.loading()) md.loadOlder();
+    if (xMin_ < xs_.front() + tf_ * 10 && !md.historyExhausted() && !md.loading()) md.loadOlder();
 
     std::vector<const Ind*> panes;
     for (const auto& in : inds_)
@@ -271,7 +316,7 @@ void ChartView::drawCrosshair(bool hoveredHere, bool bottom, bool pricePane) {
         ImPlot::TagY(mp.y, theme::v4(IM_COL32(70, 78, 92, 255)), "%s", v.c_str());
     }
     if (bottom && hoverT_ >= 0) {
-        std::string t = fmtTime(hoverT_, ImPlot::GetStyle().UseLocalTime);
+        std::string t = times_.empty() ? std::string() : fmtTime(times_[indexAt(hoverT_)], ImPlot::GetStyle().UseLocalTime);
         ImPlot::TagX(hoverT_, theme::v4(IM_COL32(70, 78, 92, 255)), "%s", t.c_str());
     }
 }
@@ -280,6 +325,7 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
                          const std::vector<ChartMarker>& markers, bool bottom) {
     if (!ImPlot::BeginPlot("##main", ImVec2(-1, 0), kPlotFlags)) return;
     auto [i0, i1] = visibleRange();
+    dateOnlyLabels_ = i1 > i0 && times_[i1 - 1] - times_[i0] > 3 * 86400.0;
     const bool lineType = s.type == ChartType::Line || s.type == ChartType::StepLine || s.type == ChartType::Area ||
                           s.type == ChartType::Baseline;
 
@@ -319,7 +365,8 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
 
     ImPlotAxisFlags xf = ImPlotAxisFlags_NoMenus | ImPlotAxisFlags_NoHighlight | (bottom ? 0 : ImPlotAxisFlags_NoTickLabels);
     ImPlot::SetupAxis(ImAxis_X1, nullptr, xf);
-    ImPlot::SetupAxisScale(ImAxis_X1, ImPlotScale_Time);
+    if (indexMode_) ImPlot::SetupAxisFormat(ImAxis_X1, indexTimeFormatter, this);
+    else ImPlot::SetupAxisScale(ImAxis_X1, ImPlotScale_Time);
     ImPlot::SetupAxisLinks(ImAxis_X1, &xMin_, &xMax_);
     ImPlot::SetupAxisZoomConstraints(ImAxis_X1, tf_ * 8, tf_ * 30000);
     ImPlot::SetupAxis(ImAxis_Y1, nullptr, ImPlotAxisFlags_Opposite | ImPlotAxisFlags_NoMenus | ImPlotAxisFlags_NoSideSwitch);
@@ -334,7 +381,8 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
     const auto X = [](double t) { return ImPlot::PlotToPixels(t, 0, ImAxis_X1, ImAxis_Y1).x; };
     const auto Y = [](double p) { return ImPlot::PlotToPixels(0, p, ImAxis_X1, ImAxis_Y1).y; };
     double pps = (X(xMax_) - X(xMin_)) / std::max(1.0, xMax_ - xMin_);
-    float halfW = static_cast<float>(std::max(0.5, tf_ * pps * 0.36));
+    float halfW = static_cast<float>(std::max(0.5, tf_ * pps * (indexMode_ ? 0.46 : 0.36)));
+    const float fullHalfW = static_cast<float>(std::max(0.5, tf_ * pps * 0.48));
     ImVec2 plotPos = ImPlot::GetPlotPos(), plotSize = ImPlot::GetPlotSize();
 
     ImPlot::PushPlotClipRect();
@@ -344,8 +392,8 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
     if (s.showVolume) {
         float base = ImPlot::PlotToPixels(0, 0, ImAxis_X1, ImAxis_Y2).y;
         for (size_t i = i0; i < i1; ++i) {
-            const Candle& c = md.candles()[i];
-            float x = X(c.t);
+            const Candle& c = indexMode_ ? disp_[i] : md.candles()[i];  // real candle colors unless Renko
+            float x = X(xs_[i]);
             float y = ImPlot::PlotToPixels(0, c.v, ImAxis_X1, ImAxis_Y2).y;
             dl->AddRectFilled(ImVec2(x - halfW, y), ImVec2(x + halfW, base),
                               c.c >= c.o ? IM_COL32(38, 194, 129, 55) : IM_COL32(240, 82, 82, 55));
@@ -363,14 +411,22 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
         case ChartType::Candles:
         case ChartType::HeikinAshi:
         case ChartType::HollowCandles:
+        case ChartType::VolumeCandles:
+        case ChartType::Renko:
         case ChartType::Bars: {
             for (size_t i = i0; i < i1; ++i) {
                 const Candle& c = disp_[i];
                 bool up = c.c >= c.o;
                 ImU32 col = up ? theme::kUp : theme::kDown;
                 if (s.type == ChartType::HollowCandles && i > 0) col = c.c >= disp_[i - 1].c ? theme::kUp : theme::kDown;
-                float x = X(c.t);
+                float x = X(xs_[i]);
                 float yh = Y(c.h), yl = Y(c.l), yo = Y(c.o), yc = Y(c.c);
+                float hw = halfW;
+                if (s.type == ChartType::VolumeCandles) {
+                    // Body width follows volume: the heaviest visible bar gets a full slot.
+                    double share = maxVol > 0 ? c.v / maxVol : 1.0;
+                    hw = std::max(0.75f, fullHalfW * static_cast<float>(std::clamp(share, 0.1, 1.0)));
+                }
                 if (s.type == ChartType::Bars) {
                     dl->AddLine(ImVec2(x, yh), ImVec2(x, yl), col, 1.5f);
                     dl->AddLine(ImVec2(x - halfW, yo), ImVec2(x, yo), col, 1.5f);
@@ -379,17 +435,20 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
                 }
                 float top = std::min(yo, yc), bot = std::max(yo, yc);
                 if (bot - top < 1) bot = top + 1;
-                if (halfW < 1.2f) {
+                if (hw < 1.2f) {
                     dl->AddLine(ImVec2(x, yh), ImVec2(x, yl), col);
                     continue;
                 }
                 if (s.type == ChartType::HollowCandles && up) {
                     dl->AddLine(ImVec2(x, yh), ImVec2(x, top), col);
                     dl->AddLine(ImVec2(x, bot), ImVec2(x, yl), col);
-                    dl->AddRect(ImVec2(x - halfW, top), ImVec2(x + halfW, bot), col);
+                    dl->AddRect(ImVec2(x - hw, top), ImVec2(x + hw, bot), col);
+                } else if (s.type == ChartType::Renko) {
+                    dl->AddRectFilled(ImVec2(x - hw, top), ImVec2(x + hw, bot), col);
+                    dl->AddRect(ImVec2(x - hw, top), ImVec2(x + hw, bot), IM_COL32(0, 0, 0, 90));
                 } else {
                     dl->AddLine(ImVec2(x, yh), ImVec2(x, yl), col);
-                    dl->AddRectFilled(ImVec2(x - halfW, top), ImVec2(x + halfW, bot), col);
+                    dl->AddRectFilled(ImVec2(x - hw, top), ImVec2(x + hw, bot), col);
                 }
             }
             break;
@@ -446,10 +505,10 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
 
     // Fill markers.
     for (const auto& m : markers) {
-        if (m.time < xMin_ - tf_ || m.time > xMax_ + tf_) continue;
-        auto it = std::upper_bound(xs_.begin(), xs_.end(), m.time);
-        if (it == xs_.begin()) continue;
-        size_t i = static_cast<size_t>(it - xs_.begin()) - 1;
+        auto it = std::upper_bound(times_.begin(), times_.end(), m.time);
+        if (it == times_.begin()) continue;
+        size_t i = static_cast<size_t>(it - times_.begin()) - 1;
+        if (xs_[i] < xMin_ - tf_ || xs_[i] > xMax_ + tf_) continue;
         float x = X(xs_[i]);
         float y = Y(m.price);
         float sz = 6;
@@ -491,6 +550,7 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
     TextRun r{dl, ImVec2(plotPos.x + 8, plotPos.y + 6)};
     r.put(md.symbol(), theme::kText);
     r.put("  " + std::string(md.timeframe().label) + "  " + categoryLabel(md.category()), theme::kTextDim);
+    if (indexMode_) r.put("  Renko box " + fmt(renkoBox_, priceDecimals_), theme::kTextDim);
     r.gap(14);
     const int pd = priceDecimals_;
     r.put("O ", theme::kTextDim);
@@ -503,8 +563,9 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
     r.put(fmt(c.c, pd), cc);
     r.put("  " + std::string(chg >= 0 ? "+" : "") + fmt(chg, 2) + "%", cc);
     r.put("  Vol ", theme::kTextDim);
-    r.put(fmtCompact(md.candles()[idx].v), theme::kText);
-    if (idx + 1 == disp_.size()) {
+    r.put(fmtCompact(disp_[idx].v), theme::kText);
+    if (indexMode_) r.put("  " + fmtTime(times_[idx], ImPlot::GetStyle().UseLocalTime), theme::kTextDim);
+    if (idx + 1 == disp_.size() && !indexMode_) {
         double left = lastRaw.t + tf_ - nowSeconds();
         if (left > 0 && left < tf_ * 2) {
             int secs = static_cast<int>(left);
@@ -573,7 +634,8 @@ void ChartView::drawPane(const MarketData& md, const Ind& in, bool bottom) {
 
     ImPlotAxisFlags xf = ImPlotAxisFlags_NoMenus | ImPlotAxisFlags_NoHighlight | (bottom ? 0 : ImPlotAxisFlags_NoTickLabels);
     ImPlot::SetupAxis(ImAxis_X1, nullptr, xf);
-    ImPlot::SetupAxisScale(ImAxis_X1, ImPlotScale_Time);
+    if (indexMode_) ImPlot::SetupAxisFormat(ImAxis_X1, indexTimeFormatter, this);
+    else ImPlot::SetupAxisScale(ImAxis_X1, ImPlotScale_Time);
     ImPlot::SetupAxisLinks(ImAxis_X1, &xMin_, &xMax_);
     ImPlot::SetupAxisZoomConstraints(ImAxis_X1, tf_ * 8, tf_ * 30000);
     ImPlot::SetupAxis(ImAxis_Y1, nullptr, ImPlotAxisFlags_Opposite | ImPlotAxisFlags_NoMenus | ImPlotAxisFlags_NoSideSwitch);

@@ -81,6 +81,15 @@ Series williamsR(const std::vector<Candle>& c, int n);
 // Heikin-Ashi candles (same timestamps and volume, smoothed OHLC).
 std::vector<Candle> heikinAshi(const std::vector<Candle>& c);
 
+// Traditional Renko bricks built from closes. Bricks sit on a grid of
+// multiples of `box`; continuing needs a 1-box move, reversing a 2-box move.
+// Each brick's `t` is the open time of the candle that completed it and its
+// `v` is the volume traded since the previous brick. Stops at `maxBricks`.
+std::vector<Candle> renko(const std::vector<Candle>& c, double box, size_t maxBricks = 50000);
+
+// Box size from the latest ATR value (TradingView's default Renko method).
+double renkoAtrBox(const std::vector<Candle>& c, int atrLength);
+
 // ---- Registry ----------------------------------------------------------------
 
 // Colors are packed like ImGui's IM_COL32: 0xAABBGGRR.

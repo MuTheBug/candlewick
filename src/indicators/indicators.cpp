@@ -495,6 +495,63 @@ std::vector<Candle> heikinAshi(const std::vector<Candle>& c) {
     return ha;
 }
 
+std::vector<Candle> renko(const std::vector<Candle>& c, double box, size_t maxBricks) {
+    std::vector<Candle> out;
+    if (c.empty() || !(box > 0)) return out;
+    double ref = std::round(c.front().c / box) * box;  // anchor to the box grid
+    double lo = ref, hi = ref;                          // bounds of the last brick
+    int dir = 0;                                        // +1 up, -1 down, 0 none yet
+    double vol = 0;
+    auto add = [&](double open, double close, const Candle& k) {
+        Candle b;
+        b.t = k.t;
+        b.o = open;
+        b.c = close;
+        b.h = std::max(open, close);
+        b.l = std::min(open, close);
+        b.v = vol;
+        vol = 0;
+        out.push_back(b);
+    };
+    for (const auto& k : c) {
+        vol += k.v;
+        const double p = k.c;
+        while (out.size() < maxBricks) {
+            if (dir >= 0 && p >= hi + box) {  // up: continue (or first brick)
+                add(hi, hi + box, k);
+                lo = hi;
+                hi += box;
+                dir = 1;
+            } else if (dir <= 0 && p <= lo - box) {  // down: continue (or first brick)
+                add(lo, lo - box, k);
+                hi = lo;
+                lo -= box;
+                dir = -1;
+            } else if (dir == 1 && p <= lo - box) {  // reversal to down
+                add(lo, lo - box, k);
+                hi = lo;
+                lo -= box;
+                dir = -1;
+            } else if (dir == -1 && p >= hi + box) {  // reversal to up
+                add(hi, hi + box, k);
+                lo = hi;
+                hi += box;
+                dir = 1;
+            } else {
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+double renkoAtrBox(const std::vector<Candle>& c, int atrLength) {
+    Series a = atr(c, atrLength);
+    for (size_t i = a.size(); i-- > 0;)
+        if (isNum(a[i]) && a[i] > 0) return a[i];
+    return 0;
+}
+
 // ---- Registry ------------------------------------------------------------------
 
 namespace {

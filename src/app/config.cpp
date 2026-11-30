@@ -1,5 +1,6 @@
 #include "app/config.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <nlohmann/json.hpp>
@@ -21,9 +22,20 @@ const char* chartTypeName(ChartType t) {
         case ChartType::StepLine: return "Step line";
         case ChartType::Area: return "Area";
         case ChartType::Baseline: return "Baseline";
+        case ChartType::VolumeCandles: return "Volume candles";
+        case ChartType::Renko: return "Renko";
         case ChartType::Count: break;
     }
     return "?";
+}
+
+const std::vector<ChartType>& chartTypeMenu() {
+    static const std::vector<ChartType> order = {
+        ChartType::Candles, ChartType::HollowCandles, ChartType::VolumeCandles, ChartType::HeikinAshi,
+        ChartType::Renko,   ChartType::Bars,          ChartType::Line,          ChartType::StepLine,
+        ChartType::Area,    ChartType::Baseline,
+    };
+    return order;
 }
 
 std::string envKeyName(TradeEnv e) {
@@ -77,6 +89,9 @@ Config loadConfig() {
             c.chart.autoScale = ch.value("autoScale", true);
             c.chart.localTime = ch.value("localTime", true);
             c.chart.showPositions = ch.value("showPositions", true);
+            c.chart.renkoUseAtr = ch.value("renkoUseAtr", true);
+            c.chart.renkoAtrLength = std::clamp(ch.value("renkoAtrLength", 14), 1, 500);
+            c.chart.renkoBox = std::max(0.0, ch.value("renkoBox", 0.0));
             c.chart.nextUid = ch.value("nextUid", 1);
             if (ch.contains("indicators")) {
                 c.chart.indicators.clear();
@@ -143,6 +158,9 @@ std::string serializeConfig(const Config& c) {
                   {"autoScale", c.chart.autoScale},
                   {"localTime", c.chart.localTime},
                   {"showPositions", c.chart.showPositions},
+                  {"renkoUseAtr", c.chart.renkoUseAtr},
+                  {"renkoAtrLength", c.chart.renkoAtrLength},
+                  {"renkoBox", c.chart.renkoBox},
                   {"nextUid", c.chart.nextUid},
                   {"indicators", inds}};
     j["claude"] = {{"cliPath", c.claude.cliPath},

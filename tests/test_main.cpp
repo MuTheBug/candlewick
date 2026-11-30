@@ -231,6 +231,29 @@ TEST(heikin_ashi) {
     CHECK(ha[1].h >= ha[1].o && ha[1].h >= ha[1].c);
 }
 
+TEST(renko_bricks) {
+    std::vector<Candle> c;
+    double closes[] = {100, 101.5, 103.2, 101.9, 99.8, 97.5};
+    for (int i = 0; i < 6; ++i) c.push_back({double(i) * 60, closes[i], closes[i], closes[i], closes[i], 10, 0});
+    auto b = ind::renko(c, 1.0);
+    // 101.5: 1 up; 103.2: 2 up; 101.9: no reversal (needs 101); 99.8: 2 down; 97.5: 2 down.
+    CHECK(b.size() == 7);
+    if (b.size() == 7) {
+        CHECK_NEAR(b[0].o, 100, 1e-9);
+        CHECK_NEAR(b[0].c, 101, 1e-9);
+        CHECK_NEAR(b[2].c, 103, 1e-9);
+        CHECK(b[3].c < b[3].o);           // first down brick
+        CHECK_NEAR(b[3].o, 102, 1e-9);    // reversal starts one box below the top
+        CHECK_NEAR(b[6].c, 98, 1e-9);
+        CHECK_NEAR(b[0].v, 20, 1e-9);     // volume since the previous brick
+        CHECK_NEAR(b[2].v, 0, 1e-9);      // second brick from the same candle
+        CHECK_NEAR(b[6].t, 300, 1e-9);    // completed by the last candle
+    }
+    CHECK(ind::renko(c, 0).empty());
+    CHECK(ind::renko(c, 0.001, 50).size() == 50);  // capped
+    CHECK(ind::renkoAtrBox(randomCandles(100), 14) > 0);
+}
+
 TEST(supertrend_direction) {
     std::vector<Candle> c;
     for (int i = 0; i < 60; ++i) c.push_back({double(i), 100.0 + i, 101.0 + i, 99.0 + i, 100.5 + i, 1, 0});

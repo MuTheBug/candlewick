@@ -419,11 +419,37 @@ void App::drawToolbar() {
     ImGui::SetNextItemWidth(160);
     int type = static_cast<int>(cfg_.chart.type);
     if (ImGui::BeginCombo("##ctype", chartTypeName(cfg_.chart.type))) {
-        for (int i = 0; i < static_cast<int>(ChartType::Count); ++i) {
-            if (ImGui::Selectable(chartTypeName(static_cast<ChartType>(i)), i == type))
-                cfg_.chart.type = static_cast<ChartType>(i);
+        for (ChartType t : chartTypeMenu()) {
+            if (ImGui::Selectable(chartTypeName(t), static_cast<int>(t) == type)) cfg_.chart.type = t;
+            if (ImGui::IsItemHovered()) {
+                if (t == ChartType::VolumeCandles) ImGui::SetTooltip("Candle width follows the bar's volume");
+                if (t == ChartType::Renko) ImGui::SetTooltip("Fixed-size bricks that ignore time; set the box with Box...");
+            }
         }
         ImGui::EndCombo();
+    }
+    if (cfg_.chart.type == ChartType::Renko) {
+        flow(buttonW("Box..."), st.ItemSpacing.x);
+        if (ImGui::Button("Box...")) ImGui::OpenPopup("##renkobox");
+        if (ImGui::BeginPopup("##renkobox")) {
+            auto& c = cfg_.chart;
+            ImGui::TextDisabled("Renko box size");
+            if (ImGui::RadioButton("ATR", c.renkoUseAtr)) c.renkoUseAtr = true;
+            ImGui::SameLine(110);
+            ImGui::SetNextItemWidth(130);
+            if (ImGui::InputInt("length", &c.renkoAtrLength)) c.renkoAtrLength = std::clamp(c.renkoAtrLength, 1, 500);
+            if (ImGui::RadioButton("Fixed", !c.renkoUseAtr)) {
+                c.renkoUseAtr = false;
+                if (c.renkoBox <= 0) c.renkoBox = chart_.renkoBox();
+            }
+            ImGui::SameLine(110);
+            ImGui::SetNextItemWidth(130);
+            if (ImGui::InputDouble("price step", &c.renkoBox, 0, 0, "%.8g")) c.renkoBox = std::max(0.0, c.renkoBox);
+            int pd = md_.currentInstrument() ? decimalsOf(md_.currentInstrument()->tickSizeStr) : 2;
+            ImGui::TextDisabled("Box in use: %s", fmt(chart_.renkoBox(), pd).c_str());
+            ImGui::TextDisabled("A brick forms when the close moves one box;\na reversal needs two boxes.");
+            ImGui::EndPopup();
+        }
     }
     std::string indLabel = "Indicators (" + std::to_string(cfg_.chart.indicators.size()) + ")";
     flow(buttonW(indLabel.c_str()), st.ItemSpacing.x);

@@ -16,8 +16,11 @@
 
 namespace cw {
 
-enum class ChartType { Candles, HollowCandles, HeikinAshi, Bars, Line, StepLine, Area, Baseline, Count };
+// New types go at the end so saved configs keep their meaning.
+enum class ChartType { Candles, HollowCandles, HeikinAshi, Bars, Line, StepLine, Area, Baseline, VolumeCandles, Renko, Count };
 const char* chartTypeName(ChartType t);
+// Menu order (groups the candle-style types together).
+const std::vector<ChartType>& chartTypeMenu();
 
 struct ChartSettings {
     ChartType type = ChartType::Candles;
@@ -25,6 +28,10 @@ struct ChartSettings {
     bool autoScale = true;
     bool localTime = true;
     bool showPositions = true;
+    // Renko box: ATR of the loaded candles (default) or a fixed price step.
+    bool renkoUseAtr = true;
+    int renkoAtrLength = 14;
+    double renkoBox = 0;
     std::vector<ind::Instance> indicators;
     int nextUid = 1;
 };
