@@ -1,0 +1,965 @@
+#include "app/app.hpp"
+
+#include <SDL3/SDL.h>
+#include <imgui.h>
+#include <imgui_internal.h>
+#include <misc/imgui_stdlib.h>
+
+#include <algorithm>
+#include <cmath>
+
+#include "bybit/rest.hpp"
+#include "core/log.hpp"
+#include "core/util.hpp"
+#include "trading/bybit_broker.hpp"
+
+namespace cw {
+
+App::App(SDL_Window* window, theme::Fonts fonts) : window_(window), fonts_(fonts) {
+    cfg_ = loadConfig();
+    savedConfig_ = serializeConfig(cfg_);
+    keys_ = loadKeys();
+    for (auto& [e, k] : keys_.keys) rememberKeys_[e] = !keys_.fromEnvironment[e];
+
+    paper_ = std::make_shared<PaperBroker>(dataDir() + "/paper_account.json", cfg_.paperStartBalance);
+    resetBalance_ = paper_->startingBalance();
+
+    md_.setPriceListener([this](const std::string& sym, double px) {
+        // Testnet prices differ from mainnet; never feed them to the paper account.
+        if (cfg_.env != TradeEnv::Testnet) paper_->onPrice(sym, px);
+    });
+
+    TradeEnv startEnv = cfg_.env;
+    if (startEnv == TradeEnv::Live) {
+        // Never resume on real money silently: start on paper, the user re-selects Live.
+        startEnv = TradeEnv::Paper;
+        logWarn("started in PAPER mode; select LIVE again in Settings to trade real funds");
+    }
+    switchEnv(startEnv);
+    changeSeries(cfg_.category, cfg_.symbol, cfg_.tfIndex);
+    logInfo("Candlewick started. Data: " + dataDir() + "  Config: " + configDir());
+}
+
+App::~App() = default;
+
+void App::devSetup(const std::string& tab, const std::string& open) {
+    devTab_ = tab;
+    showSettings_ = open == "settings";
+    showIndicators_ = open == "indicators";
+}
+
+void App::shutdown() {
+    autopilot_.disable("app closing");
+    saveConfig(cfg_);
+    saveKeys(keys_, rememberKeys_);
+}
+
+ImU32 App::envColor(TradeEnv e) const {
+    switch (e) {
+        case TradeEnv::Paper: return IM_COL32(86, 156, 255, 255);
+        case TradeEnv::Demo: return IM_COL32(77, 208, 225, 255);
+        case TradeEnv::Testnet: return IM_COL32(255, 183, 77, 255);
+        case TradeEnv::Live: return IM_COL32(240, 82, 82, 255);
+    }
+    return IM_COL32_WHITE;
+}
+
+void App::badge(const char* text, ImU32 bg, ImU32 fg) {
+    ImVec2 ts = ImGui::CalcTextSize(text);
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    float padX = 8, padY = 3;
+    ImVec2 size(ts.x + padX * 2, ts.y + padY * 2);
+    ImGui::GetWindowDrawList()->AddRectFilled(p, ImVec2(p.x + size.x, p.y + size.y), bg, 4);
+    ImGui::GetWindowDrawList()->AddText(ImVec2(p.x + padX, p.y + padY), fg, text);
+    ImGui::Dummy(size);
+}
+
+void App::changeSeries(Category cat, const std::string& symbol, int tf) {
+    if (autopilot_.enabled() && (symbol != autopilot_.symbol() || tf != autopilot_.tfIndex())) {
+        logWarn("stop the autopilot before switching symbol or timeframe");
+        return;
+    }
+    cfg_.category = cat;
+    cfg_.symbol = symbol;
+    cfg_.tfIndex = tf;
+    md_.setSeries(cat, symbol, tf);
+}
+
+void App::switchEnv(TradeEnv env) {
+    autopilot_.disable("trading environment changed");
+    cfg_.env = env;
+    if (env == TradeEnv::Paper) {
+        broker_ = paper_;
+    } else {
+        broker_ = std::make_shared<BybitBroker>(env, keys_.keys[env]);
+        if (!keys_.keys[env].valid())
+            logWarn(std::string(envLabel(env)) + ": no API keys yet - add them in Settings");
+    }
+    md_.setEndpoints(bybit::endpointsFor(env));
+    lastRefresh_ = 0;
+    requestRefresh();
+    logInfo(std::string("trading environment: ") + envLabel(env));
+}
+
+void App::periodic() {
+    double now = monoSeconds();
+    if (broker_->env() != TradeEnv::Paper && now - lastRefresh_ > 3.0) requestRefresh();
+    if (now - lastSave_ > 5.0) {
+        lastSave_ = now;
+        std::string s = serializeConfig(cfg_);
+        if (s != savedConfig_) {
+            saveConfig(cfg_);
+            savedConfig_ = s;
+        }
+    }
+    if (now - lastTitle_ > 1.0 && window_) {
+        lastTitle_ = now;
+        std::string title = "Candlewick - " + md_.symbol();
+        double px = md_.lastPrice();
+        if (px > 0) {
+            const Instrument* ins = md_.currentInstrument();
+            title += " " + fmt(px, ins ? decimalsOf(ins->tickSizeStr) : 2);
+        }
+        title += std::string("  [") + envLabel(cfg_.env) + "]";
+        SDL_SetWindowTitle(window_, title.c_str());
+    }
+}
+
+void App::requestRefresh() {
+    lastRefresh_ = monoSeconds();
+    if (broker_->env() == TradeEnv::Paper) return;
+    if (refreshing_->exchange(true)) return;
+    auto b = broker_;
+    auto flag = refreshing_;
+    exec_.post([b, flag] {
+        b->refresh();
+        flag->store(false);
+    });
+}
+
+void App::collectChartAnnotations(std::vector<PriceLine>& lines, std::vector<ChartMarker>& markers) {
+    if (!cfg_.chart.showPositions || md_.category() != Category::Linear) return;
+    const std::string& sym = md_.symbol();
+    int pd = 2;
+    if (const Instrument* ins = md_.currentInstrument()) pd = decimalsOf(ins->tickSizeStr);
+    for (const auto& p : broker_->positionsFor(sym)) {
+        std::string lbl = std::string(p.size > 0 ? "LONG " : "SHORT ") + fmt(std::fabs(p.size), 4) + "  PnL " +
+                          (p.upnl >= 0 ? "+" : "") + fmt(p.upnl, 2);
+        lines.push_back({p.entry, p.upnl >= 0 ? theme::kUp : theme::kDown, lbl});
+        if (p.stopLoss > 0) lines.push_back({p.stopLoss, IM_COL32(255, 120, 120, 255), "SL " + fmt(p.stopLoss, pd)});
+        if (p.takeProfit > 0) lines.push_back({p.takeProfit, IM_COL32(120, 230, 170, 255), "TP " + fmt(p.takeProfit, pd)});
+        if (p.liqPrice > 0) lines.push_back({p.liqPrice, IM_COL32(255, 152, 0, 255), "LIQ " + fmt(p.liqPrice, pd)});
+    }
+    for (const auto& o : broker_->openOrders()) {
+        if (o.symbol != sym || o.price <= 0) continue;
+        lines.push_back({o.price, theme::kWarn,
+                         std::string(o.side == Side::Buy ? "BUY " : "SELL ") + fmt(o.qty - o.filled, 4) +
+                             (o.reduceOnly ? " (reduce)" : "")});
+    }
+    for (const auto& f : broker_->fills())
+        if (f.symbol == sym) markers.push_back({f.time, f.price, f.side == Side::Buy});
+}
+
+// ---------------------------------------------------------------------------
+// Frame
+// ---------------------------------------------------------------------------
+
+void App::frame() {
+    MainThreadQueue::get().drain();
+    md_.update();
+    periodic();
+    autopilot_.tick({md_, broker_, exec_, cfg_});
+    pollAnalysis();
+
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->WorkPos);
+    ImGui::SetNextWindowSize(vp->WorkSize);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
+    ImGui::Begin("##root", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus |
+                     ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleVar(2);
+
+    drawTopBar();
+    drawToolbar();
+
+    ImVec2 avail = ImGui::GetContentRegionAvail();
+    if (bottomHeight_ < 0) bottomHeight_ = std::clamp(avail.y * 0.22f, 120.0f, 260.0f);
+    if (sideWidth_ < 0) sideWidth_ = std::clamp(avail.x * 0.3f, 280.0f, 430.0f);
+    sideWidth_ = std::clamp(sideWidth_, 260.0f, std::max(260.0f, avail.x * 0.55f));
+    bottomHeight_ = std::clamp(bottomHeight_, 110.0f, std::max(110.0f, avail.y * 0.6f));
+    float mainH = avail.y - bottomHeight_ - 6;
+
+    ImGui::BeginChild("##chartArea", ImVec2(avail.x - sideWidth_ - 6, mainH), ImGuiChildFlags_None,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    std::vector<PriceLine> lines;
+    std::vector<ChartMarker> markers;
+    collectChartAnnotations(lines, markers);
+    chart_.draw(md_, cfg_.chart, lines, markers);
+    ImGui::EndChild();
+    ImGui::SameLine(0, 0);
+    ImGui::BeginGroup();
+    {
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        ImGui::InvisibleButton("##vsplit", ImVec2(6, mainH));
+        bool active = ImGui::IsItemActive();
+        if (ImGui::IsItemHovered() || active) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+        if (active) sideWidth_ -= ImGui::GetIO().MouseDelta.x;
+        if (active || ImGui::IsItemHovered())
+            ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(p.x + 2, p.y), ImVec2(p.x + 4, p.y + mainH),
+                                                      active ? theme::kAccent : IM_COL32(80, 90, 110, 255));
+    }
+    ImGui::EndGroup();
+    ImGui::SameLine(0, 0);
+
+    ImGui::BeginChild("##side", ImVec2(sideWidth_, mainH), ImGuiChildFlags_Borders);
+    auto tabFlag = [&](const char* name) {
+        return devFrames_ < 3 && devTab_ == name ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+    };
+    ++devFrames_;
+    if (ImGui::BeginTabBar("##sidetabs")) {
+        if (ImGui::BeginTabItem("Trade", nullptr, tabFlag("trade"))) {
+            drawTradeTab();
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Claude", nullptr, tabFlag("claude"))) {
+            drawClaudeTab();
+            ImGui::EndTabItem();
+        }
+        std::string apLabel = autopilot_.enabled() ? "Autopilot ON###ap" : "Autopilot###ap";
+        if (autopilot_.enabled()) ImGui::PushStyleColor(ImGuiCol_Text, theme::v4(theme::kUp));
+        bool apOpen = ImGui::BeginTabItem(apLabel.c_str(), nullptr, tabFlag("autopilot"));
+        if (autopilot_.enabled()) ImGui::PopStyleColor();
+        if (apOpen) {
+            drawAutopilotTab();
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Book", nullptr, tabFlag("book"))) {
+            drawBookTab();
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Watchlist", nullptr, tabFlag("watchlist"))) {
+            drawWatchlistTab();
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
+    }
+    ImGui::EndChild();
+
+    {
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        float w = ImGui::GetContentRegionAvail().x;
+        ImGui::InvisibleButton("##hsplit", ImVec2(w, 6));
+        bool active = ImGui::IsItemActive();
+        if (ImGui::IsItemHovered() || active) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+        if (active) bottomHeight_ -= ImGui::GetIO().MouseDelta.y;
+        if (active || ImGui::IsItemHovered())
+            ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(p.x, p.y + 2), ImVec2(p.x + w, p.y + 4),
+                                                      active ? theme::kAccent : IM_COL32(80, 90, 110, 255));
+    }
+
+    ImGui::BeginChild("##bottom", ImVec2(0, 0), ImGuiChildFlags_Borders);
+    if (ImGui::BeginTabBar("##bottomtabs")) {
+        auto positions = broker_->positions();
+        auto orders = broker_->openOrders();
+        std::string posLabel = "Positions (" + std::to_string(positions.size()) + ")###pos";
+        std::string ordLabel = "Open orders (" + std::to_string(orders.size()) + ")###ord";
+        if (ImGui::BeginTabItem(posLabel.c_str())) {
+            drawPositionsTable();
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem(ordLabel.c_str())) {
+            drawOrdersTable();
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Trade history")) {
+            drawFillsTable();
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Autopilot journal")) {
+            drawAutopilotJournal();
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Log")) {
+            drawLogTab();
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
+    }
+    ImGui::EndChild();
+
+    drawSymbolSearch();
+    ImGui::End();
+
+    drawIndicatorWindow();
+    drawSettingsWindow();
+    drawModals();
+}
+
+// ---------------------------------------------------------------------------
+// Top bar & toolbar
+// ---------------------------------------------------------------------------
+
+void App::drawTopBar() {
+    ImGui::PushFont(fonts_.bold, 0.0f);
+    ImGui::TextColored(theme::v4(theme::kAccent), "Candlewick");
+    ImGui::PopFont();
+    ImGui::SameLine(0, 18);
+
+    bool locked = autopilot_.enabled();
+    ImGui::BeginDisabled(locked);
+    ImGui::SetNextItemWidth(170);
+    int cat = static_cast<int>(cfg_.category);
+    const char* cats[] = {"Spot", "USDT Perpetual", "Inverse"};
+    if (ImGui::Combo("##cat", &cat, cats, 3)) {
+        Category c = static_cast<Category>(cat);
+        std::string sym = cfg_.symbol;
+        if (c == Category::Inverse && sym.size() > 4 && sym.substr(sym.size() - 4) == "USDT")
+            sym = sym.substr(0, sym.size() - 1);  // BTCUSDT -> BTCUSD
+        else if (c != Category::Inverse && sym.size() > 3 && sym.substr(sym.size() - 3) == "USD")
+            sym += "T";
+        changeSeries(c, sym, cfg_.tfIndex);
+    }
+    ImGui::SameLine();
+    ImGui::PushFont(fonts_.bold, 0.0f);
+    std::string symBtn = md_.symbol() + "  v";
+    if (ImGui::Button(symBtn.c_str())) {
+        openSymbolSearch_ = true;
+        symbolQuery_.clear();
+    }
+    ImGui::PopFont();
+    ImGui::EndDisabled();
+    if (locked && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("Stop the autopilot to change symbol");
+
+    // Ticker strip.
+    const Ticker& t = md_.ticker();
+    const Instrument* ins = md_.currentInstrument();
+    int pd = ins ? decimalsOf(ins->tickSizeStr) : 2;
+    double last = md_.lastPrice();
+    ImGui::SameLine(0, 16);
+    ImU32 chgCol = t.change24hPct >= 0 ? theme::kUp : theme::kDown;
+    ImGui::PushFont(fonts_.bold, ImGui::GetFontSize() * 1.15f);
+    ImGui::TextColored(theme::v4(chgCol), "%s", last > 0 ? fmt(last, pd).c_str() : "-");
+    ImGui::PopFont();
+    // Right-hand group width, so the stats can stop before running into it.
+    const char* envName = envLabel(cfg_.env);
+    float rightGroup = ImGui::CalcTextSize(envName).x + ImGui::CalcTextSize("Settings").x + 90;
+    float limitX = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x - rightGroup;
+    bool full = false;
+    auto stat = [&](const char* name, const std::string& value, ImU32 col = theme::kText) {
+        float w = ImGui::CalcTextSize(name).x + 5 + ImGui::CalcTextSize(value.c_str()).x;
+        if (full || ImGui::GetItemRectMax().x + 16 + w > limitX) {
+            full = true;
+            return;
+        }
+        ImGui::SameLine(0, 16);
+        ImGui::BeginGroup();
+        ImGui::TextDisabled("%s", name);
+        ImGui::SameLine(0, 5);
+        ImGui::TextColored(theme::v4(col), "%s", value.c_str());
+        ImGui::EndGroup();
+    };
+    if (t.high24h > 0) {
+        stat("24h", (t.change24hPct >= 0 ? "+" : "") + fmt(t.change24hPct, 2) + "%", chgCol);
+        stat("High", fmt(t.high24h, pd));
+        stat("Low", fmt(t.low24h, pd));
+        stat("Turnover", fmtCompact(t.turnover24h));
+        if (md_.category() != Category::Spot && t.fundingRate != 0) {
+            stat("Funding", fmt(t.fundingRate * 100, 4) + "%", t.fundingRate >= 0 ? theme::kUp : theme::kDown);
+        }
+        if (t.mark > 0) stat("Mark", fmt(t.mark, pd));
+    }
+
+    // Right side: environment, stream status, settings.
+    float right = ImGui::GetWindowContentRegionMax().x;
+    const char* env = envLabel(cfg_.env);
+    float envW = ImGui::CalcTextSize(env).x + 16;
+    float settingsW = ImGui::CalcTextSize("Settings").x + ImGui::GetStyle().FramePadding.x * 2;
+    float x = right - envW - settingsW - 40;
+    ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 10, x));
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    float h = ImGui::GetFrameHeight();
+    ImU32 dot = md_.wsConnected() ? theme::kUp : theme::kDown;
+    ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(p.x + 6, p.y + h / 2), 4.5f, dot);
+    ImGui::Dummy(ImVec2(14, h));
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Market stream: %s", md_.wsStatus().c_str());
+    ImGui::SameLine(0, 6);
+    badge(env, envColor(cfg_.env));
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Trading environment (change it in Settings)");
+    ImGui::SameLine(0, 8);
+    if (ImGui::Button("Settings")) showSettings_ = !showSettings_;
+}
+
+void App::drawToolbar() {
+    // Continue on the same line if the next item fits, otherwise wrap.
+    float rightX = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+    const ImGuiStyle& st = ImGui::GetStyle();
+    auto flow = [&](float width, float spacing) {
+        if (ImGui::GetItemRectMax().x + spacing + width <= rightX) ImGui::SameLine(0, spacing);
+    };
+    auto buttonW = [&](const char* label) { return ImGui::CalcTextSize(label, nullptr, true).x + st.FramePadding.x * 2; };
+    auto checkW = [&](const char* label) {
+        return ImGui::GetFrameHeight() + st.ItemInnerSpacing.x + ImGui::CalcTextSize(label, nullptr, true).x;
+    };
+    bool locked = autopilot_.enabled();
+    ImGui::BeginDisabled(locked);
+    for (int i = 0; i < static_cast<int>(kTimeframes.size()); ++i) {
+        if (i) flow(buttonW(kTimeframes[static_cast<size_t>(i)].label), 3);
+        bool sel = i == md_.tfIndex();
+        if (sel) ImGui::PushStyleColor(ImGuiCol_Button, theme::v4(IM_COL32(58, 92, 150, 255)));
+        if (ImGui::Button(kTimeframes[static_cast<size_t>(i)].label, ImVec2(0, 0)) && !sel)
+            changeSeries(md_.category(), md_.symbol(), i);
+        if (sel) ImGui::PopStyleColor();
+    }
+    ImGui::EndDisabled();
+    flow(160, 16);
+    ImGui::SetNextItemWidth(160);
+    int type = static_cast<int>(cfg_.chart.type);
+    if (ImGui::BeginCombo("##ctype", chartTypeName(cfg_.chart.type))) {
+        for (int i = 0; i < static_cast<int>(ChartType::Count); ++i) {
+            if (ImGui::Selectable(chartTypeName(static_cast<ChartType>(i)), i == type))
+                cfg_.chart.type = static_cast<ChartType>(i);
+        }
+        ImGui::EndCombo();
+    }
+    std::string indLabel = "Indicators (" + std::to_string(cfg_.chart.indicators.size()) + ")";
+    flow(buttonW(indLabel.c_str()), st.ItemSpacing.x);
+    if (ImGui::Button(indLabel.c_str())) showIndicators_ = !showIndicators_;
+    flow(checkW("Volume"), 14);
+    ImGui::Checkbox("Volume", &cfg_.chart.showVolume);
+    flow(checkW("Auto-scale"), st.ItemSpacing.x);
+    ImGui::Checkbox("Auto-scale", &cfg_.chart.autoScale);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Fit the price axis to the visible bars.\nTurn off to zoom the price axis with the mouse wheel.");
+    flow(checkW("Local time"), st.ItemSpacing.x);
+    ImGui::Checkbox("Local time", &cfg_.chart.localTime);
+    flow(checkW("Trades"), st.ItemSpacing.x);
+    ImGui::Checkbox("Trades", &cfg_.chart.showPositions);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Show positions, stops, orders and fills on the chart");
+    flow(buttonW("Reset view"), st.ItemSpacing.x);
+    if (ImGui::Button("Reset view")) chart_.resetView();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Or double-click the chart");
+    const char* askLabel = analyst_.busy() ? "Claude is analyzing..." : "Ask Claude";
+    flow(buttonW(askLabel), 14);
+    ImGui::BeginDisabled(analyst_.busy());
+    if (ImGui::Button(askLabel)) startAnalysis();
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("Send this chart to Claude for an analysis (see the Claude tab)");
+    if (md_.loading()) {
+        ImGui::SameLine(0, 12);
+        ImGui::TextDisabled("loading...");
+    }
+    if (!md_.error().empty()) {
+        ImGui::SameLine(0, 12);
+        ImGui::TextColored(theme::v4(theme::kDown), "%s", md_.error().c_str());
+    }
+}
+
+void App::drawSymbolSearch() {
+    if (openSymbolSearch_) {
+        ImGui::OpenPopup("##symsearch");
+        openSymbolSearch_ = false;
+    }
+    ImGui::SetNextWindowSize(ImVec2(460, 520), ImGuiCond_Appearing);
+    if (!ImGui::BeginPopup("##symsearch")) return;
+    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    ImGui::SetNextItemWidth(-1);
+    bool enter = ImGui::InputTextWithHint("##q", "Search symbol, e.g. SOL", &symbolQuery_,
+                                          ImGuiInputTextFlags_EnterReturnsTrue);
+    std::string q = toUpper(trim(symbolQuery_));
+    const auto& list = md_.instruments(md_.category());
+    if (list.empty()) ImGui::TextDisabled("Loading instruments...");
+    ImGui::BeginChild("##symlist", ImVec2(0, 0));
+    if (ImGui::BeginTable("##syms", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY)) {
+        ImGui::TableSetupColumn("Symbol", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("Last", ImGuiTableColumnFlags_WidthFixed, 110);
+        ImGui::TableSetupColumn("24h", ImGuiTableColumnFlags_WidthFixed, 70);
+        ImGui::TableHeadersRow();
+        int shown = 0;
+        std::string first;
+        // Exact and prefix matches first, then substring matches.
+        for (int pass = 0; pass < 2; ++pass) {
+            for (const auto& ins : list) {
+                bool prefix = ins.symbol.rfind(q, 0) == 0;
+                bool match = q.empty() || (pass == 0 ? prefix : (!prefix && ins.symbol.find(q) != std::string::npos));
+                if (!match || (q.empty() && pass == 1)) continue;
+                if (++shown > 300) break;
+                if (first.empty()) first = ins.symbol;
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                if (ImGui::Selectable(ins.symbol.c_str(), ins.symbol == md_.symbol(),
+                                      ImGuiSelectableFlags_SpanAllColumns)) {
+                    changeSeries(md_.category(), ins.symbol, md_.tfIndex());
+                    ImGui::CloseCurrentPopup();
+                }
+                const Ticker* tk = md_.tickerFor(md_.category(), ins.symbol);
+                ImGui::TableNextColumn();
+                if (tk) ImGui::TextUnformatted(fmt(tk->last, decimalsOf(ins.tickSizeStr)).c_str());
+                ImGui::TableNextColumn();
+                if (tk)
+                    ImGui::TextColored(theme::v4(tk->change24hPct >= 0 ? theme::kUp : theme::kDown), "%+.2f%%",
+                                       tk->change24hPct);
+            }
+        }
+        ImGui::EndTable();
+        if (enter && !first.empty()) {
+            changeSeries(md_.category(), first, md_.tfIndex());
+            ImGui::CloseCurrentPopup();
+        }
+    }
+    ImGui::EndChild();
+    ImGui::EndPopup();
+}
+
+// ---------------------------------------------------------------------------
+// Indicators window
+// ---------------------------------------------------------------------------
+
+void App::drawIndicatorWindow() {
+    if (!showIndicators_) return;
+    ImVec2 vs = ImGui::GetMainViewport()->WorkSize;
+    ImGui::SetNextWindowSize(ImVec2(std::min(560.0f, vs.x * 0.95f), std::min(600.0f, vs.y * 0.9f)), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
+    if (!ImGui::Begin("Indicators", &showIndicators_)) {
+        ImGui::End();
+        return;
+    }
+    static const uint32_t palette[] = {
+        ind::rgba(255, 183, 77), ind::rgba(100, 181, 246), ind::rgba(179, 136, 255), ind::rgba(77, 208, 225),
+        ind::rgba(240, 98, 146), ind::rgba(174, 213, 129), ind::rgba(255, 241, 118), ind::rgba(161, 136, 127),
+    };
+    ImGui::TextDisabled("On the chart");
+    int removeUid = -1;
+    for (auto& in : cfg_.chart.indicators) {
+        const ind::IndicatorDef* def = ind::find(in.id);
+        if (!def) continue;
+        ImGui::PushID(in.uid);
+        ImVec4 col = theme::v4(in.color);
+        if (ImGui::ColorEdit4("##c", &col.x, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel))
+            in.color = ImGui::ColorConvertFloat4ToU32(col);
+        ImGui::SameLine();
+        ImGui::Checkbox("##v", &in.visible);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Show / hide");
+        ImGui::SameLine();
+        bool open = ImGui::TreeNodeEx("##node", ImGuiTreeNodeFlags_SpanAvailWidth, "%s", ind::label(in).c_str());
+        ImGui::SameLine(ImGui::GetContentRegionMax().x - 30);
+        if (ImGui::SmallButton("x")) removeUid = in.uid;
+        if (open) {
+            ImGui::TextWrapped("%s", def->description);
+            for (size_t i = 0; i < def->params.size() && i < in.params.size(); ++i) {
+                const auto& ps = def->params[i];
+                ImGui::SetNextItemWidth(160);
+                if (ps.integer) {
+                    int v = static_cast<int>(std::lround(in.params[i]));
+                    if (ImGui::InputInt(ps.name, &v))
+                        in.params[i] = std::clamp(static_cast<double>(v), ps.min, ps.max);
+                } else {
+                    double v = in.params[i];
+                    if (ImGui::InputDouble(ps.name, &v, 0.01, 0.1, "%.3f"))
+                        in.params[i] = std::clamp(v, ps.min, ps.max);
+                }
+            }
+            if (def->params.empty()) ImGui::TextDisabled("No parameters");
+            ImGui::TreePop();
+        }
+        ImGui::PopID();
+    }
+    if (removeUid >= 0) {
+        auto& v = cfg_.chart.indicators;
+        v.erase(std::remove_if(v.begin(), v.end(), [&](const ind::Instance& x) { return x.uid == removeUid; }), v.end());
+    }
+    if (cfg_.chart.indicators.empty()) ImGui::TextDisabled("None yet - add one below.");
+    ImGui::Separator();
+    ImGui::TextDisabled("Add (click)");
+    auto addList = [&](ind::Pane pane, const char* title) {
+        ImGui::SeparatorText(title);
+        for (const auto& def : ind::registry()) {
+            if (def.pane != pane) continue;
+            if (ImGui::Selectable(def.name)) {
+                uint32_t c = palette[static_cast<size_t>(cfg_.chart.nextUid) % std::size(palette)];
+                cfg_.chart.indicators.push_back(ind::makeInstance(def, cfg_.chart.nextUid++, c));
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", def.description);
+        }
+    };
+    addList(ind::Pane::Overlay, "On the price chart");
+    addList(ind::Pane::Separate, "In their own pane");
+    ImGui::End();
+}
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
+void App::drawSettingsWindow() {
+    if (!showSettings_) return;
+    ImVec2 vs = ImGui::GetMainViewport()->WorkSize;
+    ImGui::SetNextWindowSize(ImVec2(std::min(660.0f, vs.x * 0.95f), std::min(720.0f, vs.y * 0.9f)), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
+    if (!ImGui::Begin("Settings", &showSettings_)) {
+        ImGui::End();
+        return;
+    }
+    if (ImGui::BeginTabBar("##settabs")) {
+        if (ImGui::BeginTabItem("Trading")) {
+            ImGui::SeparatorText("Environment");
+            const TradeEnv envs[] = {TradeEnv::Paper, TradeEnv::Demo, TradeEnv::Testnet, TradeEnv::Live};
+            const char* desc[] = {
+                "Simulated locally with a balance you choose. No account needed.",
+                "Bybit demo trading (api-demo.bybit.com): real prices, demo funds. Needs demo API keys.",
+                "Bybit testnet (api-testnet.bybit.com): separate test market and test funds.",
+                "Your real Bybit account. Orders use REAL money.",
+            };
+            for (int i = 0; i < 4; ++i) {
+                ImGui::PushID(i);
+                bool sel = cfg_.env == envs[i];
+                ImGui::PushStyleColor(ImGuiCol_Text, theme::v4(envColor(envs[i])));
+                if (ImGui::RadioButton(envLabel(envs[i]), sel) && !sel) {
+                    if (envs[i] == TradeEnv::Live) {
+                        pendingEnv_ = TradeEnv::Live;
+                        confirmText_.clear();
+                        confirmLiveOpen_ = true;
+                    } else {
+                        switchEnv(envs[i]);
+                    }
+                }
+                ImGui::PopStyleColor();
+                ImGui::SameLine(150);
+                ImGui::TextWrapped("%s", desc[i]);
+                ImGui::PopID();
+            }
+            ImGui::Checkbox("Ask for confirmation before every LIVE order", &cfg_.confirmRealOrders);
+
+            ImGui::SeparatorText("Paper account");
+            ImGui::Text("Starting balance: %s USDT", fmt(paper_->startingBalance(), 2).c_str());
+            ImGui::SetNextItemWidth(180);
+            ImGui::InputDouble("New balance (USDT)", &resetBalance_, 100, 1000, "%.2f");
+            ImGui::SameLine();
+            if (ImGui::Button("Reset paper account")) resetPaperOpen_ = true;
+
+            ImGui::SeparatorText("Bybit API keys");
+            ImGui::TextWrapped(
+                "Create keys at bybit.com > API (or in Demo Trading / testnet.bybit.com for those environments). "
+                "Give them Contract trading permission only. NEVER enable withdrawals, and restrict the key to "
+                "your IP address if you can.");
+            const TradeEnv keyEnvs[] = {TradeEnv::Demo, TradeEnv::Testnet, TradeEnv::Live};
+            ImGui::SetNextItemWidth(180);
+            if (ImGui::BeginCombo("Keys for", envLabel(keyEnv_))) {
+                for (TradeEnv e : keyEnvs)
+                    if (ImGui::Selectable(envLabel(e), e == keyEnv_)) {
+                        keyEnv_ = e;
+                        keyEdit_.clear();
+                        secretEdit_.clear();
+                        keyTestResult_.clear();
+                    }
+                ImGui::EndCombo();
+            }
+            const auto& cur = keys_.keys[keyEnv_];
+            if (keys_.fromEnvironment[keyEnv_]) {
+                ImGui::TextColored(theme::v4(theme::kUp), "Using keys from environment variables (CANDLEWICK_%s_API_KEY).",
+                                   toUpper(envKeyName(keyEnv_)).c_str());
+            } else if (cur.valid()) {
+                ImGui::TextColored(theme::v4(theme::kUp), "Key set: %s...%s", cur.key.substr(0, 4).c_str(),
+                                   cur.key.size() > 4 ? cur.key.substr(cur.key.size() - 3).c_str() : "");
+            } else {
+                ImGui::TextDisabled("No key stored for %s.", envLabel(keyEnv_));
+            }
+            ImGui::SetNextItemWidth(-1);
+            ImGui::InputTextWithHint("##key", "API key", &keyEdit_);
+            ImGui::SetNextItemWidth(-1);
+            ImGui::InputTextWithHint("##secret", "API secret", &secretEdit_, ImGuiInputTextFlags_Password);
+            bool remember = rememberKeys_[keyEnv_];
+            if (ImGui::Checkbox("Remember on this computer", &remember)) rememberKeys_[keyEnv_] = remember;
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Stored in %s/keys.json (permissions 0600, not encrypted).\n"
+                                  "Leave unticked to keep keys in memory for this session only.",
+                                  configDir().c_str());
+            if (ImGui::Button("Save keys")) {
+                if (!trim(keyEdit_).empty() && !trim(secretEdit_).empty()) {
+                    keys_.keys[keyEnv_] = {trim(keyEdit_), trim(secretEdit_)};
+                    keys_.fromEnvironment[keyEnv_] = false;
+                    saveKeys(keys_, rememberKeys_);
+                    keyEdit_.clear();
+                    secretEdit_.clear();
+                    keyTestResult_ = "Saved.";
+                    if (cfg_.env == keyEnv_) switchEnv(keyEnv_);
+                } else {
+                    keyTestResult_ = "Enter both the key and the secret.";
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Forget keys")) {
+                keys_.keys.erase(keyEnv_);
+                keys_.fromEnvironment.erase(keyEnv_);
+                saveKeys(keys_, rememberKeys_);
+                keyTestResult_ = "Removed.";
+                if (cfg_.env == keyEnv_) switchEnv(keyEnv_);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Test connection")) {
+                keyTestResult_ = "Testing...";
+                TradeEnv e = keyEnv_;
+                auto k = keys_.keys[e];
+                exec_.post([this, e, k] {
+                    BybitBroker b(e, k);
+                    b.refresh();
+                    Account a = b.account();
+                    std::string msg = a.error.empty() && a.valid
+                                          ? "OK - equity " + fmt(a.equity, 2) + " USD"
+                                          : "Failed: " + (a.error.empty() ? std::string("no account data") : a.error);
+                    postToMain([this, msg] { keyTestResult_ = msg; });
+                });
+            }
+            if (!keyTestResult_.empty()) ImGui::TextWrapped("%s", keyTestResult_.c_str());
+            ImGui::TextDisabled("Orders use one-way position mode on USDT perpetuals (Bybit's default).");
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Claude")) {
+            ImGui::TextWrapped(
+                "Candlewick talks to Claude through the Claude Code CLI on this machine (`claude -p`), using "
+                "your existing Claude login. Claude runs with every tool disabled: it only reads the market data "
+                "we send and replies.");
+            std::string found = findClaude(cfg_.claude.cliPath);
+            ImGui::SetNextItemWidth(320);
+            ImGui::InputText("CLI path", &cfg_.claude.cliPath);
+            ImGui::SameLine();
+            if (found.empty()) ImGui::TextColored(theme::v4(theme::kDown), "not found");
+            else ImGui::TextColored(theme::v4(theme::kUp), "found");
+            if (!found.empty()) ImGui::TextDisabled("%s", found.c_str());
+
+            static const char* models[] = {"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+                                           "claude-fable-5-2"};
+            ImGui::SetNextItemWidth(320);
+            if (ImGui::BeginCombo("Model", cfg_.claude.model.empty() ? "(CLI default)" : cfg_.claude.model.c_str())) {
+                if (ImGui::Selectable("(CLI default)", cfg_.claude.model.empty())) cfg_.claude.model.clear();
+                for (const char* m : models)
+                    if (ImGui::Selectable(m, cfg_.claude.model == m)) cfg_.claude.model = m;
+                ImGui::EndCombo();
+            }
+            ImGui::SetNextItemWidth(320);
+            ImGui::InputText("Custom model id", &cfg_.claude.model);
+            static const char* efforts[] = {"", "low", "medium", "high", "xhigh", "max"};
+            ImGui::SetNextItemWidth(320);
+            if (ImGui::BeginCombo("Effort", cfg_.claude.effort.empty() ? "(default)" : cfg_.claude.effort.c_str())) {
+                for (const char* e : efforts)
+                    if (ImGui::Selectable(*e ? e : "(default)", cfg_.claude.effort == e)) cfg_.claude.effort = e;
+                ImGui::EndCombo();
+            }
+            ImGui::SetNextItemWidth(320);
+            ImGui::SliderInt("Candles sent", &cfg_.claude.candlesInPrompt, 30, 500);
+            ImGui::SetNextItemWidth(320);
+            ImGui::SliderInt("Timeout (s)", &cfg_.claude.timeoutSec, 30, 900);
+            ImGui::SetNextItemWidth(320);
+            ImGui::InputDouble("Max $ per call (0 = none)", &cfg_.claude.maxBudgetUsd, 0.1, 1.0, "%.2f");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Passed to claude --max-budget-usd. Relevant for API-key billing.");
+
+            ImGui::BeginDisabled(claudeTester_.busy());
+            if (ImGui::Button(claudeTester_.busy() ? "Testing..." : "Test Claude")) {
+                ClaudeRequest r;
+                r.cliPath = cfg_.claude.cliPath;
+                r.model = cfg_.claude.model;
+                r.effort = "low";
+                r.timeoutSec = 120;
+                r.systemPrompt = "Reply with exactly: Candlewick connection OK";
+                r.prompt = "ping";
+                claudeTester_.start(r);
+                claudeTestResult_.clear();
+            }
+            ImGui::EndDisabled();
+            if (auto res = claudeTester_.take()) {
+                claudeTestResult_ = res->ok ? "OK: " + trim(res->text) + "  (" + fmt(res->durationSec, 1) + " s)"
+                                            : "Failed: " + res->error;
+            }
+            if (!claudeTestResult_.empty()) ImGui::TextWrapped("%s", claudeTestResult_.c_str());
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Display")) {
+            ImGui::SetNextItemWidth(200);
+            ImGui::SliderFloat("Font size (restart)", &cfg_.fontSize, 13.0f, 24.0f, "%.0f px");
+            ImGui::Checkbox("Show times in local time (off = UTC)", &cfg_.chart.localTime);
+            ImGui::TextDisabled("Data folder: %s", dataDir().c_str());
+            ImGui::TextDisabled("Config folder: %s", configDir().c_str());
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
+    }
+    ImGui::End();
+}
+
+// ---------------------------------------------------------------------------
+// Modals
+// ---------------------------------------------------------------------------
+
+void App::drawModals() {
+    if (confirmLiveOpen_) {
+        ImGui::OpenPopup("Switch to LIVE trading?");
+        confirmLiveOpen_ = false;
+    }
+    if (armAutopilotOpen_) {
+        ImGui::OpenPopup("Start autopilot with REAL money?");
+        armAutopilotOpen_ = false;
+    }
+    if (confirmOrderOpen_) {
+        ImGui::OpenPopup("Confirm LIVE order");
+        confirmOrderOpen_ = false;
+    }
+    if (panicOpen_) {
+        ImGui::OpenPopup("Stop everything?");
+        panicOpen_ = false;
+    }
+    if (resetPaperOpen_) {
+        ImGui::OpenPopup("Reset paper account?");
+        resetPaperOpen_ = false;
+    }
+    if (stopsOpen_) {
+        ImGui::OpenPopup("Edit stops");
+        stopsOpen_ = false;
+    }
+    ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(560, 0));
+    if (ImGui::BeginPopupModal("Switch to LIVE trading?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextColored(theme::v4(theme::kDown), "LIVE mode places orders with real money on your Bybit account.");
+        ImGui::TextWrapped(
+            "Leveraged futures can lose more than you expect, quickly. Test your setup in Paper, Demo or Testnet "
+            "first. Use an API key without withdrawal permission.");
+        if (!keys_.keys[TradeEnv::Live].valid()) ImGui::TextColored(theme::v4(theme::kWarn), "No LIVE API key set yet.");
+        ImGui::Text("Type LIVE to confirm:");
+        ImGui::SetNextItemWidth(200);
+        ImGui::InputText("##confirm", &confirmText_);
+        ImGui::BeginDisabled(confirmText_ != "LIVE");
+        if (ImGui::Button("Switch to LIVE", ImVec2(160, 0))) {
+            switchEnv(TradeEnv::Live);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(600, 0));
+    if (ImGui::BeginPopupModal("Start autopilot with REAL money?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        const auto& l = cfg_.autopilot.limits;
+        ImGui::TextColored(theme::v4(theme::kDown), "Claude will open and close positions on your LIVE account.");
+        ImGui::TextWrapped(
+            "An AI model cannot predict markets reliably and can be wrong many times in a row. Only risk money you "
+            "can afford to lose. The limits below are enforced by Candlewick, not by Claude:");
+        ImGui::BulletText("Symbol %s, timeframe %s", md_.symbol().c_str(), md_.timeframe().label);
+        ImGui::BulletText("Max position %s USDT, max leverage %dx", fmt(l.maxPositionUsdt, 2).c_str(), l.maxLeverage);
+        ImGui::BulletText("Max loss per trade %s%% of equity, stop-loss %s", fmt(l.maxRiskPerTradePct, 2).c_str(),
+                          l.requireStopLoss ? "required" : "optional");
+        ImGui::BulletText("Max %d trades/day, halt after %s%% daily loss", l.maxTradesPerDay,
+                          fmt(l.maxDailyLossPct, 2).c_str());
+        ImGui::Text("Type %s to arm the autopilot:", md_.symbol().c_str());
+        ImGui::SetNextItemWidth(200);
+        ImGui::InputText("##arm", &confirmText_);
+        ImGui::BeginDisabled(toUpper(trim(confirmText_)) != md_.symbol());
+        if (ImGui::Button("Start LIVE autopilot", ImVec2(200, 0))) {
+            autopilot_.enable(md_, broker_->account().equity);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Confirm LIVE order", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        const auto& o = pendingOrder_;
+        const Instrument* ins = tradeInstrument(o.symbol);
+        int pd = ins ? decimalsOf(ins->tickSizeStr) : 2;
+        ImGui::TextColored(theme::v4(theme::kDown), "Real-money order on Bybit");
+        ImGui::Text("%s %s %s %s", o.type == OrderType::Market ? "MARKET" : "LIMIT", sideApi(o.side),
+                    fmt(o.qty, 6).c_str(), o.symbol.c_str());
+        if (o.type == OrderType::Limit) ImGui::Text("Price: %s", fmt(o.price, pd).c_str());
+        if (o.leverage > 0) ImGui::Text("Leverage: %dx", o.leverage);
+        ImGui::Text("Stop-loss: %s   Take-profit: %s", o.stopLoss > 0 ? fmt(o.stopLoss, pd).c_str() : "none",
+                    o.takeProfit > 0 ? fmt(o.takeProfit, pd).c_str() : "none");
+        if (o.reduceOnly) ImGui::Text("Reduce-only");
+        ImGui::PushStyleColor(ImGuiCol_Button, theme::v4(o.side == Side::Buy ? theme::kUp : theme::kDown));
+        if (ImGui::Button("Send order", ImVec2(160, 0))) {
+            OrderRequest req = pendingOrder_;
+            ImGui::CloseCurrentPopup();
+            auto b = broker_;
+            const Instrument* i2 = tradeInstrument(req.symbol);
+            if (i2) {
+                Instrument insCopy = *i2;
+                form_.message = "sending...";
+                exec_.post([this, b, req, insCopy] {
+                    ActionResult r = b->placeOrder(req, insCopy);
+                    b->refresh();
+                    postToMain([this, r] {
+                        form_.message = r.message;
+                        form_.messageOk = r.ok;
+                    });
+                });
+            }
+        }
+        ImGui::PopStyleColor();
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Stop everything?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("This stops the autopilot, cancels every open order and closes every");
+        ImGui::Text("position at market on the %s account.", envLabel(cfg_.env));
+        ImGui::PushStyleColor(ImGuiCol_Button, theme::v4(theme::kDown));
+        if (ImGui::Button("Stop & close all", ImVec2(180, 0))) {
+            panicCloseAll();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::PopStyleColor();
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Reset paper account?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("Close all paper positions, clear history and set the balance to %s USDT?",
+                    fmt(resetBalance_, 2).c_str());
+        if (ImGui::Button("Reset", ImVec2(140, 0))) {
+            if (resetBalance_ < 1) resetBalance_ = 1;
+            if (cfg_.env == TradeEnv::Paper) autopilot_.disable("paper account reset");
+            paper_->reset(resetBalance_);
+            cfg_.paperStartBalance = resetBalance_;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Edit stops", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        const Instrument* ins = tradeInstrument(stopsSymbol_);
+        int pd = ins ? decimalsOf(ins->tickSizeStr) : 2;
+        char f[16];
+        std::snprintf(f, sizeof(f), "%%.%df", pd);
+        ImGui::Text("%s", stopsSymbol_.c_str());
+        ImGui::SetNextItemWidth(200);
+        ImGui::InputDouble("Stop-loss (0 = none)", &stopsSl_, 0, 0, f);
+        ImGui::SetNextItemWidth(200);
+        ImGui::InputDouble("Take-profit (0 = none)", &stopsTp_, 0, 0, f);
+        if (ImGui::Button("Apply", ImVec2(140, 0))) {
+            setStops(stopsSymbol_, stopsSl_, stopsTp_);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+}
+
+}  // namespace cw

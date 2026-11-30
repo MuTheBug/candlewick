@@ -1,0 +1,176 @@
+#include "bybit/rest.hpp"
+
+#include "core/util.hpp"
+#include "net/crypto.hpp"
+#include "net/http.hpp"
+
+namespace cw::bybit {
+
+Endpoints endpointsFor(TradeEnv env) {
+    const std::string mainRest = "https://api.bybit.com";
+    const std::string mainWs = "wss://stream.bybit.com/v5/public/";
+    switch (env) {
+        case TradeEnv::Paper: return {mainRest, mainWs, ""};
+        // Bybit's demo trading mirrors mainnet prices, so charts stay on mainnet.
+        case TradeEnv::Demo: return {mainRest, mainWs, "https://api-demo.bybit.com"};
+        // Testnet has its own (different) prices, so charts must come from testnet too.
+        case TradeEnv::Testnet:
+            return {"https://api-testnet.bybit.com", "wss://stream-testnet.bybit.com/v5/public/",
+                    "https://api-testnet.bybit.com"};
+        case TradeEnv::Live: return {mainRest, mainWs, mainRest};
+    }
+    return {mainRest, mainWs, ""};
+}
+
+std::string Result::describe() const {
+    if (ok) return "OK";
+    if (!error.empty()) return error;
+    return "retCode " + std::to_string(retCode) + ": " + retMsg;
+}
+
+Rest::Rest(std::string baseUrl) : base_(std::move(baseUrl)) {}
+
+void Rest::setKeys(ApiKeys keys) {
+    std::lock_guard lock(keysMu_);
+    keys_ = std::move(keys);
+}
+
+bool Rest::hasKeys() const {
+    std::lock_guard lock(keysMu_);
+    return keys_.valid();
+}
+
+std::string Rest::buildQuery(const Query& q) {
+    std::string s;
+    for (const auto& [k, v] : q) {
+        if (!s.empty()) s += '&';
+        s += k + '=' + urlEncode(v);
+    }
+    return s;
+}
+
+Result Rest::finish(const HttpResponse& r) const {
+    Result res;
+    if (!r.error.empty()) {
+        res.error = "network: " + r.error;
+        return res;
+    }
+    try {
+        json j = json::parse(r.body);
+        res.retCode = j.value("retCode", -1);
+        res.retMsg = j.value("retMsg", std::string());
+        if (j.contains("result")) res.result = j["result"];
+        res.ok = r.status == 200 && res.retCode == 0;
+        if (!res.ok && res.retCode == -1) res.error = "HTTP " + std::to_string(r.status);
+    } catch (const std::exception&) {
+        res.error = "HTTP " + std::to_string(r.status) + ": unexpected response";
+        if (r.status == 403) res.error += " (access denied - Bybit blocks some regions/IPs)";
+    }
+    return res;
+}
+
+std::vector<std::string> Rest::authHeaders(const std::string& payload) const {
+    ApiKeys k;
+    {
+        std::lock_guard lock(keysMu_);
+        k = keys_;
+    }
+    std::string ts = std::to_string(nowMillis() + timeOffsetMs_.load());
+    std::string sign = hmacSha256Hex(k.secret, signPayload(ts, k.key, recvWindow_, payload));
+    return {
+        "X-BAPI-API-KEY: " + k.key,
+        "X-BAPI-TIMESTAMP: " + ts,
+        "X-BAPI-RECV-WINDOW: " + recvWindow_,
+        "X-BAPI-SIGN: " + sign,
+        "Content-Type: application/json",
+    };
+}
+
+Result Rest::publicGet(const std::string& path, const Query& q) const {
+    std::string qs = buildQuery(q);
+    std::string url = base_ + path + (qs.empty() ? "" : "?" + qs);
+    return finish(httpRequest("GET", url));
+}
+
+Result Rest::privateGet(const std::string& path, const Query& q) const {
+    if (!hasKeys()) {
+        Result r;
+        r.error = "API key/secret not set";
+        return r;
+    }
+    std::string qs = buildQuery(q);
+    std::string url = base_ + path + (qs.empty() ? "" : "?" + qs);
+    return finish(httpRequest("GET", url, authHeaders(qs)));
+}
+
+Result Rest::privatePost(const std::string& path, const json& body) const {
+    if (!hasKeys()) {
+        Result r;
+        r.error = "API key/secret not set";
+        return r;
+    }
+    std::string payload = body.dump();
+    return finish(httpRequest("POST", base_ + path, authHeaders(payload), payload));
+}
+
+void Rest::syncTime() {
+    int64_t before = nowMillis();
+    Result r = publicGet("/v5/market/time");
+    int64_t after = nowMillis();
+    if (!r.ok) return;
+    std::string nano = str(r.result, "timeNano");
+    if (nano.size() < 7) return;
+    int64_t serverMs = std::stoll(nano.substr(0, nano.size() - 6));
+    timeOffsetMs_ = serverMs - (before + after) / 2;
+}
+
+std::vector<Candle> Rest::klines(Category cat, const std::string& symbol, const std::string& interval, int64_t endMs,
+                                 int limit, std::string* err) const {
+    Query q = {{"category", categoryApi(cat)}, {"symbol", symbol}, {"interval", interval},
+               {"limit", std::to_string(limit)}};
+    if (endMs > 0) q.push_back({"end", std::to_string(endMs)});
+    Result r = publicGet("/v5/market/kline", q);
+    if (!r.ok) {
+        if (err) *err = r.describe();
+        return {};
+    }
+    return parseKlineList(r.result.value("list", json::array()));
+}
+
+std::vector<Instrument> Rest::instruments(Category cat, std::string* err) const {
+    std::vector<Instrument> out;
+    std::string cursor;
+    for (int page = 0; page < 20; ++page) {
+        Query q = {{"category", categoryApi(cat)}, {"limit", "1000"}};
+        if (!cursor.empty()) q.push_back({"cursor", cursor});
+        Result r = publicGet("/v5/market/instruments-info", q);
+        if (!r.ok) {
+            if (err) *err = r.describe();
+            break;
+        }
+        for (const auto& item : r.result.value("list", json::array())) {
+            Instrument ins = parseInstrument(item);
+            if (ins.status == "Trading") out.push_back(std::move(ins));
+        }
+        cursor = str(r.result, "nextPageCursor");
+        if (cursor.empty()) break;
+    }
+    return out;
+}
+
+std::vector<Ticker> Rest::tickers(Category cat, std::string* err) const {
+    std::vector<Ticker> out;
+    Result r = publicGet("/v5/market/tickers", {{"category", categoryApi(cat)}});
+    if (!r.ok) {
+        if (err) *err = r.describe();
+        return out;
+    }
+    for (const auto& item : r.result.value("list", json::array())) {
+        Ticker t;
+        mergeTicker(item, t);
+        out.push_back(std::move(t));
+    }
+    return out;
+}
+
+}  // namespace cw::bybit

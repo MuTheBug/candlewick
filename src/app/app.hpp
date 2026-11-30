@@ -1,0 +1,156 @@
+// The application: owns market data, the active broker, Claude helpers and
+// draws the whole UI every frame.
+#pragma once
+
+#include <atomic>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "ai/async_claude.hpp"
+#include "ai/autopilot.hpp"
+#include "app/chart_view.hpp"
+#include "app/config.hpp"
+#include "app/theme.hpp"
+#include "market/market_data.hpp"
+#include "trading/broker.hpp"
+#include "trading/paper_broker.hpp"
+
+struct SDL_Window;
+
+namespace cw {
+
+class App {
+public:
+    App(SDL_Window* window, theme::Fonts fonts);
+    ~App();
+
+    void frame();
+    void shutdown();
+    // Developer hook for screenshots: preselect a sidebar tab / open a window.
+    void devSetup(const std::string& tab, const std::string& open);
+
+private:
+    // ---- layout (app.cpp)
+    void drawTopBar();
+    void drawToolbar();
+    void drawSymbolSearch();
+    void drawIndicatorWindow();
+    void drawSettingsWindow();
+    void drawModals();
+    void periodic();
+    void changeSeries(Category cat, const std::string& symbol, int tf);
+    void switchEnv(TradeEnv env);
+    void collectChartAnnotations(std::vector<PriceLine>& lines, std::vector<ChartMarker>& markers);
+
+    // ---- trading (app_trade.cpp)
+    void drawTradeTab();
+    void drawBookTab();
+    void drawWatchlistTab();
+    void drawPositionsTable();
+    void drawOrdersTable();
+    void drawFillsTable();
+    void drawLogTab();
+    void submitOrder(const OrderRequest& req);
+    void closePosition(const std::string& symbol);
+    void cancelOrder(const std::string& symbol, const std::string& id);
+    void setStops(const std::string& symbol, double sl, double tp);
+    void panicCloseAll();
+    void requestRefresh();
+    const Instrument* tradeInstrument(const std::string& symbol) const;
+
+    // ---- Claude (app_ai.cpp)
+    void drawClaudeTab();
+    void drawAutopilotTab();
+    void drawAutopilotJournal();
+    void startAnalysis();
+    void pollAnalysis();
+    void renderMarkdown(const std::string& text);
+
+    // ---- helpers
+    void badge(const char* text, ImU32 bg, ImU32 fg = IM_COL32(12, 14, 18, 255));
+    ImU32 envColor(TradeEnv e) const;
+
+    SDL_Window* window_;
+    theme::Fonts fonts_;
+    Config cfg_;
+    std::string savedConfig_;
+    KeyStore keys_;
+    std::map<TradeEnv, bool> rememberKeys_;
+
+    MarketData md_;
+    ChartView chart_;
+    std::shared_ptr<PaperBroker> paper_;
+    std::shared_ptr<Broker> broker_;
+    Autopilot autopilot_;
+    AsyncClaude analyst_;
+
+    // Analysis results.
+    struct Analysis {
+        double time = 0;
+        std::string symbol, timeframe, question, text, error;
+        double cost = 0, seconds = 0;
+    };
+    std::vector<Analysis> analyses_;
+    int analysisShown_ = -1;
+    std::string question_;
+    bool includeAccount_ = true;
+    std::string pendingQuestion_, pendingSymbol_, pendingTf_;
+
+    // Order form.
+    struct OrderForm {
+        int side = 0;  // 0 buy, 1 sell
+        int type = 0;  // 0 market, 1 limit
+        bool sizeInUsdt = true;
+        double size = 100;
+        double price = 0;
+        int leverage = 5;
+        bool useSl = true, useTp = false;
+        double sl = 0, tp = 0;
+        bool reduceOnly = false;
+        std::string message;
+        bool messageOk = true;
+        std::string symbol;  // form values belong to this symbol
+    } form_;
+    OrderRequest pendingOrder_;
+    bool confirmOrderOpen_ = false;
+
+    // Stops editor.
+    std::string stopsSymbol_;
+    double stopsSl_ = 0, stopsTp_ = 0;
+    bool stopsOpen_ = false;
+
+    // UI state.
+    float sideWidth_ = -1;     // set from the window width on the first frame
+    float bottomHeight_ = -1;  // set from the window height on the first frame
+    bool showSettings_ = false;
+    bool showIndicators_ = false;
+    bool openSymbolSearch_ = false;
+    std::string symbolQuery_;
+    std::string newWatch_;
+    TradeEnv pendingEnv_ = TradeEnv::Paper;
+    bool confirmLiveOpen_ = false;
+    bool armAutopilotOpen_ = false;
+    bool panicOpen_ = false;
+    bool resetPaperOpen_ = false;
+    double resetBalance_ = 10000;
+    std::string confirmText_;
+    std::string keyEdit_, secretEdit_;
+    TradeEnv keyEnv_ = TradeEnv::Testnet;
+    std::string keyTestResult_;
+    std::string claudeTestResult_;
+    AsyncClaude claudeTester_;
+    std::string devTab_;
+    int devFrames_ = 0;
+
+    std::shared_ptr<std::atomic<bool>> refreshing_ = std::make_shared<std::atomic<bool>>(false);
+    double lastRefresh_ = 0;
+    double lastSave_ = 0;
+    double lastTitle_ = 0;
+
+    // Declared last: destroyed first, so queued jobs finish before the
+    // objects they reference go away.
+    Worker exec_{"exec"};
+};
+
+}  // namespace cw

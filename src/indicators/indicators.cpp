@@ -1,0 +1,792 @@
+#include "indicators/indicators.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <ctime>
+
+#include "core/util.hpp"
+
+namespace cw::ind {
+
+namespace {
+
+Series nanSeries(size_t n) { return Series(n, kNaN); }
+
+size_t firstValid(const Series& s) {
+    for (size_t i = 0; i < s.size(); ++i)
+        if (isNum(s[i])) return i;
+    return s.size();
+}
+
+// Exponential smoothing with a given alpha, seeded by the SMA of the first
+// n valid values. NaNs after the seed keep the previous value.
+Series smooth(const Series& src, int n, double alpha) {
+    Series out = nanSeries(src.size());
+    if (n < 1) return out;
+    size_t f = firstValid(src);
+    if (f + n > src.size()) return out;
+    double sum = 0;
+    for (size_t i = f; i < f + n; ++i) {
+        if (!isNum(src[i])) return out;
+        sum += src[i];
+    }
+    double prev = sum / n;
+    out[f + n - 1] = prev;
+    for (size_t i = f + n; i < src.size(); ++i) {
+        if (isNum(src[i])) prev = alpha * src[i] + (1 - alpha) * prev;
+        out[i] = prev;
+    }
+    return out;
+}
+
+}  // namespace
+
+// ---- Extraction -----------------------------------------------------------------
+
+Series closes(const std::vector<Candle>& c) {
+    Series s(c.size());
+    for (size_t i = 0; i < c.size(); ++i) s[i] = c[i].c;
+    return s;
+}
+Series highs(const std::vector<Candle>& c) {
+    Series s(c.size());
+    for (size_t i = 0; i < c.size(); ++i) s[i] = c[i].h;
+    return s;
+}
+Series lows(const std::vector<Candle>& c) {
+    Series s(c.size());
+    for (size_t i = 0; i < c.size(); ++i) s[i] = c[i].l;
+    return s;
+}
+Series volumes(const std::vector<Candle>& c) {
+    Series s(c.size());
+    for (size_t i = 0; i < c.size(); ++i) s[i] = c[i].v;
+    return s;
+}
+Series typicalPrice(const std::vector<Candle>& c) {
+    Series s(c.size());
+    for (size_t i = 0; i < c.size(); ++i) s[i] = (c[i].h + c[i].l + c[i].c) / 3.0;
+    return s;
+}
+
+// ---- Moving averages ------------------------------------------------------------
+
+Series sma(const Series& src, int n) {
+    Series out = nanSeries(src.size());
+    if (n < 1) return out;
+    double sum = 0;
+    int nans = 0;
+    for (size_t i = 0; i < src.size(); ++i) {
+        if (isNum(src[i])) sum += src[i];
+        else ++nans;
+        if (i >= static_cast<size_t>(n)) {
+            double old = src[i - n];
+            if (isNum(old)) sum -= old;
+            else --nans;
+        }
+        if (i + 1 >= static_cast<size_t>(n) && nans == 0) out[i] = sum / n;
+    }
+    return out;
+}
+
+Series ema(const Series& src, int n) { return smooth(src, n, 2.0 / (n + 1.0)); }
+Series rma(const Series& src, int n) { return smooth(src, n, 1.0 / n); }
+
+Series wma(const Series& src, int n) {
+    Series out = nanSeries(src.size());
+    if (n < 1) return out;
+    double denom = n * (n + 1) / 2.0;
+    for (size_t i = static_cast<size_t>(n - 1); i < src.size(); ++i) {
+        double sum = 0;
+        bool ok = true;
+        for (int k = 0; k < n; ++k) {
+            double v = src[i - k];
+            if (!isNum(v)) {
+                ok = false;
+                break;
+            }
+            sum += v * (n - k);
+        }
+        if (ok) out[i] = sum / denom;
+    }
+    return out;
+}
+
+Series hma(const Series& src, int n) {
+    if (n < 2) return wma(src, 1);
+    Series half = wma(src, n / 2);
+    Series full = wma(src, n);
+    Series diff = nanSeries(src.size());
+    for (size_t i = 0; i < src.size(); ++i)
+        if (isNum(half[i]) && isNum(full[i])) diff[i] = 2 * half[i] - full[i];
+    return wma(diff, std::max(1, static_cast<int>(std::lround(std::sqrt(static_cast<double>(n))))));
+}
+
+Series stdev(const Series& src, int n) {
+    Series out = nanSeries(src.size());
+    Series mean = sma(src, n);
+    for (size_t i = 0; i < src.size(); ++i) {
+        if (!isNum(mean[i])) continue;
+        double acc = 0;
+        for (int k = 0; k < n; ++k) {
+            double d = src[i - k] - mean[i];
+            acc += d * d;
+        }
+        out[i] = std::sqrt(acc / n);
+    }
+    return out;
+}
+
+Series highest(const Series& src, int n) {
+    Series out = nanSeries(src.size());
+    for (size_t i = static_cast<size_t>(std::max(0, n - 1)); i < src.size(); ++i) {
+        double m = -INFINITY;
+        for (int k = 0; k < n; ++k) m = std::max(m, src[i - k]);
+        out[i] = m;
+    }
+    return out;
+}
+
+Series lowest(const Series& src, int n) {
+    Series out = nanSeries(src.size());
+    for (size_t i = static_cast<size_t>(std::max(0, n - 1)); i < src.size(); ++i) {
+        double m = INFINITY;
+        for (int k = 0; k < n; ++k) m = std::min(m, src[i - k]);
+        out[i] = m;
+    }
+    return out;
+}
+
+// ---- Volatility / momentum -----------------------------------------------------
+
+Series trueRange(const std::vector<Candle>& c) {
+    Series tr(c.size());
+    for (size_t i = 0; i < c.size(); ++i) {
+        if (i == 0) {
+            tr[i] = c[i].h - c[i].l;
+            continue;
+        }
+        double pc = c[i - 1].c;
+        tr[i] = std::max({c[i].h - c[i].l, std::fabs(c[i].h - pc), std::fabs(c[i].l - pc)});
+    }
+    return tr;
+}
+
+Series atr(const std::vector<Candle>& c, int n) { return rma(trueRange(c), n); }
+
+Series rsi(const Series& src, int n) {
+    Series out = nanSeries(src.size());
+    if (n < 1 || src.size() <= static_cast<size_t>(n)) return out;
+    double gain = 0, loss = 0;
+    for (int i = 1; i <= n; ++i) {
+        double d = src[i] - src[i - 1];
+        if (d > 0) gain += d;
+        else loss -= d;
+    }
+    gain /= n;
+    loss /= n;
+    auto value = [](double g, double l) {
+        if (l == 0) return g == 0 ? 50.0 : 100.0;
+        return 100.0 - 100.0 / (1.0 + g / l);
+    };
+    out[n] = value(gain, loss);
+    for (size_t i = n + 1; i < src.size(); ++i) {
+        double d = src[i] - src[i - 1];
+        double g = d > 0 ? d : 0;
+        double l = d < 0 ? -d : 0;
+        gain = (gain * (n - 1) + g) / n;
+        loss = (loss * (n - 1) + l) / n;
+        out[i] = value(gain, loss);
+    }
+    return out;
+}
+
+MacdOut macd(const Series& src, int fast, int slow, int signal) {
+    MacdOut m;
+    Series ef = ema(src, fast), es = ema(src, slow);
+    m.macd = nanSeries(src.size());
+    for (size_t i = 0; i < src.size(); ++i)
+        if (isNum(ef[i]) && isNum(es[i])) m.macd[i] = ef[i] - es[i];
+    m.signal = ema(m.macd, signal);
+    m.hist = nanSeries(src.size());
+    for (size_t i = 0; i < src.size(); ++i)
+        if (isNum(m.macd[i]) && isNum(m.signal[i])) m.hist[i] = m.macd[i] - m.signal[i];
+    return m;
+}
+
+BandsOut bollinger(const Series& src, int n, double k) {
+    BandsOut b;
+    b.mid = sma(src, n);
+    Series sd = stdev(src, n);
+    b.upper = nanSeries(src.size());
+    b.lower = nanSeries(src.size());
+    for (size_t i = 0; i < src.size(); ++i) {
+        if (!isNum(b.mid[i])) continue;
+        b.upper[i] = b.mid[i] + k * sd[i];
+        b.lower[i] = b.mid[i] - k * sd[i];
+    }
+    return b;
+}
+
+BandsOut keltner(const std::vector<Candle>& c, int n, int atrLen, double mult) {
+    BandsOut b;
+    b.mid = ema(closes(c), n);
+    Series a = atr(c, atrLen);
+    b.upper = nanSeries(c.size());
+    b.lower = nanSeries(c.size());
+    for (size_t i = 0; i < c.size(); ++i) {
+        if (!isNum(b.mid[i]) || !isNum(a[i])) continue;
+        b.upper[i] = b.mid[i] + mult * a[i];
+        b.lower[i] = b.mid[i] - mult * a[i];
+    }
+    return b;
+}
+
+BandsOut donchian(const std::vector<Candle>& c, int n) {
+    BandsOut b;
+    b.upper = highest(highs(c), n);
+    b.lower = lowest(lows(c), n);
+    b.mid = nanSeries(c.size());
+    for (size_t i = 0; i < c.size(); ++i)
+        if (isNum(b.upper[i])) b.mid[i] = (b.upper[i] + b.lower[i]) / 2;
+    return b;
+}
+
+Series vwap(const std::vector<Candle>& c) {
+    Series out = nanSeries(c.size());
+    double pv = 0, vol = 0;
+    long day = -1;
+    for (size_t i = 0; i < c.size(); ++i) {
+        long d = static_cast<long>(std::floor(c[i].t / 86400.0));
+        if (d != day) {
+            day = d;
+            pv = 0;
+            vol = 0;
+        }
+        double tp = (c[i].h + c[i].l + c[i].c) / 3.0;
+        pv += tp * c[i].v;
+        vol += c[i].v;
+        out[i] = vol > 0 ? pv / vol : tp;
+    }
+    return out;
+}
+
+SupertrendOut supertrend(const std::vector<Candle>& c, int atrLen, double mult) {
+    SupertrendOut st;
+    size_t n = c.size();
+    st.up = nanSeries(n);
+    st.down = nanSeries(n);
+    st.dir.assign(n, 0);
+    Series a = atr(c, atrLen);
+    double finalUpper = kNaN, finalLower = kNaN;
+    int dir = 1;
+    for (size_t i = 0; i < n; ++i) {
+        if (!isNum(a[i])) continue;
+        double hl2 = (c[i].h + c[i].l) / 2;
+        double bu = hl2 + mult * a[i];
+        double bl = hl2 - mult * a[i];
+        if (!isNum(finalUpper)) {
+            finalUpper = bu;
+            finalLower = bl;
+            dir = c[i].c >= hl2 ? 1 : -1;
+        } else {
+            double pc = c[i - 1].c;
+            finalUpper = (bu < finalUpper || pc > finalUpper) ? bu : finalUpper;
+            finalLower = (bl > finalLower || pc < finalLower) ? bl : finalLower;
+            if (dir == 1 && c[i].c < finalLower) dir = -1;
+            else if (dir == -1 && c[i].c > finalUpper) dir = 1;
+        }
+        st.dir[i] = dir;
+        if (dir == 1) st.up[i] = finalLower;
+        else st.down[i] = finalUpper;
+    }
+    return st;
+}
+
+Series psar(const std::vector<Candle>& c, double start, double inc, double max) {
+    size_t n = c.size();
+    Series out = nanSeries(n);
+    if (n < 3) return out;
+    bool up = c[1].c >= c[0].c;
+    double af = start;
+    double ep = up ? std::max(c[0].h, c[1].h) : std::min(c[0].l, c[1].l);
+    double sar = up ? std::min(c[0].l, c[1].l) : std::max(c[0].h, c[1].h);
+    out[1] = sar;
+    for (size_t i = 2; i < n; ++i) {
+        sar = sar + af * (ep - sar);
+        if (up) {
+            sar = std::min({sar, c[i - 1].l, c[i - 2].l});
+            if (c[i].l < sar) {
+                up = false;
+                sar = ep;
+                ep = c[i].l;
+                af = start;
+            } else if (c[i].h > ep) {
+                ep = c[i].h;
+                af = std::min(af + inc, max);
+            }
+        } else {
+            sar = std::max({sar, c[i - 1].h, c[i - 2].h});
+            if (c[i].h > sar) {
+                up = true;
+                sar = ep;
+                ep = c[i].h;
+                af = start;
+            } else if (c[i].l < ep) {
+                ep = c[i].l;
+                af = std::min(af + inc, max);
+            }
+        }
+        out[i] = sar;
+    }
+    return out;
+}
+
+IchimokuOut ichimoku(const std::vector<Candle>& c, int conv, int base, int spanBLen) {
+    IchimokuOut o;
+    Series h = highs(c), l = lows(c);
+    auto mid = [&](int len) {
+        Series hh = highest(h, len), ll = lowest(l, len), m = nanSeries(c.size());
+        for (size_t i = 0; i < c.size(); ++i)
+            if (isNum(hh[i])) m[i] = (hh[i] + ll[i]) / 2;
+        return m;
+    };
+    o.tenkan = mid(conv);
+    o.kijun = mid(base);
+    o.spanB = mid(spanBLen);
+    o.spanA = nanSeries(c.size());
+    for (size_t i = 0; i < c.size(); ++i)
+        if (isNum(o.tenkan[i]) && isNum(o.kijun[i])) o.spanA[i] = (o.tenkan[i] + o.kijun[i]) / 2;
+    o.chikou = closes(c);
+    return o;
+}
+
+StochOut stochastic(const std::vector<Candle>& c, int kLen, int kSmooth, int dLen) {
+    Series hh = highest(highs(c), kLen), ll = lowest(lows(c), kLen);
+    Series raw = nanSeries(c.size());
+    for (size_t i = 0; i < c.size(); ++i) {
+        if (!isNum(hh[i])) continue;
+        double range = hh[i] - ll[i];
+        raw[i] = range > 0 ? 100.0 * (c[i].c - ll[i]) / range : 50.0;
+    }
+    StochOut s;
+    s.k = sma(raw, kSmooth);
+    s.d = sma(s.k, dLen);
+    return s;
+}
+
+StochOut stochRsi(const Series& src, int rsiLen, int stochLen, int kSmooth, int dLen) {
+    Series r = rsi(src, rsiLen);
+    Series raw = nanSeries(src.size());
+    for (size_t i = 0; i < src.size(); ++i) {
+        if (i + 1 < static_cast<size_t>(stochLen)) continue;
+        double hi = -INFINITY, lo = INFINITY;
+        bool ok = true;
+        for (int k = 0; k < stochLen; ++k) {
+            double v = r[i - k];
+            if (!isNum(v)) {
+                ok = false;
+                break;
+            }
+            hi = std::max(hi, v);
+            lo = std::min(lo, v);
+        }
+        if (!ok) continue;
+        raw[i] = hi > lo ? 100.0 * (r[i] - lo) / (hi - lo) : 50.0;
+    }
+    StochOut s;
+    s.k = sma(raw, kSmooth);
+    s.d = sma(s.k, dLen);
+    return s;
+}
+
+AdxOut adx(const std::vector<Candle>& c, int n) {
+    size_t sz = c.size();
+    Series plusDm(sz, 0.0), minusDm(sz, 0.0);
+    for (size_t i = 1; i < sz; ++i) {
+        double up = c[i].h - c[i - 1].h;
+        double down = c[i - 1].l - c[i].l;
+        plusDm[i] = (up > down && up > 0) ? up : 0;
+        minusDm[i] = (down > up && down > 0) ? down : 0;
+    }
+    Series tr = trueRange(c);
+    // Skip bar 0 (no previous bar) when smoothing.
+    if (sz > 0) {
+        plusDm[0] = minusDm[0] = tr[0] = kNaN;
+    }
+    Series atrS = rma(tr, n), p = rma(plusDm, n), m = rma(minusDm, n);
+    AdxOut o;
+    o.plusDi = nanSeries(sz);
+    o.minusDi = nanSeries(sz);
+    Series dx = nanSeries(sz);
+    for (size_t i = 0; i < sz; ++i) {
+        if (!isNum(atrS[i]) || atrS[i] == 0) continue;
+        o.plusDi[i] = 100.0 * p[i] / atrS[i];
+        o.minusDi[i] = 100.0 * m[i] / atrS[i];
+        double s = o.plusDi[i] + o.minusDi[i];
+        dx[i] = s > 0 ? 100.0 * std::fabs(o.plusDi[i] - o.minusDi[i]) / s : 0;
+    }
+    o.adx = rma(dx, n);
+    return o;
+}
+
+Series cci(const std::vector<Candle>& c, int n) {
+    Series tp = typicalPrice(c);
+    Series mean = sma(tp, n);
+    Series out = nanSeries(c.size());
+    for (size_t i = 0; i < c.size(); ++i) {
+        if (!isNum(mean[i])) continue;
+        double md = 0;
+        for (int k = 0; k < n; ++k) md += std::fabs(tp[i - k] - mean[i]);
+        md /= n;
+        out[i] = md > 0 ? (tp[i] - mean[i]) / (0.015 * md) : 0;
+    }
+    return out;
+}
+
+Series obv(const std::vector<Candle>& c) {
+    Series out(c.size(), 0.0);
+    for (size_t i = 1; i < c.size(); ++i) {
+        double dirVol = c[i].c > c[i - 1].c ? c[i].v : (c[i].c < c[i - 1].c ? -c[i].v : 0);
+        out[i] = out[i - 1] + dirVol;
+    }
+    return out;
+}
+
+Series mfi(const std::vector<Candle>& c, int n) {
+    Series tp = typicalPrice(c);
+    Series out = nanSeries(c.size());
+    for (size_t i = static_cast<size_t>(n); i < c.size(); ++i) {
+        double pos = 0, neg = 0;
+        for (int k = 0; k < n; ++k) {
+            size_t j = i - k;
+            double flow = tp[j] * c[j].v;
+            if (tp[j] > tp[j - 1]) pos += flow;
+            else if (tp[j] < tp[j - 1]) neg += flow;
+        }
+        out[i] = neg == 0 ? (pos == 0 ? 50.0 : 100.0) : 100.0 - 100.0 / (1.0 + pos / neg);
+    }
+    return out;
+}
+
+Series williamsR(const std::vector<Candle>& c, int n) {
+    Series hh = highest(highs(c), n), ll = lowest(lows(c), n);
+    Series out = nanSeries(c.size());
+    for (size_t i = 0; i < c.size(); ++i) {
+        if (!isNum(hh[i])) continue;
+        double range = hh[i] - ll[i];
+        out[i] = range > 0 ? -100.0 * (hh[i] - c[i].c) / range : -50.0;
+    }
+    return out;
+}
+
+std::vector<Candle> heikinAshi(const std::vector<Candle>& c) {
+    std::vector<Candle> ha(c.size());
+    for (size_t i = 0; i < c.size(); ++i) {
+        Candle& h = ha[i];
+        h.t = c[i].t;
+        h.v = c[i].v;
+        h.turnover = c[i].turnover;
+        h.c = (c[i].o + c[i].h + c[i].l + c[i].c) / 4.0;
+        h.o = i == 0 ? (c[i].o + c[i].c) / 2.0 : (ha[i - 1].o + ha[i - 1].c) / 2.0;
+        h.h = std::max({c[i].h, h.o, h.c});
+        h.l = std::min({c[i].l, h.o, h.c});
+    }
+    return ha;
+}
+
+// ---- Registry ------------------------------------------------------------------
+
+namespace {
+
+constexpr uint32_t kGreen = rgba(38, 194, 129);
+constexpr uint32_t kRed = rgba(240, 82, 82);
+constexpr uint32_t kOrange = rgba(255, 152, 0);
+constexpr uint32_t kGray = rgba(150, 160, 175);
+
+uint32_t withAlpha(uint32_t c, uint8_t a) { return (c & 0x00FFFFFFu) | (uint32_t(a) << 24); }
+
+int P(const std::vector<double>& p, size_t i) { return std::max(1, static_cast<int>(std::lround(p[i]))); }
+
+OutLine line(std::string name, Series v, uint32_t color, float width = 1.5f) {
+    OutLine l;
+    l.name = std::move(name);
+    l.v = std::move(v);
+    l.color = color;
+    l.width = width;
+    return l;
+}
+
+std::vector<IndicatorDef> buildRegistry() {
+    std::vector<IndicatorDef> r;
+
+    // ---- Overlays ----
+    r.push_back({"sma", "Simple Moving Average", "Average close of the last N bars.", Pane::Overlay,
+                 {{"Length", 20, 1, 1000, true}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     Output o;
+                     o.lines.push_back(line("SMA", sma(closes(c), P(p, 0)), col));
+                     return o;
+                 }});
+    r.push_back({"ema", "Exponential Moving Average", "Moving average that weights recent bars more.",
+                 Pane::Overlay, {{"Length", 20, 1, 1000, true}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     Output o;
+                     o.lines.push_back(line("EMA", ema(closes(c), P(p, 0)), col));
+                     return o;
+                 }});
+    r.push_back({"wma", "Weighted Moving Average", "Linearly weighted moving average.", Pane::Overlay,
+                 {{"Length", 20, 1, 1000, true}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     Output o;
+                     o.lines.push_back(line("WMA", wma(closes(c), P(p, 0)), col));
+                     return o;
+                 }});
+    r.push_back({"hma", "Hull Moving Average", "Fast, low-lag moving average.", Pane::Overlay,
+                 {{"Length", 21, 2, 1000, true}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     Output o;
+                     o.lines.push_back(line("HMA", hma(closes(c), P(p, 0)), col));
+                     return o;
+                 }});
+    r.push_back({"vwap", "VWAP (daily)", "Volume-weighted average price, resets each UTC day.", Pane::Overlay, {},
+                 [](const auto& c, const auto&, uint32_t col) {
+                     Output o;
+                     o.lines.push_back(line("VWAP", vwap(c), col));
+                     return o;
+                 }});
+    r.push_back({"bb", "Bollinger Bands", "SMA with bands k standard deviations away.", Pane::Overlay,
+                 {{"Length", 20, 2, 500, true}, {"StdDev", 2.0, 0.1, 10, false}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     auto b = bollinger(closes(c), P(p, 0), p[1]);
+                     Output o;
+                     o.lines.push_back(line("Upper", b.upper, col, 1.0f));
+                     o.lines.push_back(line("Basis", b.mid, kOrange, 1.0f));
+                     o.lines.push_back(line("Lower", b.lower, col, 1.0f));
+                     o.bands.push_back({0, 2, withAlpha(col, 22), withAlpha(col, 22)});
+                     return o;
+                 }});
+    r.push_back({"kc", "Keltner Channels", "EMA with bands at a multiple of ATR.", Pane::Overlay,
+                 {{"Length", 20, 1, 500, true}, {"ATR length", 10, 1, 500, true}, {"Multiplier", 2.0, 0.1, 10, false}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     auto b = keltner(c, P(p, 0), P(p, 1), p[2]);
+                     Output o;
+                     o.lines.push_back(line("Upper", b.upper, col, 1.0f));
+                     o.lines.push_back(line("Basis", b.mid, kGray, 1.0f));
+                     o.lines.push_back(line("Lower", b.lower, col, 1.0f));
+                     o.bands.push_back({0, 2, withAlpha(col, 18), withAlpha(col, 18)});
+                     return o;
+                 }});
+    r.push_back({"dc", "Donchian Channels", "Highest high and lowest low of the last N bars.", Pane::Overlay,
+                 {{"Length", 20, 1, 500, true}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     auto b = donchian(c, P(p, 0));
+                     Output o;
+                     o.lines.push_back(line("Upper", b.upper, col, 1.0f));
+                     o.lines.push_back(line("Basis", b.mid, kOrange, 1.0f));
+                     o.lines.push_back(line("Lower", b.lower, col, 1.0f));
+                     o.bands.push_back({0, 2, withAlpha(col, 16), withAlpha(col, 16)});
+                     return o;
+                 }});
+    r.push_back({"supertrend", "Supertrend", "ATR trailing stop that flips with the trend.", Pane::Overlay,
+                 {{"ATR length", 10, 1, 500, true}, {"Multiplier", 3.0, 0.1, 20, false}},
+                 [](const auto& c, const auto& p, uint32_t) {
+                     auto st = supertrend(c, P(p, 0), p[1]);
+                     Output o;
+                     o.lines.push_back(line("Up", st.up, kGreen, 2.0f));
+                     o.lines.push_back(line("Down", st.down, kRed, 2.0f));
+                     return o;
+                 }});
+    r.push_back({"psar", "Parabolic SAR", "Stop-and-reverse dots that trail price.", Pane::Overlay,
+                 {{"Start", 0.02, 0.001, 1, false}, {"Increment", 0.02, 0.001, 1, false}, {"Max", 0.2, 0.01, 1, false}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     Output o;
+                     auto l = line("SAR", psar(c, p[0], p[1], p[2]), col);
+                     l.draw = Draw::Dots;
+                     o.lines.push_back(std::move(l));
+                     return o;
+                 }});
+    r.push_back({"ichimoku", "Ichimoku Cloud", "Conversion/base lines, leading spans (cloud) and lagging span.",
+                 Pane::Overlay,
+                 {{"Conversion", 9, 1, 200, true}, {"Base", 26, 1, 200, true}, {"Span B", 52, 1, 400, true},
+                  {"Displacement", 26, 1, 200, true}},
+                 [](const auto& c, const auto& p, uint32_t) {
+                     auto ic = ichimoku(c, P(p, 0), P(p, 1), P(p, 2));
+                     int disp = P(p, 3);
+                     Output o;
+                     o.lines.push_back(line("Conversion", ic.tenkan, rgba(41, 98, 255), 1.0f));
+                     o.lines.push_back(line("Base", ic.kijun, rgba(183, 28, 28), 1.0f));
+                     auto a = line("Span A", ic.spanA, rgba(67, 160, 71), 1.0f);
+                     a.shift = disp - 1;
+                     auto b = line("Span B", ic.spanB, rgba(244, 67, 54), 1.0f);
+                     b.shift = disp - 1;
+                     auto lag = line("Lagging", ic.chikou, rgba(67, 160, 71), 1.0f);
+                     lag.shift = -(disp - 1);
+                     o.lines.push_back(std::move(a));
+                     o.lines.push_back(std::move(b));
+                     o.lines.push_back(std::move(lag));
+                     o.bands.push_back({2, 3, rgba(67, 160, 71, 40), rgba(244, 67, 54, 40)});
+                     return o;
+                 }});
+
+    // ---- Separate panes ----
+    r.push_back({"volume", "Volume", "Traded volume per bar with a moving average.", Pane::Separate,
+                 {{"MA length", 20, 1, 500, true}},
+                 [](const auto& c, const auto& p, uint32_t) {
+                     Output o;
+                     auto v = line("Volume", volumes(c), kGreen);
+                     v.draw = Draw::Histogram;
+                     v.sign.resize(c.size());
+                     for (size_t i = 0; i < c.size(); ++i) v.sign[i] = c[i].c >= c[i].o ? 1 : -1;
+                     o.lines.push_back(std::move(v));
+                     o.lines.push_back(line("MA", sma(volumes(c), P(p, 0)), kOrange, 1.2f));
+                     return o;
+                 }});
+    r.push_back({"rsi", "Relative Strength Index", "Momentum oscillator 0-100; >70 overbought, <30 oversold.",
+                 Pane::Separate, {{"Length", 14, 2, 500, true}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     Output o;
+                     o.lines.push_back(line("RSI", rsi(closes(c), P(p, 0)), col));
+                     o.levels = {30, 50, 70};
+                     o.fixedMin = 0;
+                     o.fixedMax = 100;
+                     return o;
+                 }});
+    r.push_back({"macd", "MACD", "Difference of two EMAs, its signal line and histogram.", Pane::Separate,
+                 {{"Fast", 12, 1, 500, true}, {"Slow", 26, 1, 500, true}, {"Signal", 9, 1, 500, true}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     auto m = macd(closes(c), P(p, 0), P(p, 1), P(p, 2));
+                     Output o;
+                     auto h = line("Hist", m.hist, kGreen);
+                     h.draw = Draw::Histogram;
+                     o.lines.push_back(std::move(h));
+                     o.lines.push_back(line("MACD", m.macd, col));
+                     o.lines.push_back(line("Signal", m.signal, kOrange));
+                     o.levels = {0};
+                     return o;
+                 }});
+    r.push_back({"stoch", "Stochastic", "Where the close sits in the recent high-low range.", Pane::Separate,
+                 {{"%K length", 14, 1, 500, true}, {"%K smoothing", 3, 1, 50, true}, {"%D length", 3, 1, 50, true}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     auto s = stochastic(c, P(p, 0), P(p, 1), P(p, 2));
+                     Output o;
+                     o.lines.push_back(line("%K", s.k, col));
+                     o.lines.push_back(line("%D", s.d, kOrange));
+                     o.levels = {20, 80};
+                     o.fixedMin = 0;
+                     o.fixedMax = 100;
+                     return o;
+                 }});
+    r.push_back({"stochrsi", "Stochastic RSI", "Stochastic applied to RSI values.", Pane::Separate,
+                 {{"RSI length", 14, 2, 500, true}, {"Stoch length", 14, 1, 500, true}, {"K", 3, 1, 50, true},
+                  {"D", 3, 1, 50, true}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     auto s = stochRsi(closes(c), P(p, 0), P(p, 1), P(p, 2), P(p, 3));
+                     Output o;
+                     o.lines.push_back(line("K", s.k, col));
+                     o.lines.push_back(line("D", s.d, kOrange));
+                     o.levels = {20, 80};
+                     o.fixedMin = 0;
+                     o.fixedMax = 100;
+                     return o;
+                 }});
+    r.push_back({"atr", "Average True Range", "Average bar range including gaps (volatility).", Pane::Separate,
+                 {{"Length", 14, 1, 500, true}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     Output o;
+                     o.lines.push_back(line("ATR", atr(c, P(p, 0)), col));
+                     return o;
+                 }});
+    r.push_back({"adx", "ADX / DMI", "Trend strength (ADX) with directional lines +DI / -DI.", Pane::Separate,
+                 {{"Length", 14, 2, 500, true}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     auto a = adx(c, P(p, 0));
+                     Output o;
+                     o.lines.push_back(line("ADX", a.adx, col, 2.0f));
+                     o.lines.push_back(line("+DI", a.plusDi, kGreen, 1.0f));
+                     o.lines.push_back(line("-DI", a.minusDi, kRed, 1.0f));
+                     o.levels = {20, 25};
+                     return o;
+                 }});
+    r.push_back({"cci", "Commodity Channel Index", "Distance of price from its average in mean deviations.",
+                 Pane::Separate, {{"Length", 20, 2, 500, true}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     Output o;
+                     o.lines.push_back(line("CCI", cci(c, P(p, 0)), col));
+                     o.levels = {-100, 0, 100};
+                     return o;
+                 }});
+    r.push_back({"obv", "On-Balance Volume", "Running total of volume signed by close direction.", Pane::Separate, {},
+                 [](const auto& c, const auto&, uint32_t col) {
+                     Output o;
+                     o.lines.push_back(line("OBV", obv(c), col));
+                     return o;
+                 }});
+    r.push_back({"mfi", "Money Flow Index", "Volume-weighted RSI, 0-100.", Pane::Separate,
+                 {{"Length", 14, 2, 500, true}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     Output o;
+                     o.lines.push_back(line("MFI", mfi(c, P(p, 0)), col));
+                     o.levels = {20, 80};
+                     o.fixedMin = 0;
+                     o.fixedMax = 100;
+                     return o;
+                 }});
+    r.push_back({"willr", "Williams %R", "Close relative to the recent range, -100 to 0.", Pane::Separate,
+                 {{"Length", 14, 1, 500, true}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     Output o;
+                     o.lines.push_back(line("%R", williamsR(c, P(p, 0)), col));
+                     o.levels = {-80, -20};
+                     o.fixedMin = -100;
+                     o.fixedMax = 0;
+                     return o;
+                 }});
+    return r;
+}
+
+}  // namespace
+
+const std::vector<IndicatorDef>& registry() {
+    static const std::vector<IndicatorDef> r = buildRegistry();
+    return r;
+}
+
+const IndicatorDef* find(std::string_view id) {
+    for (const auto& d : registry())
+        if (id == d.id) return &d;
+    return nullptr;
+}
+
+Instance makeInstance(const IndicatorDef& def, int uid, uint32_t color) {
+    Instance in;
+    in.uid = uid;
+    in.id = def.id;
+    in.color = color;
+    for (const auto& p : def.params) in.params.push_back(p.def);
+    return in;
+}
+
+std::string label(const Instance& inst) {
+    const IndicatorDef* def = find(inst.id);
+    if (!def) return inst.id;
+    std::string s = def->name;
+    // Short names for the common ones read better on the chart.
+    static const std::pair<const char*, const char*> shortNames[] = {
+        {"sma", "SMA"}, {"ema", "EMA"}, {"wma", "WMA"}, {"hma", "HMA"}, {"bb", "BB"}, {"kc", "KC"},
+        {"dc", "DC"}, {"rsi", "RSI"}, {"stoch", "Stoch"}, {"stochrsi", "StochRSI"}, {"atr", "ATR"},
+        {"adx", "ADX"}, {"cci", "CCI"}, {"obv", "OBV"}, {"mfi", "MFI"}, {"willr", "%R"},
+        {"psar", "SAR"}, {"vwap", "VWAP"}, {"ichimoku", "Ichimoku"}, {"supertrend", "Supertrend"},
+        {"macd", "MACD"}, {"volume", "Vol"},
+    };
+    for (const auto& [id, name] : shortNames)
+        if (inst.id == id) s = name;
+    for (size_t i = 0; i < inst.params.size() && i < def->params.size(); ++i) {
+        s += i == 0 ? " " : ", ";
+        s += def->params[i].integer ? std::to_string(static_cast<long>(std::lround(inst.params[i])))
+                                    : fmt(inst.params[i], inst.params[i] < 0.1 ? 3 : 2);
+    }
+    return s;
+}
+
+}  // namespace cw::ind

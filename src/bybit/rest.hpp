@@ -1,0 +1,81 @@
+// Bybit V5 REST client: public market data plus signed private calls.
+// All methods block, so call them from a Worker thread.
+#pragma once
+
+#include <atomic>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "bybit/parse.hpp"
+#include "core/types.hpp"
+
+namespace cw {
+struct HttpResponse;
+}
+
+namespace cw::bybit {
+
+struct ApiKeys {
+    std::string key;
+    std::string secret;
+    bool valid() const { return !key.empty() && !secret.empty(); }
+};
+
+// Where each environment's market data and trading endpoints live.
+struct Endpoints {
+    std::string marketRest;  // public REST
+    std::string marketWs;    // public WS prefix; the category is appended
+    std::string tradeRest;   // private REST (empty for paper)
+};
+
+Endpoints endpointsFor(TradeEnv env);
+
+struct Result {
+    bool ok = false;
+    int retCode = -1;
+    std::string retMsg;
+    json result;
+    std::string error;  // human-readable failure reason when !ok
+
+    std::string describe() const;
+};
+
+using Query = std::vector<std::pair<std::string, std::string>>;
+
+class Rest {
+public:
+    explicit Rest(std::string baseUrl);
+
+    const std::string& baseUrl() const { return base_; }
+    void setKeys(ApiKeys keys);
+    bool hasKeys() const;
+
+    Result publicGet(const std::string& path, const Query& q = {}) const;
+    Result privateGet(const std::string& path, const Query& q = {}) const;
+    Result privatePost(const std::string& path, const json& body) const;
+
+    // Measures the offset between the local clock and Bybit's so signed
+    // requests are not rejected for a skewed timestamp (retCode 10002).
+    void syncTime();
+
+    // Typed public helpers.
+    std::vector<Candle> klines(Category cat, const std::string& symbol, const std::string& interval,
+                               int64_t endMs, int limit, std::string* err) const;
+    std::vector<Instrument> instruments(Category cat, std::string* err) const;
+    std::vector<Ticker> tickers(Category cat, std::string* err) const;
+
+private:
+    static std::string buildQuery(const Query& q);
+    Result finish(const cw::HttpResponse& r) const;
+    std::vector<std::string> authHeaders(const std::string& payload) const;
+
+    std::string base_;
+    mutable std::mutex keysMu_;
+    ApiKeys keys_;
+    std::atomic<int64_t> timeOffsetMs_{0};
+    std::string recvWindow_ = "10000";
+};
+
+}  // namespace cw::bybit

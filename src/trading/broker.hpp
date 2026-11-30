@@ -1,0 +1,116 @@
+// The Broker interface hides whether orders go to the local paper simulator
+// or to Bybit. Trading is limited to USDT linear perpetuals, so every
+// position can be long or short and uses leverage.
+//
+// Implementations are thread-safe: read methods return copies under a lock,
+// and the (possibly slow) action methods are meant to run on a Worker thread.
+#pragma once
+
+#include <cmath>
+#include <string>
+#include <vector>
+
+#include "core/types.hpp"
+
+namespace cw {
+
+struct Position {
+    std::string symbol;
+    double size = 0;      // signed: > 0 long, < 0 short (base currency)
+    double entry = 0;
+    double mark = 0;
+    double leverage = 1;
+    double upnl = 0;
+    double liqPrice = 0;  // 0 when unknown
+    double stopLoss = 0;  // 0 = none
+    double takeProfit = 0;
+    double margin = 0;
+    bool isLong() const { return size > 0; }
+    double notional() const { return std::abs(size) * (mark > 0 ? mark : entry); }
+};
+
+struct Order {
+    std::string id;
+    std::string symbol;
+    Side side = Side::Buy;
+    OrderType type = OrderType::Limit;
+    double price = 0;
+    double qty = 0;
+    double filled = 0;
+    bool reduceOnly = false;
+    double stopLoss = 0, takeProfit = 0;
+    double created = 0;  // unix seconds
+    std::string status;
+};
+
+struct Fill {
+    double time = 0;
+    std::string symbol;
+    Side side = Side::Buy;
+    double price = 0, qty = 0, fee = 0;
+    double realizedPnl = 0;
+    std::string note;  // "open", "close", "stop loss", "take profit", ...
+};
+
+struct Account {
+    bool valid = false;
+    double equity = 0;     // wallet + unrealized PnL
+    double available = 0;  // free margin for new positions
+    double wallet = 0;
+    double upnl = 0;
+    std::string error;     // last refresh error, empty when fine
+};
+
+struct OrderRequest {
+    std::string symbol;
+    Side side = Side::Buy;
+    OrderType type = OrderType::Market;
+    double qty = 0;
+    double price = 0;       // limit price (ignored for market)
+    double stopLoss = 0;    // 0 = none
+    double takeProfit = 0;  // 0 = none
+    bool reduceOnly = false;
+    int leverage = 0;       // 0 = leave unchanged
+    std::string tag;        // e.g. "manual", "autopilot"
+};
+
+struct ActionResult {
+    bool ok = false;
+    std::string id;
+    std::string message;
+};
+
+class Broker {
+public:
+    virtual ~Broker() = default;
+
+    virtual TradeEnv env() const = 0;
+    // True only when real funds are at risk.
+    bool isRealMoney() const { return env() == TradeEnv::Live; }
+
+    // Pulls fresh state from the exchange. No-op for paper.
+    virtual void refresh() = 0;
+
+    virtual Account account() const = 0;
+    virtual std::vector<Position> positions() const = 0;
+    virtual std::vector<Order> openOrders() const = 0;
+    virtual std::vector<Fill> fills() const = 0;
+
+    virtual ActionResult placeOrder(const OrderRequest& req, const Instrument& ins) = 0;
+    virtual ActionResult cancelOrder(const std::string& symbol, const std::string& orderId) = 0;
+    virtual ActionResult closePosition(const std::string& symbol, const Instrument& ins) = 0;
+    virtual ActionResult setStops(const std::string& symbol, double stopLoss, double takeProfit,
+                                  const Instrument& ins) = 0;
+
+    // Price feed used by the paper simulator to fill orders and trigger stops.
+    virtual void onPrice(const std::string& symbol, double price) { (void)symbol; (void)price; }
+
+    std::vector<Position> positionsFor(const std::string& symbol) const {
+        std::vector<Position> out;
+        for (auto& p : positions())
+            if (p.symbol == symbol) out.push_back(p);
+        return out;
+    }
+};
+
+}  // namespace cw

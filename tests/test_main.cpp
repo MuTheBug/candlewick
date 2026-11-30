@@ -1,0 +1,634 @@
+// Unit tests for the non-GUI core: formatting, signing, parsing, indicators,
+// the paper simulator, the risk manager and the Claude CLI runner.
+// No network access is needed. Run with `make test`.
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "ai/claude_cli.hpp"
+#include "ai/prompt.hpp"
+#include "bybit/parse.hpp"
+#include "core/util.hpp"
+#include "indicators/indicators.hpp"
+#include "net/crypto.hpp"
+#include "trading/paper_broker.hpp"
+#include "trading/risk.hpp"
+
+using namespace cw;
+using json = nlohmann::json;
+
+static int g_failed = 0, g_checks = 0;
+static std::string g_current;
+
+#define CHECK(cond)                                                                       \
+    do {                                                                                  \
+        ++g_checks;                                                                       \
+        if (!(cond)) {                                                                    \
+            ++g_failed;                                                                   \
+            std::printf("  FAIL [%s] %s:%d  %s\n", g_current.c_str(), __FILE__, __LINE__, #cond); \
+        }                                                                                 \
+    } while (0)
+
+#define CHECK_NEAR(a, b, tol)                                                                          \
+    do {                                                                                               \
+        ++g_checks;                                                                                    \
+        double _a = (a), _b = (b);                                                                     \
+        if (!(std::fabs(_a - _b) <= (tol))) {                                                          \
+            ++g_failed;                                                                                \
+            std::printf("  FAIL [%s] %s:%d  %s = %.10g, expected %.10g\n", g_current.c_str(), __FILE__, \
+                        __LINE__, #a, _a, _b);                                                         \
+        }                                                                                              \
+    } while (0)
+
+static std::vector<std::pair<std::string, std::function<void()>>>& tests() {
+    static std::vector<std::pair<std::string, std::function<void()>>> t;
+    return t;
+}
+struct Reg {
+    Reg(const char* n, std::function<void()> f) { tests().push_back({n, std::move(f)}); }
+};
+#define TEST(name)                     \
+    static void name();                \
+    static Reg reg_##name(#name, name); \
+    static void name()
+
+static Instrument btcInstrument() {
+    Instrument i;
+    i.symbol = "BTCUSDT";
+    i.base = "BTC";
+    i.quote = "USDT";
+    i.tickSizeStr = "0.10";
+    i.tickSize = 0.1;
+    i.qtyStepStr = "0.001";
+    i.qtyStep = 0.001;
+    i.minOrderQty = 0.001;
+    i.maxLeverage = 100;
+    return i;
+}
+
+static std::vector<Candle> randomCandles(size_t n, unsigned seed = 7) {
+    std::mt19937 rng(seed);
+    std::normal_distribution<double> step(0, 1);
+    std::vector<Candle> c;
+    double px = 100;
+    for (size_t i = 0; i < n; ++i) {
+        Candle k;
+        k.t = 1700000000.0 + i * 3600;
+        k.o = px;
+        px = std::max(1.0, px + step(rng));
+        k.c = px;
+        k.h = std::max(k.o, k.c) + std::fabs(step(rng)) * 0.5;
+        k.l = std::min(k.o, k.c) - std::fabs(step(rng)) * 0.5;
+        k.v = 100 + std::fabs(step(rng)) * 50;
+        c.push_back(k);
+    }
+    return c;
+}
+
+// ---- util -------------------------------------------------------------------
+
+TEST(formatting) {
+    CHECK(decimalsOf("0.001") == 3);
+    CHECK(decimalsOf("1") == 0);
+    CHECK(decimalsOf("0.10") == 1);
+    CHECK(decimalsOf("0.00000100") == 6);
+    CHECK(formatStepFloor(0.0129, 0.001, 3) == "0.012");
+    CHECK(formatStepFloor(0.3, 0.1, 1) == "0.3");  // no 0.29999 drift
+    CHECK(formatStepRound(59028.46, 0.1, 1) == "59028.5");
+    CHECK(fmt(-0.0001, 2) == "0.00");
+    CHECK(fmt(1234.5, 2) == "1234.50");
+    CHECK(fmtCompact(1234567) == "1.23M");
+    CHECK(toDouble("59028.5") == 59028.5);
+    CHECK(toDouble("") == 0);
+    CHECK(toDouble("abc") == 0);
+}
+
+// ---- signing ------------------------------------------------------------------
+
+TEST(hmac_rfc4231) {
+    // RFC 4231 test case 2.
+    CHECK(hmacSha256Hex("Jefe", "what do ya want for nothing?") ==
+          "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+}
+
+TEST(bybit_sign_payload) {
+    std::string p = bybit::signPayload("1658384314791", "XXXXXXXXXX", "5000", "category=linear&symbol=BTCUSDT");
+    CHECK(p == "1658384314791XXXXXXXXXX5000category=linear&symbol=BTCUSDT");
+}
+
+// ---- parsing ----------------------------------------------------------------
+
+TEST(parse_klines) {
+    json list = json::parse(R"([
+        ["1796054400000","58865.8","59050","58826.4","59028.5","833.92","49174576.0701"],
+        ["1796050800000","59073.2","59139.9","58426.6","58865.8","7184.623","422463870.1501"]
+    ])");
+    auto c = bybit::parseKlineList(list);
+    CHECK(c.size() == 2);
+    CHECK(c[0].t < c[1].t);  // ascending after parsing
+    CHECK_NEAR(c[0].t, 1796050800.0, 1e-9);
+    CHECK_NEAR(c[1].c, 59028.5, 1e-9);
+    CHECK_NEAR(c[1].v, 833.92, 1e-9);
+}
+
+TEST(parse_ws_kline) {
+    json item = json::parse(R"({"start":1796054400000,"end":1796057999999,"interval":"60","open":"58865.8",
+        "close":"59028.5","high":"59050","low":"58826.4","volume":"833.92","turnover":"49174576.07",
+        "confirm":true,"timestamp":1796055059861})");
+    bool confirm = false;
+    Candle c = bybit::parseWsKline(item, &confirm);
+    CHECK(confirm);
+    CHECK_NEAR(c.h, 59050, 1e-9);
+    CHECK_NEAR(c.t, 1796054400.0, 1e-9);
+}
+
+TEST(parse_instrument) {
+    json item = json::parse(R"({"symbol":"BTCUSDT","status":"Trading","baseCoin":"BTC","quoteCoin":"USDT",
+        "leverageFilter":{"minLeverage":"1","maxLeverage":"100.00","leverageStep":"0.01"},
+        "priceFilter":{"minPrice":"0.10","maxPrice":"1999999.80","tickSize":"0.10"},
+        "lotSizeFilter":{"maxOrderQty":"1190.000","minOrderQty":"0.001","qtyStep":"0.001","minNotionalValue":"5"}})");
+    Instrument i = bybit::parseInstrument(item);
+    CHECK(i.symbol == "BTCUSDT");
+    CHECK(i.tickSizeStr == "0.10");
+    CHECK_NEAR(i.qtyStep, 0.001, 1e-12);
+    CHECK_NEAR(i.maxLeverage, 100, 1e-9);
+    CHECK_NEAR(i.minNotional, 5, 1e-9);
+}
+
+TEST(ticker_delta_merge) {
+    Ticker t;
+    bybit::mergeTicker(json::parse(R"({"symbol":"BTCUSDT","lastPrice":"100","price24hPcnt":"0.025","fundingRate":"0.0001"})"), t);
+    bybit::mergeTicker(json::parse(R"({"symbol":"BTCUSDT","lastPrice":"101"})"), t);  // delta
+    CHECK_NEAR(t.last, 101, 1e-9);
+    CHECK_NEAR(t.change24hPct, 2.5, 1e-9);  // kept from the snapshot
+    CHECK_NEAR(t.fundingRate, 0.0001, 1e-12);
+}
+
+// ---- indicators ------------------------------------------------------------
+
+TEST(sma_ema) {
+    ind::Series s;
+    for (int i = 1; i <= 10; ++i) s.push_back(i);
+    auto a = ind::sma(s, 3);
+    CHECK(std::isnan(a[1]));
+    CHECK_NEAR(a[2], 2, 1e-12);
+    CHECK_NEAR(a[9], 9, 1e-12);
+    auto e = ind::ema(s, 3);  // seed = SMA(1,2,3) = 2, alpha 0.5
+    CHECK(std::isnan(e[1]));
+    CHECK_NEAR(e[2], 2, 1e-12);
+    CHECK_NEAR(e[3], 3, 1e-12);
+    CHECK_NEAR(e[9], 9, 1e-12);
+    auto w = ind::wma(s, 3);  // (8*1 + 9*2 + 10*3) / 6
+    CHECK_NEAR(w[9], (8 + 18 + 30) / 6.0, 1e-12);
+}
+
+TEST(rsi_reference) {
+    // Classic Wilder example; expected values from an independent implementation.
+    ind::Series c = {44.34, 44.09, 44.15, 43.61, 44.33, 44.83, 45.10, 45.42, 45.84, 46.08,
+                     45.89, 46.03, 45.61, 46.28, 46.28, 46.00, 46.03, 46.41, 46.22, 45.64};
+    auto r = ind::rsi(c, 14);
+    CHECK(std::isnan(r[13]));
+    CHECK_NEAR(r[14], 70.46, 0.01);
+    CHECK_NEAR(r[15], 66.25, 0.01);
+    CHECK_NEAR(r[19], 57.92, 0.01);
+    ind::Series up;
+    for (int i = 0; i < 30; ++i) up.push_back(i);
+    CHECK_NEAR(ind::rsi(up, 14).back(), 100, 1e-9);
+}
+
+TEST(bands_and_atr) {
+    ind::Series flat(30, 50.0);
+    auto b = ind::bollinger(flat, 20, 2);
+    CHECK_NEAR(b.upper.back(), 50, 1e-12);
+    CHECK_NEAR(b.lower.back(), 50, 1e-12);
+    std::vector<Candle> c;
+    for (int i = 0; i < 20; ++i) c.push_back({double(i), 10, 12, 8, 10, 1, 0});  // range 4 each bar
+    auto a = ind::atr(c, 14);
+    CHECK_NEAR(a.back(), 4, 1e-12);
+}
+
+TEST(macd_consistency) {
+    auto c = randomCandles(200);
+    auto m = ind::macd(ind::closes(c), 12, 26, 9);
+    for (size_t i = 0; i < c.size(); ++i)
+        if (isNum(m.hist[i])) CHECK_NEAR(m.hist[i], m.macd[i] - m.signal[i], 1e-9);
+    CHECK(isNum(m.hist.back()));
+}
+
+TEST(heikin_ashi) {
+    std::vector<Candle> c = {{0, 10, 12, 9, 11, 1, 0}, {60, 11, 13, 10, 12, 1, 0}};
+    auto ha = ind::heikinAshi(c);
+    CHECK_NEAR(ha[0].c, (10 + 12 + 9 + 11) / 4.0, 1e-12);
+    CHECK_NEAR(ha[0].o, (10 + 11) / 2.0, 1e-12);
+    CHECK_NEAR(ha[1].o, (ha[0].o + ha[0].c) / 2, 1e-12);
+    CHECK(ha[1].h >= ha[1].o && ha[1].h >= ha[1].c);
+}
+
+TEST(supertrend_direction) {
+    std::vector<Candle> c;
+    for (int i = 0; i < 60; ++i) c.push_back({double(i), 100.0 + i, 101.0 + i, 99.0 + i, 100.5 + i, 1, 0});
+    auto st = ind::supertrend(c, 10, 3);
+    CHECK(st.dir.back() == 1);
+    CHECK(isNum(st.up.back()) && st.up.back() < c.back().c);
+}
+
+TEST(registry_all_indicators) {
+    auto c = randomCandles(400);
+    for (const auto& def : ind::registry()) {
+        auto inst = ind::makeInstance(def, 1, ind::rgba(255, 255, 255));
+        auto out = def.compute(c, inst.params, inst.color);
+        CHECK(!out.lines.empty());
+        for (const auto& l : out.lines) CHECK(l.v.size() == c.size());
+        bool anyValue = false;
+        for (const auto& l : out.lines)
+            for (double v : l.v) anyValue |= isNum(v);
+        CHECK(anyValue);
+        CHECK(!ind::label(inst).empty());
+    }
+    CHECK(ind::registry().size() >= 20);
+}
+
+// ---- paper broker -------------------------------------------------------------
+
+TEST(paper_open_close_fees) {
+    PaperBroker b("", 10000);
+    Instrument ins = btcInstrument();
+    b.onPrice("BTCUSDT", 100);
+    OrderRequest r;
+    r.symbol = "BTCUSDT";
+    r.side = Side::Buy;
+    r.qty = 10;
+    r.leverage = 5;
+    auto res = b.placeOrder(r, ins);
+    CHECK(res.ok);
+    CHECK_NEAR(b.account().wallet, 10000 - 1000 * PaperBroker::kTakerFee, 1e-9);
+    auto pos = b.positions();
+    CHECK(pos.size() == 1);
+    CHECK_NEAR(pos[0].size, 10, 1e-12);
+    CHECK_NEAR(pos[0].entry, 100, 1e-12);
+    b.onPrice("BTCUSDT", 110);
+    CHECK_NEAR(b.account().upnl, 100, 1e-9);
+    auto c = b.closePosition("BTCUSDT", ins);
+    CHECK(c.ok);
+    CHECK(b.positions().empty());
+    double expected = 10000 - 1000 * PaperBroker::kTakerFee + 100 - 1100 * PaperBroker::kTakerFee;
+    CHECK_NEAR(b.account().wallet, expected, 1e-9);
+    CHECK(b.stats().closedTrades == 1 && b.stats().wins == 1);
+}
+
+TEST(paper_stop_loss_and_take_profit) {
+    PaperBroker b("", 10000);
+    Instrument ins = btcInstrument();
+    b.onPrice("BTCUSDT", 100);
+    OrderRequest r;
+    r.symbol = "BTCUSDT";
+    r.side = Side::Buy;
+    r.qty = 1;
+    r.stopLoss = 95;
+    r.takeProfit = 120;
+    CHECK(b.placeOrder(r, ins).ok);
+    b.onPrice("BTCUSDT", 97);
+    CHECK(b.positions().size() == 1);
+    b.onPrice("BTCUSDT", 94.5);
+    CHECK(b.positions().empty());
+    CHECK(b.fills().front().note == "stop loss");
+
+    r.side = Side::Sell;  // short with TP below
+    r.stopLoss = 100;
+    r.takeProfit = 90;
+    CHECK(b.placeOrder(r, ins).ok);
+    b.onPrice("BTCUSDT", 89);
+    CHECK(b.positions().empty());
+    CHECK(b.fills().front().note == "take profit");
+    CHECK(b.fills().front().realizedPnl > 0);
+}
+
+TEST(paper_rejections) {
+    PaperBroker b("", 1000);
+    Instrument ins = btcInstrument();
+    OrderRequest r;
+    r.symbol = "BTCUSDT";
+    r.side = Side::Buy;
+    r.qty = 1;
+    CHECK(!b.placeOrder(r, ins).ok);  // no price yet
+    b.onPrice("BTCUSDT", 100);
+    r.qty = 1000;  // 100k notional on 1k balance
+    r.leverage = 5;
+    CHECK(!b.placeOrder(r, ins).ok);
+    r.qty = 1;
+    r.stopLoss = 105;  // wrong side for a long
+    CHECK(!b.placeOrder(r, ins).ok);
+    r.stopLoss = 0;
+    r.reduceOnly = true;  // nothing to reduce
+    CHECK(!b.placeOrder(r, ins).ok);
+    r.reduceOnly = false;
+    r.qty = 0.0004;  // below min qty
+    CHECK(!b.placeOrder(r, ins).ok);
+}
+
+TEST(paper_limit_and_flip) {
+    PaperBroker b("", 10000);
+    Instrument ins = btcInstrument();
+    b.onPrice("BTCUSDT", 100);
+    OrderRequest r;
+    r.symbol = "BTCUSDT";
+    r.side = Side::Buy;
+    r.type = OrderType::Limit;
+    r.price = 90;
+    r.qty = 2;
+    CHECK(b.placeOrder(r, ins).ok);
+    CHECK(b.openOrders().size() == 1);
+    CHECK(b.positions().empty());
+    b.onPrice("BTCUSDT", 89.9);
+    CHECK(b.openOrders().empty());
+    CHECK(b.positions().size() == 1);
+    CHECK_NEAR(b.positions()[0].entry, 90, 1e-9);
+
+    OrderRequest s;
+    s.symbol = "BTCUSDT";
+    s.side = Side::Sell;
+    s.qty = 3;  // flips 2 long into 1 short
+    CHECK(b.placeOrder(s, ins).ok);
+    auto p = b.positions();
+    CHECK(p.size() == 1);
+    CHECK_NEAR(p[0].size, -1, 1e-9);
+    CHECK_NEAR(p[0].entry, 89.9, 1e-9);
+}
+
+TEST(paper_persistence) {
+    char tmpl[] = "/tmp/cw_test_XXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    std::string path = dir + "/paper.json";
+    {
+        PaperBroker b(path, 5000);
+        b.onPrice("ETHUSDT", 2000);
+        Instrument ins = btcInstrument();
+        ins.symbol = "ETHUSDT";
+        OrderRequest r;
+        r.symbol = "ETHUSDT";
+        r.side = Side::Sell;
+        r.qty = 1;
+        CHECK(b.placeOrder(r, ins).ok);
+    }
+    PaperBroker again(path, 999);
+    CHECK_NEAR(again.startingBalance(), 5000, 1e-9);
+    CHECK(again.positions().size() == 1);
+    CHECK_NEAR(again.positions()[0].size, -1, 1e-12);
+    std::remove(path.c_str());
+    rmdir(dir.c_str());
+}
+
+// ---- risk manager -----------------------------------------------------------
+
+static RiskContext riskCtx() {
+    RiskContext ctx;
+    ctx.price = 100;
+    ctx.ins = btcInstrument();
+    ctx.account.valid = true;
+    ctx.account.equity = 10000;
+    ctx.account.available = 10000;
+    ctx.dayStartEquity = 10000;
+    return ctx;
+}
+
+TEST(risk_basic_rules) {
+    RiskLimits lim;
+    lim.maxPositionUsdt = 500;
+    lim.maxLeverage = 3;
+    lim.minConfidence = 0.6;
+    RiskContext ctx = riskCtx();
+
+    AiDecision d;
+    d.action = AiAction::Hold;
+    CHECK(evaluateDecision(d, ctx, lim).kind == RiskVerdict::Kind::NoOp);
+
+    d.action = AiAction::OpenLong;
+    d.confidence = 0.5;
+    d.sizeUsdt = 300;
+    d.stopLoss = 98;
+    d.takeProfit = 104;
+    CHECK(evaluateDecision(d, ctx, lim).kind == RiskVerdict::Kind::Rejected);  // low confidence
+
+    d.confidence = 0.8;
+    d.stopLoss = 0;
+    CHECK(evaluateDecision(d, ctx, lim).kind == RiskVerdict::Kind::Rejected);  // no stop
+    d.stopLoss = 101;
+    CHECK(evaluateDecision(d, ctx, lim).kind == RiskVerdict::Kind::Rejected);  // wrong side
+    d.stopLoss = 98;
+    d.takeProfit = 101;  // reward 1 vs risk 2
+    CHECK(evaluateDecision(d, ctx, lim).kind == RiskVerdict::Kind::Rejected);
+    d.takeProfit = 104;
+
+    d.sizeUsdt = 5000;  // capped to 500
+    d.leverage = 20;    // capped to 3
+    auto v = evaluateDecision(d, ctx, lim);
+    CHECK(v.kind == RiskVerdict::Kind::Open);
+    CHECK_NEAR(v.order.qty, 5.0, 1e-9);
+    CHECK(v.order.leverage == 3);
+    CHECK(v.order.side == Side::Buy);
+    CHECK_NEAR(v.order.stopLoss, 98, 1e-12);
+}
+
+TEST(risk_per_trade_sizing) {
+    RiskLimits lim;
+    lim.maxPositionUsdt = 1e9;
+    lim.maxLeverage = 10;
+    lim.maxRiskPerTradePct = 0.5;  // 50 USDT on 10k
+    RiskContext ctx = riskCtx();
+    AiDecision d;
+    d.action = AiAction::OpenShort;
+    d.confidence = 0.9;
+    d.sizeUsdt = 50000;
+    d.leverage = 10;
+    d.stopLoss = 102;  // 2 per unit -> 25 units max
+    d.takeProfit = 95;
+    auto v = evaluateDecision(d, ctx, lim);
+    CHECK(v.kind == RiskVerdict::Kind::Open);
+    CHECK_NEAR(v.order.qty, 25, 1e-9);
+    CHECK(v.order.side == Side::Sell);
+}
+
+TEST(risk_positions_and_limits) {
+    RiskLimits lim;
+    RiskContext ctx = riskCtx();
+    Position p;
+    p.symbol = "BTCUSDT";
+    p.size = 1;
+    p.entry = 95;
+    ctx.position = p;
+    AiDecision d;
+    d.action = AiAction::OpenLong;
+    d.confidence = 0.9;
+    d.sizeUsdt = 100;
+    d.stopLoss = 98;
+    d.takeProfit = 105;
+    CHECK(evaluateDecision(d, ctx, lim).kind == RiskVerdict::Kind::Rejected);  // already long
+
+    d.action = AiAction::UpdateStops;
+    d.stopLoss = 99;
+    auto v = evaluateDecision(d, ctx, lim);
+    CHECK(v.kind == RiskVerdict::Kind::UpdateStops);
+    d.stopLoss = 0;  // removing the stop is not allowed
+    CHECK(evaluateDecision(d, ctx, lim).kind == RiskVerdict::Kind::Rejected);
+
+    d.action = AiAction::Close;
+    CHECK(evaluateDecision(d, ctx, lim).kind == RiskVerdict::Kind::Close);
+
+    ctx.position.reset();
+    CHECK(evaluateDecision(d, ctx, lim).kind == RiskVerdict::Kind::NoOp);  // nothing to close
+
+    d.action = AiAction::OpenLong;
+    d.stopLoss = 98;
+    ctx.tradesToday = lim.maxTradesPerDay;
+    CHECK(evaluateDecision(d, ctx, lim).kind == RiskVerdict::Kind::Rejected);
+    ctx.tradesToday = 0;
+
+    lim.allowShorts = false;
+    d.action = AiAction::OpenShort;
+    d.stopLoss = 102;
+    d.takeProfit = 95;
+    CHECK(evaluateDecision(d, ctx, lim).kind == RiskVerdict::Kind::Rejected);
+}
+
+TEST(risk_daily_loss_halts) {
+    RiskLimits lim;
+    lim.maxDailyLossPct = 3;
+    RiskContext ctx = riskCtx();
+    ctx.account.equity = 9600;  // -4%
+    AiDecision d;
+    d.action = AiAction::OpenLong;
+    d.confidence = 0.95;
+    d.sizeUsdt = 100;
+    d.stopLoss = 98;
+    d.takeProfit = 105;
+    auto v = evaluateDecision(d, ctx, lim);
+    CHECK(v.kind == RiskVerdict::Kind::Rejected);
+    CHECK(v.haltAutopilot);
+}
+
+TEST(decision_parsing) {
+    std::string err;
+    auto d = parseDecision(json::parse(R"({"action":"open_short","confidence":0.7,"size_usdt":250,
+        "leverage":2,"stop_loss":101.5,"take_profit":95,"reasoning":"Bearish MACD cross."})"), &err);
+    CHECK(d.has_value());
+    CHECK(d->action == AiAction::OpenShort);
+    CHECK_NEAR(d->sizeUsdt, 250, 1e-12);
+    CHECK(d->leverage == 2);
+    CHECK(!parseDecision(json::parse(R"({"action":"yolo","confidence":1})"), &err).has_value());
+    CHECK(!parseDecision(json::parse(R"({"action":"hold"})"), &err).has_value());  // no confidence
+    json schema = json::parse(decisionSchema());
+    CHECK(schema["required"].size() == 7);
+    CHECK(schema["additionalProperties"] == false);
+}
+
+// ---- Claude CLI ---------------------------------------------------------------
+
+TEST(claude_output_parsing) {
+    auto r = parseClaudeOutput(R"({"type":"result","subtype":"success","is_error":false,"duration_ms":1546,
+        "result":"{\"action\":\"hold\",\"confidence\":0.5,\"reasoning\":\"test\"}","total_cost_usd":0.00029,
+        "structured_output":{"action":"hold","confidence":0.5,"reasoning":"test"}})");
+    CHECK(r.ok);
+    CHECK(r.structured["action"] == "hold");
+    CHECK_NEAR(r.costUsd, 0.00029, 1e-12);
+
+    auto e = parseClaudeOutput(R"({"type":"result","subtype":"error_max_budget_usd","is_error":true,"result":""})");
+    CHECK(!e.ok);
+    CHECK(e.error.find("error_max_budget_usd") != std::string::npos);
+
+    auto fallback = parseClaudeOutput(R"({"subtype":"success","is_error":false,"result":"Sure: {\"action\":\"close\",\"confidence\":0.8}"})");
+    CHECK(fallback.ok);
+    CHECK(fallback.structured["action"] == "close");
+
+    CHECK(!parseClaudeOutput("command not found").ok);
+}
+
+static std::string writeScript(const std::string& dir, const std::string& name, const std::string& body) {
+    std::string p = dir + "/" + name;
+    writeFile(p, "#!/bin/sh\n" + body + "\n");
+    chmod(p.c_str(), 0755);
+    return p;
+}
+
+TEST(claude_runner_with_fake_cli) {
+    char tmpl[] = "/tmp/cw_cli_XXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    setenv("XDG_DATA_HOME", dir.c_str(), 1);  // keep the runner's work dir out of $HOME
+
+    // Echoes back that it received the prompt on stdin and checks the safety flags.
+    std::string ok = writeScript(dir, "fake_claude",
+        "input=$(cat)\n"
+        "case \"$*\" in *'--tools  '*|*'--tools'*) ;; *) echo '{\"is_error\":true,\"subtype\":\"no_tools_flag\"}'; exit 0;; esac\n"
+        "case \"$*\" in *--safe-mode*) ;; *) echo '{\"is_error\":true,\"subtype\":\"no_safe_mode\"}'; exit 0;; esac\n"
+        "len=${#input}\n"
+        "echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"got '$len' bytes\","
+        "\"structured_output\":{\"action\":\"hold\",\"confidence\":0.4},\"total_cost_usd\":0.01}'");
+    ClaudeRequest req;
+    req.cliPath = ok;
+    req.prompt = std::string(200000, 'x');  // larger than a pipe buffer
+    req.jsonSchema = decisionSchema();
+    req.timeoutSec = 20;
+    auto r = runClaude(req);
+    CHECK(r.ok);
+    CHECK(r.text == "got 200000 bytes");
+    CHECK(r.structured["action"] == "hold");
+
+    std::string slow = writeScript(dir, "slow_claude", "sleep 30");
+    req.cliPath = slow;
+    req.prompt = "hi";
+    req.timeoutSec = 1;
+    double t0 = monoSeconds();
+    auto t = runClaude(req);
+    CHECK(!t.ok);
+    CHECK(t.error.find("timed out") != std::string::npos);
+    CHECK(monoSeconds() - t0 < 10);
+
+    req.cliPath = dir + "/does_not_exist";
+    CHECK(!runClaude(req).ok);
+
+    std::remove(ok.c_str());
+    std::remove(slow.c_str());
+    std::string wd = dir + "/candlewick/claude-workdir";
+    rmdir(wd.c_str());
+    rmdir((dir + "/candlewick").c_str());
+    rmdir(dir.c_str());
+}
+
+TEST(prompt_contents) {
+    MarketSnapshot m;
+    m.symbol = "BTCUSDT";
+    m.candles = randomCandles(300);
+    m.ins = btcInstrument();
+    m.ticker.last = m.candles.back().c;
+    AccountSnapshot a;
+    a.account.valid = true;
+    a.account.equity = 1000;
+    RiskLimits lim;
+    std::string p = buildAutopilotPrompt(m, a, lim, {"earlier: hold"}, 100, "Trend-follow only.");
+    CHECK(p.find("BTCUSDT") != std::string::npos);
+    CHECK(p.find("time,open,high,low,close,volume") != std::string::npos);
+    CHECK(p.find("Max leverage: 3x") != std::string::npos);
+    CHECK(p.find("Trend-follow only.") != std::string::npos);
+    CHECK(p.find("RSI14") != std::string::npos);
+    // 100 candle rows requested.
+    size_t rows = 0;
+    for (size_t pos = p.find("time,open"); (pos = p.find('\n', pos + 1)) != std::string::npos;) ++rows;
+    CHECK(rows >= 100);
+}
+
+int main() {
+    for (auto& [name, fn] : tests()) {
+        g_current = name;
+        int before = g_failed;
+        fn();
+        std::printf("%s %s\n", g_failed == before ? "ok  " : "FAIL", name.c_str());
+    }
+    std::printf("\n%d checks, %d failed\n", g_checks, g_failed);
+    return g_failed ? 1 : 0;
+}
