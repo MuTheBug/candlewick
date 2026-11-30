@@ -21,6 +21,9 @@ struct MarketSnapshot {
     Ticker ticker;
     Instrument ins;
     std::vector<ind::Instance> chartIndicators;
+    // Live order book (nearest levels first) and recent trades (newest first).
+    std::vector<BookLevel> bids, asks;
+    std::vector<PublicTrade> trades;
 };
 
 struct AccountSnapshot {
@@ -36,6 +39,10 @@ std::string buildMarketContext(const MarketSnapshot& m, int candleCount);
 std::string analysisSystemPrompt();
 std::string buildAnalysisPrompt(const MarketSnapshot& m, const AccountSnapshot* acct, int candleCount,
                                 const std::string& question);
+
+std::string strategySystemPrompt();
+std::string buildStrategyPrompt(const MarketSnapshot& m, const AccountSnapshot* acct, int candleCount,
+                                const std::string& userRequest);
 
 std::string autopilotSystemPrompt();
 std::string buildAutopilotPrompt(const MarketSnapshot& m, const AccountSnapshot& acct, const RiskLimits& limits,

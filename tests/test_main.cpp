@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <array>
 #include <functional>
 #include <random>
 #include <string>
@@ -14,6 +15,7 @@
 
 #include "ai/claude_cli.hpp"
 #include "ai/prompt.hpp"
+#include "ai/strategy.hpp"
 #include "bybit/parse.hpp"
 #include "core/util.hpp"
 #include "indicators/indicators.hpp"
@@ -643,6 +645,102 @@ TEST(prompt_contents) {
     size_t rows = 0;
     for (size_t pos = p.find("time,open"); (pos = p.find('\n', pos + 1)) != std::string::npos;) ++rows;
     CHECK(rows >= 100);
+}
+
+// ---- strategy examples --------------------------------------------------------
+
+TEST(utc_time_parsing) {
+    CHECK_NEAR(parseUtcTime("2026-11-30 14:00"), 1796047200.0, 1e-9);
+    CHECK_NEAR(parseUtcTime("2026-11-30T14:00:00Z"), 1796047200.0, 1e-9);
+    CHECK_NEAR(parseUtcTime(" 2026-11-30 14:00 UTC"), 1796047200.0, 1e-9);
+    CHECK(parseUtcTime("yesterday") == 0);
+    CHECK(parseUtcTime("2026-13-30 14:00") == 0);
+    CHECK(parseUtcTime("") == 0);
+}
+
+static std::vector<Candle> hourly(const std::vector<std::array<double, 4>>& ohlc) {
+    std::vector<Candle> c;
+    for (size_t i = 0; i < ohlc.size(); ++i)
+        c.push_back({1796047200.0 + i * 3600.0, ohlc[i][0], ohlc[i][1], ohlc[i][2], ohlc[i][3], 1, 0});
+    return c;
+}
+
+static StrategyExample example(bool isLong, const char* time, double entry, double sl, double tp, const char* claim) {
+    StrategyExample e;
+    e.isLong = isLong;
+    e.entryTimeText = time;
+    e.entryTime = parseUtcTime(time);
+    e.entry = entry;
+    e.stopLoss = sl;
+    e.takeProfit = tp;
+    e.claimedOutcome = claim;
+    return e;
+}
+
+TEST(strategy_example_verification) {
+    // o h l c ; bar 0 = 14:00
+    auto c = hourly({{100, 101, 99, 100.5}, {100.5, 103, 100, 102.5}, {102.5, 106, 102, 105.5},
+                     {105.5, 106, 96, 97}, {97, 98, 90, 91}});
+    Strategy s;
+    s.examples.push_back(example(true, "2026-11-30 14:00", 100.2, 98, 105, "win"));   // target in bar 2
+    s.examples.push_back(example(false, "2026-11-30 15:00", 102, 104, 95, "win"));    // stop first (106 in bar 2)
+    s.examples.push_back(example(true, "2026-11-30 16:00", 104, 101, 105.8, "win"));  // bar 3 hits both -> loss
+    s.examples.push_back(example(true, "2026-11-30 14:00", 120, 110, 130, "win"));    // price never traded
+    s.examples.push_back(example(true, "2026-12-05 14:00", 100, 99, 101, "win"));     // not in data
+    s.examples.push_back(example(true, "2026-11-30 14:00", 100, 101, 105, "win"));    // stop on wrong side
+    s.examples.push_back(example(false, "2026-11-30 17:00", 97, 99, 80, "open"));     // unresolved
+    verifyExamples(s, c, 3600);
+    auto& e = s.examples;
+    CHECK(e[0].result == 1 && e[0].barsHeld == 2 && e[0].matchesClaim);
+    CHECK_NEAR(e[0].rMultiple, (105 - 100.2) / (100.2 - 98), 1e-9);
+    CHECK(e[1].result == -1 && !e[1].matchesClaim);
+    CHECK_NEAR(e[1].rMultiple, -1, 1e-9);
+    CHECK(e[2].result == -1);  // same-bar stop and target count as a loss
+    CHECK(e[3].entryFound && !e[3].entryTraded && !e[3].matchesClaim);
+    CHECK(!e[4].entryFound);
+    CHECK(!e[5].stopsValid);
+    CHECK(e[6].result == 0 && e[6].matchesClaim);
+    CHECK_NEAR(e[6].rMultiple, (97 - 91) / 2.0, 1e-9);  // marked to the last close
+    auto st = exampleStats(s);
+    CHECK(st.wins == 1 && st.losses == 2 && st.open == 1 && st.invalid == 3);
+}
+
+TEST(strategy_parsing_and_schema) {
+    std::string err;
+    auto s = parseStrategy(json::parse(R"({"name":"EMA pullback","summary":"Buy dips in an uptrend.",
+        "market_read":"Uptrend.","rules":["Trend: close above EMA 50.","Enter on a touch of EMA 20."],
+        "examples":[{"side":"long","entry_time":"2026-11-30 14:00","entry_price":100,"stop_loss":98,
+        "take_profit":104,"exit_time":"","exit_price":0,"outcome":"open","note":"EMA touch."}],
+        "levels":[{"price":98,"label":"support"}],
+        "current_setup":{"bias":"none","trigger":"Wait for a pullback.","entry":0,"stop_loss":0,"take_profit":0},
+        "indicators":[{"id":"ema","params":[20]}],"risks":["Fails in ranges."]})"), &err);
+    CHECK(s.has_value());
+    if (s) {
+        CHECK(s->rules.size() == 2);
+        CHECK(s->examples.size() == 1 && s->examples[0].exitTime == 0);
+        CHECK(s->indicators.size() == 1 && s->indicators[0].params.size() == 1);
+        CHECK(strategyAsNotes(*s).find("Enter on a touch of EMA 20.") != std::string::npos);
+    }
+    CHECK(!parseStrategy(json::parse(R"({"name":"x","rules":[]})"), &err).has_value());
+    json schema = json::parse(strategySchema({"ema", "rsi"}));
+    CHECK(schema["properties"]["indicators"]["items"]["properties"]["id"]["enum"].size() == 2);
+    CHECK(schema["required"].size() == 9);
+}
+
+TEST(prompt_includes_book_and_trades) {
+    MarketSnapshot m;
+    m.symbol = "BTCUSDT";
+    m.candles = randomCandles(200);
+    m.ins = btcInstrument();
+    m.bids = {{99.9, 5}, {99.8, 12}};
+    m.asks = {{100.0, 3}, {100.1, 7}};
+    m.trades = {{1000, 100.0, 2, true}, {990, 99.9, 1, false}};
+    std::string p = buildStrategyPrompt(m, nullptr, 300, "breakouts please");
+    CHECK(p.find("Order book") != std::string::npos);
+    CHECK(p.find("Best bid 99.9") != std::string::npos);
+    CHECK(p.find("Recent trades") != std::string::npos);
+    CHECK(p.find("breakouts please") != std::string::npos);
+    CHECK(p.find("- ema: Exponential Moving Average") != std::string::npos);
 }
 
 int main() {

@@ -4,11 +4,14 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "ai/async_claude.hpp"
 #include "ai/autopilot.hpp"
+#include "ai/prompt.hpp"
+#include "ai/strategy.hpp"
 #include "app/chart_view.hpp"
 #include "app/config.hpp"
 #include "app/theme.hpp"
@@ -20,6 +23,21 @@ struct SDL_Window;
 
 namespace cw {
 
+// One Claude answer shown in the Claude tab.
+struct Analysis {
+    double time = 0;
+    std::string symbol, timeframe, question, text, error;
+    Category category = Category::Linear;
+    double cost = 0, seconds = 0;
+    bool isStrategy = false;
+    std::optional<Strategy> strategy;
+    bool showOnChart = true;
+    int highlight = -1;
+    std::string notice;
+    nlohmann::json raw;     // Claude's strategy JSON, kept for saving
+    bool verified = false;  // examples checked against candles in this session
+};
+
 class App {
 public:
     App(SDL_Window* window, theme::Fonts fonts);
@@ -29,6 +47,15 @@ public:
     void shutdown();
     // Developer hook for screenshots: preselect a sidebar tab / open a window.
     void devSetup(const std::string& tab, const std::string& open);
+    const ChartView& chart() const { return chart_; }
+    void devAutoStrategy() {
+        if (!devStrategyStarted_ && md_.candles().size() >= 300 && md_.currentInstrument() && !md_.bids(1).empty()) {
+            devStrategyStarted_ = true;
+            startStrategy();
+        }
+    }
+    bool devHasResult() const { return !analyses_.empty(); }
+    void devFocusExample(int n) { devFocus_ = n; }
 
 private:
     // ---- layout (app.cpp)
@@ -63,9 +90,17 @@ private:
     void drawClaudeTab();
     void drawAutopilotTab();
     void drawAutopilotJournal();
+    MarketSnapshot marketSnapshot() const;
+    AccountSnapshot accountSnapshot() const;
     void startAnalysis();
+    void startStrategy();
     void pollAnalysis();
     void renderMarkdown(const std::string& text);
+    void drawStrategyView(Analysis& a);
+    bool buildOverlay(StrategyOverlay& out) const;
+    void ensureVerified();
+    void saveHistory() const;
+    void loadHistory();
 
     // ---- helpers
     void badge(const char* text, ImU32 bg, ImU32 fg = IM_COL32(12, 14, 18, 255));
@@ -85,17 +120,16 @@ private:
     Autopilot autopilot_;
     AsyncClaude analyst_;
 
-    // Analysis results.
-    struct Analysis {
-        double time = 0;
-        std::string symbol, timeframe, question, text, error;
-        double cost = 0, seconds = 0;
-    };
+    // Claude results: chart analyses and strategy suggestions.
     std::vector<Analysis> analyses_;
     int analysisShown_ = -1;
     std::string question_;
     bool includeAccount_ = true;
     std::string pendingQuestion_, pendingSymbol_, pendingTf_;
+    bool pendingStrategy_ = false;
+    Category pendingCategory_ = Category::Linear;
+    std::vector<Candle> pendingCandles_;  // candles the strategy examples are checked against
+    double pendingTfSeconds_ = 3600;
 
     // Order form.
     struct OrderForm {
@@ -142,6 +176,8 @@ private:
     AsyncClaude claudeTester_;
     std::string devTab_;
     int devFrames_ = 0;
+    bool devStrategyStarted_ = false;
+    int devFocus_ = -1;
 
     std::shared_ptr<std::atomic<bool>> refreshing_ = std::make_shared<std::atomic<bool>>(false);
     double lastRefresh_ = 0;

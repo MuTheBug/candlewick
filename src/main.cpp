@@ -147,7 +147,9 @@ bool saveFramebuffer(const std::string& path, int w, int h) {
 
 int main(int argc, char** argv) {
     std::signal(SIGPIPE, SIG_IGN);  // a closed pipe to the Claude CLI must not kill the app
-    std::string screenshotPath, devTab, devOpen;
+    std::string screenshotPath, devTab, devOpen, inputTest;
+    bool autoStrategy = false;
+    int focusExample = -1;
     double screenshotAfter = 8.0;
     for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--screenshot") && i + 1 < argc) {
@@ -161,6 +163,18 @@ int main(int argc, char** argv) {
             int rc = runDecide(sym, tf);
             cw::httpGlobalCleanup();
             return rc;
+        }
+        if (!std::strcmp(argv[i], "--input-test") && i + 1 < argc) {
+            inputTest = argv[++i];  // file prefix for before/pan/zoom screenshots
+            continue;
+        }
+        if (!std::strcmp(argv[i], "--focus-example") && i + 1 < argc) {
+            focusExample = std::atoi(argv[++i]);  // dev: select example N of the latest saved strategy
+            continue;
+        }
+        if (!std::strcmp(argv[i], "--auto-strategy")) {
+            autoStrategy = true;  // dev: ask for a strategy once data is in; --screenshot fires 3 s after the answer
+            continue;
         }
         if (!std::strcmp(argv[i], "--tab") && i + 1 < argc) {
             devTab = argv[++i];
@@ -186,7 +200,9 @@ int main(int argc, char** argv) {
                         "  --version               print the version\n"
                         "Developer options (screenshots):\n"
                         "  --screenshot FILE.ppm [--screenshot-after SECONDS]\n"
-                        "  --tab trade|claude|autopilot|book|watchlist   --open settings|indicators\n");
+                        "  --tab trade|claude|autopilot|book|watchlist   --open settings|indicators\n"
+                        "  --input-test PREFIX     scripted drag/zoom/swipe with screenshots\n"
+                        "  --auto-strategy         ask Claude for a strategy once data is loaded\n");
             return 0;
         }
         if (!std::strcmp(argv[i], "--check")) {
@@ -245,12 +261,14 @@ int main(int argc, char** argv) {
     ImGui::CreateContext();
     ImPlot::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     static std::string iniPath = cw::dataDir() + "/imgui.ini";
     io.IniFilename = iniPath.c_str();
     // Double-click in a chart resets the view (handled by the chart);
     // ImPlot's own "fit to data" moves to the middle button.
     ImPlot::GetInputMap().Fit = ImGuiMouseButton_Middle;
+    // The chart handles the wheel itself (smooth touchpad zoom, price-axis
+    // scaling), so ImPlot's fixed-step wheel zoom is switched off.
+    ImPlot::GetInputMap().ZoomRate = 0.0f;
 
     cw::Config bootCfg = cw::loadConfig();
     cw::theme::Fonts fonts = cw::theme::setup(bootCfg.fontSize, scale);
@@ -261,6 +279,8 @@ int main(int argc, char** argv) {
     {
         cw::App app(window, fonts);
         app.devSetup(devTab, devOpen);
+        if (focusExample >= 0) app.devFocusExample(focusExample);
+        double strategyDoneAt = 0;
         bool done = false;
         double started = cw::monoSeconds();
         while (!done) {
@@ -276,17 +296,52 @@ int main(int argc, char** argv) {
                 SDL_Delay(50);
                 continue;
             }
+            // Developer input test: drag the chart left, then wheel-zoom, with
+            // screenshots and the chart's x-range printed at each stage.
+            double shotAt = -1;
+            std::string shotName;
+            if (!inputTest.empty()) {
+                static int stage = 0;
+                double t = cw::monoSeconds() - started;
+                float cx = io.DisplaySize.x * 0.30f, cy = io.DisplaySize.y * 0.45f;
+                auto report = [&](const char* what) {
+                    auto [a, b] = app.chart().viewRange();
+                    std::printf("%-7s x-range %.1f .. %.1f (span %.1f)  %.0f fps  renko box %.4f\n", what, a, b, b - a,
+                                io.Framerate, app.chart().renkoBox());
+                };
+                if (stage == 0 && t > 9.0) { report("before"); shotAt = 0; shotName = "before"; io.AddMousePosEvent(cx, cy); stage = 1; }
+                else if (stage == 1 && t > 9.3) { io.AddMouseButtonEvent(0, true); stage = 2; }
+                else if (stage == 2 && t < 10.3) { io.AddMousePosEvent(cx + static_cast<float>(t - 9.3) * 250.0f, cy); }
+                else if (stage == 2) { io.AddMouseButtonEvent(0, false); stage = 3; }
+                else if (stage == 3 && t > 10.6) { report("drag"); shotAt = 0; shotName = "drag"; io.AddMousePosEvent(cx, cy); stage = 4; }
+                else if (stage == 4 && t < 10.9) { io.AddMouseWheelEvent(0, 0.25f); }   // touchpad-like small steps
+                else if (stage == 4 && t > 11.2) { report("wheel"); stage = 5; }
+                else if (stage == 5 && t < 11.5) { io.AddMouseWheelEvent(0.5f, 0); }   // horizontal swipe
+                else if (stage == 5 && t > 11.8) { report("swipe"); shotAt = 0; shotName = "swipe"; stage = 6; }
+                else if (stage == 6) done = true;
+            }
             ImGui_ImplOpenGL3_NewFrame();
             ImGui_ImplSDL3_NewFrame();
             ImGui::NewFrame();
             app.frame();
+            if (autoStrategy) {
+                app.devAutoStrategy();
+                if (strategyDoneAt == 0 && app.devHasResult()) strategyDoneAt = cw::monoSeconds();
+            }
             ImGui::Render();
             glViewport(0, 0, static_cast<int>(io.DisplaySize.x * io.DisplayFramebufferScale.x),
                        static_cast<int>(io.DisplaySize.y * io.DisplayFramebufferScale.y));
             glClearColor(0.05f, 0.06f, 0.08f, 1.0f);
             glClear(GL_COLOR_BUFFER_BIT);
             ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-            if (!screenshotPath.empty() && cw::monoSeconds() - started > screenshotAfter) {
+            if (shotAt == 0) {
+                int fw = static_cast<int>(io.DisplaySize.x * io.DisplayFramebufferScale.x);
+                int fh = static_cast<int>(io.DisplaySize.y * io.DisplayFramebufferScale.y);
+                saveFramebuffer(inputTest + "_" + shotName + ".ppm", fw, fh);
+            }
+            bool shotDue = autoStrategy ? strategyDoneAt > 0 && cw::monoSeconds() - strategyDoneAt > 3.0
+                                        : cw::monoSeconds() - started > screenshotAfter;
+            if (!screenshotPath.empty() && shotDue) {
                 int fw = static_cast<int>(io.DisplaySize.x * io.DisplayFramebufferScale.x);
                 int fh = static_cast<int>(io.DisplaySize.y * io.DisplayFramebufferScale.y);
                 std::printf("screenshot %s: %s\n", saveFramebuffer(screenshotPath, fw, fh) ? "saved" : "FAILED",

@@ -1,11 +1,24 @@
 // The chart: price pane plus one pane per separate-pane indicator, all
-// sharing one time axis. Candles, volume, histograms and bands are drawn
-// directly with the ImGui draw list (only the visible bars); indicator lines
-// use ImPlot's line renderer.
+// sharing one x-axis (time, or brick number for Renko). Candles, volume,
+// histograms, bands and Claude's drawings are drawn directly with the ImGui
+// draw list (only what is visible); indicator lines use ImPlot.
+//
+// Navigation (TradingView-style):
+//   drag chart            pan time (and price when auto-scale is off)
+//   wheel / pinch         zoom time around the cursor
+//   horizontal swipe,
+//   Shift + wheel         pan time
+//   wheel / drag on the
+//   price axis            scale prices (switches auto-scale off)
+//   double-click price
+//   axis / "Auto" chip    auto-scale back on
+//   double-click chart    reset the view
+//   arrows, + / -, End    pan, zoom, jump to the latest bar
 #pragma once
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "app/config.hpp"
@@ -28,12 +41,38 @@ struct ChartMarker {
     bool buy = true;
 };
 
+// A past trade drawn like a position tool: entry, stop zone, target zone, exit.
+struct ExampleTrade {
+    bool isLong = true;
+    double entryTime = 0, entryPrice = 0, stopLoss = 0, takeProfit = 0;
+    double exitTime = 0, exitPrice = 0;  // 0 = unresolved
+    int result = 0;                      // +1 target hit, -1 stop hit, 0 open
+    bool valid = true;                   // false if it failed the candle check
+    std::string label;
+};
+
+// Claude's drawings for the chart on screen.
+struct StrategyOverlay {
+    std::vector<ExampleTrade> trades;
+    std::vector<std::pair<double, std::string>> levels;
+    bool hasSetup = false, setupLong = true;
+    double setupEntry = 0, setupStop = 0, setupTarget = 0;
+    int highlight = -1;  // index into trades
+};
+
 class ChartView {
 public:
     void draw(MarketData& md, ChartSettings& s, const std::vector<PriceLine>& lines,
-              const std::vector<ChartMarker>& markers);
+              const std::vector<ChartMarker>& markers, const StrategyOverlay* overlay);
     void resetView() { needsInitialView_ = true; }
+    void goToLatest() { goLatest_ = true; }
+    // Centers the view on a time window (unix seconds) on the next frame.
+    void focusTime(double t0, double t1) {
+        focusT0_ = t0;
+        focusT1_ = t1;
+    }
     double renkoBox() const { return renkoBox_; }
+    std::pair<double, double> viewRange() const { return {xMin_, xMax_}; }
 
 private:
     struct Ind {
@@ -43,15 +82,21 @@ private:
     };
 
     void rebuild(const MarketData& md, const ChartSettings& s);
+    void handleInput(ChartSettings& s);
+    void clampView();
     void drawMain(MarketData& md, ChartSettings& s, const std::vector<PriceLine>& lines,
-                  const std::vector<ChartMarker>& markers, bool bottom);
-    void drawPane(const MarketData& md, const Ind& ind, bool bottom);
+                  const std::vector<ChartMarker>& markers, const StrategyOverlay* overlay, bool bottom);
+    void drawPane(const Ind& ind, bool bottom);
     void drawLines(const ind::Output& out, size_t i0, size_t i1, int uid);
+    void drawOverlay(const StrategyOverlay& o);
     void drawCrosshair(bool hoveredHere, bool bottom, bool pricePane);
-    size_t indexAt(double t) const;
-    // X-axis labels in Renko mode: brick index -> time the brick formed.
-    static int indexTimeFormatter(double value, char* buf, int size, void* self);
+    void setupX(bool bottom);
+    bool chip(const char* text, float right, float bottom, bool active);
+    size_t indexAt(double x) const;
+    double xOfTime(double t) const;
     std::pair<size_t, size_t> visibleRange() const;
+    // X-axis labels in Renko mode: brick number -> time the brick formed.
+    static int indexTimeFormatter(double value, char* buf, int size, void* self);
 
     // Cached derived data.
     uint64_t cacheVersion_ = 0;
@@ -60,27 +105,36 @@ private:
     std::string cacheKey_;
     std::vector<Candle> disp_;
     std::vector<double> xs_, closes_;
-    std::vector<double> times_;   // real time of each drawn element (bar open / brick completion)
-    bool indexMode_ = false;      // Renko: x is the brick index, not time
-    bool dateOnlyLabels_ = false; // Renko axis: show dates only when zoomed out
-    double renkoBox_ = 0;
-    std::string cacheRenkoKey_;
-    double cacheFirstRawT_ = 0;
+    std::vector<double> times_;  // real time of each drawn element (bar open / brick completion)
     std::vector<Ind> inds_;
     std::vector<double> shiftBuf_;
+    bool indexMode_ = false;      // Renko: x is the brick number, not time
+    bool dateOnlyLabels_ = false; // Renko axis: dates only when zoomed out
+    double renkoBox_ = 0;
+    std::string renkoKey_;        // series + Renko settings the box was computed for
+    double cacheFirstRawT_ = 0;
 
     // View state shared by all panes.
     double xMin_ = 0, xMax_ = 1;
-    double tf_ = 60;
+    double yMin_ = 0, yMax_ = 1;  // price range of the main pane
+    double tf_ = 60;              // width of one slot in x units
     bool needsInitialView_ = true;
+    bool goLatest_ = false;
+    double focusT0_ = 0, focusT1_ = 0;
     uint64_t viewSeries_ = 0;
-    double lastBarT_ = 0;
+    double lastBarX_ = 0;
     int priceDecimals_ = 2;
     char yFmt_[16] = "%.2f";
     std::vector<float> rowRatios_;
 
+    // Input state carried from the previous frame.
+    bool anyHovered_ = false, mainHovered_ = false, priceAxisHovered_ = false;
+    bool nextAnyHovered_ = false;
+    bool axisDragging_ = false, priceDragging_ = false;
+    float plotLeft_ = 0, plotTop_ = 0, plotW_ = 1, plotH_ = 1;
+
     // Crosshair.
-    double hoverT_ = -1, nextHoverT_ = -1;
+    double hoverX_ = -1, nextHoverX_ = -1;
     long hoverIdx_ = -1;
 };
 

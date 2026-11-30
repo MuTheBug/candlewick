@@ -1,4 +1,5 @@
-// Claude panels: on-demand chart analysis and the autopilot.
+// Claude panels: chart analysis, strategy suggestions with drawn examples,
+// and the autopilot.
 #include <imgui.h>
 #include <misc/imgui_stdlib.h>
 
@@ -6,18 +7,20 @@
 #include <cmath>
 
 #include "ai/prompt.hpp"
+#include "ai/strategy.hpp"
 #include "app/app.hpp"
 #include "core/log.hpp"
 #include "core/util.hpp"
 
 namespace cw {
 
-void App::startAnalysis() {
-    if (analyst_.busy()) return;
-    if (md_.candles().size() < 30) {
-        logWarn("not enough candles loaded yet for an analysis");
-        return;
-    }
+namespace {
+constexpr ImU32 kClaudeColor = IM_COL32(190, 150, 255, 255);
+}
+
+// Everything on screen for this market: candles, ticker, instrument, the
+// user's indicators, the live order book and the latest trades.
+MarketSnapshot App::marketSnapshot() const {
     MarketSnapshot m;
     m.category = md_.category();
     m.symbol = md_.symbol();
@@ -27,16 +30,32 @@ void App::startAnalysis() {
     if (const Instrument* ins = md_.currentInstrument()) m.ins = *ins;
     else m.ins.symbol = m.symbol;
     m.chartIndicators = cfg_.chart.indicators;
+    m.bids = md_.bids(25);
+    m.asks = md_.asks(25);
+    const auto& tr = md_.trades();
+    m.trades.assign(tr.begin(), tr.begin() + static_cast<long>(std::min<size_t>(tr.size(), 200)));
+    return m;
+}
 
+AccountSnapshot App::accountSnapshot() const {
     AccountSnapshot a;
-    bool withAcct = includeAccount_ && md_.category() == Category::Linear;
-    if (withAcct) {
-        a.env = broker_->env();
-        a.account = broker_->account();
-        for (auto& p : broker_->positionsFor(m.symbol)) a.position = p;
-        for (auto& o : broker_->openOrders())
-            if (o.symbol == m.symbol) a.orders.push_back(o);
+    a.env = broker_->env();
+    a.account = broker_->account();
+    for (auto& p : broker_->positionsFor(md_.symbol())) a.position = p;
+    for (auto& o : broker_->openOrders())
+        if (o.symbol == md_.symbol()) a.orders.push_back(o);
+    return a;
+}
+
+void App::startAnalysis() {
+    if (analyst_.busy()) return;
+    if (md_.candles().size() < 30) {
+        logWarn("not enough candles loaded yet for an analysis");
+        return;
     }
+    MarketSnapshot m = marketSnapshot();
+    bool withAcct = includeAccount_ && md_.category() == Category::Linear;
+    AccountSnapshot a = accountSnapshot();
 
     ClaudeRequest req;
     req.cliPath = cfg_.claude.cliPath;
@@ -49,8 +68,48 @@ void App::startAnalysis() {
     pendingQuestion_ = trim(question_);
     pendingSymbol_ = m.symbol;
     pendingTf_ = m.tf.label;
+    pendingCategory_ = m.category;
+    pendingStrategy_ = false;
     analyst_.start(std::move(req));
+    devTab_ = "claude";
+    devFrames_ = 0;
     logAI("asking Claude to analyze " + m.symbol + " " + m.tf.label);
+}
+
+void App::startStrategy() {
+    if (analyst_.busy()) return;
+    if (md_.candles().size() < 100) {
+        logWarn("load at least 100 candles before asking for a strategy");
+        return;
+    }
+    MarketSnapshot m = marketSnapshot();
+    bool withAcct = includeAccount_ && md_.category() == Category::Linear;
+    AccountSnapshot a = accountSnapshot();
+    std::vector<std::string> ids;
+    for (const auto& d : ind::registry()) ids.push_back(d.id);
+
+    ClaudeRequest req;
+    req.cliPath = cfg_.claude.cliPath;
+    req.model = cfg_.claude.model;
+    req.effort = cfg_.claude.effort;
+    req.timeoutSec = std::max(cfg_.claude.timeoutSec, 300);
+    req.maxBudgetUsd = cfg_.claude.maxBudgetUsd > 0 ? std::max(cfg_.claude.maxBudgetUsd, 2.0) : 0;
+    req.systemPrompt = strategySystemPrompt();
+    req.jsonSchema = strategySchema(ids);
+    // Examples need room to play out, so send more history than for an analysis.
+    req.prompt = buildStrategyPrompt(m, withAcct ? &a : nullptr, std::max(cfg_.claude.candlesInPrompt, 300),
+                                     trim(question_));
+    pendingQuestion_ = trim(question_);
+    pendingSymbol_ = m.symbol;
+    pendingTf_ = m.tf.label;
+    pendingCategory_ = m.category;
+    pendingStrategy_ = true;
+    pendingCandles_ = m.candles;
+    pendingTfSeconds_ = m.tf.seconds;
+    analyst_.start(std::move(req));
+    devTab_ = "claude";
+    devFrames_ = 0;
+    logAI("asking Claude for a strategy on " + m.symbol + " " + m.tf.label);
 }
 
 void App::pollAnalysis() {
@@ -60,21 +119,49 @@ void App::pollAnalysis() {
     a.time = nowSeconds();
     a.symbol = pendingSymbol_;
     a.timeframe = pendingTf_;
+    a.category = pendingCategory_;
     a.question = pendingQuestion_;
     a.cost = res->costUsd;
     a.seconds = res->durationSec;
-    if (res->ok) a.text = res->text;
-    else a.error = res->error;
-    analyses_.push_back(a);
+    a.isStrategy = pendingStrategy_;
+    if (!res->ok) {
+        a.error = res->error;
+    } else if (pendingStrategy_) {
+        std::string err;
+        a.raw = res->structured;
+        a.strategy = parseStrategy(res->structured, &err);
+        if (!a.strategy) {
+            a.error = "Claude's strategy could not be read: " + err;
+        } else {
+            verifyExamples(*a.strategy, pendingCandles_, pendingTfSeconds_);
+            a.verified = true;
+        }
+    } else {
+        a.text = res->text;
+    }
+    pendingCandles_.clear();
+    analyses_.push_back(std::move(a));
     if (analyses_.size() > 40) analyses_.erase(analyses_.begin());
     analysisShown_ = static_cast<int>(analyses_.size()) - 1;
-    if (res->ok) {
-        logAI("analysis ready (" + fmt(a.seconds, 0) + " s)");
-        std::string md = "\n\n---\n## " + a.symbol + " " + a.timeframe + " - " + fmtTime(a.time, true) +
-                         (a.question.empty() ? "" : "\nQ: " + a.question) + "\n\n" + a.text + "\n";
+    Analysis& cur = analyses_.back();
+    saveHistory();
+    if (!cur.error.empty()) {
+        logError("Claude: " + cur.error);
+        return;
+    }
+    if (cur.isStrategy) {
+        ExampleStats st = exampleStats(*cur.strategy);
+        logAI("strategy \"" + cur.strategy->name + "\" ready: " + std::to_string(cur.strategy->examples.size()) +
+              " examples (" + std::to_string(st.wins) + " won, " + std::to_string(st.losses) + " lost when checked)");
+        std::string md = "\n\n---\n## Strategy: " + cur.strategy->name + " (" + cur.symbol + " " + cur.timeframe + ", " +
+                         fmtTime(cur.time, true) + ")\n\n" + cur.strategy->summary + "\n\n" +
+                         strategyAsNotes(*cur.strategy) + "\n";
         appendLine(dataDir() + "/analyses.md", md);
     } else {
-        logError("analysis failed: " + a.error);
+        logAI("analysis ready (" + fmt(cur.seconds, 0) + " s)");
+        std::string md = "\n\n---\n## " + cur.symbol + " " + cur.timeframe + " - " + fmtTime(cur.time, true) +
+                         (cur.question.empty() ? "" : "\nQ: " + cur.question) + "\n\n" + cur.text + "\n";
+        appendLine(dataDir() + "/analyses.md", md);
     }
 }
 
@@ -117,6 +204,256 @@ void App::renderMarkdown(const std::string& text) {
     }
 }
 
+// Claude results are kept in claude_history.json so they survive restarts.
+void App::saveHistory() const {
+    nlohmann::json arr = nlohmann::json::array();
+    for (const auto& a : analyses_) {
+        arr.push_back({{"time", a.time},
+                       {"symbol", a.symbol},
+                       {"timeframe", a.timeframe},
+                       {"category", static_cast<int>(a.category)},
+                       {"question", a.question},
+                       {"text", a.text},
+                       {"error", a.error},
+                       {"cost", a.cost},
+                       {"seconds", a.seconds},
+                       {"isStrategy", a.isStrategy},
+                       {"strategy", a.raw}});
+    }
+    writeFile(dataDir() + "/claude_history.json", arr.dump(1));
+}
+
+void App::loadHistory() {
+    auto text = readFile(dataDir() + "/claude_history.json");
+    if (!text) return;
+    try {
+        for (const auto& j : nlohmann::json::parse(*text)) {
+            Analysis a;
+            a.time = j.value("time", 0.0);
+            a.symbol = j.value("symbol", std::string());
+            a.timeframe = j.value("timeframe", std::string());
+            a.category = static_cast<Category>(j.value("category", 1));
+            a.question = j.value("question", std::string());
+            a.text = j.value("text", std::string());
+            a.error = j.value("error", std::string());
+            a.cost = j.value("cost", 0.0);
+            a.seconds = j.value("seconds", 0.0);
+            a.isStrategy = j.value("isStrategy", false);
+            if (a.isStrategy && j.contains("strategy") && j["strategy"].is_object()) {
+                a.raw = j["strategy"];
+                std::string err;
+                a.strategy = parseStrategy(a.raw, &err);
+            }
+            analyses_.push_back(std::move(a));
+        }
+        analysisShown_ = static_cast<int>(analyses_.size()) - 1;
+    } catch (const std::exception& e) {
+        logWarn(std::string("claude_history.json unreadable: ") + e.what());
+    }
+}
+
+// Re-checks a saved strategy's examples once its chart has candles loaded.
+void App::ensureVerified() {
+    if (analysisShown_ < 0 || analysisShown_ >= static_cast<int>(analyses_.size())) return;
+    Analysis& a = analyses_[static_cast<size_t>(analysisShown_)];
+    if (!a.isStrategy || !a.strategy) return;
+    bool onThisChart = a.symbol == md_.symbol() && a.timeframe == md_.timeframe().label && a.category == md_.category();
+    if (!a.verified && onThisChart && md_.candles().size() >= 100 && !md_.loading()) {
+        verifyExamples(*a.strategy, md_.candles(), md_.timeframe().seconds);
+        a.verified = true;
+    }
+    if (devFocus_ >= 0 && a.verified && onThisChart && devFocus_ < static_cast<int>(a.strategy->examples.size())) {
+        const auto& e = a.strategy->examples[static_cast<size_t>(devFocus_)];
+        a.highlight = devFocus_;
+        if (e.entryFound) chart_.focusTime(e.entryTime, e.result != 0 ? e.resultTime : nowSeconds());
+        devFocus_ = -1;
+    }
+}
+
+// Claude's drawings for the strategy on screen, if it belongs to this chart.
+bool App::buildOverlay(StrategyOverlay& out) const {
+    if (analysisShown_ < 0 || analysisShown_ >= static_cast<int>(analyses_.size())) return false;
+    const Analysis& a = analyses_[static_cast<size_t>(analysisShown_)];
+    if (!a.isStrategy || !a.strategy || !a.showOnChart || !a.verified) return false;
+    if (a.symbol != md_.symbol() || a.timeframe != md_.timeframe().label || a.category != md_.category()) return false;
+    const Strategy& s = *a.strategy;
+    for (size_t i = 0; i < s.examples.size(); ++i) {
+        const StrategyExample& e = s.examples[i];
+        if (!e.entryFound) continue;
+        ExampleTrade t;
+        t.isLong = e.isLong;
+        t.entryTime = e.entryTime;
+        t.entryPrice = e.entry;
+        t.stopLoss = e.stopLoss;
+        t.takeProfit = e.takeProfit;
+        // Draw what really happened in the candles, not what Claude claimed.
+        t.exitTime = e.result != 0 ? e.resultTime : 0;
+        t.exitPrice = e.result != 0 ? e.resultPrice : 0;
+        t.result = e.result;
+        t.valid = e.stopsValid && e.entryTraded;
+        char r[32];
+        std::snprintf(r, sizeof(r), "%+.1fR", e.rMultiple);
+        t.label = "#" + std::to_string(i + 1) + " " + (e.isLong ? "LONG " : "SHORT ") +
+                  (!t.valid ? "failed check" : e.result > 0 ? std::string("target ") + r
+                                              : e.result < 0 ? std::string("stop ") + r
+                                                             : std::string("open ") + r);
+        out.trades.push_back(t);
+        if (static_cast<int>(i) == a.highlight) out.highlight = static_cast<int>(out.trades.size()) - 1;
+    }
+    for (const auto& l : s.levels) out.levels.push_back({l.price, l.label});
+    if ((s.setup.bias == "long" || s.setup.bias == "short") && s.setup.entry > 0) {
+        out.hasSetup = true;
+        out.setupLong = s.setup.bias == "long";
+        out.setupEntry = s.setup.entry;
+        out.setupStop = s.setup.stopLoss;
+        out.setupTarget = s.setup.takeProfit;
+    }
+    return true;
+}
+
+void App::drawStrategyView(Analysis& a) {
+    Strategy& s = *a.strategy;
+    const Instrument* ins = md_.instrument(a.category, a.symbol);
+    const int pd = ins ? decimalsOf(ins->tickSizeStr) : 2;
+
+    ImGui::PushFont(fonts_.bold, ImGui::GetFontSize() * 1.1f);
+    ImGui::PushStyleColor(ImGuiCol_Text, theme::v4(kClaudeColor));
+    ImGui::TextWrapped("%s", s.name.c_str());
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+    ImGui::TextWrapped("%s", s.summary.c_str());
+
+    bool onThisChart = a.symbol == md_.symbol() && a.timeframe == md_.timeframe().label && a.category == md_.category();
+    ImGui::Checkbox("Show on chart", &a.showOnChart);
+    if (!onThisChart) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("(drawn on %s %s - open that chart)", a.symbol.c_str(), a.timeframe.c_str());
+    }
+    if (!s.indicators.empty()) {
+        std::string label = "Add " + std::to_string(s.indicators.size()) + " suggested indicator" +
+                            (s.indicators.size() > 1 ? "s" : "");
+        if (ImGui::Button(label.c_str())) {
+            static const uint32_t palette[] = {ind::rgba(255, 183, 77), ind::rgba(100, 181, 246), ind::rgba(240, 98, 146),
+                                               ind::rgba(77, 208, 225), ind::rgba(174, 213, 129)};
+            int added = 0;
+            for (const auto& sug : s.indicators) {
+                const ind::IndicatorDef* def = ind::find(sug.id);
+                if (!def) continue;
+                ind::Instance inst = ind::makeInstance(*def, cfg_.chart.nextUid, palette[cfg_.chart.nextUid % 5]);
+                for (size_t i = 0; i < sug.params.size() && i < inst.params.size(); ++i)
+                    inst.params[i] = std::clamp(sug.params[i], def->params[i].min, def->params[i].max);
+                bool dup = std::any_of(cfg_.chart.indicators.begin(), cfg_.chart.indicators.end(),
+                                       [&](const ind::Instance& x) { return x.id == inst.id && x.params == inst.params; });
+                if (dup) continue;
+                ++cfg_.chart.nextUid;
+                cfg_.chart.indicators.push_back(inst);
+                ++added;
+            }
+            a.notice = added ? "Added " + std::to_string(added) + " indicator(s) to the chart." : "Already on the chart.";
+        }
+        if (ImGui::IsItemHovered()) {
+            std::string tip;
+            for (const auto& sug : s.indicators) {
+                tip += sug.id;
+                for (size_t i = 0; i < sug.params.size(); ++i) tip += (i ? ", " : " ") + fmt(sug.params[i], 2);
+                tip += "\n";
+            }
+            ImGui::SetTooltip("%s", tip.c_str());
+        }
+        ImGui::SameLine();
+    }
+    if (ImGui::Button("Use as autopilot strategy")) {
+        cfg_.claude.extraInstructions = strategyAsNotes(s);
+        a.notice = "Copied the rules to Autopilot > strategy notes. The risk limits still apply.";
+    }
+    if (!a.notice.empty()) ImGui::TextColored(theme::v4(theme::kUp), "%s", a.notice.c_str());
+
+    ImGui::SeparatorText("What the data says now");
+    ImGui::TextWrapped("%s", s.marketRead.c_str());
+
+    ImGui::SeparatorText("Rules");
+    for (size_t i = 0; i < s.rules.size(); ++i) {
+        ImGui::Text("%zu.", i + 1);
+        ImGui::SameLine();
+        ImGui::TextWrapped("%s", s.rules[i].c_str());
+    }
+
+    ImGui::SeparatorText("Examples on the chart");
+    if (!a.verified) {
+        ImGui::TextDisabled("Open %s %s to check the examples against the candles.", a.symbol.c_str(), a.timeframe.c_str());
+        return;
+    }
+    ExampleStats st = exampleStats(s);
+    ImGui::TextWrapped("Checked against the real candles: %d hit target, %d hit stop, %d still open%s. Net %+.1fR.",
+                       st.wins, st.losses, st.open,
+                       st.invalid ? (", " + std::to_string(st.invalid) + " failed the check").c_str() : "", st.totalR);
+    ImGui::TextDisabled("A few hand-picked examples are not a backtest. Click one to jump to it.");
+    for (size_t i = 0; i < s.examples.size(); ++i) {
+        StrategyExample& e = s.examples[i];
+        ImGui::PushID(static_cast<int>(i));
+        ImU32 col = !e.entryFound || !e.stopsValid || !e.entryTraded ? theme::kWarn
+                    : e.result > 0                                    ? theme::kUp
+                    : e.result < 0                                    ? theme::kDown
+                                                                      : theme::kText;
+        std::string when = e.entryTime > 0 ? fmtTime(e.entryTime, cfg_.chart.localTime) : e.entryTimeText;
+        std::string row = "#" + std::to_string(i + 1) + "  " + (e.isLong ? "LONG " : "SHORT ") + when + "  @ " +
+                          fmt(e.entry, pd);
+        ImGui::PushStyleColor(ImGuiCol_Text, theme::v4(col));
+        bool clicked = ImGui::Selectable(row.c_str(), a.highlight == static_cast<int>(i));
+        ImGui::PopStyleColor();
+        if (clicked) {
+            a.highlight = static_cast<int>(i);
+            a.showOnChart = true;
+            if (onThisChart && e.entryFound) {
+                double end = e.result != 0 ? e.resultTime : nowSeconds();
+                chart_.focusTime(e.entryTime, end);
+            }
+        }
+        if (ImGui::IsItemHovered() && !e.note.empty()) {
+            ImGui::BeginTooltip();
+            ImGui::PushTextWrapPos(460);
+            ImGui::TextUnformatted(e.note.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
+        }
+        ImGui::Indent(18);
+        ImGui::TextDisabled("stop %s  target %s", fmt(e.stopLoss, pd).c_str(), fmt(e.takeProfit, pd).c_str());
+        ImGui::PushStyleColor(ImGuiCol_Text, theme::v4(col));
+        ImGui::TextWrapped("%s", e.check.c_str());
+        ImGui::PopStyleColor();
+        ImGui::Unindent(18);
+        ImGui::PopID();
+    }
+
+    ImGui::SeparatorText("Right now");
+    if (s.setup.bias == "long" || s.setup.bias == "short") {
+        ImGui::TextColored(theme::v4(s.setup.bias == "long" ? theme::kUp : theme::kDown), "%s setup",
+                           s.setup.bias == "long" ? "LONG" : "SHORT");
+        ImGui::SameLine();
+        ImGui::TextDisabled("entry %s  stop %s  target %s", fmt(s.setup.entry, pd).c_str(),
+                            fmt(s.setup.stopLoss, pd).c_str(), fmt(s.setup.takeProfit, pd).c_str());
+    } else {
+        ImGui::TextDisabled("No trade right now.");
+    }
+    ImGui::TextWrapped("%s", s.setup.trigger.c_str());
+
+    if (!s.levels.empty()) {
+        ImGui::SeparatorText("Key levels");
+        for (const auto& l : s.levels) {
+            ImGui::TextColored(theme::v4(kClaudeColor), "%s", fmt(l.price, pd).c_str());
+            ImGui::SameLine();
+            ImGui::TextWrapped("%s", l.label.c_str());
+        }
+    }
+    if (!s.risks.empty()) {
+        ImGui::SeparatorText("Risks");
+        for (const auto& r : s.risks) {
+            ImGui::Bullet();
+            ImGui::TextWrapped("%s", r.c_str());
+        }
+    }
+}
+
 void App::drawClaudeTab() {
     ImGui::TextDisabled("Model: %s   effort: %s", cfg_.claude.model.empty() ? "CLI default" : cfg_.claude.model.c_str(),
                         cfg_.claude.effort.empty() ? "default" : cfg_.claude.effort.c_str());
@@ -125,45 +462,59 @@ void App::drawClaudeTab() {
     if (question_.empty() && !ImGui::IsItemActive()) {
         ImVec2 p = ImGui::GetItemRectMin();
         ImGui::GetWindowDrawList()->AddText(ImVec2(p.x + 8, p.y + 5), theme::kTextDim,
-                                            "Optional question, e.g. \"Where would a long be invalidated?\"");
+                                            "Optional: a question, or the kind of strategy you want");
     }
     if (md_.category() == Category::Linear) ImGui::Checkbox("Include my account and position", &includeAccount_);
     if (analyst_.busy()) {
-        ImGui::Text("Claude is analyzing %s %s... %.0f s", pendingSymbol_.c_str(), pendingTf_.c_str(),
-                    analyst_.elapsed());
+        ImGui::Text("Claude is working on %s %s %s... %.0f s", pendingStrategy_ ? "a strategy for" : "an analysis of",
+                    pendingSymbol_.c_str(), pendingTf_.c_str(), analyst_.elapsed());
         ImGui::SameLine();
         if (ImGui::SmallButton("Cancel")) analyst_.cancel();
     } else {
-        std::string label = "Analyze " + md_.symbol() + " " + md_.timeframe().label;
-        if (ImGui::Button(label.c_str(), ImVec2(-1, 0))) startAnalysis();
+        float w = ImGui::GetContentRegionAvail().x;
+        if (ImGui::Button("Analyze chart", ImVec2(w * 0.42f, 0))) startAnalysis();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Trend, levels, momentum and scenarios for this chart");
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button, theme::v4(IM_COL32(88, 60, 140, 255)));
+        if (ImGui::Button("Suggest strategy + examples", ImVec2(-1, 0))) startStrategy();
+        ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Claude designs rules for this market and draws past examples on the chart.\n"
+                              "Sends candles, indicators, order book, recent trades and your position.");
     }
 
     if (analyses_.empty()) {
         ImGui::Spacing();
         ImGui::TextWrapped(
-            "Claude reads the candles on screen (%d most recent), key indicators, your chart's indicators and, if "
-            "ticked, your position. It answers with trend, levels, momentum and scenarios. Results are also saved "
-            "to %s/analyses.md.",
+            "Claude receives the recent candles (%d for an analysis, 300 for a strategy), key indicator values, "
+            "your chart's indicators, the live order book, recent trades, funding and, if ticked, your position.\n\n"
+            "Strategy: Claude proposes rules that fit this market and marks a few past trades on the chart. "
+            "Candlewick re-checks each example against the real candles and shows what actually happened.\n\n"
+            "Results are also saved to %s/analyses.md.",
             cfg_.claude.candlesInPrompt, dataDir().c_str());
         return;
     }
     ImGui::Separator();
     analysisShown_ = std::clamp(analysisShown_, 0, static_cast<int>(analyses_.size()) - 1);
-    const Analysis& cur = analyses_[static_cast<size_t>(analysisShown_)];
-    std::string title = cur.symbol + " " + cur.timeframe + "  " + fmtTime(cur.time, true);
+    auto title = [](const Analysis& a) {
+        return std::string(a.isStrategy ? "Strategy  " : "Analysis  ") + a.symbol + " " + a.timeframe + "  " +
+               fmtTime(a.time, true).substr(5) + (a.error.empty() ? "" : " (failed)");
+    };
     ImGui::SetNextItemWidth(-1);
-    if (ImGui::BeginCombo("##hist", title.c_str())) {
+    if (ImGui::BeginCombo("##hist", title(analyses_[static_cast<size_t>(analysisShown_)]).c_str())) {
         for (int i = static_cast<int>(analyses_.size()) - 1; i >= 0; --i) {
-            const auto& a = analyses_[static_cast<size_t>(i)];
-            std::string t = a.symbol + " " + a.timeframe + "  " + fmtTime(a.time, true) + (a.error.empty() ? "" : " (failed)");
-            if (ImGui::Selectable((t + "##" + std::to_string(i)).c_str(), i == analysisShown_)) analysisShown_ = i;
+            if (ImGui::Selectable((title(analyses_[static_cast<size_t>(i)]) + "##" + std::to_string(i)).c_str(),
+                                  i == analysisShown_))
+                analysisShown_ = i;
         }
         ImGui::EndCombo();
     }
+    Analysis& cur = analyses_[static_cast<size_t>(analysisShown_)];
     ImGui::TextDisabled("%.0f s%s", cur.seconds, cur.cost > 0 ? ("   cost $" + fmt(cur.cost, 4)).c_str() : "");
-    if (!cur.question.empty()) ImGui::TextWrapped("Q: %s", cur.question.c_str());
+    if (!cur.question.empty()) ImGui::TextWrapped("You asked: %s", cur.question.c_str());
     ImGui::BeginChild("##analysis", ImVec2(0, 0), ImGuiChildFlags_Borders);
     if (!cur.error.empty()) ImGui::TextColored(theme::v4(theme::kDown), "%s", cur.error.c_str());
+    else if (cur.isStrategy && cur.strategy) drawStrategyView(cur);
     else renderMarkdown(cur.text);
     ImGui::EndChild();
 }

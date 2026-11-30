@@ -20,8 +20,11 @@ optional, risk-limited **autopilot**.
   Renko (ATR or fixed box size, set with **Box...**), OHLC bars, line, step line, area, baseline.
   In Renko mode the time axis is replaced by one slot per brick, and indicators are computed on the bricks.
 - Live updates over Bybit's WebSocket; older history loads automatically as you scroll left.
-- Pan (drag), zoom (mouse wheel), crosshair with OHLC readout, auto-scaling price axis,
-  double-click to reset the view, resizable indicator panes.
+- Navigation like TradingView: drag to pan, wheel or touchpad scroll to zoom around the cursor,
+  horizontal swipe or Shift+wheel to pan, drag or scroll the price axis to scale prices
+  (double-click it or press the **Auto** chip to auto-scale again), arrow keys and +/- to pan and
+  zoom, End or **Latest >>** to jump to the newest bar, double-click to reset. Crosshair with OHLC
+  readout and resizable indicator panes.
 - Volume overlay, order book, recent trades, watchlist with 24h change.
 - Your positions, stop-loss / take-profit, liquidation estimate, open orders and fills drawn on the chart.
 
@@ -44,6 +47,14 @@ optional, risk-limited **autopilot**.
 - **Ask Claude**: sends the chart (recent candles, key indicators, your own indicators and,
   optionally, your position) and gets back trend, levels, momentum and bull/bear scenarios.
   You can add a question. Answers are kept in the app and appended to `analyses.md`.
+- **Claude strategy**: sends everything on screen (candles, indicators, live order book, recent
+  trades, funding, your position) and gets back a rule-based strategy for this market, written for
+  learners, with 3-6 past example trades **drawn on the chart** like position tools (entry, stop
+  zone, target zone, exit), the key levels, the setup right now and suggested indicators.
+  Candlewick re-checks every example against the real candles (was the entry price traded, which
+  came first, stop or target) and shows the real result next to Claude's claim. One click adds the
+  suggested indicators or copies the rules into the autopilot's strategy notes. Results are kept in
+  `claude_history.json` across restarts.
 - **Autopilot**: on each candle close (or every N minutes) Claude returns one structured decision:
   `hold`, `open_long`, `open_short`, `close` or `update_stops`, with size, leverage, stops,
   confidence and reasoning. Candlewick's **risk manager** then approves, shrinks or rejects it.
@@ -148,7 +159,8 @@ Your Bybit account must be a Unified Trading Account using one-way position mode
 | `~/.config/candlewick/keys.json` | API keys, only if you chose to remember them |
 | `~/.local/share/candlewick/paper_account.json` | Paper balance, positions, history |
 | `~/.local/share/candlewick/journal.jsonl` | Every autopilot decision and outcome |
-| `~/.local/share/candlewick/analyses.md` | Every Claude analysis |
+| `~/.local/share/candlewick/analyses.md` | Every Claude analysis and strategy (readable text) |
+| `~/.local/share/candlewick/claude_history.json` | Claude results reopened by the app |
 | `~/.local/share/candlewick/candlewick.log` | Application log |
 
 ## Code layout

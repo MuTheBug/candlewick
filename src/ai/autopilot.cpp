@@ -1,5 +1,6 @@
 #include "ai/autopilot.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <nlohmann/json.hpp>
 
@@ -142,6 +143,10 @@ void Autopilot::launch(Inputs& in) {
     m.ticker = in.md.ticker();
     m.ins = *in.md.currentInstrument();
     m.chartIndicators = in.cfg.chart.indicators;
+    m.bids = in.md.bids(25);
+    m.asks = in.md.asks(25);
+    const auto& tr = in.md.trades();
+    m.trades.assign(tr.begin(), tr.begin() + static_cast<long>(std::min<size_t>(tr.size(), 200)));
 
     AccountSnapshot a;
     a.env = in.broker->env();

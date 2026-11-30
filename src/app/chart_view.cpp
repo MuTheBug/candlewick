@@ -16,11 +16,12 @@ namespace {
 
 constexpr ImPlotFlags kPlotFlags = ImPlotFlags_NoTitle | ImPlotFlags_NoLegend | ImPlotFlags_NoMouseText |
                                    ImPlotFlags_NoBoxSelect | ImPlotFlags_NoMenus;
+constexpr ImU32 kClaude = IM_COL32(190, 150, 255, 255);
 
 ImU32 withAlpha(ImU32 c, int a) { return (c & 0x00FFFFFFu) | (static_cast<ImU32>(a) << IM_COL32_A_SHIFT); }
 
-void dashedH(ImDrawList* dl, float x0, float x1, float y, ImU32 col, float dash = 4, float gap = 4) {
-    for (float x = x0; x < x1; x += dash + gap) dl->AddLine(ImVec2(x, y), ImVec2(std::min(x + dash, x1), y), col);
+void dashedH(ImDrawList* dl, float x0, float x1, float y, ImU32 col, float dash = 4, float gap = 4, float th = 1) {
+    for (float x = x0; x < x1; x += dash + gap) dl->AddLine(ImVec2(x, y), ImVec2(std::min(x + dash, x1), y), col, th);
 }
 
 void dashedV(ImDrawList* dl, float x, float y0, float y1, ImU32 col, float dash = 4, float gap = 4) {
@@ -58,15 +59,40 @@ struct TextRun {
     void gap(float px = 10) { pos.x += px; }
 };
 
+// Shortens `s` with "..." so it fits in `maxW` pixels.
+std::string fitText(const std::string& s, float maxW) {
+    if (ImGui::CalcTextSize(s.c_str()).x <= maxW) return s;
+    std::string t = s;
+    while (!t.empty() && ImGui::CalcTextSize((t + "...").c_str()).x > maxW) t.pop_back();
+    return t + "...";
+}
+
+void labelBox(ImDrawList* dl, ImVec2 at, const std::string& text, ImU32 bg, ImU32 fg) {
+    ImVec2 ts = ImGui::CalcTextSize(text.c_str());
+    dl->AddRectFilled(at, ImVec2(at.x + ts.x + 10, at.y + ts.y + 4), bg, 3);
+    dl->AddText(ImVec2(at.x + 5, at.y + 2), fg, text.c_str());
+}
+
 }  // namespace
 
-size_t ChartView::indexAt(double t) const {
+// ---------------------------------------------------------------------------
+// Lookups
+// ---------------------------------------------------------------------------
+
+size_t ChartView::indexAt(double x) const {
     if (xs_.empty()) return 0;
-    auto it = std::lower_bound(xs_.begin(), xs_.end(), t);
+    auto it = std::lower_bound(xs_.begin(), xs_.end(), x);
     if (it == xs_.end()) return xs_.size() - 1;
     size_t i = static_cast<size_t>(it - xs_.begin());
-    if (i > 0 && std::fabs(xs_[i - 1] - t) < std::fabs(xs_[i] - t)) --i;
+    if (i > 0 && std::fabs(xs_[i - 1] - x) < std::fabs(xs_[i] - x)) --i;
     return i;
+}
+
+double ChartView::xOfTime(double t) const {
+    if (!indexMode_ || times_.empty()) return t;
+    auto it = std::upper_bound(times_.begin(), times_.end(), t);
+    if (it == times_.begin()) return xs_.front();
+    return xs_[static_cast<size_t>(it - times_.begin()) - 1];
 }
 
 std::pair<size_t, size_t> ChartView::visibleRange() const {
@@ -85,10 +111,14 @@ int ChartView::indexTimeFormatter(double value, char* buf, int size, void* self)
     return std::snprintf(buf, static_cast<size_t>(size), "%s", t.substr(5, v->dateOnlyLabels_ ? 5 : 11).c_str());
 }
 
+// ---------------------------------------------------------------------------
+// Data
+// ---------------------------------------------------------------------------
+
 void ChartView::rebuild(const MarketData& md, const ChartSettings& s) {
-    std::string renkoKey = std::to_string(s.renkoUseAtr) + "/" + std::to_string(s.renkoAtrLength) + "/" +
-                           std::to_string(s.renkoBox);
-    std::string key = renkoKey + "|";
+    std::string renkoSettings = std::to_string(s.renkoUseAtr) + "/" + std::to_string(s.renkoAtrLength) + "/" +
+                                std::to_string(s.renkoBox);
+    std::string key = renkoSettings + "|";
     for (const auto& in : s.indicators) {
         key += in.id + ":" + std::to_string(in.color) + (in.visible ? "v" : "h");
         for (double p : in.params) key += "," + std::to_string(p);
@@ -96,28 +126,45 @@ void ChartView::rebuild(const MarketData& md, const ChartSettings& s) {
     }
     if (md.version() == cacheVersion_ && md.seriesId() == cacheSeries_ && s.type == cacheType_ && key == cacheKey_)
         return;
+
     const auto& c = md.candles();
     const bool sameSeries = md.seriesId() == cacheSeries_;
     const bool prepended = sameSeries && !c.empty() && cacheFirstRawT_ > 0 && c.front().t < cacheFirstRawT_;
     const bool wasIndex = indexMode_;
     const size_t oldCount = disp_.size();
-    const bool renkoChanged = renkoKey != cacheRenkoKey_;
     cacheVersion_ = md.version();
     cacheSeries_ = md.seriesId();
     cacheType_ = s.type;
     cacheKey_ = key;
-    cacheRenkoKey_ = renkoKey;
     cacheFirstRawT_ = c.empty() ? 0 : c.front().t;
 
     indexMode_ = s.type == ChartType::Renko;
     if (indexMode_) {
-        double box = !s.renkoUseAtr && s.renkoBox > 0 ? s.renkoBox : ind::renkoAtrBox(c, s.renkoAtrLength);
-        if (const Instrument* ins = md.currentInstrument(); ins && ins->tickSize > 0)
-            box = std::max(ins->tickSize, roundToStep(box, ins->tickSize));
-        // A box far smaller than price would produce an unreadable wall of bricks.
-        if (!c.empty()) box = std::max(box, c.back().c * 0.0002);
-        renkoBox_ = box;
-        disp_ = ind::renko(c, box);
+        // The box is fixed per symbol, timeframe and settings. Recomputing it
+        // from the live ATR on every tick would rebuild all the bricks and
+        // make the chart jump around.
+        std::string rk = std::to_string(md.seriesId()) + "|" + renkoSettings;
+        if (rk != renkoKey_ || renkoBox_ <= 0) {
+            double box = 0;
+            if (!s.renkoUseAtr && s.renkoBox > 0) {
+                box = s.renkoBox;
+            } else if (c.size() > static_cast<size_t>(s.renkoAtrLength) + 2) {
+                std::vector<Candle> closed(c.begin(), c.end() - 1);  // skip the forming bar
+                box = ind::renkoAtrBox(closed, s.renkoAtrLength);
+            }
+            if (box > 0) {
+                if (const Instrument* ins = md.currentInstrument(); ins && ins->tickSize > 0)
+                    box = std::max(ins->tickSize, roundToStep(box, ins->tickSize));
+                // A box far below the price would produce an unreadable wall of bricks.
+                box = std::max(box, c.back().c * 0.0002);
+                renkoBox_ = box;
+                renkoKey_ = rk;
+                needsInitialView_ = true;
+            } else {
+                renkoBox_ = 0;  // wait for enough history
+            }
+        }
+        disp_ = renkoBox_ > 0 ? ind::renko(c, renkoBox_) : std::vector<Candle>{};
     } else {
         disp_ = s.type == ChartType::HeikinAshi ? ind::heikinAshi(c) : c;
     }
@@ -129,16 +176,16 @@ void ChartView::rebuild(const MarketData& md, const ChartSettings& s) {
         xs_[i] = indexMode_ ? static_cast<double>(i) : disp_[i].t;
         closes_[i] = disp_[i].c;
     }
-    if (indexMode_ != wasIndex || (indexMode_ && renkoChanged)) {
+    if (indexMode_ != wasIndex) {
         needsInitialView_ = true;  // the x units changed
     } else if (indexMode_ && prepended && disp_.size() > oldCount) {
         // Older history adds bricks at the front; keep the same bricks on screen.
         double d = static_cast<double>(disp_.size() - oldCount);
         xMin_ += d;
         xMax_ += d;
-        lastBarT_ += d;
+        lastBarX_ += d;
     }
-    // Indicators follow what is drawn for Renko (bricks), and the real candles otherwise.
+    // Indicators follow what is drawn for Renko (bricks), the real candles otherwise.
     const std::vector<Candle>& src = indexMode_ ? disp_ : c;
     inds_.clear();
     for (const auto& in : s.indicators) {
@@ -149,20 +196,150 @@ void ChartView::rebuild(const MarketData& md, const ChartSettings& s) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Navigation
+// ---------------------------------------------------------------------------
+
+void ChartView::handleInput(ChartSettings& s) {
+    ImGuiIO& io = ImGui::GetIO();
+    const double span = xMax_ - xMin_;
+    auto priceAt = [&](float py) { return yMax_ - (py - plotTop_) / std::max(1.0f, plotH_) * (yMax_ - yMin_); };
+    auto timeAt = [&](float px) { return xMin_ + (px - plotLeft_) / std::max(1.0f, plotW_) * span; };
+    auto zoomX = [&](double anchor, double factor) {
+        double newSpan = std::clamp(span * factor, tf_ * 8, tf_ * 30000);
+        double f = newSpan / span;
+        xMin_ = anchor - (anchor - xMin_) * f;
+        xMax_ = anchor + (xMax_ - anchor) * f;
+    };
+
+    // Price axis: wheel or drag scales prices and switches auto-scale off.
+    if (priceAxisHovered_) {
+        if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+            s.autoScale = true;
+            axisDragging_ = false;
+            return;
+        }
+        if (io.MouseWheel != 0) {
+            s.autoScale = false;
+            double anchor = priceAt(io.MousePos.y);
+            double f = std::pow(0.88, static_cast<double>(io.MouseWheel));
+            yMin_ = anchor - (anchor - yMin_) * f;
+            yMax_ = anchor + (yMax_ - anchor) * f;
+        }
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            axisDragging_ = true;
+            s.autoScale = false;
+        }
+    }
+    if (axisDragging_) {
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            axisDragging_ = false;
+        } else if (io.MouseDelta.y != 0) {
+            double mid = (yMin_ + yMax_) / 2;
+            double half = (yMax_ - yMin_) / 2 * std::exp(static_cast<double>(io.MouseDelta.y) * 0.006);
+            yMin_ = mid - half;
+            yMax_ = mid + half;
+        }
+    }
+
+    // Chart area. The wheel is handled here (ImPlot's own wheel zoom is off)
+    // so touchpads, which send many small wheel steps, zoom smoothly.
+    if (anyHovered_ && !priceAxisHovered_) {
+        double wheel = io.MouseWheel, swipe = io.MouseWheelH;
+        if (io.KeyShift && wheel != 0) {
+            swipe += wheel;
+            wheel = 0;
+        }
+        if (wheel != 0) zoomX(std::clamp(timeAt(io.MousePos.x), xMin_, xMax_), std::pow(0.88, wheel));
+        if (swipe != 0) {
+            double d = swipe * span * 0.05;
+            xMin_ += d;
+            xMax_ += d;
+        }
+        if (!s.autoScale && mainHovered_ && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) priceDragging_ = true;
+        if (!io.WantTextInput && !io.KeyCtrl) {
+            double step = (xMax_ - xMin_) * 0.1;
+            if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) xMin_ -= step, xMax_ -= step;
+            if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) xMin_ += step, xMax_ += step;
+            double mid = (xMin_ + xMax_) / 2;
+            if (ImGui::IsKeyPressed(ImGuiKey_UpArrow) || ImGui::IsKeyPressed(ImGuiKey_Equal) ||
+                ImGui::IsKeyPressed(ImGuiKey_KeypadAdd))
+                zoomX(mid, 0.8);
+            if (ImGui::IsKeyPressed(ImGuiKey_DownArrow) || ImGui::IsKeyPressed(ImGuiKey_Minus) ||
+                ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract))
+                zoomX(mid, 1.25);
+            if (ImGui::IsKeyPressed(ImGuiKey_End)) goLatest_ = true;
+            if (ImGui::IsKeyPressed(ImGuiKey_Home)) needsInitialView_ = true;
+        }
+    }
+    // With auto-scale off, dragging the chart also moves it up and down.
+    if (priceDragging_) {
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            priceDragging_ = false;
+        } else if (io.MouseDelta.y != 0) {
+            double d = io.MouseDelta.y / std::max(1.0f, plotH_) * (yMax_ - yMin_);
+            yMin_ += d;
+            yMax_ += d;
+        }
+    }
+}
+
+void ChartView::clampView() {
+    if (xs_.empty()) return;
+    double span = std::clamp(xMax_ - xMin_, tf_ * 8, tf_ * 30000);
+    xMax_ = xMin_ + span;
+    // Never let the bars leave the screen entirely.
+    double maxMin = xs_.back() - tf_ * 5;
+    double minMax = xs_.front() + tf_ * 5;
+    if (xMin_ > maxMin) {
+        xMin_ = maxMin;
+        xMax_ = xMin_ + span;
+    }
+    if (xMax_ < minMax) {
+        xMax_ = minMax;
+        xMin_ = xMax_ - span;
+    }
+}
+
+void ChartView::setupX(bool bottom) {
+    ImPlotAxisFlags xf = ImPlotAxisFlags_NoMenus | ImPlotAxisFlags_NoHighlight | (bottom ? 0 : ImPlotAxisFlags_NoTickLabels);
+    ImPlot::SetupAxis(ImAxis_X1, nullptr, xf);
+    if (indexMode_) ImPlot::SetupAxisFormat(ImAxis_X1, indexTimeFormatter, this);
+    else ImPlot::SetupAxisScale(ImAxis_X1, ImPlotScale_Time);
+    ImPlot::SetupAxisLinks(ImAxis_X1, &xMin_, &xMax_);
+    ImPlot::SetupAxisZoomConstraints(ImAxis_X1, tf_ * 8, tf_ * 30000);
+}
+
+bool ChartView::chip(const char* text, float right, float bottom, bool active) {
+    ImDrawList* dl = ImPlot::GetPlotDrawList();
+    ImVec2 ts = ImGui::CalcTextSize(text);
+    ImVec2 a(right - ts.x - 14, bottom - ts.y - 6), b(right, bottom);
+    bool hover = ImGui::IsMouseHoveringRect(a, b);
+    ImU32 bg = active ? withAlpha(theme::kAccent, hover ? 255 : 210) : IM_COL32(40, 47, 60, hover ? 255 : 215);
+    dl->AddRectFilled(a, b, bg, 4);
+    dl->AddText(ImVec2(a.x + 7, a.y + 3), active ? IM_COL32(12, 14, 18, 255) : theme::kText, text);
+    if (hover) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    return hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+}
+
+// ---------------------------------------------------------------------------
+// Frame
+// ---------------------------------------------------------------------------
+
 void ChartView::draw(MarketData& md, ChartSettings& s, const std::vector<PriceLine>& lines,
-                     const std::vector<ChartMarker>& markers) {
+                     const std::vector<ChartMarker>& markers, const StrategyOverlay* overlay) {
     if (const Instrument* ins = md.currentInstrument()) priceDecimals_ = decimalsOf(ins->tickSizeStr);
     else if (!md.candles().empty()) priceDecimals_ = md.candles().back().c < 1 ? 6 : (md.candles().back().c < 100 ? 4 : 2);
     std::snprintf(yFmt_, sizeof(yFmt_), "%%.%df", std::clamp(priceDecimals_, 0, 10));
 
     rebuild(md, s);
-    tf_ = indexMode_ ? 1.0 : md.timeframe().seconds;  // width of one slot in x units
+    tf_ = indexMode_ ? 1.0 : md.timeframe().seconds;
 
     ImVec2 avail = ImGui::GetContentRegionAvail();
     if (disp_.empty()) {
         std::string msg = md.error().empty() ? (md.loading() ? "Loading " + md.symbol() + " ..." : "No data yet")
                                              : md.error();
-        if (indexMode_ && !md.candles().empty())
+        if (indexMode_ && md.candles().size() > 20)
             msg = "No Renko bricks yet: price has not moved one box (" + fmt(renkoBox_, priceDecimals_) + ")";
         ImVec2 ts = ImGui::CalcTextSize(msg.c_str());
         ImGui::SetCursorPos(ImVec2(ImGui::GetCursorPosX() + (avail.x - ts.x) / 2,
@@ -171,23 +348,41 @@ void ChartView::draw(MarketData& md, ChartSettings& s, const std::vector<PriceLi
         return;
     }
 
-    // View: initial window, follow the live bar, page in older history.
+    // View: initial window, follow the live bar, requests, user input.
     if (md.seriesId() != viewSeries_) {
         viewSeries_ = md.seriesId();
         needsInitialView_ = true;
-        lastBarT_ = 0;
+        lastBarX_ = -1;
     }
-    double lastT = xs_.back();
+    const double lastX = xs_.back();
     if (needsInitialView_) {
-        xMin_ = lastT - tf_ * 140;
-        xMax_ = lastT + tf_ * 12;
+        xMin_ = lastX - tf_ * 140;
+        xMax_ = lastX + tf_ * 12;
         needsInitialView_ = false;
-    } else if (lastBarT_ > 0 && lastT > lastBarT_ && xMax_ >= lastBarT_) {
-        double d = lastT - lastBarT_;
+    } else if (lastBarX_ >= 0 && lastX > lastBarX_ && xMax_ >= lastBarX_) {
+        // A new bar/brick appeared while the latest one was on screen: scroll with it.
+        double d = lastX - lastBarX_;
         xMin_ += d;
         xMax_ += d;
     }
-    lastBarT_ = lastT;
+    lastBarX_ = lastX;
+    if (goLatest_) {
+        double d = lastX + tf_ * 12 - xMax_;
+        xMin_ += d;
+        xMax_ += d;
+        goLatest_ = false;
+    }
+    if (focusT1_ > 0) {
+        double a = xOfTime(focusT0_), b = xOfTime(focusT1_);
+        if (b < a) std::swap(a, b);
+        double pad = std::max(b - a, tf_ * 10) * 0.9 + tf_ * 8;
+        xMin_ = a - pad;
+        xMax_ = b + pad;
+        focusT0_ = focusT1_ = 0;
+    }
+    handleInput(s);
+    clampView();
+    anyHovered_ = false;
     if (xMin_ < xs_.front() + tf_ * 10 && !md.historyExhausted() && !md.loading()) md.loadOlder();
 
     std::vector<const Ind*> panes;
@@ -199,18 +394,16 @@ void ChartView::draw(MarketData& md, ChartSettings& s, const std::vector<PriceLi
         rowRatios_[0] = rows == 1 ? 1.0f : std::max(1.8f, 3.0f - 0.3f * (rows - 1));
     }
 
-    auto& ps = ImPlot::GetStyle();
-    ps.UseLocalTime = s.localTime;
-
-    hoverIdx_ = hoverT_ >= 0 ? static_cast<long>(indexAt(hoverT_)) : -1;
+    ImPlot::GetStyle().UseLocalTime = s.localTime;
+    hoverIdx_ = hoverX_ >= 0 ? static_cast<long>(indexAt(hoverX_)) : -1;
     if (ImPlot::BeginSubplots("##cw_chart", rows, 1, avail, ImPlotSubplotFlags_NoTitle | ImPlotSubplotFlags_NoMenus,
                               rowRatios_.data())) {
-        drawMain(md, s, lines, markers, rows == 1);
-        for (size_t p = 0; p < panes.size(); ++p) drawPane(md, *panes[p], p + 1 == panes.size());
+        drawMain(md, s, lines, markers, overlay, rows == 1);
+        for (size_t p = 0; p < panes.size(); ++p) drawPane(*panes[p], p + 1 == panes.size());
         ImPlot::EndSubplots();
     }
-    hoverT_ = nextHoverT_;
-    nextHoverT_ = -1;
+    hoverX_ = nextHoverX_;
+    nextHoverX_ = -1;
 }
 
 void ChartView::drawLines(const ind::Output& out, size_t i0, size_t i1, int uid) {
@@ -241,7 +434,7 @@ void ChartView::drawLines(const ind::Output& out, size_t i0, size_t i1, int uid)
     float halfW = 0;
     {
         ImVec2 a = ImPlot::PlotToPixels(xMin_, 0), b = ImPlot::PlotToPixels(xMax_, 0);
-        double pps = (b.x - a.x) / std::max(1.0, xMax_ - xMin_);
+        double pps = (b.x - a.x) / std::max(1e-9, xMax_ - xMin_);
         halfW = static_cast<float>(std::max(0.5, tf_ * pps * 0.36));
     }
 
@@ -300,8 +493,8 @@ void ChartView::drawCrosshair(bool hoveredHere, bool bottom, bool pricePane) {
     ImPlot::PushPlotClipRect();
     ImDrawList* dl = ImPlot::GetPlotDrawList();
     ImVec2 pos = ImPlot::GetPlotPos(), size = ImPlot::GetPlotSize();
-    if (hoverT_ >= 0) {
-        float x = ImPlot::PlotToPixels(hoverT_, 0).x;
+    if (hoverX_ >= 0) {
+        float x = ImPlot::PlotToPixels(hoverX_, 0).x;
         dashedV(dl, x, pos.y, pos.y + size.y, theme::kCrosshair);
     }
     if (hoveredHere) {
@@ -315,14 +508,97 @@ void ChartView::drawCrosshair(bool hoveredHere, bool bottom, bool pricePane) {
         std::string v = pricePane ? fmt(mp.y, priceDecimals_) : valueText(mp.y);
         ImPlot::TagY(mp.y, theme::v4(IM_COL32(70, 78, 92, 255)), "%s", v.c_str());
     }
-    if (bottom && hoverT_ >= 0) {
-        std::string t = times_.empty() ? std::string() : fmtTime(times_[indexAt(hoverT_)], ImPlot::GetStyle().UseLocalTime);
-        ImPlot::TagX(hoverT_, theme::v4(IM_COL32(70, 78, 92, 255)), "%s", t.c_str());
+    if (bottom && hoverX_ >= 0 && !times_.empty()) {
+        std::string t = fmtTime(times_[indexAt(hoverX_)], ImPlot::GetStyle().UseLocalTime);
+        ImPlot::TagX(hoverX_, theme::v4(IM_COL32(70, 78, 92, 255)), "%s", t.c_str());
+    }
+}
+
+void ChartView::drawOverlay(const StrategyOverlay& o) {
+    ImDrawList* dl = ImPlot::GetPlotDrawList();
+    ImVec2 plotPos = ImPlot::GetPlotPos(), plotSize = ImPlot::GetPlotSize();
+    const auto X = [](double x) { return ImPlot::PlotToPixels(x, 0, ImAxis_X1, ImAxis_Y1).x; };
+    const auto Y = [](double p) { return ImPlot::PlotToPixels(0, p, ImAxis_X1, ImAxis_Y1).y; };
+
+    // Key levels. Labels are stacked so close levels do not overlap.
+    std::vector<std::pair<float, size_t>> order;
+    for (size_t i = 0; i < o.levels.size(); ++i) order.push_back({Y(o.levels[i].first), i});
+    std::sort(order.begin(), order.end());
+    float nextFree = -1e9f;
+    const float lineH = ImGui::GetTextLineHeight() + 4;
+    for (const auto& [y, i] : order) {
+        const auto& [price, label] = o.levels[i];
+        if (y < plotPos.y || y > plotPos.y + plotSize.y) continue;
+        // Fade the levels while an example trade is selected so it stays readable.
+        const bool dim = o.highlight >= 0;
+        dashedH(dl, plotPos.x, plotPos.x + plotSize.x, y, withAlpha(kClaude, dim ? 70 : 170), 8, 5);
+        std::string text = fitText(label, plotSize.x * 0.35f) + "  " + fmt(price, priceDecimals_);
+        ImVec2 ts = ImGui::CalcTextSize(text.c_str());
+        float lx = std::max(plotPos.x + 4, plotPos.x + plotSize.x - ts.x - 18);
+        float ly = std::max(y - lineH - 1, nextFree);
+        nextFree = ly + lineH + 1;
+        labelBox(dl, ImVec2(lx, ly), text, IM_COL32(30, 24, 45, dim ? 90 : 225), withAlpha(kClaude, dim ? 110 : 255));
+    }
+
+    // Example trades, drawn like a position tool.
+    for (size_t k = 0; k < o.trades.size(); ++k) {
+        const ExampleTrade& t = o.trades[k];
+        double xa = xOfTime(t.entryTime);
+        double xb = t.exitTime > 0 ? xOfTime(t.exitTime) : xs_.back();
+        if (xb < xa + tf_ * 2) xb = xa + tf_ * 2;
+        if (xb < xMin_ - tf_ || xa > xMax_ + tf_) continue;
+        bool hl = static_cast<int>(k) == o.highlight;
+        int alpha = !t.valid ? 18 : hl ? 80 : 45;
+        float x0 = X(xa), x1 = X(xb);
+        float yE = Y(t.entryPrice), yS = Y(t.stopLoss), yT = Y(t.takeProfit);
+        dl->AddRectFilled(ImVec2(x0, std::min(yE, yT)), ImVec2(x1, std::max(yE, yT)), withAlpha(theme::kUp, alpha));
+        dl->AddRectFilled(ImVec2(x0, std::min(yE, yS)), ImVec2(x1, std::max(yE, yS)), withAlpha(theme::kDown, alpha));
+        dl->AddLine(ImVec2(x0, yE), ImVec2(x1, yE), IM_COL32(235, 235, 245, t.valid ? 220 : 110), hl ? 2.0f : 1.2f);
+        if (hl) dl->AddRect(ImVec2(x0, std::min(yS, yT)), ImVec2(x1, std::max(yS, yT)), kClaude, 0, 0, 2.0f);
+        // Entry arrow.
+        float sz = 6;
+        if (t.isLong)
+            dl->AddTriangleFilled(ImVec2(x0, yE + 2), ImVec2(x0 - sz, yE + 2 + sz * 1.6f), ImVec2(x0 + sz, yE + 2 + sz * 1.6f), kClaude);
+        else
+            dl->AddTriangleFilled(ImVec2(x0, yE - 2), ImVec2(x0 - sz, yE - 2 - sz * 1.6f), ImVec2(x0 + sz, yE - 2 - sz * 1.6f), kClaude);
+        // Exit.
+        if (t.exitPrice > 0) {
+            float yX = Y(t.exitPrice);
+            ImU32 col = t.result > 0 ? theme::kUp : t.result < 0 ? theme::kDown : theme::kText;
+            dl->AddLine(ImVec2(x0, yE), ImVec2(x1, yX), withAlpha(col, 160), 1.0f);
+            dl->AddCircleFilled(ImVec2(x1, yX), 4.5f, col);
+            dl->AddCircle(ImVec2(x1, yX), 4.5f, IM_COL32(10, 12, 16, 255));
+        }
+        // Label above the box: in full when it fits (or is selected), else just "#n".
+        std::string text = t.label;
+        if (!hl && ImGui::CalcTextSize(text.c_str()).x > (x1 - x0) + 30) text = text.substr(0, text.find(' '));
+        ImVec2 ts = ImGui::CalcTextSize(text.c_str());
+        float top = std::min({yE, yS, yT});
+        labelBox(dl, ImVec2(x0, top - ts.y - 7), text, hl ? kClaude : IM_COL32(30, 24, 45, 230),
+                 hl ? IM_COL32(12, 14, 18, 255) : kClaude);
+    }
+
+    // The setup the strategy sees now, drawn to the right of the last bar.
+    if (o.hasSetup && o.setupEntry > 0) {
+        float x0 = std::max(plotPos.x, X(xs_.back()));
+        float x1 = plotPos.x + plotSize.x;
+        if (x0 < x1 - 10) {
+            auto line = [&](double price, ImU32 col, const std::string& text) {
+                if (price <= 0) return;
+                float y = Y(price);
+                dashedH(dl, x0, x1, y, col, 6, 4, 1.5f);
+                labelBox(dl, ImVec2(x0 + 4, y - ImGui::GetTextLineHeight() - 5), text, IM_COL32(20, 24, 32, 220), col);
+            };
+            line(o.setupTarget, theme::kUp, "Target " + fmt(o.setupTarget, priceDecimals_));
+            line(o.setupStop, theme::kDown, "Stop " + fmt(o.setupStop, priceDecimals_));
+            line(o.setupEntry, kClaude,
+                 std::string("Setup ") + (o.setupLong ? "LONG" : "SHORT") + " entry " + fmt(o.setupEntry, priceDecimals_));
+        }
     }
 }
 
 void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<PriceLine>& lines,
-                         const std::vector<ChartMarker>& markers, bool bottom) {
+                         const std::vector<ChartMarker>& markers, const StrategyOverlay* overlay, bool bottom) {
     if (!ImPlot::BeginPlot("##main", ImVec2(-1, 0), kPlotFlags)) return;
     auto [i0, i1] = visibleRange();
     dateOnlyLabels_ = i1 > i0 && times_[i1 - 1] - times_[i0] > 3 * 86400.0;
@@ -333,13 +609,8 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
     double lo = INFINITY, hi = -INFINITY, maxVol = 0;
     for (size_t i = i0; i < i1; ++i) {
         const Candle& c = disp_[i];
-        if (lineType) {
-            lo = std::min(lo, c.c);
-            hi = std::max(hi, c.c);
-        } else {
-            lo = std::min(lo, c.l);
-            hi = std::max(hi, c.h);
-        }
+        lo = std::min(lo, lineType ? c.c : c.l);
+        hi = std::max(hi, lineType ? c.c : c.h);
         maxVol = std::max(maxVol, c.v);
     }
     for (const auto& in : inds_) {
@@ -355,35 +626,55 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
             }
         }
     }
+    if (overlay) {
+        // Keep Claude's example trades fully in view.
+        for (const auto& t : overlay->trades) {
+            double xa = xOfTime(t.entryTime), xb = t.exitTime > 0 ? xOfTime(t.exitTime) : xs_.back();
+            if (xb < xMin_ || xa > xMax_) continue;
+            for (double p : {t.entryPrice, t.stopLoss, t.takeProfit}) {
+                if (p <= 0) continue;
+                lo = std::min(lo, p);
+                hi = std::max(hi, p);
+            }
+        }
+    }
     if (!(lo < hi)) {
         double c = disp_.back().c;
         lo = c * 0.99;
         hi = c * 1.01;
     }
-    double pad = (hi - lo) * 0.08;
-    if (s.showVolume) lo -= (hi - lo) * 0.12;  // leave room for the volume histogram
+    if (s.autoScale || !(yMax_ > yMin_)) {
+        double pad = (hi - lo) * 0.08;
+        double volRoom = s.showVolume ? (hi - lo) * 0.12 : 0;  // room for the volume histogram
+        yMin_ = lo - pad - volRoom;
+        yMax_ = hi + pad;
+    }
 
-    ImPlotAxisFlags xf = ImPlotAxisFlags_NoMenus | ImPlotAxisFlags_NoHighlight | (bottom ? 0 : ImPlotAxisFlags_NoTickLabels);
-    ImPlot::SetupAxis(ImAxis_X1, nullptr, xf);
-    if (indexMode_) ImPlot::SetupAxisFormat(ImAxis_X1, indexTimeFormatter, this);
-    else ImPlot::SetupAxisScale(ImAxis_X1, ImPlotScale_Time);
-    ImPlot::SetupAxisLinks(ImAxis_X1, &xMin_, &xMax_);
-    ImPlot::SetupAxisZoomConstraints(ImAxis_X1, tf_ * 8, tf_ * 30000);
+    setupX(bottom);
     ImPlot::SetupAxis(ImAxis_Y1, nullptr, ImPlotAxisFlags_Opposite | ImPlotAxisFlags_NoMenus | ImPlotAxisFlags_NoSideSwitch);
     ImPlot::SetupAxisFormat(ImAxis_Y1, yFmt_);
-    ImPlot::SetupAxisLimits(ImAxis_Y1, lo - pad, hi + pad, s.autoScale ? ImPlotCond_Always : ImPlotCond_Once);
+    ImPlot::SetupAxisLimits(ImAxis_Y1, yMin_, yMax_, ImPlotCond_Always);  // price range is managed here
     if (s.showVolume) {
         ImPlot::SetupAxis(ImAxis_Y2, nullptr, ImPlotAxisFlags_NoDecorations | ImPlotAxisFlags_NoHighlight | ImPlotAxisFlags_NoMenus);
         ImPlot::SetupAxisLimits(ImAxis_Y2, 0, std::max(1e-9, maxVol) * 5.5, ImPlotCond_Always);
     }
     ImPlot::SetupFinish();
 
-    const auto X = [](double t) { return ImPlot::PlotToPixels(t, 0, ImAxis_X1, ImAxis_Y1).x; };
+    const auto X = [](double x) { return ImPlot::PlotToPixels(x, 0, ImAxis_X1, ImAxis_Y1).x; };
     const auto Y = [](double p) { return ImPlot::PlotToPixels(0, p, ImAxis_X1, ImAxis_Y1).y; };
-    double pps = (X(xMax_) - X(xMin_)) / std::max(1.0, xMax_ - xMin_);
+    double pps = (X(xMax_) - X(xMin_)) / std::max(1e-9, xMax_ - xMin_);
     float halfW = static_cast<float>(std::max(0.5, tf_ * pps * (indexMode_ ? 0.46 : 0.36)));
     const float fullHalfW = static_cast<float>(std::max(0.5, tf_ * pps * 0.48));
     ImVec2 plotPos = ImPlot::GetPlotPos(), plotSize = ImPlot::GetPlotSize();
+    plotLeft_ = plotPos.x;
+    plotTop_ = plotPos.y;
+    plotW_ = plotSize.x;
+    plotH_ = plotSize.y;
+    bool hovered = ImPlot::IsPlotHovered();
+    mainHovered_ = hovered;
+    priceAxisHovered_ = ImPlot::IsAxisHovered(ImAxis_Y1);
+    if (hovered || priceAxisHovered_ || (bottom && ImPlot::IsAxisHovered(ImAxis_X1))) anyHovered_ = true;
+    if (priceAxisHovered_) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
 
     ImPlot::PushPlotClipRect();
     ImDrawList* dl = ImPlot::GetPlotDrawList();
@@ -429,8 +720,8 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
                 }
                 if (s.type == ChartType::Bars) {
                     dl->AddLine(ImVec2(x, yh), ImVec2(x, yl), col, 1.5f);
-                    dl->AddLine(ImVec2(x - halfW, yo), ImVec2(x, yo), col, 1.5f);
-                    dl->AddLine(ImVec2(x, yc), ImVec2(x + halfW, yc), col, 1.5f);
+                    dl->AddLine(ImVec2(x - hw, yo), ImVec2(x, yo), col, 1.5f);
+                    dl->AddLine(ImVec2(x, yc), ImVec2(x + hw, yc), col, 1.5f);
                     continue;
                 }
                 float top = std::min(yo, yc), bot = std::max(yo, yc);
@@ -491,6 +782,7 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
 
     ImPlot::PushPlotClipRect();
     dl = ImPlot::GetPlotDrawList();
+    if (overlay) drawOverlay(*overlay);
 
     // Position / order / stop lines.
     for (const auto& pl : lines) {
@@ -530,9 +822,8 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
     for (const auto& pl : lines) ImPlot::TagY(pl.price, theme::v4(pl.color), yFmt_, pl.price);
     ImPlot::TagY(lastPx, theme::v4(lastCol), yFmt_, lastPx);
 
-    bool hovered = ImPlot::IsPlotHovered();
     if (hovered) {
-        nextHoverT_ = xs_[indexAt(ImPlot::GetPlotMousePos().x)];
+        nextHoverX_ = xs_[indexAt(ImPlot::GetPlotMousePos().x)];
         if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) needsInitialView_ = true;
     }
     drawCrosshair(hovered, bottom, true);
@@ -592,12 +883,21 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
         ImVec2 ts = ImGui::CalcTextSize(msg);
         dl->AddText(ImVec2(plotPos.x + plotSize.x - ts.x - 10, plotPos.y + 6), theme::kTextDim, msg);
     }
+
+    // Chips: price auto-scale toggle and "back to the latest bar".
+    float right = plotPos.x + plotSize.x - 6, bottomY = plotPos.y + plotSize.y - 6;
+    if (chip("Auto", right, bottomY, s.autoScale)) s.autoScale = !s.autoScale;
+    if (ImGui::IsMouseHoveringRect(ImVec2(right - 60, bottomY - 30), ImVec2(right, bottomY)))
+        ImGui::SetTooltip("Auto-scale prices (or double-click the price axis).\nDrag or scroll the price axis to scale by hand.");
+    if (xs_.back() > xMax_ - tf_ * 0.5 || xs_.back() < xMin_) {
+        float autoW = ImGui::CalcTextSize("Auto").x + 14;
+        if (chip("Latest >>", right - autoW - 6, bottomY, false)) goLatest_ = true;
+    }
     ImPlot::PopPlotClipRect();
     ImPlot::EndPlot();
 }
 
-void ChartView::drawPane(const MarketData& md, const Ind& in, bool bottom) {
-    (void)md;
+void ChartView::drawPane(const Ind& in, bool bottom) {
     char id[32];
     std::snprintf(id, sizeof(id), "##pane%d", in.inst.uid);
     if (!ImPlot::BeginPlot(id, ImVec2(-1, 0), kPlotFlags)) return;
@@ -632,16 +932,14 @@ void ChartView::drawPane(const MarketData& md, const Ind& in, bool bottom) {
     }
     double pad = (hi - lo) * (fixed ? 0.04 : 0.1);
 
-    ImPlotAxisFlags xf = ImPlotAxisFlags_NoMenus | ImPlotAxisFlags_NoHighlight | (bottom ? 0 : ImPlotAxisFlags_NoTickLabels);
-    ImPlot::SetupAxis(ImAxis_X1, nullptr, xf);
-    if (indexMode_) ImPlot::SetupAxisFormat(ImAxis_X1, indexTimeFormatter, this);
-    else ImPlot::SetupAxisScale(ImAxis_X1, ImPlotScale_Time);
-    ImPlot::SetupAxisLinks(ImAxis_X1, &xMin_, &xMax_);
-    ImPlot::SetupAxisZoomConstraints(ImAxis_X1, tf_ * 8, tf_ * 30000);
+    setupX(bottom);
     ImPlot::SetupAxis(ImAxis_Y1, nullptr, ImPlotAxisFlags_Opposite | ImPlotAxisFlags_NoMenus | ImPlotAxisFlags_NoSideSwitch);
     ImPlot::SetupAxisFormat(ImAxis_Y1, compactFormatter);
     ImPlot::SetupAxisLimits(ImAxis_Y1, lo - pad, hi + pad, ImPlotCond_Always);
     ImPlot::SetupFinish();
+
+    bool hovered = ImPlot::IsPlotHovered();
+    if (hovered || (bottom && ImPlot::IsAxisHovered(ImAxis_X1))) anyHovered_ = true;
 
     ImVec2 plotPos = ImPlot::GetPlotPos(), plotSize = ImPlot::GetPlotSize();
     ImPlot::PushPlotClipRect();
@@ -654,9 +952,8 @@ void ChartView::drawPane(const MarketData& md, const Ind& in, bool bottom) {
 
     drawLines(out, i0, i1, in.inst.uid);
 
-    bool hovered = ImPlot::IsPlotHovered();
     if (hovered) {
-        nextHoverT_ = xs_[indexAt(ImPlot::GetPlotMousePos().x)];
+        nextHoverX_ = xs_[indexAt(ImPlot::GetPlotMousePos().x)];
         if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) needsInitialView_ = true;
     }
     drawCrosshair(hovered, bottom, false);

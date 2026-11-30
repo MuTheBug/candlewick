@@ -37,6 +37,7 @@ App::App(SDL_Window* window, theme::Fonts fonts) : window_(window), fonts_(fonts
     }
     switchEnv(startEnv);
     changeSeries(cfg_.category, cfg_.symbol, cfg_.tfIndex);
+    loadHistory();
     logInfo("Candlewick started. Data: " + dataDir() + "  Config: " + configDir());
 }
 
@@ -197,7 +198,10 @@ void App::frame() {
     std::vector<PriceLine> lines;
     std::vector<ChartMarker> markers;
     collectChartAnnotations(lines, markers);
-    chart_.draw(md_, cfg_.chart, lines, markers);
+    ensureVerified();
+    StrategyOverlay overlay;
+    bool hasOverlay = buildOverlay(overlay);
+    chart_.draw(md_, cfg_.chart, lines, markers, hasOverlay ? &overlay : nullptr);
     ImGui::EndChild();
     ImGui::SameLine(0, 0);
     ImGui::BeginGroup();
@@ -468,13 +472,19 @@ void App::drawToolbar() {
     flow(buttonW("Reset view"), st.ItemSpacing.x);
     if (ImGui::Button("Reset view")) chart_.resetView();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Or double-click the chart");
-    const char* askLabel = analyst_.busy() ? "Claude is analyzing..." : "Ask Claude";
+    const char* askLabel = analyst_.busy() ? "Claude is working..." : "Ask Claude";
     flow(buttonW(askLabel), 14);
     ImGui::BeginDisabled(analyst_.busy());
     if (ImGui::Button(askLabel)) startAnalysis();
-    ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("Send this chart to Claude for an analysis (see the Claude tab)");
+    flow(buttonW("Claude strategy"), st.ItemSpacing.x);
+    ImGui::PushStyleColor(ImGuiCol_Button, theme::v4(IM_COL32(88, 60, 140, 255)));
+    if (ImGui::Button("Claude strategy")) startStrategy();
+    ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("Claude suggests a strategy for this market and draws past examples on the chart");
+    ImGui::EndDisabled();
     if (md_.loading()) {
         ImGui::SameLine(0, 12);
         ImGui::TextDisabled("loading...");

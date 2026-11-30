@@ -38,7 +38,7 @@ add_library(candlewick_core STATIC
   src/bybit/parse.cpp src/bybit/rest.cpp
   src/indicators/indicators.cpp
   src/trading/paper_broker.cpp src/trading/bybit_broker.cpp src/trading/risk.cpp
-  src/ai/claude_cli.cpp src/ai/prompt.cpp src/ai/autopilot.cpp
+  src/ai/claude_cli.cpp src/ai/prompt.cpp src/ai/autopilot.cpp src/ai/strategy.cpp
   src/market/market_data.cpp src/app/config.cpp)
 target_include_directories(candlewick_core PUBLIC src third_party)
 target_link_libraries(candlewick_core PUBLIC CURL::libcurl OpenSSL::Crypto Threads::Threads)

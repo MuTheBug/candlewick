@@ -25,6 +25,58 @@ double closedValue(const ind::Series& s) {
 
 std::string px(double v, int d) { return isNum(v) ? fmt(v, d) : "n/a"; }
 
+std::string size(double v) { return v >= 1000 ? fmtCompact(v) : fmt(v, v >= 10 ? 2 : 4); }
+
+// Order book and trade-flow section (empty when no live data).
+std::string bookContext(const MarketSnapshot& m, int pd) {
+    std::ostringstream o;
+    if (!m.bids.empty() && !m.asks.empty()) {
+        const auto& bb = m.bids.front();
+        const auto& ba = m.asks.front();
+        double mid = (bb.price + ba.price) / 2;
+        double bidSum = 0, askSum = 0;
+        for (const auto& l : m.bids) bidSum += l.size;
+        for (const auto& l : m.asks) askSum += l.size;
+        o << "\n## Order book (live snapshot, " << m.bids.size() << " levels per side)\n";
+        o << "Best bid " << fmt(bb.price, pd) << " x " << size(bb.size) << ", best ask " << fmt(ba.price, pd) << " x "
+          << size(ba.size) << ", spread " << fmt(ba.price - bb.price, pd) << " ("
+          << fmt((ba.price - bb.price) / mid * 100, 4) << "%)\n";
+        double total = bidSum + askSum;
+        o << "Resting size: bids " << size(bidSum) << ", asks " << size(askSum) << " (bids "
+          << fmt(total > 0 ? bidSum / total * 100 : 50, 0) << "% of the visible book)\n";
+        auto walls = [&](std::vector<BookLevel> v) {
+            std::sort(v.begin(), v.end(), [](const BookLevel& a, const BookLevel& b) { return a.size > b.size; });
+            std::string out;
+            for (size_t i = 0; i < v.size() && i < 3; ++i)
+                out += (i ? ", " : "") + fmt(v[i].price, pd) + " x " + size(v[i].size);
+            return out;
+        };
+        o << "Largest bids: " << walls(m.bids) << "; largest asks: " << walls(m.asks) << "\n";
+        o << "Asks (nearest first): ";
+        for (size_t i = 0; i < m.asks.size() && i < 12; ++i) o << (i ? "; " : "") << fmt(m.asks[i].price, pd) << " x " << size(m.asks[i].size);
+        o << "\nBids (nearest first): ";
+        for (size_t i = 0; i < m.bids.size() && i < 12; ++i) o << (i ? "; " : "") << fmt(m.bids[i].price, pd) << " x " << size(m.bids[i].size);
+        o << "\n";
+    }
+    if (!m.trades.empty()) {
+        double buy = 0, sell = 0, notional = 0, vol = 0;
+        const PublicTrade* biggest = &m.trades.front();
+        for (const auto& t : m.trades) {
+            (t.buy ? buy : sell) += t.size;
+            notional += t.price * t.size;
+            vol += t.size;
+            if (t.size > biggest->size) biggest = &t;
+        }
+        double span = m.trades.front().time - m.trades.back().time;
+        o << "\n## Recent trades (last " << m.trades.size() << ", over " << fmt(span, 0) << " s)\n";
+        o << "Aggressive buys " << size(buy) << ", sells " << size(sell) << " (buys "
+          << fmt(vol > 0 ? buy / vol * 100 : 50, 0) << "%), volume-weighted price " << fmt(vol > 0 ? notional / vol : 0, pd)
+          << ", largest " << (biggest->buy ? "buy " : "sell ") << size(biggest->size) << " @ " << fmt(biggest->price, pd)
+          << "\n";
+    }
+    return o.str();
+}
+
 }  // namespace
 
 std::string buildMarketContext(const MarketSnapshot& m, int candleCount) {
@@ -128,6 +180,8 @@ std::string buildMarketContext(const MarketSnapshot& m, int candleCount) {
           << " loaded bars: high " << px(hAll, pd) << ", low " << px(lAll, pd) << "\n";
     }
 
+    o << bookContext(m, pd);
+
     int count = std::min<int>(candleCount, static_cast<int>(c.size()));
     if (count > 0) {
         o << "\n## Candles (" << m.tf.label << ", oldest first, times UTC; the LAST row is the current bar and is "
@@ -192,6 +246,50 @@ std::string buildAnalysisPrompt(const MarketSnapshot& m, const AccountSnapshot* 
     if (!question.empty()) o << "## The user's question\n" << question << "\n\nAnswer the question first, then give "
                                 "the supporting analysis.\n";
     else o << "Analyze this chart now.\n";
+    return o.str();
+}
+
+std::string strategySystemPrompt() {
+    return "You are a trading coach and strategy designer inside a charting app. The user is still learning, so "
+           "explain simply and concretely, without jargon you do not explain.\n\n"
+           "From the data provided (candles, indicators, live order book, recent trades, funding, the user's "
+           "position) design ONE concrete, rule-based strategy that suits how THIS market has behaved on THIS "
+           "timeframe. Rules must be mechanical enough to check bar by bar: exact indicator settings, exact entry "
+           "conditions on closed bars, where the stop goes, where the target goes, and position size as a % of "
+           "account risk. Write rules as short imperative sentences.\n\n"
+           "Then show the rules on the past: pick 3 to 6 examples from the candle table where the entry rule "
+           "triggered. For each, use the exact `time` value of the entry bar from the table, an entry price inside "
+           "that bar's high-low range, and the stop and target your rules produce. Report what actually happened "
+           "next in the table: the exact `time` of the bar where the stop or target was hit and that price, or "
+           "exit_time \"\" and outcome \"open\" if neither was hit. Include at least one losing example if one "
+           "exists; an honest record matters more than a good-looking one. The app re-checks every example "
+           "against the real candles and shows the user any mismatch.\n\n"
+           "Also give: the key price levels the rules use; the current setup (does the strategy say to enter now, "
+           "or what has to happen first, with entry/stop/target, or bias none and zeros); indicators to add to the "
+           "chart (only ids from the allowed list, with parameters in the listed order) so the user can see the "
+           "rules; and the main risks, including when this strategy stops working. The order book and trade flow "
+           "are a snapshot of right now: use them for the current setup, not for the past examples. Mention once "
+           "in the risks that this is educational, not financial advice.";
+}
+
+std::string buildStrategyPrompt(const MarketSnapshot& m, const AccountSnapshot* acct, int candleCount,
+                                const std::string& userRequest) {
+    std::ostringstream o;
+    o << buildMarketContext(m, candleCount) << "\n";
+    if (acct) o << accountSection(*acct, decimalsOf(m.ins.tickSizeStr)) << "\n";
+    o << "## Indicators the chart can draw (id: name, parameters in order)\n";
+    for (const auto& def : ind::registry()) {
+        o << "- " << def.id << ": " << def.name;
+        if (!def.params.empty()) {
+            o << " (";
+            for (size_t i = 0; i < def.params.size(); ++i)
+                o << (i ? ", " : "") << def.params[i].name << " default " << fmt(def.params[i].def, def.params[i].integer ? 0 : 2);
+            o << ")";
+        }
+        o << "\n";
+    }
+    if (!userRequest.empty()) o << "\n## What the user asked for\n" << userRequest << "\n";
+    o << "\nDesign the strategy now.\n";
     return o.str();
 }
 
