@@ -66,6 +66,27 @@ best one, plus an optional, risk-limited AI **autopilot**.
 - The backtester reads signals on closed bars and fills at the next bar's open, so it never uses
   future data. When one bar touches both the stop and the target, it counts the stop.
 
+**Auto Trader** (toolbar button, or `--auto` in a terminal)
+- Scans the most liquid USDT perpetuals (crypto only by default; or your own list), backtests every
+  built-in strategy on each pair and keeps the validated ones.
+- Optionally the AI reviews the whole scan together with the latest **news** (CoinDesk,
+  Cointelegraph, Decrypt and Bybit's own listing / delisting / maintenance announcements). It can
+  skip pairs, weight them and propose better rules, which are backtested too. Result: a ranked list
+  of pairs to trade (**Scan now** shows it without trading).
+- Trades the best pairs at once and rescans every N hours, rotating pairs. Three modes:
+  - **Rules**: each pair's backtested rules decide every trade. No AI while trading.
+  - **Rules + AI check**: the rules find the trades; the AI looks at each signal with the chart and
+    the news first and may skip or shrink it.
+  - **AI decides**: the AI decides for each pair on every bar close, guided by that pair's
+    backtested rules and the news.
+- Sizing from your real balance: every loop reads the account (equity, positions). Risk per trade is
+  a fraction of the Kelly size from the pair's backtest (1/4, 1/2 or full Kelly), always capped by
+  your max risk per trade, by the max open risk across all pairs and by the max position size; it
+  uses only as much leverage as a position needs, up to your max. After the daily loss limit it
+  opens nothing new until 00:00 UTC. Every order goes through the same risk manager as the autopilot.
+  No sizing method guarantees profit: full Kelly maximises growth only if the backtest edge is real,
+  and it is usually smaller live, so the default is 1/4 Kelly.
+
 **AI** (Claude or your own provider)
 - **Ask**: sends the chart (recent candles, key indicators, your own indicators and,
   optionally, your position) and gets back trend, levels, momentum and bull/bear scenarios.
@@ -143,7 +164,38 @@ Command-line helpers (no window):
 ./build/candlewick --check                     # test the Bybit connection and find the Claude CLI
 ./build/candlewick --backtest BTCUSDT 1h 3000  # Strategy Lab leaderboard (add 1 for an AI round)
 ./build/candlewick --decide ETHUSDT 4h         # dry run: what would the autopilot do right now?
+./build/candlewick --scan --tf 1h --pairs 3    # suggest the best pairs to trade (no trading)
+./build/candlewick --auto --env paper --mode rules --tf 1h --pairs 3   # trade until Ctrl+C
 ```
+
+`--auto` keeps running and does everything by itself: scan, backtest, pick, trade, rescan. Its
+options (`candlewick --help`) default to the Auto Trader settings saved by the app:
+`--env paper|demo|testnet|live`, `--mode rules|ai-check|ai`, `--tf 15m..1D`, `--pairs`,
+`--universe`, `--min-turnover`, `--symbols BTCUSDT,ETHUSDT`, `--no-news`, `--no-ai-scan`,
+`--include-tradfi`, `--rescan HOURS`, `--sizing conservative|balanced|aggressive`, `--risk`,
+`--leverage`, `--daily-loss`, `--total-risk`, `--balance` (paper). Paper trading from the terminal
+uses its own account file, `paper_auto.json`. Ctrl+C stops it; open positions keep their stop-loss
+and take-profit on the exchange. For `--env live` it asks you to type `LIVE`; when it runs without a
+terminal (for example as a service) it refuses unless you add `--yes-live`.
+
+To keep it running after you log out, use `tmux`/`screen`, or a systemd user service such as
+`~/.config/systemd/user/candlewick.service`:
+
+```ini
+[Unit]
+Description=Candlewick auto trader
+After=network-online.target
+
+[Service]
+ExecStart=%h/Desktop/candlewick/build/candlewick --auto --env paper --mode rules --tf 1h
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=default.target
+```
+
+then `systemctl --user enable --now candlewick` and `journalctl --user -u candlewick -f` to watch it.
 
 `--decide` fetches live data, asks the AI for a decision with your configured model, risk
 limits and strategy notes, and prints the decision and the risk manager's verdict. It never
@@ -197,6 +249,7 @@ Your Bybit account must be a Unified Trading Account using one-way position mode
 | `~/.config/candlewick/config.json` | Settings, indicators, watchlist, risk limits |
 | `~/.config/candlewick/keys.json` | API keys, only if you chose to remember them |
 | `~/.local/share/candlewick/paper_account.json` | Paper balance, positions, history |
+| `~/.local/share/candlewick/paper_auto.json` | Paper account used by `--auto` in the terminal |
 | `~/.local/share/candlewick/journal.jsonl` | Every autopilot decision and outcome |
 | `~/.local/share/candlewick/analyses.md` | Every Claude analysis and strategy (readable text) |
 | `~/.local/share/candlewick/claude_history.json` | Claude results reopened by the app |
@@ -213,7 +266,9 @@ src/
   indicators/  indicator math and the indicator registry
   trading/     Broker interface, paper simulator, Bybit broker, risk manager
   ai/          Claude CLI runner, OpenAI-compatible client, prompts, autopilot, AI strategies
-  backtest/    strategy rule format, backtest engine, built-in library, Strategy Lab, runner
+  backtest/    strategy rule format, backtest engine, built-in library, Strategy Lab, runner, scanner
+  auto/        Auto Trader (multi-pair scanning and trading, used by the window and --auto)
+  news/        RSS and Bybit announcement news for the AI
   app/         UI: chart renderer, panels, settings, theme
 tests/         unit tests (indicators, signing, parsing, paper broker, risk, CLI runner)
 third_party/   Dear ImGui 1.93.0, ImPlot 1.1, nlohmann/json 3.12.0 (MIT)

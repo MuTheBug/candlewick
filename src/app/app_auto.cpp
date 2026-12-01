@@ -1,0 +1,307 @@
+// Auto Trader window: scan many pairs, see the suggestions, trade them.
+#include <imgui.h>
+#include <misc/imgui_stdlib.h>
+
+#include <algorithm>
+
+#include "app/app.hpp"
+#include "core/log.hpp"
+#include "core/util.hpp"
+
+namespace cw {
+
+namespace {
+const char* kSizing[] = {"Conservative (1/4 Kelly)", "Balanced (1/2 Kelly)", "Aggressive (full Kelly)"};
+const char* kModeHelp[] = {
+    "The backtested rules of each pair decide every trade. No AI while trading.",
+    "The rules find the trades; the AI looks at each signal with the chart and the news first and may skip or "
+    "shrink it. One AI request per signal.",
+    "The AI decides on every bar close for every pair, guided by the pair's backtested rules and the news. "
+    "One AI request per pair per bar: can be slow and costly on short timeframes.",
+};
+}  // namespace
+
+bt::ScanSettings App::scanSettingsFromConfig() const {
+    const auto& a = cfg_.autoTrade;
+    bt::ScanSettings s;
+    s.tfIndex = a.tfIndex;
+    s.bars = a.bars;
+    s.universe = a.universe;
+    s.minTurnoverMillions = a.minTurnoverMillions;
+    for (size_t p = 0, q; p < a.symbols.size(); p = q + 1) {
+        q = a.symbols.find_first_of(", ", p);
+        if (q == std::string::npos) q = a.symbols.size();
+        std::string sym = toUpper(trim(a.symbols.substr(p, q - p)));
+        if (!sym.empty()) s.symbols.push_back(sym);
+    }
+    s.picks = a.pairs;
+    s.useAi = a.aiInScan;
+    s.useNews = a.useNews;
+    s.cryptoOnly = a.cryptoOnly;
+    s.kellyFraction = kellyFractionFor(a.sizing);
+    s.maxRiskPct = cfg_.autopilot.limits.maxRiskPerTradePct;
+    return s;
+}
+
+void App::startAutoTrader() {
+    stopAuto("");
+    autopilot_.disable("the Auto Trader took over");
+    runner_.stop("the Auto Trader took over");
+    auto_ = std::make_unique<AutoTrader>(broker_, bybit::endpointsFor(cfg_.env).marketRest, cfg_);
+    auto_->start();
+    logInfo(std::string("Auto Trader started on ") + envLabel(cfg_.env));
+}
+
+void App::stopAuto(const std::string& reason) {
+    if (!auto_) return;
+    if (auto_->running() && !reason.empty()) logInfo("Auto Trader stopped: " + reason);
+    autoLast_ = auto_->status();
+    auto_->stop();
+    auto_.reset();
+}
+
+void App::drawAutoWindow() {
+    if (auto res = scanner_.take()) scanResult_ = std::move(*res);
+    if (!showAuto_) return;
+    ImVec2 vs = ImGui::GetMainViewport()->WorkSize;
+    ImGui::SetNextWindowSize(ImVec2(std::min(1000.0f, vs.x * 0.96f), std::min(780.0f, vs.y * 0.92f)), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
+    if (!ImGui::Begin("Auto Trader", &showAuto_)) {
+        ImGui::End();
+        return;
+    }
+    keepWindowOnScreen();
+    const bool running = auto_ && auto_->running();
+    AutoStatus st = auto_ ? auto_->status() : autoLast_;
+    auto& a = cfg_.autoTrade;
+    auto& lim = cfg_.autopilot.limits;
+
+    // ---- Header ----
+    if (running) {
+        badge("RUNNING", theme::kUp);
+        ImGui::SameLine();
+        badge(envLabel(st.env), envColor(st.env));
+        ImGui::SameLine();
+        ImGui::TextWrapped("%s", st.phase.c_str());
+        if (st.account.valid) {
+            double day = st.dayStartEquity > 0 ? st.account.equity - st.dayStartEquity : 0;
+            ImGui::Text("Equity %s USDT   today %s%s   trades today %d%s", fmt(st.account.equity, 2).c_str(),
+                        day >= 0 ? "+" : "", fmt(day, 2).c_str(), st.tradesToday,
+                        st.haltedToday ? "   DAILY LOSS LIMIT HIT - no new trades today" : "");
+        }
+        if (st.nextScanAt > 0)
+            ImGui::TextDisabled("Next scan in %s h. AI usage: %s", fmt(std::max(0.0, st.nextScanAt - nowSeconds()) / 3600.0, 1).c_str(),
+                                st.aiCost > 0 ? ("$" + fmt(st.aiCost, 4)).c_str()
+                                              : (std::to_string(st.aiTokens) + " tokens").c_str());
+        ImGui::PushStyleColor(ImGuiCol_Button, theme::v4(IM_COL32(150, 50, 50, 255)));
+        if (ImGui::Button("Stop auto trading", ImVec2(220, 0))) stopAuto("stopped by you");
+        ImGui::PopStyleColor();
+        ImGui::SameLine();
+        if (ImGui::Button("Rescan now")) auto_->requestRescan();
+        ImGui::SameLine();
+        ImGui::TextDisabled("Open positions keep their stop-loss and take-profit when stopped.");
+    } else {
+        ImGui::TextWrapped(
+            "Scans the most liquid USDT perpetuals (or your list), backtests every built-in strategy on each, "
+            "lets %s review the results with the latest news, picks the best pairs and trades them on %s. It "
+            "rescans every %s h and rotates pairs.",
+            aiName(cfg_).c_str(), envLabel(cfg_.env), fmt(a.rescanHours, 0).c_str());
+    }
+
+    // ---- Settings ----
+    if (devScanStarted_) ImGui::SetNextItemOpen(false, ImGuiCond_Always);  // dev screenshots: room for the results
+    if (ImGui::CollapsingHeader("Settings", running ? 0 : ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::BeginDisabled(running || scanner_.busy());
+        int mode = static_cast<int>(a.mode);
+        const char* modes[] = {autoModeName(AutoMode::Rules), autoModeName(AutoMode::RulesAiCheck), autoModeName(AutoMode::AiDecides)};
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::Combo("##mode", &mode, modes, 3)) a.mode = static_cast<AutoMode>(mode);
+        ImGui::TextDisabled("%s", kModeHelp[mode]);
+
+        float w = 150;
+        ImGui::SetNextItemWidth(w);
+        if (ImGui::BeginCombo("Timeframe", kTimeframes[static_cast<size_t>(a.tfIndex)].label)) {
+            for (int i = 3; i <= 10; ++i)
+                if (ImGui::Selectable(kTimeframes[static_cast<size_t>(i)].label, i == a.tfIndex)) a.tfIndex = i;
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine(0, 24);
+        ImGui::SetNextItemWidth(w);
+        ImGui::SliderInt("Pairs to trade", &a.pairs, 1, 10);
+        ImGui::SetNextItemWidth(w);
+        ImGui::SliderInt("Pairs to scan", &a.universe, 3, 50);
+        ImGui::SameLine(0, 24);
+        ImGui::SetNextItemWidth(w);
+        ImGui::InputDouble("Min 24h turnover (M USDT)", &a.minTurnoverMillions, 10, 50, "%.0f");
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##symbols", "Or your own list, e.g. BTCUSDT, ETHUSDT, SOLUSDT (empty = scan the market)", &a.symbols);
+        ImGui::Checkbox("Crypto only (skip gold, stocks)", &a.cryptoOnly);
+        ImGui::SameLine(0, 24);
+        ImGui::SetNextItemWidth(w);
+        if (ImGui::BeginCombo("History", (std::to_string(a.bars) + " bars").c_str())) {
+            for (int b : {1000, 2000, 3000, 5000})
+                if (ImGui::Selectable((std::to_string(b) + " bars").c_str(), b == a.bars)) a.bars = b;
+            ImGui::EndCombo();
+        }
+        std::string aiReview = aiName(cfg_) + " reviews the scan and may improve the rules";
+        ImGui::Checkbox(aiReview.c_str(), &a.aiInScan);
+        ImGui::SameLine(0, 24);
+        ImGui::Checkbox("Use news (CoinDesk, Cointelegraph, Decrypt, Bybit announcements)", &a.useNews);
+        ImGui::SetNextItemWidth(w);
+        float rescan = static_cast<float>(a.rescanHours);
+        if (ImGui::SliderFloat("Rescan every (h)", &rescan, 1, 168, "%.0f")) a.rescanHours = rescan;
+
+        ImGui::SeparatorText("Money and risk (from your account balance)");
+        ImGui::SetNextItemWidth(260);
+        ImGui::Combo("Position sizing", &a.sizing, kSizing, 3);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Kelly sizing risks more on pairs whose backtest had a bigger edge.\n"
+                              "Full Kelly grows fastest on paper but has deep drawdowns; real results\n"
+                              "are worse than backtests, so a fraction is safer. Always capped below.");
+        ImGui::SetNextItemWidth(w);
+        ImGui::InputDouble("Max risk per trade (% of equity)", &lim.maxRiskPerTradePct, 0.1, 0.5, "%.2f");
+        ImGui::SetNextItemWidth(w);
+        ImGui::InputDouble("Max open risk, all pairs (%)", &a.maxTotalRiskPct, 0.5, 1, "%.2f");
+        ImGui::SetNextItemWidth(w);
+        ImGui::SliderInt("Max leverage", &lim.maxLeverage, 1, 25, "%dx");
+        ImGui::SetNextItemWidth(w);
+        ImGui::InputDouble("Max position (% of equity)", &a.maxPositionPctEquity, 10, 50, "%.0f");
+        ImGui::SetNextItemWidth(w);
+        ImGui::InputDouble("Daily loss limit (%)", &lim.maxDailyLossPct, 0.5, 1, "%.2f");
+        lim.maxRiskPerTradePct = std::clamp(lim.maxRiskPerTradePct, 0.05, 10.0);
+        a.maxTotalRiskPct = std::clamp(a.maxTotalRiskPct, 0.1, 50.0);
+        a.maxPositionPctEquity = std::clamp(a.maxPositionPctEquity, 1.0, 5000.0);
+        lim.maxDailyLossPct = std::clamp(lim.maxDailyLossPct, 0.1, 100.0);
+        ImGui::TextDisabled("These limits are shared with the AI autopilot. Leverage is only used as far as a position needs it.");
+        ImGui::EndDisabled();
+    }
+
+    // ---- Actions ----
+    if (!running) {
+        if (scanner_.busy()) {
+            ImGui::ProgressBar(scanner_.progress(), ImVec2(-90, 0), scanner_.status().c_str());
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel", ImVec2(-1, 0))) scanner_.cancel();
+        } else {
+            float bw = (ImGui::GetContentRegionAvail().x - 8) / 2;
+            if (ImGui::Button("Scan now (suggest pairs)", ImVec2(bw, ImGui::GetFrameHeight() * 1.3f)))
+                scanner_.start(bybit::endpointsFor(cfg_.env).marketRest, scanSettingsFromConfig(), aiRequest(cfg_), aiName(cfg_));
+            ImGui::SameLine();
+            std::string label = std::string("Start auto trading on ") + envLabel(cfg_.env);
+            ImGui::PushStyleColor(ImGuiCol_Button, theme::v4(cfg_.env == TradeEnv::Live ? IM_COL32(150, 50, 50, 255)
+                                                                                         : IM_COL32(40, 120, 90, 255)));
+            if (ImGui::Button(label.c_str(), ImVec2(-1, ImGui::GetFrameHeight() * 1.3f))) {
+                if (cfg_.env == TradeEnv::Live) {
+                    confirmText_.clear();
+                    armAutoOpen_ = true;
+                } else {
+                    startAutoTrader();
+                }
+            }
+            ImGui::PopStyleColor();
+        }
+    }
+
+    // ---- Pairs being traded ----
+    if (!st.slots.empty()) {
+        ImGui::SeparatorText("Pairs being traded");
+        if (ImGui::BeginTable("##slots", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerV)) {
+            for (const char* h : {"Pair", "Strategy", "Risk", "Position", "Trades", "State"}) ImGui::TableSetupColumn(h);
+            ImGui::TableHeadersRow();
+            for (const auto& s : st.slots) {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::Text("%s%s", s.symbol.c_str(), s.retiring ? " (leaving)" : "");
+                ImGui::TableNextColumn();
+                ImGui::TextWrapped("%s", s.spec.name.c_str());
+                ImGui::TableNextColumn();
+                ImGui::Text("%s%%", fmt(s.riskPct, 2).c_str());
+                ImGui::TableNextColumn();
+                std::string pos = "-";
+                for (const auto& p : broker_->positionsFor(s.symbol))
+                    pos = std::string(p.size > 0 ? "long " : "short ") + (p.upnl >= 0 ? "+" : "") + fmt(p.upnl, 2);
+                ImGui::TextUnformatted(pos.c_str());
+                ImGui::TableNextColumn();
+                ImGui::Text("%d", s.trades);
+                ImGui::TableNextColumn();
+                ImGui::TextDisabled("%s", s.state.c_str());
+            }
+            ImGui::EndTable();
+        }
+    }
+
+    // ---- Scan results ----
+    const bt::ScanResult* scan = st.scan ? &*st.scan : scanResult_ ? &*scanResult_ : nullptr;
+    if (scan) {
+        ImGui::SeparatorText("Scan results");
+        if (!scan->error.empty()) ImGui::TextColored(theme::v4(theme::kDown), "%s", scan->error.c_str());
+        ImGui::TextDisabled("%s, %zu pairs, finished %s. Click a pair to open its chart.", scan->timeframe.c_str(),
+                            scan->pairs.size(), scan->finishedAt > 0 ? fmtTime(scan->finishedAt, true).c_str() : "-");
+        if (!scan->warnings.empty() && ImGui::CollapsingHeader(("Notes (" + std::to_string(scan->warnings.size()) + ")").c_str()))
+            for (const auto& w : scan->warnings) ImGui::BulletText("%s", w.c_str());
+        if (!scan->aiNotes.empty() && ImGui::CollapsingHeader((aiName(cfg_) + "'s review").c_str()))
+            ImGui::TextWrapped("%s", scan->aiNotes.c_str());
+        ImGuiTableFlags tf = ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp |
+                             ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable;
+        float h = std::max(160.0f, ImGui::GetContentRegionAvail().y * (running ? 0.5f : 0.95f));
+        if (ImGui::BeginTable("##scan", 9, tf, ImVec2(0, h))) {
+            ImGui::TableSetupScrollFreeze(0, 1);
+            for (const char* c : {"Pick", "Pair", "Best strategy", "Trades", "Train", "Test", "Valid", "Risk", "AI / news"})
+                ImGui::TableSetupColumn(c);
+            ImGui::TableHeadersRow();
+            for (size_t i = 0; i < scan->pairs.size(); ++i) {
+                const auto& p = scan->pairs[i];
+                ImGui::PushID(static_cast<int>(i));
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                if (p.picked) ImGui::TextColored(theme::v4(theme::kUp), "yes");
+                ImGui::TableNextColumn();
+                if (ImGui::Selectable(p.symbol.c_str(), false, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap)) {
+                    if (!autopilot_.enabled() && !runner_.running()) {
+                        int tf2 = scan->tfIndex;
+                        changeSeries(Category::Linear, p.symbol, tf2);
+                    }
+                }
+                ImGui::TableNextColumn();
+                ImGui::TextWrapped("%s%s", p.best.round > 0 ? "[AI] " : "", p.best.spec.name.c_str());
+                ImGui::TableNextColumn();
+                ImGui::Text("%d", p.best.result.all.trades);
+                ImGui::TableNextColumn();
+                ImGui::TextColored(theme::v4(p.best.result.train.netPct >= 0 ? theme::kUp : theme::kDown), "%+.1f%%",
+                                   p.best.result.train.netPct);
+                ImGui::TableNextColumn();
+                ImGui::TextColored(theme::v4(p.best.result.test.netPct >= 0 ? theme::kUp : theme::kDown), "%+.1f%%",
+                                   p.best.result.test.netPct);
+                ImGui::TableNextColumn();
+                if (p.best.result.validated) ImGui::TextColored(theme::v4(theme::kUp), "yes");
+                else ImGui::TextDisabled("no");
+                ImGui::TableNextColumn();
+                ImGui::Text("%s%%", fmt(p.riskPct, 2).c_str());
+                ImGui::TableNextColumn();
+                std::string ai = p.aiReason.empty() ? "" : (p.aiKeep ? "trade: " : "skip: ") + p.aiReason;
+                ImGui::TextWrapped("%s%s", ai.c_str(), p.news.empty() ? "" : ("  (" + std::to_string(p.news.size()) + " news)").c_str());
+                if (!p.news.empty() && ImGui::IsItemHovered()) {
+                    ImGui::BeginTooltip();
+                    ImGui::PushTextWrapPos(520);
+                    for (const auto& n : p.news) ImGui::BulletText("%s (%s)", n.title.c_str(), n.source.c_str());
+                    ImGui::PopTextWrapPos();
+                    ImGui::EndTooltip();
+                }
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+    }
+
+    // ---- Log ----
+    if (!st.log.empty()) {
+        ImGui::SeparatorText("Activity");
+        ImGui::BeginChild("##autolog", ImVec2(0, 0), ImGuiChildFlags_Borders);
+        for (const auto& l : st.log) ImGui::TextWrapped("%s", l.c_str());
+        if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 20) ImGui::SetScrollHereY(1.0f);
+        ImGui::EndChild();
+    }
+    ImGui::End();
+}
+
+}  // namespace cw

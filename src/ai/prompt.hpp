@@ -8,6 +8,7 @@
 
 #include "core/types.hpp"
 #include "indicators/indicators.hpp"
+#include "news/news.hpp"
 #include "trading/broker.hpp"
 #include "trading/risk.hpp"
 
@@ -24,6 +25,8 @@ struct MarketSnapshot {
     // Live order book (nearest levels first) and recent trades (newest first).
     std::vector<BookLevel> bids, asks;
     std::vector<PublicTrade> trades;
+    // Recent headlines about this coin and the market (optional).
+    std::vector<news::Item> news, marketNews;
 };
 
 struct AccountSnapshot {

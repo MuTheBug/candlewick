@@ -181,6 +181,11 @@ std::string buildMarketContext(const MarketSnapshot& m, int candleCount) {
     }
 
     o << bookContext(m, pd);
+    if (!m.news.empty() || !m.marketNews.empty()) {
+        o << "\n## News (headlines; judge relevance yourself, they may be old or unrelated to price)\n";
+        if (!m.news.empty()) o << "About this coin:\n" << news::toPrompt(m.news, nowSeconds());
+        if (!m.marketNews.empty()) o << "General crypto market:\n" << news::toPrompt(m.marketNews, nowSeconds());
+    }
 
     int count = std::min<int>(candleCount, static_cast<int>(c.size()));
     if (count > 0) {

@@ -545,6 +545,7 @@ void App::drawAutopilotTab() {
                 armAutopilotOpen_ = true;
             } else {
                 runner_.stop("the AI autopilot took over");
+                stopAuto("the AI autopilot took over");
                 autopilot_.enable(md_, broker_->account().equity);
             }
         }

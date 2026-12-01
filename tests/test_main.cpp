@@ -14,12 +14,15 @@
 #include <vector>
 
 #include "ai/claude_cli.hpp"
+#include "app/config.hpp"
 #include "ai/prompt.hpp"
 #include "ai/strategy.hpp"
 #include "backtest/engine.hpp"
 #include "backtest/lab.hpp"
 #include "backtest/library.hpp"
 #include "backtest/spec.hpp"
+#include "backtest/scanner.hpp"
+#include "news/news.hpp"
 #include "bybit/parse.hpp"
 #include "core/util.hpp"
 #include "indicators/indicators.hpp"
@@ -914,6 +917,63 @@ TEST(api_json_extraction) {
     CHECK(extractJsonObject("Here you go: {\"ok\": true} hope it helps", &err)["ok"] == true);
     CHECK(extractJsonObject("no json here", &err).is_null());
     CHECK(extractJsonObject("{\"cut\": [1, 2", &err).is_null());
+}
+
+// ---- news, Kelly sizing, scanner ----------------------------------------------------
+
+TEST(news_rss_parsing) {
+    std::string xml = R"(<?xml version="1.0"?><rss><channel><title>Feed</title>
+      <item><title><![CDATA[Bitcoin &amp; Ether rally as ETF flows return]]></title>
+        <link>https://example.com/a</link><pubDate>Mon, 30 Nov 2026 14:00:00 +0000</pubDate>
+        <description><![CDATA[<p>BTC rose 5% &#8217;today&#8217; after <b>inflows</b>.</p>]]></description></item>
+      <item><title>Solana outage halts blocks</title><link>https://example.com/b</link>
+        <pubDate>Mon, 30 Nov 2026 16:30:00 +0200</pubDate><description>&lt;p&gt;SOL network &amp; validators paused&lt;/p&gt;</description></item>
+      <item><title>SOLID token launches</title><pubDate>bad date</pubDate></item>
+    </channel></rss>)";
+    auto items = news::parseRss(xml, "Test");
+    CHECK(items.size() == 3);
+    if (items.size() == 3) {
+        CHECK(items[0].title == "Bitcoin & Ether rally as ETF flows return");
+        CHECK(items[0].summary.find("<p>") == std::string::npos);
+        CHECK(items[0].summary.find("inflows") != std::string::npos);
+        CHECK_NEAR(items[0].time, 1796047200.0, 1e-9);
+        CHECK_NEAR(items[1].time, 1796047200.0 + 2.5 * 3600 - 2 * 3600, 1e-9);  // +0200 offset
+        CHECK(items[1].summary == "SOL network & validators paused");  // escaped HTML is decoded and stripped
+        CHECK(items[2].time == 0);
+    }
+    CHECK(news::forCoin(items, "BTC").size() == 1);  // "Bitcoin" via the name map
+    CHECK(news::forCoin(items, "ETH").size() == 1);  // "Ether "
+    auto sol = news::forCoin(items, "SOL");
+    CHECK(sol.size() == 1);                          // "Solana", but not "SOLID"
+    std::string p = news::toPrompt(items, 1796047200.0 + 3600);
+    CHECK(p.find("1 h ago, Test") != std::string::npos);
+    CHECK(p.find("time unknown") != std::string::npos);
+    auto bybit = news::parseBybitAnnouncements(R"({"retCode":0,"result":{"list":[{"title":"Delisting of XYZUSDT",
+        "description":"x","type":{"title":"Delistings"},"url":"u","dateTimestamp":1796047200000}]}})");
+    CHECK(bybit.size() == 1 && bybit[0].source == "Bybit announcement (Delistings)");
+    std::vector<news::Item> future = {{1796047200.0 + 7200, "Bybit", "Maintenance", "", ""}};
+    CHECK(news::toPrompt(future, 1796047200.0).find("scheduled for") != std::string::npos);
+}
+
+TEST(kelly_sizing) {
+    bt::Result r;
+    for (int i = 0; i < 10; ++i) {
+        bt::Trade t;
+        t.r = i % 2 == 0 ? 2.0 : -1.0;  // win rate 50%, +2R / -1R: E[R]=0.5, E[R^2]=2.5, Kelly=0.2
+        r.trades.push_back(t);
+    }
+    CHECK_NEAR(bt::kellyRiskPct(r, 0.25, 100), 5.0, 1e-9);
+    CHECK_NEAR(bt::kellyRiskPct(r, 0.25, 1.0), 1.0, 1e-9);  // capped
+    for (auto& t : r.trades) t.r = t.r > 0 ? 0.5 : -1.0;     // negative edge
+    CHECK(bt::kellyRiskPct(r, 1.0, 5) == 0);
+    bt::Result few;
+    few.trades.resize(3);
+    CHECK(bt::kellyRiskPct(few, 1.0, 5) == 0);
+    Instrument gold;
+    gold.symbolType = "commodity";
+    CHECK(!gold.isCrypto());
+    CHECK(btcInstrument().isCrypto());
+    CHECK(kellyFractionFor(0) == 0.25 && kellyFractionFor(1) == 0.5 && kellyFractionFor(2) == 1.0);
 }
 
 int main() {

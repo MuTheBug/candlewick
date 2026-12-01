@@ -88,6 +88,8 @@ struct Instrument {
     double maxOrderQty = 1e12;
     double minNotional = 0;
     double maxLeverage = 1;
+    std::string symbolType;  // Bybit: "" for crypto, "commodity", stock types for TradFi perpetuals
+    bool isCrypto() const { return symbolType.empty() || symbolType == "innovation" || symbolType == "adventure"; }
 };
 
 // 24h ticker snapshot (fields not offered by a category stay 0).

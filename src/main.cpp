@@ -8,6 +8,9 @@
 #include <imgui_impl_sdl3.h>
 #include <implot.h>
 
+#include <unistd.h>
+
+#include <atomic>
 #include <csignal>
 #include <cstdio>
 #include <cstring>
@@ -19,7 +22,10 @@
 #include "app/config.hpp"
 #include "ai/claude_cli.hpp"
 #include "ai/prompt.hpp"
+#include "auto/auto_trader.hpp"
 #include "backtest/lab.hpp"
+#include "backtest/scanner.hpp"
+#include "trading/bybit_broker.hpp"
 #include "app/theme.hpp"
 #include "bybit/rest.hpp"
 #include "core/log.hpp"
@@ -50,6 +56,223 @@ int runCheck() {
     std::string claude = findClaude("claude");
     std::printf("  Claude CLI: %s\n", claude.empty() ? "NOT FOUND" : claude.c_str());
     return bars.empty() ? 1 : 0;
+}
+
+// ---- Terminal auto trading ----------------------------------------------------
+
+std::atomic<bool> g_stopRequested{false};
+extern "C" void onStopSignal(int) { g_stopRequested = true; }
+
+struct AutoArgs {
+    cw::TradeEnv env = cw::TradeEnv::Paper;
+    double balance = 0;
+    bool yesLive = false;
+    bool scanOnly = false;
+    std::string error;
+};
+
+// Applies --flags on top of the saved settings.
+AutoArgs parseAutoArgs(int argc, char** argv, int from, cw::Config& cfg) {
+    using namespace cw;
+    AutoArgs a;
+    auto& t = cfg.autoTrade;
+    auto& l = cfg.autopilot.limits;
+    for (int i = from; i < argc; ++i) {
+        std::string k = argv[i];
+        auto val = [&]() -> std::string {
+            if (i + 1 >= argc) {
+                a.error = k + " needs a value";
+                return "";
+            }
+            return argv[++i];
+        };
+        if (k == "--env") {
+            std::string v = toUpper(val());
+            if (v == "PAPER") a.env = TradeEnv::Paper;
+            else if (v == "DEMO") a.env = TradeEnv::Demo;
+            else if (v == "TESTNET") a.env = TradeEnv::Testnet;
+            else if (v == "LIVE") a.env = TradeEnv::Live;
+            else a.error = "--env must be paper, demo, testnet or live";
+        } else if (k == "--mode") {
+            std::string v = val();
+            if (v == "rules") t.mode = AutoMode::Rules;
+            else if (v == "ai-check") t.mode = AutoMode::RulesAiCheck;
+            else if (v == "ai") t.mode = AutoMode::AiDecides;
+            else a.error = "--mode must be rules, ai-check or ai";
+        } else if (k == "--tf") {
+            std::string v = val();
+            int found = -1;
+            for (int j = 3; j <= 10; ++j)
+                if (v == kTimeframes[static_cast<size_t>(j)].label) found = j;
+            if (found < 0) a.error = "--tf must be one of 15m 30m 1h 2h 4h 6h 12h 1D";
+            else t.tfIndex = found;
+        } else if (k == "--pairs") t.pairs = std::clamp(std::atoi(val().c_str()), 1, 20);
+        else if (k == "--universe") t.universe = std::clamp(std::atoi(val().c_str()), 1, 100);
+        else if (k == "--bars") t.bars = std::clamp(std::atoi(val().c_str()), 500, 10000);
+        else if (k == "--min-turnover") t.minTurnoverMillions = std::max(0.0, std::atof(val().c_str()));
+        else if (k == "--symbols") t.symbols = val();
+        else if (k == "--rescan") t.rescanHours = std::clamp(std::atof(val().c_str()), 1.0, 720.0);
+        else if (k == "--no-news") t.useNews = false;
+        else if (k == "--include-tradfi") t.cryptoOnly = false;
+        else if (k == "--no-ai-scan") t.aiInScan = false;
+        else if (k == "--ai-scan") t.aiInScan = true;
+        else if (k == "--sizing") {
+            std::string v = val();
+            t.sizing = v == "aggressive" ? 2 : v == "balanced" ? 1 : 0;
+        } else if (k == "--risk") l.maxRiskPerTradePct = std::clamp(std::atof(val().c_str()), 0.05, 10.0);
+        else if (k == "--leverage") l.maxLeverage = std::clamp(std::atoi(val().c_str()), 1, 50);
+        else if (k == "--daily-loss") l.maxDailyLossPct = std::clamp(std::atof(val().c_str()), 0.1, 100.0);
+        else if (k == "--total-risk") t.maxTotalRiskPct = std::clamp(std::atof(val().c_str()), 0.1, 50.0);
+        else if (k == "--balance") a.balance = std::max(10.0, std::atof(val().c_str()));
+        else if (k == "--yes-live") a.yesLive = true;
+        else a.error = "unknown option " + k;
+        if (!a.error.empty()) break;
+    }
+    return a;
+}
+
+void printScan(const cw::bt::ScanResult& r, const std::string& ai) {
+    using namespace cw;
+    for (const auto& w : r.warnings) std::printf("note: %s\n", w.c_str());
+    std::printf("\n%-14s %-52s %7s %8s %8s %6s %6s  %s\n", "pair", "best strategy", "trades", "train", "test", "valid",
+                "risk", ai.c_str());
+    for (const auto& p : r.pairs) {
+        std::printf("%s%-13s %-52.52s %7d %+7.1f%% %+7.1f%% %6s %5.2f%%  %s\n", p.picked ? "*" : " ", p.symbol.c_str(),
+                    p.best.spec.name.c_str(), p.best.result.all.trades, p.best.result.train.netPct,
+                    p.best.result.test.netPct, p.best.result.validated ? "yes" : "no", p.riskPct,
+                    p.aiReason.empty() ? "" : ((p.aiKeep ? "trade: " : "skip: ") + p.aiReason.substr(0, 90)).c_str());
+    }
+    std::printf("\n* = picked to trade");
+    if (!r.picks.empty()) {
+        std::printf(":");
+        for (const auto& s : r.picks) std::printf(" %s", s.c_str());
+    }
+    std::printf("\n");
+    if (!r.aiNotes.empty()) std::printf("\n%s's notes:\n%s\n", ai.c_str(), r.aiNotes.c_str());
+}
+
+int runAuto(int argc, char** argv, int from, bool scanOnly) {
+    using namespace cw;
+    Config cfg = loadConfig();
+    KeyStore keys = loadKeys();
+    cfg.aiApiKey = keys.aiKey;
+    AutoArgs args = parseAutoArgs(argc, argv, from, cfg);
+    if (!args.error.empty()) {
+        std::fprintf(stderr, "%s\n", args.error.c_str());
+        return 2;
+    }
+    const auto& t = cfg.autoTrade;
+    const auto& l = cfg.autopilot.limits;
+    std::printf("Candlewick %s\n", scanOnly ? "pair scan" : ("auto trader on " + std::string(envLabel(args.env))).c_str());
+    std::printf("  timeframe %s, %s%s, %d pairs, news %s, AI %s (%s)\n", kTimeframes[static_cast<size_t>(t.tfIndex)].label,
+                t.symbols.empty() ? ("top " + std::to_string(t.universe) + " pairs with turnover >= " +
+                                     fmt(t.minTurnoverMillions, 0) + "M").c_str()
+                                  : ("symbols " + t.symbols).c_str(),
+                t.cryptoOnly ? " (crypto only)" : "", t.pairs, t.useNews ? "on" : "off",
+                t.aiInScan || (!scanOnly && t.mode != AutoMode::Rules) ? "on" : "off", aiName(cfg).c_str());
+    if (!scanOnly) std::printf("  mode: %s\n", autoModeName(t.mode));
+    if (scanOnly) {
+        bt::ScanSettings s;
+        s.tfIndex = t.tfIndex;
+        s.bars = t.bars;
+        s.universe = t.universe;
+        s.minTurnoverMillions = t.minTurnoverMillions;
+        for (size_t p = 0, q; p < t.symbols.size(); p = q + 1) {
+            q = t.symbols.find_first_of(", ", p);
+            if (q == std::string::npos) q = t.symbols.size();
+            std::string sym = toUpper(trim(t.symbols.substr(p, q - p)));
+            if (!sym.empty()) s.symbols.push_back(sym);
+        }
+        s.picks = t.pairs;
+        s.useAi = t.aiInScan;
+        s.useNews = t.useNews;
+        s.cryptoOnly = t.cryptoOnly;
+        s.kellyFraction = kellyFractionFor(t.sizing);
+        s.maxRiskPct = l.maxRiskPerTradePct;
+        std::string last;
+        auto r = bt::runScan(bybit::endpointsFor(TradeEnv::Paper).marketRest, s, aiRequest(cfg), aiName(cfg), nullptr,
+                             [&](const std::string& st, float) {
+                                 if (st != last) std::fprintf(stderr, "  %s\n", (last = st).c_str());
+                             });
+        if (!r.error.empty()) {
+            std::printf("%s\n", r.error.c_str());
+            return 1;
+        }
+        printScan(r, aiName(cfg));
+        return 0;
+    }
+
+    std::printf("  risk: max %s%% per trade (%s Kelly), max %s%% open across pairs, max leverage %dx, daily loss stop %s%%\n",
+                fmt(l.maxRiskPerTradePct, 2).c_str(), t.sizing == 2 ? "full" : t.sizing == 1 ? "1/2" : "1/4",
+                fmt(t.maxTotalRiskPct, 2).c_str(), l.maxLeverage, fmt(l.maxDailyLossPct, 2).c_str());
+    std::shared_ptr<Broker> broker;
+    if (args.env == TradeEnv::Paper) {
+        auto paper = std::make_shared<PaperBroker>(dataDir() + "/paper_auto.json",
+                                                   args.balance > 0 ? args.balance : cfg.paperStartBalance);
+        if (args.balance > 0 && std::fabs(paper->startingBalance() - args.balance) > 1e-6) paper->reset(args.balance);
+        broker = paper;
+        std::printf("  paper account %s/paper_auto.json (start %s USDT)\n", dataDir().c_str(),
+                    fmt(paper->startingBalance(), 2).c_str());
+    } else {
+        const auto& k = keys.keys[args.env];
+        if (!k.valid()) {
+            std::fprintf(stderr, "No %s API key. Save one in the app (Settings > Trading, tick Remember) or set "
+                                 "CANDLEWICK_%s_API_KEY and CANDLEWICK_%s_API_SECRET.\n",
+                         envLabel(args.env), toUpper(envKeyName(args.env)).c_str(), toUpper(envKeyName(args.env)).c_str());
+            return 2;
+        }
+        broker = std::make_shared<BybitBroker>(args.env, k);
+        broker->refresh();
+        Account a = broker->account();
+        if (!a.valid) {
+            std::fprintf(stderr, "Could not read the %s account: %s\n", envLabel(args.env), a.error.c_str());
+            return 1;
+        }
+        std::printf("  account: equity %s USDT, available %s USDT\n", fmt(a.equity, 2).c_str(), fmt(a.available, 2).c_str());
+    }
+    if (args.env == TradeEnv::Live) {
+        std::printf("\n  !! LIVE: this trades REAL money on your Bybit account, by itself, until you stop it.\n"
+                    "  !! Backtests do not guarantee profits and leverage magnifies losses.\n");
+        if (!args.yesLive) {
+            if (!isatty(0)) {
+                std::fprintf(stderr, "Refusing to start LIVE without a terminal; add --yes-live if you really mean it.\n");
+                return 2;
+            }
+            std::printf("  Type LIVE to start: ");
+            std::fflush(stdout);
+            char line[64] = {0};
+            if (!std::fgets(line, sizeof(line), stdin) || cw::trim(line) != "LIVE") {
+                std::printf("Not started.\n");
+                return 1;
+            }
+        }
+    }
+    std::signal(SIGINT, onStopSignal);
+    std::signal(SIGTERM, onStopSignal);
+    AutoTrader at(broker, bybit::endpointsFor(args.env).marketRest, cfg);
+    at.setLogSink([](const std::string& line) {
+        std::printf("%s\n", line.c_str());
+        std::fflush(stdout);
+    });
+    std::printf("Running. Press Ctrl+C to stop (positions keep their stop-loss / take-profit on the exchange).\n\n");
+    at.start();
+    double lastReport = monoSeconds();
+    while (!g_stopRequested && at.running()) {
+        SDL_Delay(500);
+        if (monoSeconds() - lastReport > 900) {
+            lastReport = monoSeconds();
+            AutoStatus st = at.status();
+            std::string pos;
+            for (const auto& p : broker->positions())
+                pos += " " + p.symbol + (p.size > 0 ? " long " : " short ") + (p.upnl >= 0 ? "+" : "") + fmt(p.upnl, 2);
+            std::printf("%s  status: %s | equity %s | trades today %d | positions:%s\n", fmtTime(nowSeconds(), true, true).c_str(),
+                        st.phase.c_str(), fmt(st.account.equity, 2).c_str(), st.tradesToday, pos.empty() ? " none" : pos.c_str());
+            std::fflush(stdout);
+        }
+    }
+    std::printf("\nStopping...\n");
+    at.stop();
+    return 0;
 }
 
 // Headless Strategy Lab: backtest the built-in strategies (and optionally the
@@ -205,7 +428,8 @@ bool saveFramebuffer(const std::string& path, int w, int h) {
 int main(int argc, char** argv) {
     std::signal(SIGPIPE, SIG_IGN);  // a closed pipe to the Claude CLI must not kill the app
     std::string screenshotPath, devTab, devOpen, inputTest;
-    bool autoStrategy = false, autoLab = false;
+    bool autoStrategy = false, autoLab = false, autoScan = false;
+    int winW = 0, winH = 0;  // dev: fixed window size instead of maximized
     int focusExample = -1;
     double screenshotAfter = 8.0;
     for (int i = 1; i < argc; ++i) {
@@ -229,6 +453,14 @@ int main(int argc, char** argv) {
             focusExample = std::atoi(argv[++i]);  // dev: select example N of the latest saved strategy
             continue;
         }
+        if (!std::strcmp(argv[i], "--window") && i + 1 < argc) {
+            std::sscanf(argv[++i], "%dx%d", &winW, &winH);
+            continue;
+        }
+        if (!std::strcmp(argv[i], "--auto-scan")) {
+            autoScan = true;  // dev: open the Auto Trader and scan 5 pairs; --screenshot fires 3 s after
+            continue;
+        }
         if (!std::strcmp(argv[i], "--auto-lab")) {
             autoLab = true;  // dev: run the Strategy Lab once; --screenshot fires 3 s after it finishes
             continue;
@@ -236,6 +468,14 @@ int main(int argc, char** argv) {
         if (!std::strcmp(argv[i], "--auto-strategy")) {
             autoStrategy = true;  // dev: ask for a strategy once data is in; --screenshot fires 3 s after the answer
             continue;
+        }
+        if (!std::strcmp(argv[i], "--auto") || !std::strcmp(argv[i], "--scan")) {
+            bool scanOnly = !std::strcmp(argv[i], "--scan");
+            cw::httpGlobalInit();
+            cw::Log::get().setFile(cw::dataDir() + "/candlewick.log");
+            int rc = runAuto(argc, argv, i + 1, scanOnly);
+            cw::httpGlobalCleanup();
+            return rc;
         }
         if (!std::strcmp(argv[i], "--backtest") && i + 2 < argc) {
             std::string sym = cw::toUpper(argv[i + 1]);
@@ -269,14 +509,23 @@ int main(int argc, char** argv) {
                         "  --backtest SYMBOL TF [BARS] [AI_ROUNDS]\n"
                         "                          Strategy Lab without the window: backtest the built-in strategies\n"
                         "                          (and AI proposals if AI_ROUNDS > 0) and print the best\n"
+                        "  --scan [options]        backtest the most liquid pairs and suggest which to trade\n"
+                        "  --auto [options]        trade automatically from the terminal until Ctrl+C\n"
+                        "      --env paper|demo|testnet|live   --mode rules|ai-check|ai   --tf 1h\n"
+                        "      --pairs 3 --universe 20 --min-turnover 50 --symbols BTCUSDT,ETHUSDT --bars 2000\n"
+                        "      --no-news --no-ai-scan --include-tradfi --rescan 24 --sizing conservative|balanced|aggressive\n"
+                        "      --risk 1 --leverage 3 --daily-loss 3 --total-risk 3 --balance 10000 (paper) --yes-live\n"
+                        "      (defaults come from the app's Auto Trader settings)\n"
                         "  --decide SYMBOL [TF]    dry-run one autopilot decision (e.g. --decide ETHUSDT 4h);\n"
-                        "                          asks Claude and runs the risk checks, never places an order\n"
+                        "                          asks the AI and runs the risk checks, never places an order\n"
                         "  --version               print the version\n"
                         "Developer options (screenshots):\n"
                         "  --screenshot FILE.ppm [--screenshot-after SECONDS]\n"
                         "  --tab trade|claude|autopilot|book|watchlist   --open settings|indicators\n"
                         "  --input-test PREFIX     scripted drag/zoom/swipe with screenshots\n"
-                        "  --auto-strategy         ask Claude for a strategy once data is loaded\n");
+                        "  --auto-strategy         ask the AI for a strategy once data is loaded\n"
+                        "  --auto-lab / --auto-scan   run the Strategy Lab / a 5-pair scan once\n"
+                        "  --window WxH            fixed window size instead of maximized\n");
             return 0;
         }
         if (!std::strcmp(argv[i], "--check")) {
@@ -304,9 +553,9 @@ int main(int argc, char** argv) {
     SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
     SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 4);
 
-    SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN |
-                            SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_MAXIMIZED;
-    SDL_Window* window = SDL_CreateWindow("Candlewick", 1440, 900, flags);
+    SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY |
+                            (winW > 0 ? 0 : SDL_WINDOW_MAXIMIZED);
+    SDL_Window* window = SDL_CreateWindow("Candlewick", winW > 0 ? winW : 1440, winH > 0 ? winH : 900, flags);
     if (!window) {
         // Retry without multisampling (not every driver offers it).
         SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);
@@ -398,6 +647,10 @@ int main(int argc, char** argv) {
             ImGui_ImplSDL3_NewFrame();
             ImGui::NewFrame();
             app.frame();
+            if (autoScan) {
+                app.devAutoScan();
+                if (strategyDoneAt == 0 && app.devScanDone()) strategyDoneAt = cw::monoSeconds();
+            }
             if (autoLab) {
                 app.devAutoLab();
                 if (strategyDoneAt == 0 && app.devLabDone()) strategyDoneAt = cw::monoSeconds();
@@ -417,7 +670,7 @@ int main(int argc, char** argv) {
                 int fh = static_cast<int>(io.DisplaySize.y * io.DisplayFramebufferScale.y);
                 saveFramebuffer(inputTest + "_" + shotName + ".ppm", fw, fh);
             }
-            bool shotDue = (autoStrategy || autoLab) ? strategyDoneAt > 0 && cw::monoSeconds() - strategyDoneAt > 3.0
+            bool shotDue = (autoStrategy || autoLab || autoScan) ? strategyDoneAt > 0 && cw::monoSeconds() - strategyDoneAt > 3.0
                                         : cw::monoSeconds() - started > screenshotAfter;
             if (!screenshotPath.empty() && shotDue) {
                 int fw = static_cast<int>(io.DisplaySize.x * io.DisplayFramebufferScale.x);

@@ -80,6 +80,7 @@ void App::startRunner() {
     if (!labMatchesChart()) return;
     const auto& e = labResult_->entries[static_cast<size_t>(labSelected_)];
     autopilot_.disable("a backtested strategy is now trading");
+    stopAuto("a Strategy Lab strategy is now trading");
     runner_.start(e.spec, md_, broker_->account().equity, runnerEnterNow_);
     labNotice_ = "Running \"" + e.spec.name + "\" on " + envLabel(cfg_.env) + ".";
 }

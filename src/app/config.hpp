@@ -69,6 +69,28 @@ struct ApiSettings {
 
 enum class Cadence { OnCandleClose, EveryNMinutes };
 
+// Multi-pair automatic trading (Auto Trader window and `--auto`).
+enum class AutoMode { Rules, RulesAiCheck, AiDecides };
+const char* autoModeName(AutoMode m);
+
+struct AutoSettings {
+    AutoMode mode = AutoMode::Rules;
+    int tfIndex = 5;                  // 1h (15m .. 1D allowed)
+    int bars = 2000;                  // history per pair for the backtests
+    int universe = 20;                // liquid pairs to scan
+    double minTurnoverMillions = 50;  // 24h turnover filter
+    std::string symbols;              // optional comma list; overrides the universe filter
+    int pairs = 3;                    // pairs traded at once
+    bool aiInScan = true;             // the AI reviews the scan (and news) and may propose rules
+    bool useNews = true;              // headlines for the AI
+    bool cryptoOnly = true;           // skip TradFi perpetuals (gold, stocks)
+    double rescanHours = 24;          // re-run the scan and rotate pairs
+    int sizing = 0;                   // 0 = 1/4 Kelly, 1 = 1/2 Kelly, 2 = full Kelly (always capped)
+    double maxTotalRiskPct = 3.0;     // open risk across all pairs, % of equity
+    double maxPositionPctEquity = 200; // notional per position, % of equity
+};
+double kellyFractionFor(int sizing);
+
 struct AutopilotSettings {
     Cadence cadence = Cadence::OnCandleClose;
     int everyMinutes = 15;
@@ -90,6 +112,7 @@ struct Config {
     std::string aiApiKey;    // runtime only, never written to config.json
     ClaudeSettings claude;
     AutopilotSettings autopilot;
+    AutoSettings autoTrade;
 };
 
 // Display name of the AI in use ("Claude" or e.g. "Qwen").

@@ -125,6 +125,8 @@ void rank(std::vector<LabEntry>& v) {
 
 }  // namespace
 
+std::string strategyFormatDoc() { return kFormatDoc; }
+
 std::string labSystemPrompt() {
     return "You are a quantitative trading researcher working with a backtesting engine. You design simple, "
            "robust, rule-based strategies for ONE market and timeframe, written in the engine's JSON format. The "

@@ -85,6 +85,9 @@ private:
 std::vector<Candle> fetchHistory(const std::string& marketRest, Category cat, const std::string& symbol,
                                  const Timeframe& tf, int bars, const std::atomic<bool>* cancel, std::string* err);
 
+// Description of the strategy JSON format for AI prompts.
+std::string strategyFormatDoc();
+
 // The prompt that asks the AI for strategies (exposed for tests).
 std::string labSystemPrompt();
 std::string labPrompt(const LabRequest& req, const std::vector<Candle>& candles, const std::vector<LabEntry>& ranked,

@@ -12,7 +12,9 @@
 #include "ai/autopilot.hpp"
 #include "ai/prompt.hpp"
 #include "ai/strategy.hpp"
+#include "auto/auto_trader.hpp"
 #include "backtest/lab.hpp"
+#include "backtest/scanner.hpp"
 #include "backtest/runner.hpp"
 #include "app/chart_view.hpp"
 #include "app/config.hpp"
@@ -67,6 +69,17 @@ public:
         }
     }
     bool devLabDone() const { return labResult_.has_value(); }
+    // Dev: open the Auto Trader and run one small scan (5 pairs, no AI).
+    void devAutoScan() {
+        showAuto_ = true;
+        if (!devScanStarted_) {
+            devScanStarted_ = true;
+            cfg_.autoTrade.universe = 5;
+            cfg_.autoTrade.aiInScan = false;
+            scanner_.start(bybit::endpointsFor(cfg_.env).marketRest, scanSettingsFromConfig(), aiRequest(cfg_), aiName(cfg_));
+        }
+    }
+    bool devScanDone() const { return scanResult_.has_value(); }
     void devFocusExample(int n) { devFocus_ = n; }
 
 private:
@@ -122,6 +135,12 @@ private:
     void startRunner();
     bool labMatchesChart() const;
     void appendLabOverlay(StrategyOverlay& o) const;
+
+    // ---- Auto Trader (app_auto.cpp)
+    void drawAutoWindow();
+    void startAutoTrader();
+    void stopAuto(const std::string& reason);
+    bt::ScanSettings scanSettingsFromConfig() const;
 
     // ---- helpers
     void badge(const char* text, ImU32 bg, ImU32 fg = IM_COL32(12, 14, 18, 255));
@@ -202,6 +221,7 @@ private:
     bool devStrategyStarted_ = false;
     int devFocus_ = -1;
     bool devLabStarted_ = false;
+    bool devScanStarted_ = false;
 
     std::shared_ptr<std::atomic<bool>> refreshing_ = std::make_shared<std::atomic<bool>>(false);
     double lastRefresh_ = 0;
@@ -221,6 +241,14 @@ private:
     bool armRunnerOpen_ = false;
     bool runnerEnterNow_ = false;
     bt::Runner runner_;
+
+    // Auto Trader.
+    std::unique_ptr<AutoTrader> auto_;
+    AutoStatus autoLast_;  // last status after stopping, still shown
+    bt::Scanner scanner_;
+    std::optional<bt::ScanResult> scanResult_;
+    bool showAuto_ = false;
+    bool armAutoOpen_ = false;
 
     // Declared last: destroyed first, so queued jobs finish before the
     // objects they reference go away.

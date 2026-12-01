@@ -53,6 +53,7 @@ void App::devSetup(const std::string& tab, const std::string& open) {
 void App::shutdown() {
     autopilot_.disable("app closing");
     runner_.stop("app closing");
+    stopAuto("app closing");
     saveConfig(cfg_);
     saveKeys(keys_, rememberKeys_);
 }
@@ -110,6 +111,7 @@ void App::changeSeries(Category cat, const std::string& symbol, int tf) {
 void App::switchEnv(TradeEnv env) {
     autopilot_.disable("trading environment changed");
     runner_.stop("trading environment changed");
+    stopAuto("trading environment changed");
     cfg_.env = env;
     if (env == TradeEnv::Paper) {
         broker_ = paper_;
@@ -329,6 +331,7 @@ void App::frame() {
 
     drawIndicatorWindow();
     drawLabWindow();
+    drawAutoWindow();
     drawSettingsWindow();
     drawModals();
 }
@@ -515,6 +518,14 @@ void App::drawToolbar() {
     ImGui::PopStyleColor();
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Backtest strategies on this market, let the AI propose better ones, and trade the best");
+    bool autoOn = auto_ && auto_->running();
+    const char* autoLabel = autoOn ? "Auto Trader (running)" : "Auto Trader";
+    flow(buttonW(autoLabel), st.ItemSpacing.x);
+    ImGui::PushStyleColor(ImGuiCol_Button, theme::v4(autoOn ? IM_COL32(40, 120, 90, 255) : IM_COL32(60, 70, 120, 255)));
+    if (ImGui::Button(autoLabel)) showAuto_ = !showAuto_;
+    ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Scan many pairs, pick the best and trade them automatically");
     if (md_.loading()) {
         ImGui::SameLine(0, 12);
         ImGui::TextDisabled("loading...");
@@ -1010,6 +1021,10 @@ void App::drawModals() {
         ImGui::OpenPopup("Trade this strategy with REAL money?");
         armRunnerOpen_ = false;
     }
+    if (armAutoOpen_) {
+        ImGui::OpenPopup("Start the Auto Trader with REAL money?");
+        armAutoOpen_ = false;
+    }
     if (confirmOrderOpen_) {
         ImGui::OpenPopup("Confirm LIVE order");
         confirmOrderOpen_ = false;
@@ -1071,6 +1086,7 @@ void App::drawModals() {
         ImGui::BeginDisabled(toUpper(trim(confirmText_)) != md_.symbol());
         if (ImGui::Button("Start LIVE autopilot", ImVec2(200, 0))) {
             runner_.stop("the AI autopilot took over");
+            stopAuto("the AI autopilot took over");
             autopilot_.enable(md_, broker_->account().equity);
             ImGui::CloseCurrentPopup();
         }
@@ -1098,6 +1114,33 @@ void App::drawModals() {
         ImGui::BeginDisabled(toUpper(trim(confirmText_)) != md_.symbol());
         if (ImGui::Button("Start LIVE trading", ImVec2(200, 0))) {
             startRunner();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(620, 0));
+    if (ImGui::BeginPopupModal("Start the Auto Trader with REAL money?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        const auto& l = cfg_.autopilot.limits;
+        const auto& a = cfg_.autoTrade;
+        ImGui::TextColored(theme::v4(theme::kDown), "The Auto Trader will pick pairs and trade your LIVE account by itself.");
+        ImGui::TextWrapped(
+            "It keeps going until you stop it. Backtests do not guarantee profits, markets change, and leverage "
+            "magnifies losses. Only risk money you can afford to lose. Limits that apply:");
+        ImGui::BulletText("%s, %d pairs at once, %s", kTimeframes[static_cast<size_t>(a.tfIndex)].label, a.pairs, autoModeName(a.mode));
+        ImGui::BulletText("Max %s%% of equity at risk per trade, %s%% across all pairs, leverage up to %dx",
+                          fmt(l.maxRiskPerTradePct, 2).c_str(), fmt(a.maxTotalRiskPct, 2).c_str(), l.maxLeverage);
+        ImGui::BulletText("No new trades for the day after a %s%% loss", fmt(l.maxDailyLossPct, 2).c_str());
+        ImGui::Text("Type LIVE to start:");
+        ImGui::SetNextItemWidth(200);
+        ImGui::InputText("##armauto", &confirmText_);
+        ImGui::BeginDisabled(trim(confirmText_) != "LIVE");
+        if (ImGui::Button("Start LIVE auto trading", ImVec2(240, 0))) {
+            startAutoTrader();
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndDisabled();

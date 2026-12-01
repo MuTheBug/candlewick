@@ -48,6 +48,17 @@ std::string envKeyName(TradeEnv e) {
     return "paper";
 }
 
+const char* autoModeName(AutoMode m) {
+    switch (m) {
+        case AutoMode::Rules: return "Rules (copy the backtested rules, no AI)";
+        case AutoMode::RulesAiCheck: return "Rules + AI check (AI reviews each signal with news)";
+        case AutoMode::AiDecides: return "AI decides (AI trades each pair, guided by its rules)";
+    }
+    return "?";
+}
+
+double kellyFractionFor(int sizing) { return sizing >= 2 ? 1.0 : sizing == 1 ? 0.5 : 0.25; }
+
 std::string aiName(const Config& cfg) {
     if (!cfg.useApi) return "Claude";
     return cfg.api.name.empty() ? std::string("AI") : cfg.api.name;
@@ -160,6 +171,24 @@ Config loadConfig() {
             c.claude.maxBudgetUsd = cl.value("maxBudgetUsd", c.claude.maxBudgetUsd);
             c.claude.extraInstructions = cl.value("extraInstructions", std::string());
         }
+        if (j.contains("autoTrade")) {
+            const auto& a = j["autoTrade"];
+            auto& t = c.autoTrade;
+            t.mode = static_cast<AutoMode>(std::clamp(a.value("mode", 0), 0, 2));
+            t.tfIndex = std::clamp(a.value("tfIndex", 5), 3, 10);
+            t.bars = std::clamp(a.value("bars", 2000), 500, 10000);
+            t.universe = std::clamp(a.value("universe", 20), 1, 100);
+            t.minTurnoverMillions = std::max(0.0, a.value("minTurnoverMillions", 50.0));
+            t.symbols = a.value("symbols", std::string());
+            t.pairs = std::clamp(a.value("pairs", 3), 1, 20);
+            t.aiInScan = a.value("aiInScan", true);
+            t.useNews = a.value("useNews", true);
+            t.cryptoOnly = a.value("cryptoOnly", true);
+            t.rescanHours = std::clamp(a.value("rescanHours", 24.0), 1.0, 24.0 * 30);
+            t.sizing = std::clamp(a.value("sizing", 0), 0, 2);
+            t.maxTotalRiskPct = std::clamp(a.value("maxTotalRiskPct", 3.0), 0.1, 50.0);
+            t.maxPositionPctEquity = std::clamp(a.value("maxPositionPctEquity", 200.0), 1.0, 5000.0);
+        }
         if (j.contains("autopilot")) {
             const auto& ap = j["autopilot"];
             c.autopilot.cadence = static_cast<Cadence>(ap.value("cadence", 0));
@@ -228,6 +257,21 @@ std::string serializeConfig(const Config& c) {
                    {"timeoutSec", c.claude.timeoutSec},
                    {"maxBudgetUsd", c.claude.maxBudgetUsd},
                    {"extraInstructions", c.claude.extraInstructions}};
+    const auto& t = c.autoTrade;
+    j["autoTrade"] = {{"mode", static_cast<int>(t.mode)},
+                      {"tfIndex", t.tfIndex},
+                      {"bars", t.bars},
+                      {"universe", t.universe},
+                      {"minTurnoverMillions", t.minTurnoverMillions},
+                      {"symbols", t.symbols},
+                      {"pairs", t.pairs},
+                      {"aiInScan", t.aiInScan},
+                      {"useNews", t.useNews},
+                      {"cryptoOnly", t.cryptoOnly},
+                      {"rescanHours", t.rescanHours},
+                      {"sizing", t.sizing},
+                      {"maxTotalRiskPct", t.maxTotalRiskPct},
+                      {"maxPositionPctEquity", t.maxPositionPctEquity}};
     const auto& l = c.autopilot.limits;
     j["autopilot"] = {{"cadence", static_cast<int>(c.autopilot.cadence)},
                       {"everyMinutes", c.autopilot.everyMinutes},
