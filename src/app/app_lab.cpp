@@ -16,9 +16,25 @@ namespace {
 constexpr int kBarChoices[] = {1000, 2000, 3000, 5000, 10000};
 }
 
+bt::BarSource App::chartBarSource() const {
+    bt::BarSource s;
+    if (cfg_.chart.type == ChartType::HeikinAshi) {
+        s.kind = bt::BarSource::Kind::HeikinAshi;
+    } else if (cfg_.chart.type == ChartType::Renko) {
+        s.kind = bt::BarSource::Kind::Renko;
+        s.renkoBox = chart_.renkoBox();
+    }
+    return s;
+}
+
 void App::startLab() {
     if (lab_.busy()) return;
     bt::LabRequest req;
+    req.source = chartBarSource();
+    if (req.source.kind == bt::BarSource::Kind::Renko && req.source.renkoBox <= 0) {
+        labNotice_ = "The Renko chart has no box size yet: wait until it shows bricks.";
+        return;
+    }
     req.marketRest = bybit::endpointsFor(cfg_.env).marketRest;
     req.category = md_.category();
     req.symbol = md_.symbol();
@@ -81,7 +97,7 @@ void App::startRunner() {
     const auto& e = labResult_->entries[static_cast<size_t>(labSelected_)];
     autopilot_.disable("a backtested strategy is now trading");
     stopAuto("a Strategy Lab strategy is now trading");
-    runner_.start(e.spec, md_, broker_->account().equity, runnerEnterNow_);
+    runner_.start(e.spec, md_, broker_->account().equity, runnerEnterNow_, labResult_->source);
     labNotice_ = "Running \"" + e.spec.name + "\" on " + envLabel(cfg_.env) + ".";
 }
 
@@ -99,6 +115,22 @@ void App::drawLabWindow() {
     ImGui::Text("Market: %s %s (%s)", md_.symbol().c_str(), md_.timeframe().label, categoryLabel(md_.category()));
     ImGui::SameLine();
     ImGui::TextDisabled("- change it on the chart");
+    {
+        bt::BarSource src = chartBarSource();
+        ImGui::Text("Backtest bars: %s", src.kind == bt::BarSource::Kind::Renko && src.renkoBox <= 0 ? "Renko (waiting for the chart's box)"
+                                                                                                   : src.label().c_str());
+        ImGui::SameLine();
+        ImGui::TextDisabled("(%s chart%s)", chartTypeName(cfg_.chart.type),
+                            src.plain() && cfg_.chart.type != ChartType::Candles ? ": it draws these same candles" : "");
+        if (ImGui::IsItemHovered()) {
+            ImGui::BeginTooltip();
+            ImGui::PushTextWrapPos(480);
+            ImGui::TextUnformatted(src.explanation().c_str());
+            ImGui::TextDisabled("Change the chart type to backtest on other bars.");
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
+        }
+    }
     ImGui::BeginDisabled(lab_.busy());
     ImGui::SetNextItemWidth(150);
     if (ImGui::BeginCombo("History", (std::to_string(labBars_) + " bars").c_str())) {
@@ -181,6 +213,16 @@ void App::drawLabWindow() {
                        R.buyHoldTrainPct, R.buyHoldTestPct);
     ImGui::TextDisabled("Luck bar: shuffled prices reach an edge of t=%.2f. Costs: fees, slippage%s.", R.luckThreshold,
                         R.fundingIncluded ? " and real funding" : " (no funding history)");
+    if (!R.source.plain()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, theme::v4(theme::kTextDim));
+        ImGui::TextWrapped("Signals were read on %zu %s; orders filled at real prices (the next real candle's open), "
+                           "with stops and targets checked on real highs and lows.",
+                           R.signalBars, R.source.label().c_str());
+        ImGui::PopStyleColor();
+    }
+    if (!(chartBarSource() == R.source))
+        ImGui::TextColored(theme::v4(theme::kWarn), "These results are for %s; the chart now shows other bars. "
+                           "Trading it still uses %s.", R.source.label().c_str(), R.source.label().c_str());
     if (R.aiTokens > 0 || R.aiCost > 0)
         ImGui::TextDisabled("AI usage: %s%s", R.aiCost > 0 ? ("$" + fmt(R.aiCost, 4) + " ").c_str() : "",
                             R.aiTokens > 0 ? (std::to_string(R.aiTokens) + " tokens").c_str() : "");
@@ -273,7 +315,7 @@ void App::drawLabWindow() {
         const auto& t = res.trades.back();
         chart_.focusTime(t.entryTime, t.exitTime);
     }
-    int sig = matches ? bt::Runner::signalNow(sel.spec, md_) : 0;
+    int sig = matches ? bt::Runner::signalNow(sel.spec, md_, R.source) : 0;
     ImGui::Text("Signal on the last closed bar:");
     ImGui::SameLine();
     if (sig > 0) ImGui::TextColored(theme::v4(theme::kUp), "LONG");

@@ -33,6 +33,7 @@
 #include <utility>
 #include <vector>
 
+#include "backtest/bars.hpp"
 #include "backtest/spec.hpp"
 #include "core/types.hpp"
 #include "indicators/indicators.hpp"
@@ -53,7 +54,8 @@ struct Config {
 
 struct Trade {
     bool isLong = true;
-    size_t entryBar = 0, exitBar = 0;
+    size_t entryBar = 0, exitBar = 0;  // real candles
+    size_t entrySignalBar = 0;         // signal bar that triggered the entry
     double entryTime = 0, exitTime = 0;
     double entry = 0, exit = 0, stop = 0, initialStop = 0, target = 0, qty = 0;
     double funding = 0;  // funding paid (+) or received (-)
@@ -91,10 +93,20 @@ struct Result {
     int maxLossStreak = 0;
 };
 
-// Computes and caches indicator lines for one candle series.
+// Computes and caches indicator lines for the bars a strategy reads. For
+// Heikin-Ashi or Renko it also knows the real candles behind those bars,
+// which is where orders fill.
 class Evaluator {
 public:
-    explicit Evaluator(const std::vector<Candle>& candles) : c_(candles) {}
+    explicit Evaluator(const std::vector<Candle>& candles) : c_(candles), real_(&candles) {}
+    Evaluator(const std::vector<Candle>& signalBars, const std::vector<Candle>& real, const std::vector<size_t>& realIndex)
+        : c_(signalBars), real_(&real), map_(&realIndex) {}
+    const std::vector<Candle>& real() const { return *real_; }
+    bool mapped() const { return map_ != nullptr; }
+    // Real candle whose close completed signal bar `i`.
+    size_t realIndex(size_t i) const { return map_ ? (*map_)[i] : i; }
+    // ATR(14) of the real candles (for stop slippage).
+    double realAtr(size_t realBar);
     double value(const Operand& o, size_t bar);
     bool check(const Group& g, size_t bar);
     double atr(int period, size_t bar);
@@ -106,6 +118,9 @@ private:
     const ind::OutLine* line(const std::string& id, const std::vector<double>& params, int line);
     const ind::OutLine* lineFor(const Operand& o);
     const std::vector<Candle>& c_;
+    const std::vector<Candle>* real_;
+    const std::vector<size_t>* map_ = nullptr;
+    std::vector<double> realAtr_;
     std::map<std::string, ind::Output> cache_;
     std::unordered_map<const Operand*, const ind::OutLine*> shortcut_;  // per-strategy lookup cache
 };
@@ -135,7 +150,7 @@ std::vector<Candle> shuffledBars(const std::vector<Candle>& c, unsigned seed);
 // Best development t-statistic that any of `lib` reaches on `shuffles`
 // shuffled copies of the series: the bar a real edge has to clear.
 double luckThreshold(const std::vector<Candle>& c, const std::vector<Spec>& lib, const Config& cfg, int shuffles,
-                     unsigned seed);
+                     unsigned seed, const BarSource& src = {});
 
 // A randomly nudged copy (indicator lengths, thresholds, stops, targets).
 Spec perturb(const Spec& s, std::mt19937& rng);

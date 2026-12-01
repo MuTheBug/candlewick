@@ -40,7 +40,7 @@ add_library(candlewick_core STATIC
   src/trading/paper_broker.cpp src/trading/bybit_broker.cpp src/trading/risk.cpp
   src/ai/claude_cli.cpp src/ai/api_client.cpp src/ai/prompt.cpp src/ai/autopilot.cpp src/ai/strategy.cpp
   src/market/market_data.cpp src/app/config.cpp
-  src/backtest/spec.cpp src/backtest/engine.cpp src/backtest/library.cpp src/backtest/lab.cpp src/backtest/runner.cpp src/backtest/scanner.cpp
+  src/backtest/bars.cpp src/backtest/spec.cpp src/backtest/engine.cpp src/backtest/library.cpp src/backtest/lab.cpp src/backtest/runner.cpp src/backtest/scanner.cpp
   src/news/news.cpp src/auto/auto_trader.cpp src/auto/watchdog.cpp src/notify/notifier.cpp)
 target_include_directories(candlewick_core PUBLIC src third_party)
 target_link_libraries(candlewick_core PUBLIC CURL::libcurl OpenSSL::Crypto Threads::Threads)

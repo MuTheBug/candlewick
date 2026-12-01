@@ -17,6 +17,14 @@ std::vector<Candle> closedCandles(const MarketData& md) {
     if (c.size() < 2) return {};
     return {c.begin(), c.end() - 1};
 }
+
+// Signal bars completed by the last closed candle: one for ordinary or
+// Heikin-Ashi candles, zero or several Renko bricks. Returns [first, end).
+std::pair<size_t, size_t> newBars(const Evaluator& ev, size_t lastReal) {
+    size_t n = ev.candles().size(), first = n;
+    while (first > 0 && ev.realIndex(first - 1) == lastReal) --first;
+    return {first, n};
+}
 }  // namespace
 
 double Runner::closedBar(const MarketData& md) const {
@@ -37,18 +45,23 @@ void Runner::note(const std::string& text) {
     appendLine(dataDir() + "/journal.jsonl", j.dump());
 }
 
-int Runner::signalNow(const Spec& spec, const MarketData& md) {
+int Runner::signalNow(const Spec& spec, const MarketData& md, const BarSource& source) {
     auto c = closedCandles(md);
     if (c.size() < 50) return 0;
-    Evaluator ev(c);
-    size_t i = c.size() - 1;
-    if (spec.allowLong && ev.check(spec.entryLong, i)) return 1;
-    if (spec.allowShort && ev.check(spec.entryShort, i)) return -1;
-    return 0;
+    SignalSeries sig = source.plain() ? SignalSeries{} : makeSignalSeries(c, source);
+    Evaluator ev = source.plain() ? Evaluator(c) : Evaluator(sig.bars, c, sig.realIndex);
+    auto [first, end] = newBars(ev, c.size() - 1);
+    int signal = 0;
+    for (size_t b = first; b < end; ++b) {
+        if (spec.allowLong && ev.check(spec.entryLong, b)) signal = 1;
+        else if (spec.allowShort && ev.check(spec.entryShort, b)) signal = -1;
+    }
+    return signal;
 }
 
-void Runner::start(const Spec& spec, const MarketData& md, double equity, bool enterNowIfSignal) {
+void Runner::start(const Spec& spec, const MarketData& md, double equity, bool enterNowIfSignal, const BarSource& source) {
     spec_ = spec;
+    source_ = source;
     symbol_ = md.symbol();
     cat_ = md.category();
     tf_ = md.tfIndex();
@@ -64,7 +77,8 @@ void Runner::start(const Spec& spec, const MarketData& md, double equity, bool e
     }
     if (dayStartEquity_ <= 0) dayStartEquity_ = equity;
     status_ = "waiting for the next bar to close";
-    note("started \"" + spec.name + "\" on " + symbol_ + " " + kTimeframes[static_cast<size_t>(tf_)].label);
+    note("started \"" + spec.name + "\" on " + symbol_ + " " + kTimeframes[static_cast<size_t>(tf_)].label +
+         (source.plain() ? "" : ", signals on " + source.label()));
 }
 
 void Runner::stop(const std::string& reason) {
@@ -100,8 +114,12 @@ void Runner::tick(Inputs in) {
     lastBar_ = bar;
     checkNow_ = false;
 
-    Evaluator ev(candles);
+    // Signals on the bars the strategy was backtested on; orders at market prices.
+    SignalSeries sig = source_.plain() ? SignalSeries{} : makeSignalSeries(candles, source_);
+    Evaluator ev = source_.plain() ? Evaluator(candles) : Evaluator(sig.bars, candles, sig.realIndex);
     const size_t i = candles.size() - 1;
+    const auto [firstNew, endNew] = newBars(ev, i);
+    const bool anyNew = firstNew < endNew;
     std::optional<Position> pos;
     for (auto& p : in.broker->positionsFor(symbol_)) pos = p;
 
@@ -122,9 +140,12 @@ void Runner::tick(Inputs in) {
     if (pos) {
         bool isLong = pos->size > 0;
         const Group& ex = isLong ? spec_.exitLong : spec_.exitShort;
-        bool exitSignal = !ex.empty() && ev.check(ex, i);
-        double tf = kTimeframes[static_cast<size_t>(tf_)].seconds;
-        bool timeUp = spec_.maxBars > 0 && entryBarTime_ > 0 && (candles[i].t - entryBarTime_) / tf + 1 >= spec_.maxBars;
+        bool exitSignal = false;
+        for (size_t b = firstNew; b < endNew && !ex.empty() && !exitSignal; ++b) exitSignal = ev.check(ex, b);
+        // Bars held = signal bars completed after the entry signal (as in the backtest).
+        int held = 0;
+        for (size_t b = ev.candles().size(); b-- > 0 && ev.candles()[b].t > entryBarTime_;) ++held;
+        bool timeUp = spec_.maxBars > 0 && entryBarTime_ > 0 && held >= spec_.maxBars;
         if (exitSignal || timeUp) {
             std::string sym = symbol_;
             exec([sym](Broker& b, const Instrument& ins) { return b.closePosition(sym, ins); },
@@ -133,10 +154,11 @@ void Runner::tick(Inputs in) {
         } else {
             status_ = std::string("in a ") + (isLong ? "long" : "short") + " - stop and target are on the exchange";
             // Trailing / break-even: move the stop on the exchange after the close.
-            if (spec_.trail.type != TrailRule::Type::None && pos->stopLoss > 0) {
+            if (spec_.trail.type != TrailRule::Type::None && pos->stopLoss > 0 && anyNew) {
                 double entry = entryPrice_ > 0 ? entryPrice_ : pos->entry;
                 double init = initialStop_ > 0 ? initialStop_ : pos->stopLoss;
-                double ns = trailStop(spec_, ev, i, isLong, entry, init, pos->stopLoss);
+                double ns = pos->stopLoss;
+                for (size_t b = firstNew; b < endNew; ++b) ns = trailStop(spec_, ev, b, isLong, entry, init, ns);
                 double price = in.md.ticker().last > 0 ? in.md.ticker().last : candles[i].c;
                 bool better = isLong ? ns > pos->stopLoss : ns < pos->stopLoss;
                 bool safe = isLong ? ns < price : ns > price;
@@ -152,9 +174,21 @@ void Runner::tick(Inputs in) {
         return;
     }
 
+    if (!anyNew) {
+        status_ = "no new " + std::string(source_.kind == BarSource::Kind::Renko ? "brick" : "bar") + " on the last candle - waiting";
+        return;
+    }
     int signal = 0;
-    if (spec_.allowLong && ev.check(spec_.entryLong, i)) signal = 1;
-    else if (spec_.allowShort && ev.check(spec_.entryShort, i)) signal = -1;
+    size_t signalBar = endNew - 1;
+    for (size_t b = firstNew; b < endNew; ++b) {
+        int s = 0;
+        if (spec_.allowLong && ev.check(spec_.entryLong, b)) s = 1;
+        else if (spec_.allowShort && ev.check(spec_.entryShort, b)) s = -1;
+        if (s != 0) {
+            signal = s;
+            signalBar = b;
+        }
+    }
     if (signal == 0) {
         status_ = "no signal on the last closed bar - waiting";
         return;
@@ -162,7 +196,7 @@ void Runner::tick(Inputs in) {
     bool isLong = signal > 0;
     double price = in.md.lastPrice();
     double stopPx = 0, target = 0;
-    if (!tradeLevels(spec_, ev, i, isLong, price, &stopPx, &target)) {
+    if (!tradeLevels(spec_, ev, signalBar, isLong, price, &stopPx, &target)) {
         note(std::string(isLong ? "long" : "short") + " signal skipped: no valid stop for the current price");
         return;
     }

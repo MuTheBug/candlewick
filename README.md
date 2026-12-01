@@ -57,6 +57,14 @@ best one, plus an optional, risk-limited AI **autopilot**.
   proportion to volatility, and Bybit's **real funding history** for the period.
 - Conditions can use the bar's UTC `hour` (0-23) and `weekday` (0 Monday .. 6 Sunday), for session
   and weekend effects.
+- **Backtests on the bars the chart shows.** On a Renko chart the Lab reads signals on the same
+  Renko bricks (same box size); on a Heikin-Ashi chart on Heikin-Ashi candles. Indicators, `shift`
+  and `max_bars` then count bricks or Heikin-Ashi candles. Those prices are not real trades (a
+  Heikin-Ashi close is an average, and several bricks can form inside one candle), so every order
+  fills at a real price: the open of the real candle after the one that completed the signal bar,
+  with stops and targets checked on real highs and lows. The luck bar is measured on the same kind
+  of bars, and **Trade it** reads its signals on them too. Line, area, OHLC-bar, hollow and volume
+  candles are other drawings of the same candles, so they backtest on the candles.
 - Stops can trail: `"trail": {"type": "atr", "value": 3, "period": 14}` pulls the stop to 3 x ATR
   behind each close, `"type": "breakeven"` moves it to the entry after `value` R of profit. Running
   strategies move the stop on the exchange the same way.
@@ -217,7 +225,8 @@ Command-line helpers (no window):
 
 ```sh
 ./build/candlewick --check                     # test the Bybit connection and find the Claude CLI
-./build/candlewick --backtest BTCUSDT 1h 4000  # Strategy Lab leaderboard (add 1 for an AI round)
+./build/candlewick --backtest BTCUSDT 1h 4000  # Strategy Lab leaderboard (add 1 for an AI round;
+                                               # --renko [BOX] or --heikin-ashi for those bars)
 ./build/candlewick --decide ETHUSDT 4h         # dry run: what would the autopilot do right now?
 ./build/candlewick --scan --tf 1h --pairs 3    # suggest the best pairs to trade (no trading)
 ./build/candlewick --auto --env paper --mode rules --tf 1h --pairs 3   # trade until Ctrl+C

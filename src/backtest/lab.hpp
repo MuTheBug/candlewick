@@ -38,6 +38,7 @@ struct LabRequest {
     std::string aiName = "AI";
     MarketSnapshot snapshot;      // live context for the AI (book, trades, indicators)
     std::string idea;             // optional wish from the user ("trend following", ...)
+    BarSource source;             // the chart's bars: candles, Heikin-Ashi or Renko
     Config bt;
 };
 
@@ -51,6 +52,8 @@ struct LabResult {
     std::string error;
     double luckThreshold = 0;  // t-statistic shuffled prices reach
     bool fundingIncluded = false;
+    BarSource source;          // bars the signals were read on
+    size_t signalBars = 0;     // how many of them (Renko: bricks)
     double buyHoldPct = 0, buyHoldTrainPct = 0, buyHoldTestPct = 0;
     double aiCost = 0;
     long aiTokens = 0;

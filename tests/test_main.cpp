@@ -1337,6 +1337,87 @@ TEST(rank_ignores_huge_t_from_tiny_samples) {
     CHECK(good.rankKey > tiny.rankKey);
 }
 
+// ---- backtests on the chart's bars (Heikin-Ashi, Renko) -----------------------------------
+
+TEST(bars_identity_mapping_changes_nothing) {
+    // The mapped code path with a one-to-one mapping must equal the plain one.
+    auto c = randomWalk(1500, 11);
+    std::vector<size_t> idx(c.size());
+    for (size_t i = 0; i < idx.size(); ++i) idx[i] = i;
+    bt::Config cfg;
+    int compared = 0;
+    for (const auto& spec : bt::libraryStrategies()) {
+        bt::Evaluator plain(c), mapped(c, c, idx);
+        auto a = bt::run(spec, plain, cfg), b = bt::run(spec, mapped, cfg);
+        CHECK(a.trades.size() == b.trades.size());
+        if (a.trades.size() == b.trades.size() && !a.trades.empty()) {
+            CHECK_NEAR(a.trades.back().pnl, b.trades.back().pnl, 1e-9);
+            CHECK_NEAR(a.equity.back(), b.equity.back(), 1e-6);
+        }
+        if (++compared >= 15) break;
+    }
+}
+
+TEST(renko_signals_fill_at_real_prices) {
+    // 40 flat candles at 100, then one candle closes at 106 (six 1.0 bricks in one candle),
+    // then the next real candle opens at 106.5.
+    std::vector<Candle> c;
+    for (int i = 0; i < 40; ++i) c.push_back({i * 3600.0, 100, 100.3, 99.7, 100, 10, 0});
+    c.push_back({40 * 3600.0, 100, 106.2, 99.9, 106, 10, 0});
+    c.push_back({41 * 3600.0, 106.5, 107, 106, 106.8, 10, 0});
+    c.push_back({42 * 3600.0, 106.8, 107.2, 106.4, 107, 10, 0});
+    bt::BarSource src;
+    src.kind = bt::BarSource::Kind::Renko;
+    src.renkoBox = 1.0;
+    auto sig = bt::makeSignalSeries(c, src);
+    CHECK(sig.bars.size() == 7);  // six in candle 40, a seventh when candle 42 closes at 107
+    for (size_t b = 0; b < 6 && b < sig.bars.size(); ++b) CHECK(sig.realIndex[b] == 40);
+    if (sig.bars.size() == 7) CHECK(sig.realIndex[6] == 42);
+    bt::Spec spec;
+    spec.name = "brick above 102";
+    spec.allowShort = false;
+    spec.entryLong.conditions.push_back({btPrice("close"), bt::Op::Gt, btValue(102)});
+    spec.stop = {bt::StopRule::Type::Percent, 2.0, 14};
+    spec.target = {bt::TargetRule::Type::None, 0, 14};
+    bt::Config cfg;
+    cfg.slippagePct = 0;
+    cfg.volSlippage = 0;
+    bt::Evaluator ev(sig.bars, c, sig.realIndex);
+    auto r = bt::run(spec, ev, cfg);
+    CHECK(r.trades.size() == 1);
+    if (!r.trades.empty()) {
+        CHECK(r.trades[0].entryBar == 41);              // the real candle after the brick formed
+        CHECK_NEAR(r.trades[0].entry, 106.5, 1e-12);    // its real open, not a brick price
+        CHECK(r.trades[0].entrySignalBar == 5);         // the last brick of that candle
+    }
+    CHECK(r.equity.size() == c.size());  // equity is tracked on real candles
+}
+
+TEST(heikin_ashi_signals_fill_at_real_prices) {
+    auto c = btSeries(40, {{106.2, 107, 105.5, 106.8}, {106.8, 107.5, 106, 107}, {107, 111, 106.5, 110}});
+    bt::BarSource src;
+    src.kind = bt::BarSource::Kind::HeikinAshi;
+    auto sig = bt::makeSignalSeries(c, src);
+    CHECK(sig.bars.size() == c.size());
+    bt::Config cfg;
+    cfg.slippagePct = 0;
+    cfg.volSlippage = 0;
+    bt::Spec spec = btLongAbove105();
+    spec.entryLong.conditions[0].right.value = 103;  // the Heikin-Ashi close of the jump bar is an average (~103)
+    bt::Evaluator ev(sig.bars, c, sig.realIndex);
+    auto r = bt::run(spec, ev, cfg);
+    CHECK(!r.trades.empty());
+    if (!r.trades.empty()) {
+        size_t e = r.trades[0].entryBar;
+        CHECK_NEAR(r.trades[0].entry, c[e].o, 1e-12);       // a real open
+        CHECK(std::fabs(r.trades[0].entry - sig.bars[e].o) > 1e-6);  // not the Heikin-Ashi open
+    }
+    double luckPlain = bt::luckThreshold(c, {spec}, cfg, 2, 5);
+    double luckHa = bt::luckThreshold(c, {spec}, cfg, 2, 5, src);
+    CHECK(luckPlain >= 0 && luckHa >= 0);
+    CHECK(src.label() == "Heikin-Ashi candles");
+}
+
 int main() {
     // Never touch the user's real data or config (state files, journal, keys).
     char tmpl[] = "/tmp/cw_tests_XXXXXX";

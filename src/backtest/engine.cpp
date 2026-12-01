@@ -85,6 +85,12 @@ bool Evaluator::check(const Group& g, size_t bar) {
     return !g.any;
 }
 
+double Evaluator::realAtr(size_t realBar) {
+    if (!map_) return atr(14, realBar);
+    if (realAtr_.empty()) realAtr_ = ind::atr(*real_, 14);
+    return realBar < realAtr_.size() ? realAtr_[realBar] : kNaN;
+}
+
 double Evaluator::atr(int period, size_t bar) {
     const ind::OutLine* l = line("atr", {static_cast<double>(period)}, 0);
     if (!l || bar >= l->v.size()) return kNaN;
@@ -205,7 +211,8 @@ Result run(const Spec& s, Evaluator& ev, const Config& cfg) {
         ~Reset() { e.resetShortcuts(); }
     } reset{ev};
     ev.resetShortcuts();
-    const auto& c = ev.candles();
+    const auto& c = ev.real();  // orders fill on real candles
+    const size_t nSig = ev.candles().size();  // signals come from these bars
     Result r;
     const size_t n = c.size();
     r.equity.assign(n, cfg.startEquity);
@@ -229,7 +236,7 @@ Result run(const Spec& s, Evaluator& ev, const Config& cfg) {
     auto stopSlipAt = [&](size_t i) {
         double extra = 0;
         if (cfg.volSlippage > 0 && i > 0) {
-            double a = ev.atr(14, i - 1);
+            double a = ev.realAtr(i - 1);
             if (isNum(a) && c[i].o > 0) extra = cfg.volSlippage * a / c[i].o * 100.0;
         }
         return slip + extra / 100.0;
@@ -251,6 +258,8 @@ Result run(const Spec& s, Evaluator& ev, const Config& cfg) {
         inPos = false;
     };
 
+    size_t sp = 0;  // next signal bar not seen yet
+    while (sp < nSig && ev.realIndex(sp) < 1) ++sp;
     for (size_t i = 1; i < n; ++i) {
         const Candle& k = c[i];
         // 0) Funding settlements since the previous bar.
@@ -277,6 +286,7 @@ Result run(const Spec& s, Evaluator& ev, const Config& cfg) {
                     cur = Trade{};
                     cur.isLong = isLong;
                     cur.entryBar = i;
+                    cur.entrySignalBar = signalBar;
                     cur.entryTime = k.t;
                     cur.entry = entry;
                     cur.stop = st;
@@ -304,21 +314,38 @@ Result run(const Spec& s, Evaluator& ev, const Config& cfg) {
             else if (hitTarget) closeTrade(i, cur.target, "target");
         }
 
-        // 3) On this bar's close: trailing stop, exits, new signals.
-        if (inPos) {
-            cur.stop = trailStop(s, ev, i, cur.isLong, cur.entry, cur.initialStop, cur.stop);
-            const Group& ex = cur.isLong ? s.exitLong : s.exitShort;
-            if (!ex.empty() && ev.check(ex, i)) {
-                pendingExit = true;
-                pendingExitReason = "signal";
-            } else if (s.maxBars > 0 && static_cast<int>(i - cur.entryBar + 1) >= s.maxBars) {
-                pendingExit = true;
-                pendingExitReason = "time";
+        // 3) On this candle's close: the signal bars it completed (one for
+        //    ordinary or Heikin-Ashi candles; none or several Renko bricks).
+        const size_t firstNew = sp;
+        while (sp < nSig && ev.realIndex(sp) <= i) ++sp;
+        if (sp > firstNew) {
+            const size_t lastNew = sp - 1;
+            if (inPos) {
+                for (size_t b = firstNew; b <= lastNew; ++b) {
+                    double ns = trailStop(s, ev, b, cur.isLong, cur.entry, cur.initialStop, cur.stop);
+                    if (cur.isLong ? ns < k.c : ns > k.c) cur.stop = ns;  // never past the real price
+                }
+                const Group& ex = cur.isLong ? s.exitLong : s.exitShort;
+                bool exitSignal = false;
+                for (size_t b = firstNew; b <= lastNew && !ex.empty() && !exitSignal; ++b) exitSignal = ev.check(ex, b);
+                if (exitSignal) {
+                    pendingExit = true;
+                    pendingExitReason = "signal";
+                } else if (s.maxBars > 0 && static_cast<long>(lastNew) - static_cast<long>(cur.entrySignalBar) >= s.maxBars) {
+                    pendingExit = true;
+                    pendingExitReason = "time";
+                }
+            } else if (i + 1 < n) {
+                for (size_t b = firstNew; b <= lastNew; ++b) {
+                    int sig = 0;
+                    if (s.allowLong && ev.check(s.entryLong, b)) sig = 1;
+                    else if (s.allowShort && ev.check(s.entryShort, b)) sig = -1;
+                    if (sig != 0) {
+                        pendingEntry = sig;
+                        signalBar = b;
+                    }
+                }
             }
-        } else if (i + 1 < n) {
-            if (s.allowLong && ev.check(s.entryLong, i)) pendingEntry = 1;
-            else if (s.allowShort && ev.check(s.entryShort, i)) pendingEntry = -1;
-            signalBar = i;
         }
 
         // 4) Mark to market.
@@ -389,13 +416,15 @@ std::vector<Candle> shuffledBars(const std::vector<Candle>& c, unsigned seed) {
 }
 
 double luckThreshold(const std::vector<Candle>& c, const std::vector<Spec>& lib, const Config& cfg, int shuffles,
-                     unsigned seed) {
+                     unsigned seed, const BarSource& src) {
     Config plain = cfg;
     plain.funding.clear();
     double worstCase = 0;
     for (int k = 0; k < shuffles; ++k) {
         auto fake = shuffledBars(c, seed + static_cast<unsigned>(k) * 7919u);
-        Evaluator ev(fake);
+        // The same kind of bars (Heikin-Ashi, Renko) built from the shuffled prices.
+        SignalSeries sig = src.plain() ? SignalSeries{} : makeSignalSeries(fake, src);
+        Evaluator ev = src.plain() ? Evaluator(fake) : Evaluator(sig.bars, fake, sig.realIndex);
         double best = 0;
         for (const auto& s : lib) {
             Result r = run(s, ev, plain);

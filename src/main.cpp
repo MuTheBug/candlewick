@@ -309,7 +309,7 @@ int runAuto(int argc, char** argv, int from, bool scanOnly) {
 
 // Headless Strategy Lab: backtest the built-in strategies (and optionally the
 // AI's proposals) and print the leaderboard. Never places an order.
-int runBacktest(const std::string& symbol, const std::string& tfLabel, int bars, int rounds) {
+int runBacktest(const std::string& symbol, const std::string& tfLabel, int bars, int rounds, const cw::bt::BarSource& source) {
     using namespace cw;
     Config cfg = loadConfig();
     {
@@ -331,6 +331,7 @@ int runBacktest(const std::string& symbol, const std::string& tfLabel, int bars,
     req.tf = kTimeframes[static_cast<size_t>(tf)];
     req.bars = bars;
     req.aiRounds = rounds;
+    req.source = source;
     req.ai = aiRequest(cfg);
     req.aiName = aiName(cfg);
     req.snapshot.symbol = symbol;
@@ -359,6 +360,8 @@ int runBacktest(const std::string& symbol, const std::string& tfLabel, int bars,
                 fmtTime(res->candles.back().t, false).c_str(), res->buyHoldPct, res->buyHoldTrainPct, res->buyHoldTestPct);
     std::printf("%d built-in + %d AI strategies tested. Luck bar (shuffled prices): t=%.2f. Funding %s.\n",
                 res->libraryCount, res->aiCount, res->luckThreshold, res->fundingIncluded ? "included" : "not available");
+    if (!res->source.plain())
+        std::printf("Signals read on %zu %s; orders fill at real prices.\n", res->signalBars, res->source.label().c_str());
     std::printf("Top 10, ranked on the development data only:\n");
     std::printf("  %-56s %6s %8s %6s %8s %7s  %s\n", "strategy", "trades", "dev", "t", "holdout", "maxDD", "checks");
     for (size_t i = 0; i < res->entries.size() && i < 10; ++i) {
@@ -521,10 +524,24 @@ int main(int argc, char** argv) {
         if (!std::strcmp(argv[i], "--backtest") && i + 2 < argc) {
             std::string sym = cw::toUpper(argv[i + 1]);
             std::string tf = argv[i + 2];
-            int bars = i + 3 < argc ? std::atoi(argv[i + 3]) : 3000;
-            int rounds = i + 4 < argc ? std::atoi(argv[i + 4]) : 0;
+            int bars = 3000, rounds = 0;
+            cw::bt::BarSource src;
+            std::vector<std::string> nums;
+            for (int k = i + 3; k < argc; ++k) {
+                std::string a = argv[k];
+                if (a == "--renko") {
+                    src.kind = cw::bt::BarSource::Kind::Renko;
+                    if (k + 1 < argc && argv[k + 1][0] != '-') src.renkoBox = std::atof(argv[++k]);  // 0 = ATR(14)
+                } else if (a == "--heikin-ashi") {
+                    src.kind = cw::bt::BarSource::Kind::HeikinAshi;
+                } else {
+                    nums.push_back(a);
+                }
+            }
+            if (!nums.empty()) bars = std::atoi(nums[0].c_str());
+            if (nums.size() > 1) rounds = std::atoi(nums[1].c_str());
             cw::httpGlobalInit();
-            int rc = runBacktest(sym, tf, std::max(300, bars), std::clamp(rounds, 0, 3));
+            int rc = runBacktest(sym, tf, std::max(300, bars), std::clamp(rounds, 0, 3), src);
             cw::httpGlobalCleanup();
             return rc;
         }
@@ -549,7 +566,9 @@ int main(int argc, char** argv) {
                         "  --check                 test Bybit connectivity and find the Claude CLI, then exit\n"
                         "  --backtest SYMBOL TF [BARS] [AI_ROUNDS]\n"
                         "                          Strategy Lab without the window: backtest the built-in strategies\n"
-                        "                          (and AI proposals if AI_ROUNDS > 0) and print the best\n"
+                        "                          (and AI proposals if AI_ROUNDS > 0) and print the best;\n"
+                        "                          add --renko [BOX] (0 or none = ATR 14) or --heikin-ashi to read\n"
+                        "                          signals on those bars, as the Strategy Lab does for such charts\n"
                         "  --scan [options]        backtest the most liquid pairs and suggest which to trade\n"
                         "  --auto [options]        trade automatically from the terminal until Ctrl+C\n"
                         "      --env paper|demo|testnet|live   --mode rules|ai-check|ai\n"

@@ -297,6 +297,7 @@ std::string labPrompt(const LabRequest& req, const std::vector<Candle>& c, const
     o << c.size() << " closed " << req.tf.label << " bars from " << fmtTime(c.front().t, false) << " to "
       << fmtTime(c.back().t, false) << " UTC. Development part ends at " << fmtTime(c[split].t, false)
       << " UTC; the rest is the holdout, which you are not shown.\n";
+    o << "Bars: " << req.source.explanation() << "\n";
     o << "Buy and hold over the development part: " << fmt(buyAndHoldPct(c, 0, split), 1) << "%.\n";
     o << "\n## How this market behaved in the development data\n" << marketProfile(c, split, req.tf, req.bt.funding) << "\n";
     if (!ranked.empty())
@@ -372,8 +373,26 @@ void Lab::runJob(LabRequest req) {
     out.buyHoldTrainPct = buyAndHoldPct(candles, 0, split);
     out.buyHoldTestPct = buyAndHoldPct(candles, split, candles.size() - 1);
 
-    // 2) Built-in library.
-    Evaluator ev(candles);
+    // 2) Built-in library, reading signals on the chart's bars (candles,
+    //    Heikin-Ashi or Renko) and filling orders on the real candles.
+    if (req.source.kind == BarSource::Kind::Renko && req.source.renkoBox <= 0) {
+        // No box given (terminal): the chart's default, ATR(14) of the history on the tick grid.
+        double box = ind::renkoAtrBox(candles, 14);
+        if (req.snapshot.ins.tickSize > 0) box = std::max(req.snapshot.ins.tickSize, roundToStep(box, req.snapshot.ins.tickSize));
+        req.source.renkoBox = std::max(box, candles.back().c * 0.0002);
+    }
+    SignalSeries sig = req.source.plain() ? SignalSeries{} : makeSignalSeries(candles, req.source);
+    Evaluator ev = req.source.plain() ? Evaluator(candles) : Evaluator(sig.bars, candles, sig.realIndex);
+    out.source = req.source;
+    out.signalBars = req.source.plain() ? candles.size() : sig.bars.size();
+    if (!req.source.plain() && out.signalBars < 120) {
+        out.error = "Only " + std::to_string(out.signalBars) + " " + req.source.label() + " formed in " +
+                    std::to_string(candles.size()) + " " + req.tf.label +
+                    " bars: too few to judge a strategy. Load more history, or use a smaller Renko box.";
+        std::lock_guard lock(mu_);
+        result_ = std::move(out);
+        return;
+    }
     auto lib = libraryStrategies();
     std::vector<LabEntry> entries;
     for (size_t i = 0; i < lib.size(); ++i) {
@@ -384,7 +403,7 @@ void Lab::runJob(LabRequest req) {
     }
     out.libraryCount = static_cast<int>(lib.size());
     setStatus("measuring the luck bar on shuffled prices...", 0.32f);
-    out.luckThreshold = luckThreshold(candles, lib, req.bt, 5, 1234);
+    out.luckThreshold = luckThreshold(candles, lib, req.bt, 5, 1234, req.source);
     if (cancel_) return;
     setStatus("checking the best strategies with nudged settings...", 0.38f);
     rankCandidates(entries, ev, req.bt, out.luckThreshold);

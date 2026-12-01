@@ -134,6 +134,9 @@ private:
     void pollLab();
     void startRunner();
     bool labMatchesChart() const;
+    // The bars the chart shows, for the Strategy Lab: candles, Heikin-Ashi or
+    // Renko (with the chart's box). Other chart types draw the same candles.
+    bt::BarSource chartBarSource() const;
     void appendLabOverlay(StrategyOverlay& o) const;
 
     // ---- Auto Trader (app_auto.cpp)
