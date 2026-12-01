@@ -79,6 +79,7 @@ void App::setStops(const std::string& symbol, double sl, double tp) {
 
 void App::panicCloseAll() {
     autopilot_.disable("stop-all pressed");
+    runner_.stop("stop-all pressed");
     auto b = broker_;
     std::vector<std::pair<std::string, Instrument>> syms;
     for (const auto& p : b->positions()) {

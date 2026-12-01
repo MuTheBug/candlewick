@@ -1,0 +1,192 @@
+#include "backtest/runner.hpp"
+
+#include <cmath>
+#include <nlohmann/json.hpp>
+
+#include "backtest/engine.hpp"
+#include "core/log.hpp"
+#include "core/util.hpp"
+#include "trading/risk.hpp"
+
+namespace cw::bt {
+
+namespace {
+// Closed bars only: the last candle on the chart is still forming.
+std::vector<Candle> closedCandles(const MarketData& md) {
+    const auto& c = md.candles();
+    if (c.size() < 2) return {};
+    return {c.begin(), c.end() - 1};
+}
+}  // namespace
+
+double Runner::closedBar(const MarketData& md) const {
+    const auto& c = md.candles();
+    double fromSeries = c.size() >= 2 ? c[c.size() - 2].t : 0;
+    return std::max(md.lastClosedBarTime(), fromSeries);
+}
+
+void Runner::note(const std::string& text) {
+    log_.push_back(fmtTime(nowSeconds(), true, true).substr(11) + "  " + text);
+    while (log_.size() > 200) log_.pop_front();
+    logTrade("[strategy] " + text);
+    nlohmann::json j = {{"stage", "strategy-runner"},
+                        {"time", fmtTime(nowSeconds(), false, true)},
+                        {"strategy", spec_.name},
+                        {"symbol", symbol_},
+                        {"event", text}};
+    appendLine(dataDir() + "/journal.jsonl", j.dump());
+}
+
+int Runner::signalNow(const Spec& spec, const MarketData& md) {
+    auto c = closedCandles(md);
+    if (c.size() < 50) return 0;
+    Evaluator ev(c);
+    size_t i = c.size() - 1;
+    if (spec.allowLong && ev.check(spec.entryLong, i)) return 1;
+    if (spec.allowShort && ev.check(spec.entryShort, i)) return -1;
+    return 0;
+}
+
+void Runner::start(const Spec& spec, const MarketData& md, double equity, bool enterNowIfSignal) {
+    spec_ = spec;
+    symbol_ = md.symbol();
+    cat_ = md.category();
+    tf_ = md.tfIndex();
+    lastBar_ = closedBar(md);
+    checkNow_ = enterNowIfSignal;
+    running_ = true;
+    busy_ = false;
+    long today = static_cast<long>(std::floor(nowSeconds() / 86400.0));
+    if (today != day_) {
+        day_ = today;
+        tradesToday_ = 0;
+        dayStartEquity_ = equity;
+    }
+    if (dayStartEquity_ <= 0) dayStartEquity_ = equity;
+    status_ = "waiting for the next bar to close";
+    note("started \"" + spec.name + "\" on " + symbol_ + " " + kTimeframes[static_cast<size_t>(tf_)].label);
+}
+
+void Runner::stop(const std::string& reason) {
+    if (!running_) return;
+    running_ = false;
+    status_ = "off" + (reason.empty() ? std::string() : " - " + reason);
+    note("stopped" + (reason.empty() ? std::string() : ": " + reason));
+}
+
+void Runner::tick(Inputs in) {
+    if (!running_) return;
+    if (in.md.symbol() != symbol_ || in.md.tfIndex() != tf_ || in.md.category() != cat_) {
+        stop("chart symbol or timeframe changed");
+        return;
+    }
+    long today = static_cast<long>(std::floor(nowSeconds() / 86400.0));
+    if (today != day_) {
+        day_ = today;
+        tradesToday_ = 0;
+        Account a = in.broker->account();
+        dayStartEquity_ = a.valid ? a.equity : 0;
+    }
+    double bar = closedBar(in.md);
+    bool newBar = bar > lastBar_;
+    if (!newBar && !checkNow_) return;
+    if (busy_) return;  // wait for the previous order to finish
+    const Instrument* ins = in.md.currentInstrument();
+    auto candles = closedCandles(in.md);
+    if (!ins || candles.size() < 50 || !in.broker->account().valid) {
+        status_ = "waiting for market and account data";
+        return;
+    }
+    lastBar_ = bar;
+    checkNow_ = false;
+
+    Evaluator ev(candles);
+    const size_t i = candles.size() - 1;
+    std::optional<Position> pos;
+    for (auto& p : in.broker->positionsFor(symbol_)) pos = p;
+
+    auto exec = [this, &in, ins](std::function<ActionResult(Broker&, const Instrument&)> action, std::string what) {
+        busy_ = true;
+        auto broker = in.broker;
+        Instrument insCopy = *ins;
+        in.exec.post([this, broker, insCopy, action, what] {
+            ActionResult r = action(*broker, insCopy);
+            broker->refresh();
+            postToMain([this, r, what] {
+                busy_ = false;
+                note(what + (r.ok ? " -> done: " : " -> FAILED: ") + r.message);
+            });
+        });
+    };
+
+    if (pos) {
+        bool isLong = pos->size > 0;
+        const Group& ex = isLong ? spec_.exitLong : spec_.exitShort;
+        bool exitSignal = !ex.empty() && ev.check(ex, i);
+        double tf = kTimeframes[static_cast<size_t>(tf_)].seconds;
+        bool timeUp = spec_.maxBars > 0 && entryBarTime_ > 0 && (candles[i].t - entryBarTime_) / tf + 1 >= spec_.maxBars;
+        if (exitSignal || timeUp) {
+            std::string sym = symbol_;
+            exec([sym](Broker& b, const Instrument& ins) { return b.closePosition(sym, ins); },
+                 std::string("exit ") + (isLong ? "long" : "short") + (exitSignal ? " on the exit rule" : " after max bars"));
+            status_ = "closing position";
+        } else {
+            status_ = std::string("in a ") + (isLong ? "long" : "short") + " - stop and target are on the exchange";
+        }
+        return;
+    }
+
+    int signal = 0;
+    if (spec_.allowLong && ev.check(spec_.entryLong, i)) signal = 1;
+    else if (spec_.allowShort && ev.check(spec_.entryShort, i)) signal = -1;
+    if (signal == 0) {
+        status_ = "no signal on the last closed bar - waiting";
+        return;
+    }
+    bool isLong = signal > 0;
+    double price = in.md.lastPrice();
+    double stopPx = 0, target = 0;
+    if (!tradeLevels(spec_, ev, i, isLong, price, &stopPx, &target)) {
+        note(std::string(isLong ? "long" : "short") + " signal skipped: no valid stop for the current price");
+        return;
+    }
+    Account acct = in.broker->account();
+    const RiskLimits& lim = in.cfg.autopilot.limits;
+    double riskPct = std::min(spec_.riskPct, lim.maxRiskPerTradePct);
+    double sizeUsdt = acct.equity * riskPct / 100.0 / std::fabs(price - stopPx) * price;
+
+    AiDecision d;
+    d.action = isLong ? AiAction::OpenLong : AiAction::OpenShort;
+    d.confidence = 1.0;  // rule-based: the signal either fired or it did not
+    d.sizeUsdt = sizeUsdt;
+    d.leverage = lim.maxLeverage;
+    d.stopLoss = stopPx;
+    d.takeProfit = target;
+    RiskContext ctx;
+    ctx.price = price;
+    ctx.ins = *ins;
+    ctx.account = acct;
+    ctx.tradesToday = tradesToday_;
+    ctx.dayStartEquity = dayStartEquity_;
+    RiskLimits relaxed = lim;
+    relaxed.minRewardRisk = target > 0 ? lim.minRewardRisk : 0;  // exit-rule strategies have no fixed target
+    RiskVerdict v = evaluateDecision(d, ctx, relaxed);
+    if (v.haltAutopilot) {
+        stop(v.reason);
+        return;
+    }
+    if (v.kind != RiskVerdict::Kind::Open) {
+        note(std::string(isLong ? "long" : "short") + " signal rejected by risk limits: " + v.reason);
+        status_ = "signal rejected by risk limits";
+        return;
+    }
+    ++tradesToday_;
+    entryBarTime_ = candles[i].t;
+    OrderRequest order = v.order;
+    order.tag = "strategy";
+    exec([order](Broker& b, const Instrument& ins) { return b.placeOrder(order, ins); },
+         std::string(isLong ? "LONG " : "SHORT ") + v.reason);
+    status_ = "entering a trade";
+}
+
+}  // namespace cw::bt

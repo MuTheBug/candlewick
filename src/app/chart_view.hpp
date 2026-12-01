@@ -127,6 +127,9 @@ private:
     char yFmt_[16] = "%.2f";
     std::vector<float> rowRatios_;
 
+    // Layer switches copied from the settings each frame.
+    bool showGrid_ = true, showCrosshair_ = true, showLegend_ = true;
+
     // Input state carried from the previous frame.
     bool anyHovered_ = false, mainHovered_ = false, priceAxisHovered_ = false;
     bool nextAnyHovered_ = false;

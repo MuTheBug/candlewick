@@ -57,12 +57,7 @@ void App::startAnalysis() {
     bool withAcct = includeAccount_ && md_.category() == Category::Linear;
     AccountSnapshot a = accountSnapshot();
 
-    ClaudeRequest req;
-    req.cliPath = cfg_.claude.cliPath;
-    req.model = cfg_.claude.model;
-    req.effort = cfg_.claude.effort;
-    req.timeoutSec = cfg_.claude.timeoutSec;
-    req.maxBudgetUsd = cfg_.claude.maxBudgetUsd;
+    ClaudeRequest req = aiRequest(cfg_);
     req.systemPrompt = analysisSystemPrompt();
     req.prompt = buildAnalysisPrompt(m, withAcct ? &a : nullptr, cfg_.claude.candlesInPrompt, trim(question_));
     pendingQuestion_ = trim(question_);
@@ -73,7 +68,7 @@ void App::startAnalysis() {
     analyst_.start(std::move(req));
     devTab_ = "claude";
     devFrames_ = 0;
-    logAI("asking Claude to analyze " + m.symbol + " " + m.tf.label);
+    logAI("asking " + aiName(cfg_) + " to analyze " + m.symbol + " " + m.tf.label);
 }
 
 void App::startStrategy() {
@@ -88,10 +83,7 @@ void App::startStrategy() {
     std::vector<std::string> ids;
     for (const auto& d : ind::registry()) ids.push_back(d.id);
 
-    ClaudeRequest req;
-    req.cliPath = cfg_.claude.cliPath;
-    req.model = cfg_.claude.model;
-    req.effort = cfg_.claude.effort;
+    ClaudeRequest req = aiRequest(cfg_);
     req.timeoutSec = std::max(cfg_.claude.timeoutSec, 300);
     req.maxBudgetUsd = cfg_.claude.maxBudgetUsd > 0 ? std::max(cfg_.claude.maxBudgetUsd, 2.0) : 0;
     req.systemPrompt = strategySystemPrompt();
@@ -109,7 +101,7 @@ void App::startStrategy() {
     analyst_.start(std::move(req));
     devTab_ = "claude";
     devFrames_ = 0;
-    logAI("asking Claude for a strategy on " + m.symbol + " " + m.tf.label);
+    logAI("asking " + aiName(cfg_) + " for a strategy on " + m.symbol + " " + m.tf.label);
 }
 
 void App::pollAnalysis() {
@@ -131,7 +123,7 @@ void App::pollAnalysis() {
         a.raw = res->structured;
         a.strategy = parseStrategy(res->structured, &err);
         if (!a.strategy) {
-            a.error = "Claude's strategy could not be read: " + err;
+            a.error = "The strategy could not be read: " + err;
         } else {
             verifyExamples(*a.strategy, pendingCandles_, pendingTfSeconds_);
             a.verified = true;
@@ -146,7 +138,7 @@ void App::pollAnalysis() {
     Analysis& cur = analyses_.back();
     saveHistory();
     if (!cur.error.empty()) {
-        logError("Claude: " + cur.error);
+        logError(aiName(cfg_) + ": " + cur.error);
         return;
     }
     if (cur.isStrategy) {
@@ -277,7 +269,7 @@ bool App::buildOverlay(StrategyOverlay& out) const {
     if (!a.isStrategy || !a.strategy || !a.showOnChart || !a.verified) return false;
     if (a.symbol != md_.symbol() || a.timeframe != md_.timeframe().label || a.category != md_.category()) return false;
     const Strategy& s = *a.strategy;
-    for (size_t i = 0; i < s.examples.size(); ++i) {
+    for (size_t i = 0; i < s.examples.size() && cfg_.chart.showAiTrades; ++i) {
         const StrategyExample& e = s.examples[i];
         if (!e.entryFound) continue;
         ExampleTrade t;
@@ -300,8 +292,9 @@ bool App::buildOverlay(StrategyOverlay& out) const {
         out.trades.push_back(t);
         if (static_cast<int>(i) == a.highlight) out.highlight = static_cast<int>(out.trades.size()) - 1;
     }
-    for (const auto& l : s.levels) out.levels.push_back({l.price, l.label});
-    if ((s.setup.bias == "long" || s.setup.bias == "short") && s.setup.entry > 0) {
+    if (cfg_.chart.showAiLevels)
+        for (const auto& l : s.levels) out.levels.push_back({l.price, l.label});
+    if (cfg_.chart.showAiSetup && (s.setup.bias == "long" || s.setup.bias == "short") && s.setup.entry > 0) {
         out.hasSetup = true;
         out.setupLong = s.setup.bias == "long";
         out.setupEntry = s.setup.entry;
@@ -466,7 +459,7 @@ void App::drawClaudeTab() {
     }
     if (md_.category() == Category::Linear) ImGui::Checkbox("Include my account and position", &includeAccount_);
     if (analyst_.busy()) {
-        ImGui::Text("Claude is working on %s %s %s... %.0f s", pendingStrategy_ ? "a strategy for" : "an analysis of",
+        ImGui::Text("%s is working on %s %s %s... %.0f s", aiName(cfg_).c_str(), pendingStrategy_ ? "a strategy for" : "an analysis of",
                     pendingSymbol_.c_str(), pendingTf_.c_str(), analyst_.elapsed());
         ImGui::SameLine();
         if (ImGui::SmallButton("Cancel")) analyst_.cancel();
@@ -479,16 +472,16 @@ void App::drawClaudeTab() {
         if (ImGui::Button("Suggest strategy + examples", ImVec2(-1, 0))) startStrategy();
         ImGui::PopStyleColor();
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Claude designs rules for this market and draws past examples on the chart.\n"
+            ImGui::SetTooltip("The AI designs rules for this market and draws past examples on the chart.\n"
                               "Sends candles, indicators, order book, recent trades and your position.");
     }
 
     if (analyses_.empty()) {
         ImGui::Spacing();
         ImGui::TextWrapped(
-            "Claude receives the recent candles (%d for an analysis, 300 for a strategy), key indicator values, "
+            "The AI receives the recent candles (%d for an analysis, 300 for a strategy), key indicator values, "
             "your chart's indicators, the live order book, recent trades, funding and, if ticked, your position.\n\n"
-            "Strategy: Claude proposes rules that fit this market and marks a few past trades on the chart. "
+            "Strategy: the AI proposes rules that fit this market and marks a few past trades on the chart. "
             "Candlewick re-checks each example against the real candles and shows what actually happened.\n\n"
             "Results are also saved to %s/analyses.md.",
             cfg_.claude.candlesInPrompt, dataDir().c_str());
@@ -530,7 +523,7 @@ void App::drawAutopilotTab() {
         ImGui::PopStyleColor();
     }
     ImGui::TextWrapped(
-        "Each run sends the chart to Claude, which answers with one decision (hold, open long/short, close, move "
+        "Each run sends the chart to the AI, which answers with one decision (hold, open long/short, close, move "
         "stops). Candlewick's risk limits then approve, shrink or reject it before anything is sent.");
 
     ImGui::PushFont(fonts_.bold, ImGui::GetFontSize() * 1.1f);
@@ -551,6 +544,7 @@ void App::drawAutopilotTab() {
                 confirmText_.clear();
                 armAutopilotOpen_ = true;
             } else {
+                runner_.stop("the AI autopilot took over");
                 autopilot_.enable(md_, broker_->account().equity);
             }
         }
@@ -580,7 +574,7 @@ void App::drawAutopilotTab() {
         ImGui::SameLine();
         ImGui::TextColored(theme::v4(day >= 0 ? theme::kUp : theme::kDown), "%s%s USDT", day >= 0 ? "+" : "", fmt(day, 2).c_str());
     }
-    if (autopilot_.totalCost() > 0) ImGui::TextDisabled("Claude usage this session: $%s", fmt(autopilot_.totalCost(), 4).c_str());
+    if (autopilot_.totalCost() > 0) ImGui::TextDisabled("AI usage this session: $%s", fmt(autopilot_.totalCost(), 4).c_str());
 
     // Latest decision.
     const auto& events = autopilot_.events();
@@ -621,7 +615,7 @@ void App::drawAutopilotTab() {
     ImGui::SetNextItemWidth(140);
     ImGui::SliderInt("minutes", &cfg_.autopilot.everyMinutes, 5, 240);
     if (cfg_.autopilot.cadence == Cadence::OnCandleClose && md_.timeframe().seconds < 900)
-        ImGui::TextColored(theme::v4(theme::kWarn), "Short timeframes mean many Claude calls (and fees).");
+        ImGui::TextColored(theme::v4(theme::kWarn), "Short timeframes mean many AI calls (and fees).");
 
     ImGui::SeparatorText("Risk limits (enforced by Candlewick)");
     ImGui::BeginDisabled(on);
@@ -652,7 +646,7 @@ void App::drawAutopilotTab() {
     ImGui::EndDisabled();
     if (on) ImGui::TextDisabled("Stop the autopilot to change limits.");
 
-    ImGui::SeparatorText("Your strategy notes for Claude");
+    ImGui::SeparatorText("Your strategy notes for the AI");
     ImGui::InputTextMultiline("##strategy", &cfg_.claude.extraInstructions, ImVec2(-1, ImGui::GetTextLineHeight() * 5));
     ImGui::TextDisabled("Optional. E.g. \"Trend-follow only; trade with the EMA50 slope; avoid funding times.\"");
     ImGui::EndChild();

@@ -25,9 +25,14 @@ struct ThreadHandle {
 thread_local ThreadHandle t_handle;
 }  // namespace
 
+static int progressCb(void* p, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
+    auto* cancel = static_cast<const std::atomic<bool>*>(p);
+    return cancel && cancel->load() ? 1 : 0;  // non-zero aborts the transfer
+}
+
 HttpResponse httpRequest(const std::string& method, const std::string& url,
                          const std::vector<std::string>& headers, const std::string& body,
-                         long timeoutSeconds) {
+                         long timeoutSeconds, const std::atomic<bool>* cancel) {
     HttpResponse resp;
     if (!t_handle.h) t_handle.h = curl_easy_init();
     else curl_easy_reset(t_handle.h);
@@ -49,6 +54,11 @@ HttpResponse httpRequest(const std::string& method, const std::string& url,
     curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");  // gzip/br if offered
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "candlewick/0.1");
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+    if (cancel) {
+        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, progressCb);
+        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, const_cast<std::atomic<bool>*>(cancel));
+    }
 
     if (method == "POST") {
         curl_easy_setopt(curl, CURLOPT_POST, 1L);

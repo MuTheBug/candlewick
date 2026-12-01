@@ -12,6 +12,8 @@
 #include "ai/autopilot.hpp"
 #include "ai/prompt.hpp"
 #include "ai/strategy.hpp"
+#include "backtest/lab.hpp"
+#include "backtest/runner.hpp"
 #include "app/chart_view.hpp"
 #include "app/config.hpp"
 #include "app/theme.hpp"
@@ -55,6 +57,16 @@ public:
         }
     }
     bool devHasResult() const { return !analyses_.empty(); }
+    // Dev: open the Strategy Lab and run it once (built-in strategies only).
+    void devAutoLab() {
+        showLab_ = true;
+        if (!devLabStarted_ && md_.candles().size() >= 300 && md_.currentInstrument()) {
+            devLabStarted_ = true;
+            labRounds_ = 0;
+            startLab();
+        }
+    }
+    bool devLabDone() const { return labResult_.has_value(); }
     void devFocusExample(int n) { devFocus_ = n; }
 
 private:
@@ -62,6 +74,7 @@ private:
     void drawTopBar();
     void drawToolbar();
     void drawSymbolSearch();
+    void drawShowMenu();
     void drawIndicatorWindow();
     void drawSettingsWindow();
     void drawModals();
@@ -102,9 +115,18 @@ private:
     void saveHistory() const;
     void loadHistory();
 
+    // ---- Strategy Lab (app_lab.cpp)
+    void drawLabWindow();
+    void startLab();
+    void pollLab();
+    void startRunner();
+    bool labMatchesChart() const;
+    void appendLabOverlay(StrategyOverlay& o) const;
+
     // ---- helpers
     void badge(const char* text, ImU32 bg, ImU32 fg = IM_COL32(12, 14, 18, 255));
     ImU32 envColor(TradeEnv e) const;
+    static void keepWindowOnScreen();
 
     SDL_Window* window_;
     theme::Fonts fonts_;
@@ -173,16 +195,32 @@ private:
     TradeEnv keyEnv_ = TradeEnv::Testnet;
     std::string keyTestResult_;
     std::string claudeTestResult_;
+    std::string aiKeyEdit_;
     AsyncClaude claudeTester_;
     std::string devTab_;
     int devFrames_ = 0;
     bool devStrategyStarted_ = false;
     int devFocus_ = -1;
+    bool devLabStarted_ = false;
 
     std::shared_ptr<std::atomic<bool>> refreshing_ = std::make_shared<std::atomic<bool>>(false);
     double lastRefresh_ = 0;
     double lastSave_ = 0;
     double lastTitle_ = 0;
+
+    // Strategy Lab and the strategy runner.
+    bt::Lab lab_;
+    std::optional<bt::LabResult> labResult_;
+    std::vector<double> labTimes_;
+    int labSelected_ = 0;
+    int labBars_ = 3000;
+    int labRounds_ = 1;
+    std::string labIdea_;
+    std::string labNotice_;
+    bool showLab_ = false;
+    bool armRunnerOpen_ = false;
+    bool runnerEnterNow_ = false;
+    bt::Runner runner_;
 
     // Declared last: destroyed first, so queued jobs finish before the
     // objects they reference go away.

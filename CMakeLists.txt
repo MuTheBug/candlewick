@@ -38,15 +38,16 @@ add_library(candlewick_core STATIC
   src/bybit/parse.cpp src/bybit/rest.cpp
   src/indicators/indicators.cpp
   src/trading/paper_broker.cpp src/trading/bybit_broker.cpp src/trading/risk.cpp
-  src/ai/claude_cli.cpp src/ai/prompt.cpp src/ai/autopilot.cpp src/ai/strategy.cpp
-  src/market/market_data.cpp src/app/config.cpp)
+  src/ai/claude_cli.cpp src/ai/api_client.cpp src/ai/prompt.cpp src/ai/autopilot.cpp src/ai/strategy.cpp
+  src/market/market_data.cpp src/app/config.cpp
+  src/backtest/spec.cpp src/backtest/engine.cpp src/backtest/library.cpp src/backtest/lab.cpp src/backtest/runner.cpp)
 target_include_directories(candlewick_core PUBLIC src third_party)
 target_link_libraries(candlewick_core PUBLIC CURL::libcurl OpenSSL::Crypto Threads::Threads)
 target_compile_options(candlewick_core PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
 # ---- App ------------------------------------------------------------------------
 add_executable(candlewick
-  src/main.cpp src/app/app.cpp src/app/app_trade.cpp src/app/app_ai.cpp
+  src/main.cpp src/app/app.cpp src/app/app_trade.cpp src/app/app_ai.cpp src/app/app_lab.cpp
   src/app/chart_view.cpp src/app/theme.cpp)
 target_link_libraries(candlewick PRIVATE candlewick_core imgui_implot)
 target_compile_options(candlewick PRIVATE -Wall -Wextra -Wno-unused-parameter)

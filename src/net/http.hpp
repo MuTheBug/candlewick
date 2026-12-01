@@ -2,6 +2,7 @@
 // threads only; each call uses its own curl handle, so it is thread-safe.
 #pragma once
 
+#include <atomic>
 #include <string>
 #include <vector>
 
@@ -17,9 +18,11 @@ struct HttpResponse {
 void httpGlobalInit();
 void httpGlobalCleanup();
 
+// `cancel`, when given and set from another thread, aborts the transfer.
 HttpResponse httpRequest(const std::string& method, const std::string& url,
                          const std::vector<std::string>& headers = {},
-                         const std::string& body = {}, long timeoutSeconds = 15);
+                         const std::string& body = {}, long timeoutSeconds = 15,
+                         const std::atomic<bool>* cancel = nullptr);
 
 // Percent-encodes a query-string value.
 std::string urlEncode(const std::string& s);

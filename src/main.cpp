@@ -19,6 +19,7 @@
 #include "app/config.hpp"
 #include "ai/claude_cli.hpp"
 #include "ai/prompt.hpp"
+#include "backtest/lab.hpp"
 #include "app/theme.hpp"
 #include "bybit/rest.hpp"
 #include "core/log.hpp"
@@ -49,6 +50,66 @@ int runCheck() {
     std::string claude = findClaude("claude");
     std::printf("  Claude CLI: %s\n", claude.empty() ? "NOT FOUND" : claude.c_str());
     return bars.empty() ? 1 : 0;
+}
+
+// Headless Strategy Lab: backtest the built-in strategies (and optionally the
+// AI's proposals) and print the leaderboard. Never places an order.
+int runBacktest(const std::string& symbol, const std::string& tfLabel, int bars, int rounds) {
+    using namespace cw;
+    Config cfg = loadConfig();
+    cfg.aiApiKey = loadKeys().aiKey;
+    int tf = -1;
+    for (size_t i = 0; i < kTimeframes.size(); ++i)
+        if (tfLabel == kTimeframes[i].label || tfLabel == kTimeframes[i].api) tf = static_cast<int>(i);
+    if (tf < 0) {
+        std::fprintf(stderr, "unknown timeframe '%s'\n", tfLabel.c_str());
+        return 2;
+    }
+    bt::LabRequest req;
+    req.marketRest = bybit::endpointsFor(TradeEnv::Paper).marketRest;
+    req.category = Category::Linear;
+    req.symbol = symbol;
+    req.tf = kTimeframes[static_cast<size_t>(tf)];
+    req.bars = bars;
+    req.aiRounds = rounds;
+    req.ai = aiRequest(cfg);
+    req.aiName = aiName(cfg);
+    req.snapshot.symbol = symbol;
+    req.snapshot.tf = req.tf;
+    bybit::Rest rest(req.marketRest);
+    std::string err;
+    for (auto& ins : rest.instruments(Category::Linear, &err))
+        if (ins.symbol == symbol) req.snapshot.ins = ins;
+    bt::Lab lab;
+    lab.start(req);
+    std::string last;
+    while (lab.busy()) {
+        std::string st = lab.status();
+        if (st != last) std::fprintf(stderr, "  %s\n", (last = st).c_str());
+        SDL_Delay(100);
+    }
+    auto res = lab.take();
+    if (!res) return 1;
+    if (!res->error.empty()) {
+        std::printf("%s\n", res->error.c_str());
+        return 1;
+    }
+    for (const auto& w : res->warnings) std::printf("warning: %s\n", w.c_str());
+    std::printf("%s %s: %zu bars %s .. %s UTC; buy & hold %+.1f%% (train %+.1f%%, test %+.1f%%)\n", symbol.c_str(),
+                req.tf.label, res->candles.size(), fmtTime(res->candles.front().t, false).c_str(),
+                fmtTime(res->candles.back().t, false).c_str(), res->buyHoldPct, res->buyHoldTrainPct, res->buyHoldTestPct);
+    std::printf("%d built-in + %d AI strategies tested. Top 10 (ranked by the weaker of train and test):\n",
+                res->libraryCount, res->aiCount);
+    std::printf("  %-62s %6s %8s %8s %7s %5s  %s\n", "strategy", "trades", "train", "test", "maxDD", "win", "ok");
+    for (size_t i = 0; i < res->entries.size() && i < 10; ++i) {
+        const auto& e = res->entries[i];
+        std::printf("  %-62.62s %6d %+7.1f%% %+7.1f%% %6.1f%% %4.0f%%  %s\n", e.spec.name.c_str(), e.result.all.trades,
+                    e.result.train.netPct, e.result.test.netPct, e.result.all.maxDrawdownPct, e.result.all.winRate,
+                    e.result.validated ? "validated" : "-");
+    }
+    if (!res->aiNotes.empty()) std::printf("\n%s notes:\n%s\n", req.aiName.c_str(), res->aiNotes.c_str());
+    if (res->aiTokens || res->aiCost > 0) std::printf("AI usage: $%.4f, %ld tokens\n", res->aiCost, res->aiTokens);
+    return 0;
 }
 
 // Headless dry run of one autopilot cycle: fetch data, ask Claude, run the
@@ -94,26 +155,22 @@ int runDecide(const std::string& symbol, const std::string& tfLabel) {
     a.env = TradeEnv::Paper;
     a.account = paper.account();
 
-    ClaudeRequest req;
-    req.cliPath = cfg.claude.cliPath;
-    req.model = cfg.claude.model;
-    req.effort = cfg.claude.effort;
-    req.timeoutSec = cfg.claude.timeoutSec;
-    req.maxBudgetUsd = cfg.claude.maxBudgetUsd;
+    cfg.aiApiKey = loadKeys().aiKey;
+    ClaudeRequest req = aiRequest(cfg);
     req.systemPrompt = autopilotSystemPrompt();
     req.jsonSchema = decisionSchema();
     req.prompt = buildAutopilotPrompt(m, a, cfg.autopilot.limits, {}, cfg.claude.candlesInPrompt,
                                       cfg.claude.extraInstructions);
-    std::printf("Dry run: %s %s, fresh paper account %s USDT, model %s, prompt %zu chars\nAsking Claude...\n",
-                symbol.c_str(), m.tf.label, fmt(a.account.equity, 2).c_str(),
+    std::printf("Dry run: %s %s, fresh paper account %s USDT, %s model %s, prompt %zu chars\nAsking...\n",
+                symbol.c_str(), m.tf.label, fmt(a.account.equity, 2).c_str(), aiName(cfg).c_str(),
                 req.model.empty() ? "(default)" : req.model.c_str(), req.prompt.size());
     ClaudeResult res = runClaude(req);
     if (!res.ok) {
-        std::printf("Claude failed: %s\n", res.error.c_str());
+        std::printf("AI request failed: %s\n", res.error.c_str());
         return 1;
     }
-    std::printf("Claude answered in %.1f s (cost $%s):\n%s\n", res.durationSec, fmt(res.costUsd, 4).c_str(),
-                res.structured.dump(2).c_str());
+    std::printf("Answered in %.1f s (cost $%s, tokens %ld in / %ld out):\n%s\n", res.durationSec,
+                fmt(res.costUsd, 4).c_str(), res.inputTokens, res.outputTokens, res.structured.dump(2).c_str());
     std::string perr;
     auto d = parseDecision(res.structured, &perr);
     if (!d) {
@@ -148,7 +205,7 @@ bool saveFramebuffer(const std::string& path, int w, int h) {
 int main(int argc, char** argv) {
     std::signal(SIGPIPE, SIG_IGN);  // a closed pipe to the Claude CLI must not kill the app
     std::string screenshotPath, devTab, devOpen, inputTest;
-    bool autoStrategy = false;
+    bool autoStrategy = false, autoLab = false;
     int focusExample = -1;
     double screenshotAfter = 8.0;
     for (int i = 1; i < argc; ++i) {
@@ -172,9 +229,23 @@ int main(int argc, char** argv) {
             focusExample = std::atoi(argv[++i]);  // dev: select example N of the latest saved strategy
             continue;
         }
+        if (!std::strcmp(argv[i], "--auto-lab")) {
+            autoLab = true;  // dev: run the Strategy Lab once; --screenshot fires 3 s after it finishes
+            continue;
+        }
         if (!std::strcmp(argv[i], "--auto-strategy")) {
             autoStrategy = true;  // dev: ask for a strategy once data is in; --screenshot fires 3 s after the answer
             continue;
+        }
+        if (!std::strcmp(argv[i], "--backtest") && i + 2 < argc) {
+            std::string sym = cw::toUpper(argv[i + 1]);
+            std::string tf = argv[i + 2];
+            int bars = i + 3 < argc ? std::atoi(argv[i + 3]) : 3000;
+            int rounds = i + 4 < argc ? std::atoi(argv[i + 4]) : 0;
+            cw::httpGlobalInit();
+            int rc = runBacktest(sym, tf, std::max(300, bars), std::clamp(rounds, 0, 3));
+            cw::httpGlobalCleanup();
+            return rc;
         }
         if (!std::strcmp(argv[i], "--tab") && i + 1 < argc) {
             devTab = argv[++i];
@@ -195,6 +266,9 @@ int main(int argc, char** argv) {
         if (!std::strcmp(argv[i], "--help") || !std::strcmp(argv[i], "-h")) {
             std::printf("usage: candlewick [options]\n"
                         "  --check                 test Bybit connectivity and find the Claude CLI, then exit\n"
+                        "  --backtest SYMBOL TF [BARS] [AI_ROUNDS]\n"
+                        "                          Strategy Lab without the window: backtest the built-in strategies\n"
+                        "                          (and AI proposals if AI_ROUNDS > 0) and print the best\n"
                         "  --decide SYMBOL [TF]    dry-run one autopilot decision (e.g. --decide ETHUSDT 4h);\n"
                         "                          asks Claude and runs the risk checks, never places an order\n"
                         "  --version               print the version\n"
@@ -324,6 +398,10 @@ int main(int argc, char** argv) {
             ImGui_ImplSDL3_NewFrame();
             ImGui::NewFrame();
             app.frame();
+            if (autoLab) {
+                app.devAutoLab();
+                if (strategyDoneAt == 0 && app.devLabDone()) strategyDoneAt = cw::monoSeconds();
+            }
             if (autoStrategy) {
                 app.devAutoStrategy();
                 if (strategyDoneAt == 0 && app.devHasResult()) strategyDoneAt = cw::monoSeconds();
@@ -339,7 +417,7 @@ int main(int argc, char** argv) {
                 int fh = static_cast<int>(io.DisplaySize.y * io.DisplayFramebufferScale.y);
                 saveFramebuffer(inputTest + "_" + shotName + ".ppm", fw, fh);
             }
-            bool shotDue = autoStrategy ? strategyDoneAt > 0 && cw::monoSeconds() - strategyDoneAt > 3.0
+            bool shotDue = (autoStrategy || autoLab) ? strategyDoneAt > 0 && cw::monoSeconds() - strategyDoneAt > 3.0
                                         : cw::monoSeconds() - started > screenshotAfter;
             if (!screenshotPath.empty() && shotDue) {
                 int fw = static_cast<int>(io.DisplaySize.x * io.DisplayFramebufferScale.x);

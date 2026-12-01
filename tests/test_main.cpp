@@ -16,6 +16,10 @@
 #include "ai/claude_cli.hpp"
 #include "ai/prompt.hpp"
 #include "ai/strategy.hpp"
+#include "backtest/engine.hpp"
+#include "backtest/lab.hpp"
+#include "backtest/library.hpp"
+#include "backtest/spec.hpp"
 #include "bybit/parse.hpp"
 #include "core/util.hpp"
 #include "indicators/indicators.hpp"
@@ -741,6 +745,175 @@ TEST(prompt_includes_book_and_trades) {
     CHECK(p.find("Recent trades") != std::string::npos);
     CHECK(p.find("breakouts please") != std::string::npos);
     CHECK(p.find("- ema: Exponential Moving Average") != std::string::npos);
+}
+
+// ---- backtesting -----------------------------------------------------------------
+
+static bt::Operand btPrice(const char* f, int shift = 0) {
+    bt::Operand o;
+    o.kind = bt::Operand::Kind::Price;
+    o.field = f;
+    o.shift = shift;
+    return o;
+}
+static bt::Operand btValue(double v) {
+    bt::Operand o;
+    o.value = v;
+    return o;
+}
+
+// Flat at 100, then bar `signalBar` closes at 106 (signal "close > 105").
+static std::vector<Candle> btSeries(size_t signalBar, const std::vector<std::array<double, 4>>& after) {
+    std::vector<Candle> c;
+    for (size_t i = 0; i < signalBar; ++i) c.push_back({i * 3600.0, 100, 100.5, 99.5, 100, 10, 0});
+    c.push_back({signalBar * 3600.0, 100, 106.5, 99.8, 106, 10, 0});
+    for (const auto& k : after) c.push_back({c.size() * 3600.0, k[0], k[1], k[2], k[3], 10, 0});
+    return c;
+}
+
+static bt::Spec btLongAbove105() {
+    bt::Spec s;
+    s.name = "test";
+    s.allowShort = false;
+    s.entryLong.conditions.push_back({btPrice("close"), bt::Op::Gt, btValue(105)});
+    s.stop = {bt::StopRule::Type::Percent, 2.0, 14};
+    s.target = {bt::TargetRule::Type::R, 2.0, 14};
+    s.riskPct = 1.0;
+    return s;
+}
+
+TEST(backtest_entry_next_open_fees_and_r) {
+    // Entry at bar 41 open (106.2); target 2R = 110.448, hit in bar 42.
+    auto c = btSeries(40, {{106.2, 107, 105.5, 106.8}, {107, 111, 106.5, 110}, {110, 110.5, 109, 109.5}});
+    bt::Config cfg;
+    cfg.slippagePct = 0;
+    bt::Evaluator ev(c);
+    auto r = bt::run(btLongAbove105(), ev, cfg);
+    CHECK(r.trades.size() >= 1);
+    if (r.trades.empty()) return;
+    const auto& t = r.trades[0];
+    CHECK(t.entryBar == 41);  // signal on bar 40's close, filled at the next open
+    CHECK_NEAR(t.entry, 106.2, 1e-9);
+    CHECK_NEAR(t.stop, 106.2 * 0.98, 1e-9);
+    CHECK_NEAR(t.exit, 106.2 + 2 * 106.2 * 0.02, 1e-9);
+    CHECK(t.reason == "target");
+    double qty = 10000 * 0.01 / (106.2 * 0.02);
+    double fees = qty * 106.2 * cfg.feeRate + qty * t.exit * cfg.feeRate;
+    CHECK_NEAR(t.pnl, 2 * 100.0 - fees, 1e-6);
+    CHECK_NEAR(t.r, (200.0 - fees) / 100.0, 1e-6);
+    CHECK_NEAR(r.equity.back(), 10000 + r.trades[0].pnl + (r.trades.size() > 1 ? r.trades[1].pnl : 0), 1e-6);
+}
+
+TEST(backtest_stop_rules) {
+    bt::Config cfg;
+    cfg.slippagePct = 0;
+    // Bar 42 touches both the stop (104.08) and the target: the stop is assumed first.
+    auto c = btSeries(40, {{106.2, 106.5, 105.9, 106}, {106, 111, 103, 108}});
+    bt::Evaluator ev(c);
+    auto r = bt::run(btLongAbove105(), ev, cfg);
+    CHECK(!r.trades.empty() && r.trades[0].reason == "stop");
+    if (!r.trades.empty()) CHECK_NEAR(r.trades[0].r, -1.0 - (r.trades[0].qty * (r.trades[0].entry + r.trades[0].exit) * cfg.feeRate) / 100.0, 1e-6);
+    // Gap below the stop fills at the open, worse than the stop.
+    auto g = btSeries(40, {{106.2, 106.5, 105.9, 106}, {101, 102, 100, 101}});
+    bt::Evaluator ev2(g);
+    auto r2 = bt::run(btLongAbove105(), ev2, cfg);
+    CHECK(!r2.trades.empty() && r2.trades[0].reason == "stop");
+    if (!r2.trades.empty()) CHECK_NEAR(r2.trades[0].exit, 101, 1e-9);
+}
+
+TEST(backtest_no_lookahead) {
+    // The signal bar's own close must not be the fill: entry is the next open.
+    auto c = btSeries(40, {{120, 121, 119, 120}});
+    bt::Config cfg;
+    cfg.slippagePct = 0;
+    bt::Evaluator ev(c);
+    auto r = bt::run(btLongAbove105(), ev, cfg);
+    CHECK(!r.trades.empty());
+    if (!r.trades.empty()) CHECK_NEAR(r.trades[0].entry, 120, 1e-9);
+    // A line drawn with a negative shift (Ichimoku lagging span) must never reveal future bars.
+    auto rc = randomCandles(120);
+    bt::Evaluator ev2(rc);
+    bt::Operand lag;
+    lag.kind = bt::Operand::Kind::Indicator;
+    lag.id = "ichimoku";
+    lag.params = {9, 26, 52, 26};
+    lag.line = 4;
+    CHECK(std::isnan(ev2.value(lag, 100)));
+}
+
+TEST(backtest_crosses_and_shift) {
+    std::vector<Candle> c;
+    double closes[] = {10, 11, 12, 9, 8, 13};
+    for (int i = 0; i < 6; ++i) c.push_back({i * 60.0, closes[i], closes[i], closes[i], closes[i], 1, 0});
+    bt::Evaluator ev(c);
+    bt::Group up;
+    up.conditions.push_back({btPrice("close"), bt::Op::CrossAbove, btValue(10.5)});
+    CHECK(!ev.check(up, 0));
+    CHECK(ev.check(up, 1));   // 10 -> 11
+    CHECK(!ev.check(up, 2));  // already above
+    CHECK(ev.check(up, 5));   // 8 -> 13
+    CHECK_NEAR(ev.value(btPrice("close", 1), 5), 8, 1e-12);
+    CHECK(std::isnan(ev.value(btPrice("close", 9), 5)));
+}
+
+TEST(backtest_spec_json_roundtrip) {
+    auto lib = bt::libraryStrategies();
+    CHECK(lib.size() >= 60);
+    auto c = randomCandles(1500, 11);
+    bt::Evaluator ev(c);
+    int withTrades = 0;
+    for (const auto& s : lib) {
+        std::string err;
+        auto back = bt::parseSpec(bt::toJson(s), &err);
+        CHECK(back.has_value());
+        if (!back) continue;
+        CHECK(bt::toJson(*back) == bt::toJson(s));
+        CHECK(!bt::describe(s).empty());
+        auto r = bt::run(s, ev, bt::Config{});
+        CHECK(r.equity.size() == c.size());
+        if (!r.trades.empty()) ++withTrades;
+    }
+    CHECK(withTrades > static_cast<int>(lib.size()) / 2);
+    std::string err;
+    CHECK(!bt::parseSpec(json::parse(R"({"name":"empty","direction":"both"})"), &err).has_value());
+    auto bad = bt::parseSpec(json::parse(R"({"name":"x","direction":"long","entry_long":{"mode":"all","conditions":[
+        {"left":{"type":"indicator","id":"nope"},"op":">","right":{"type":"value","value":1}},
+        {"left":{"type":"price","field":"close"},"op":">","right":{"type":"value","value":1}}]}})"), &err);
+    CHECK(bad.has_value() && bad->entryLong.conditions.size() == 1);  // the unknown indicator is dropped
+    json schema = json::parse(bt::proposalSchema({"ema", "rsi"}));
+    CHECK(schema["required"].size() == 2);
+    CHECK(bt::indicatorReference().find("supertrend") != std::string::npos);
+}
+
+TEST(backtest_validation_and_lab_prompt) {
+    auto c = randomCandles(1200, 5);
+    bt::Evaluator ev(c);
+    auto lib = bt::libraryStrategies();
+    std::vector<bt::LabEntry> entries;
+    for (size_t i = 0; i < 5; ++i) entries.push_back({lib[i], bt::run(lib[i], ev, bt::Config{}), 0});
+    for (const auto& e : entries) {
+        bool v = e.result.train.netPct > 0.5 && e.result.test.netPct > 0.5 && e.result.train.trades >= 8 && e.result.test.trades >= 3;
+        CHECK(v == e.result.validated);
+        CHECK(e.result.splitBar == 840);
+    }
+    bt::LabRequest req;
+    req.symbol = "BTCUSDT";
+    req.snapshot.symbol = "BTCUSDT";
+    req.snapshot.ins = btcInstrument();
+    req.idea = "trend following only";
+    std::string p = bt::labPrompt(req, c, entries, {}, 1);
+    CHECK(p.find("Strategy JSON format") != std::string::npos);
+    CHECK(p.find("trend following only") != std::string::npos);
+    CHECK(p.find(lib[0].name) != std::string::npos);
+    CHECK(p.find("Buy and hold") != std::string::npos);
+}
+
+TEST(api_json_extraction) {
+    std::string err;
+    CHECK(extractJsonObject("```json\n{\"a\": \"x } y\", \"b\": 2}\n```", &err)["b"] == 2);
+    CHECK(extractJsonObject("Here you go: {\"ok\": true} hope it helps", &err)["ok"] == true);
+    CHECK(extractJsonObject("no json here", &err).is_null());
+    CHECK(extractJsonObject("{\"cut\": [1, 2", &err).is_null());
 }
 
 int main() {

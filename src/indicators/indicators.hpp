@@ -114,6 +114,7 @@ struct OutLine {
     float width = 1.5f;
     int shift = 0;              // bars to shift right (+) or left (-) when drawn
     std::vector<int8_t> sign;   // optional per-bar color selector for histograms
+    bool hidden = false;        // computed for strategies but not drawn
 };
 
 // Shaded area between lines[a] and lines[b].

@@ -19,6 +19,7 @@ App::App(SDL_Window* window, theme::Fonts fonts) : window_(window), fonts_(fonts
     cfg_ = loadConfig();
     savedConfig_ = serializeConfig(cfg_);
     keys_ = loadKeys();
+    cfg_.aiApiKey = keys_.aiKey;
     for (auto& [e, k] : keys_.keys) rememberKeys_[e] = !keys_.fromEnvironment[e];
 
     paper_ = std::make_shared<PaperBroker>(dataDir() + "/paper_account.json", cfg_.paperStartBalance);
@@ -51,8 +52,24 @@ void App::devSetup(const std::string& tab, const std::string& open) {
 
 void App::shutdown() {
     autopilot_.disable("app closing");
+    runner_.stop("app closing");
     saveConfig(cfg_);
     saveKeys(keys_, rememberKeys_);
+}
+
+// Floating windows sized while the app window was larger can end up partly
+// off screen when the OS shrinks it; pull them back inside.
+void App::keepWindowOnScreen() {
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImVec2 pos = ImGui::GetWindowPos(), size = ImGui::GetWindowSize();
+    ImVec2 maxSize(vp->WorkSize.x, vp->WorkSize.y);
+    if (size.x > maxSize.x || size.y > maxSize.y) {
+        size = ImVec2(std::min(size.x, maxSize.x), std::min(size.y, maxSize.y));
+        ImGui::SetWindowSize(size);
+    }
+    ImVec2 np(std::clamp(pos.x, vp->WorkPos.x, vp->WorkPos.x + vp->WorkSize.x - size.x),
+              std::clamp(pos.y, vp->WorkPos.y, vp->WorkPos.y + vp->WorkSize.y - size.y));
+    if (np.x != pos.x || np.y != pos.y) ImGui::SetWindowPos(np);
 }
 
 ImU32 App::envColor(TradeEnv e) const {
@@ -80,6 +97,10 @@ void App::changeSeries(Category cat, const std::string& symbol, int tf) {
         logWarn("stop the autopilot before switching symbol or timeframe");
         return;
     }
+    if (runner_.running() && (symbol != runner_.symbol() || tf != runner_.tfIndex())) {
+        logWarn("stop the running strategy (Strategy Lab) before switching symbol or timeframe");
+        return;
+    }
     cfg_.category = cat;
     cfg_.symbol = symbol;
     cfg_.tfIndex = tf;
@@ -88,6 +109,7 @@ void App::changeSeries(Category cat, const std::string& symbol, int tf) {
 
 void App::switchEnv(TradeEnv env) {
     autopilot_.disable("trading environment changed");
+    runner_.stop("trading environment changed");
     cfg_.env = env;
     if (env == TradeEnv::Paper) {
         broker_ = paper_;
@@ -139,10 +161,14 @@ void App::requestRefresh() {
 }
 
 void App::collectChartAnnotations(std::vector<PriceLine>& lines, std::vector<ChartMarker>& markers) {
-    if (!cfg_.chart.showPositions || md_.category() != Category::Linear) return;
+    if (md_.category() != Category::Linear) return;
     const std::string& sym = md_.symbol();
     int pd = 2;
     if (const Instrument* ins = md_.currentInstrument()) pd = decimalsOf(ins->tickSizeStr);
+    if (cfg_.chart.showFills)
+        for (const auto& f : broker_->fills())
+            if (f.symbol == sym) markers.push_back({f.time, f.price, f.side == Side::Buy});
+    if (!cfg_.chart.showPositions) return;
     for (const auto& p : broker_->positionsFor(sym)) {
         std::string lbl = std::string(p.size > 0 ? "LONG " : "SHORT ") + fmt(std::fabs(p.size), 4) + "  PnL " +
                           (p.upnl >= 0 ? "+" : "") + fmt(p.upnl, 2);
@@ -157,8 +183,6 @@ void App::collectChartAnnotations(std::vector<PriceLine>& lines, std::vector<Cha
                          std::string(o.side == Side::Buy ? "BUY " : "SELL ") + fmt(o.qty - o.filled, 4) +
                              (o.reduceOnly ? " (reduce)" : "")});
     }
-    for (const auto& f : broker_->fills())
-        if (f.symbol == sym) markers.push_back({f.time, f.price, f.side == Side::Buy});
 }
 
 // ---------------------------------------------------------------------------
@@ -170,7 +194,9 @@ void App::frame() {
     md_.update();
     periodic();
     autopilot_.tick({md_, broker_, exec_, cfg_});
+    runner_.tick({md_, broker_, exec_, cfg_});
     pollAnalysis();
+    pollLab();
 
     ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->WorkPos);
@@ -201,6 +227,9 @@ void App::frame() {
     ensureVerified();
     StrategyOverlay overlay;
     bool hasOverlay = buildOverlay(overlay);
+    size_t aiTrades = overlay.trades.size();
+    appendLabOverlay(overlay);
+    hasOverlay = hasOverlay || overlay.trades.size() > aiTrades;
     chart_.draw(md_, cfg_.chart, lines, markers, hasOverlay ? &overlay : nullptr);
     ImGui::EndChild();
     ImGui::SameLine(0, 0);
@@ -228,7 +257,8 @@ void App::frame() {
             drawTradeTab();
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("Claude", nullptr, tabFlag("claude"))) {
+        std::string aiTab = aiName(cfg_) + "###aitab";
+        if (ImGui::BeginTabItem(aiTab.c_str(), nullptr, tabFlag("claude"))) {
             drawClaudeTab();
             ImGui::EndTabItem();
         }
@@ -298,6 +328,7 @@ void App::frame() {
     ImGui::End();
 
     drawIndicatorWindow();
+    drawLabWindow();
     drawSettingsWindow();
     drawModals();
 }
@@ -312,7 +343,7 @@ void App::drawTopBar() {
     ImGui::PopFont();
     ImGui::SameLine(0, 18);
 
-    bool locked = autopilot_.enabled();
+    bool locked = autopilot_.enabled() || runner_.running();
     ImGui::BeginDisabled(locked);
     ImGui::SetNextItemWidth(170);
     int cat = static_cast<int>(cfg_.category);
@@ -336,7 +367,7 @@ void App::drawTopBar() {
     ImGui::PopFont();
     ImGui::EndDisabled();
     if (locked && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("Stop the autopilot to change symbol");
+        ImGui::SetTooltip("Stop the autopilot / running strategy to change symbol");
 
     // Ticker strip.
     const Ticker& t = md_.ticker();
@@ -458,33 +489,32 @@ void App::drawToolbar() {
     std::string indLabel = "Indicators (" + std::to_string(cfg_.chart.indicators.size()) + ")";
     flow(buttonW(indLabel.c_str()), st.ItemSpacing.x);
     if (ImGui::Button(indLabel.c_str())) showIndicators_ = !showIndicators_;
-    flow(checkW("Volume"), 14);
-    ImGui::Checkbox("Volume", &cfg_.chart.showVolume);
-    flow(checkW("Auto-scale"), st.ItemSpacing.x);
+    flow(buttonW("Show..."), st.ItemSpacing.x);
+    if (ImGui::Button("Show...")) ImGui::OpenPopup("##showmenu");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Choose what is drawn on the chart");
+    drawShowMenu();
+    flow(checkW("Auto-scale"), 14);
     ImGui::Checkbox("Auto-scale", &cfg_.chart.autoScale);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Fit the price axis to the visible bars.\nTurn off to zoom the price axis with the mouse wheel.");
-    flow(checkW("Local time"), st.ItemSpacing.x);
-    ImGui::Checkbox("Local time", &cfg_.chart.localTime);
-    flow(checkW("Trades"), st.ItemSpacing.x);
-    ImGui::Checkbox("Trades", &cfg_.chart.showPositions);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Show positions, stops, orders and fills on the chart");
     flow(buttonW("Reset view"), st.ItemSpacing.x);
     if (ImGui::Button("Reset view")) chart_.resetView();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Or double-click the chart");
-    const char* askLabel = analyst_.busy() ? "Claude is working..." : "Ask Claude";
+    std::string askText = analyst_.busy() ? aiName(cfg_) + " is working..." : "Ask " + aiName(cfg_);
+    const char* askLabel = askText.c_str();
     flow(buttonW(askLabel), 14);
     ImGui::BeginDisabled(analyst_.busy());
     if (ImGui::Button(askLabel)) startAnalysis();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("Send this chart to Claude for an analysis (see the Claude tab)");
-    flow(buttonW("Claude strategy"), st.ItemSpacing.x);
-    ImGui::PushStyleColor(ImGuiCol_Button, theme::v4(IM_COL32(88, 60, 140, 255)));
-    if (ImGui::Button("Claude strategy")) startStrategy();
-    ImGui::PopStyleColor();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("Claude suggests a strategy for this market and draws past examples on the chart");
+        ImGui::SetTooltip("Send this chart to %s for an analysis", aiName(cfg_).c_str());
     ImGui::EndDisabled();
+    const char* labLabel = runner_.running() ? "Strategy Lab (trading)" : lab_.busy() ? "Strategy Lab (working)" : "Strategy Lab";
+    flow(buttonW(labLabel), st.ItemSpacing.x);
+    ImGui::PushStyleColor(ImGuiCol_Button, theme::v4(runner_.running() ? IM_COL32(40, 120, 90, 255) : IM_COL32(88, 60, 140, 255)));
+    if (ImGui::Button(labLabel)) showLab_ = !showLab_;
+    ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Backtest strategies on this market, let the AI propose better ones, and trade the best");
     if (md_.loading()) {
         ImGui::SameLine(0, 12);
         ImGui::TextDisabled("loading...");
@@ -493,6 +523,46 @@ void App::drawToolbar() {
         ImGui::SameLine(0, 12);
         ImGui::TextColored(theme::v4(theme::kDown), "%s", md_.error().c_str());
     }
+}
+
+void App::drawShowMenu() {
+    if (!ImGui::BeginPopup("##showmenu")) return;
+    auto& c = cfg_.chart;
+    if (ImGui::Button("Show everything")) {
+        c.showVolume = c.showLegend = c.showGrid = c.showCrosshair = c.showLastPrice = true;
+        c.showPositions = c.showFills = c.showAiLevels = c.showAiTrades = c.showAiSetup = c.showBacktestTrades = true;
+        for (auto& in : c.indicators) in.visible = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Clean chart (candles only)")) {
+        c.showVolume = c.showLegend = c.showGrid = c.showLastPrice = false;
+        c.showPositions = c.showFills = c.showAiLevels = c.showAiTrades = c.showAiSetup = c.showBacktestTrades = false;
+        for (auto& in : c.indicators) in.visible = false;
+    }
+    ImGui::SeparatorText("Chart");
+    ImGui::Checkbox("Volume bars", &c.showVolume);
+    ImGui::Checkbox("Legend (OHLC and indicator values)", &c.showLegend);
+    ImGui::Checkbox("Grid lines", &c.showGrid);
+    ImGui::Checkbox("Crosshair", &c.showCrosshair);
+    ImGui::Checkbox("Last price line", &c.showLastPrice);
+    ImGui::Checkbox("Times in local time (off = UTC)", &c.localTime);
+    ImGui::SeparatorText("Trading");
+    ImGui::Checkbox("Positions, stops and open orders", &c.showPositions);
+    ImGui::Checkbox("My fills (buy/sell arrows)", &c.showFills);
+    ImGui::SeparatorText("AI and Strategy Lab");
+    ImGui::Checkbox("AI strategy: key levels", &c.showAiLevels);
+    ImGui::Checkbox("AI strategy: example trades", &c.showAiTrades);
+    ImGui::Checkbox("AI strategy: current setup", &c.showAiSetup);
+    ImGui::Checkbox("Strategy Lab: backtest trades", &c.showBacktestTrades);
+    if (!c.indicators.empty()) {
+        ImGui::SeparatorText("Indicators");
+        for (auto& in : c.indicators) {
+            ImGui::PushID(in.uid);
+            ImGui::Checkbox(ind::label(in).c_str(), &in.visible);
+            ImGui::PopID();
+        }
+    }
+    ImGui::EndPopup();
 }
 
 void App::drawSymbolSearch() {
@@ -564,6 +634,7 @@ void App::drawIndicatorWindow() {
         ImGui::End();
         return;
     }
+    keepWindowOnScreen();
     static const uint32_t palette[] = {
         ind::rgba(255, 183, 77), ind::rgba(100, 181, 246), ind::rgba(179, 136, 255), ind::rgba(77, 208, 225),
         ind::rgba(240, 98, 146), ind::rgba(174, 213, 129), ind::rgba(255, 241, 118), ind::rgba(161, 136, 127),
@@ -640,6 +711,7 @@ void App::drawSettingsWindow() {
         ImGui::End();
         return;
     }
+    keepWindowOnScreen();
     if (ImGui::BeginTabBar("##settabs")) {
         if (ImGui::BeginTabItem("Trading")) {
             ImGui::SeparatorText("Environment");
@@ -754,62 +826,156 @@ void App::drawSettingsWindow() {
             ImGui::TextDisabled("Orders use one-way position mode on USDT perpetuals (Bybit's default).");
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("Claude")) {
-            ImGui::TextWrapped(
-                "Candlewick talks to Claude through the Claude Code CLI on this machine (`claude -p`), using "
-                "your existing Claude login. Claude runs with every tool disabled: it only reads the market data "
-                "we send and replies.");
-            std::string found = findClaude(cfg_.claude.cliPath);
-            ImGui::SetNextItemWidth(320);
-            ImGui::InputText("CLI path", &cfg_.claude.cliPath);
-            ImGui::SameLine();
-            if (found.empty()) ImGui::TextColored(theme::v4(theme::kDown), "not found");
-            else ImGui::TextColored(theme::v4(theme::kUp), "found");
-            if (!found.empty()) ImGui::TextDisabled("%s", found.c_str());
+        if (ImGui::BeginTabItem("AI")) {
+            ImGui::TextWrapped("Which AI reads the chart for Ask, the Strategy Lab and the autopilot:");
+            if (ImGui::RadioButton("Claude, through the Claude Code CLI on this computer", !cfg_.useApi)) cfg_.useApi = false;
+            if (ImGui::RadioButton("Your own AI: any OpenAI-compatible API (Qwen, DeepSeek, OpenRouter, Ollama...)",
+                                   cfg_.useApi))
+                cfg_.useApi = true;
+            ImGui::Separator();
+            if (!cfg_.useApi) {
+                ImGui::TextWrapped(
+                    "Uses your existing Claude login. Claude runs with every tool disabled: it only reads the "
+                    "market data Candlewick sends and replies.");
+                std::string found = findClaude(cfg_.claude.cliPath);
+                ImGui::SetNextItemWidth(320);
+                ImGui::InputText("CLI path", &cfg_.claude.cliPath);
+                ImGui::SameLine();
+                if (found.empty()) ImGui::TextColored(theme::v4(theme::kDown), "not found");
+                else ImGui::TextColored(theme::v4(theme::kUp), "found");
+                if (!found.empty()) ImGui::TextDisabled("%s", found.c_str());
+                static const char* models[] = {"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+                                               "claude-fable-5-2"};
+                ImGui::SetNextItemWidth(320);
+                if (ImGui::BeginCombo("Model", cfg_.claude.model.empty() ? "(CLI default)" : cfg_.claude.model.c_str())) {
+                    if (ImGui::Selectable("(CLI default)", cfg_.claude.model.empty())) cfg_.claude.model.clear();
+                    for (const char* m : models)
+                        if (ImGui::Selectable(m, cfg_.claude.model == m)) cfg_.claude.model = m;
+                    ImGui::EndCombo();
+                }
+                ImGui::SetNextItemWidth(320);
+                ImGui::InputText("Custom model id", &cfg_.claude.model);
+                static const char* efforts[] = {"", "low", "medium", "high", "xhigh", "max"};
+                ImGui::SetNextItemWidth(320);
+                if (ImGui::BeginCombo("Effort", cfg_.claude.effort.empty() ? "(default)" : cfg_.claude.effort.c_str())) {
+                    for (const char* e : efforts)
+                        if (ImGui::Selectable(*e ? e : "(default)", cfg_.claude.effort == e)) cfg_.claude.effort = e;
+                    ImGui::EndCombo();
+                }
+                ImGui::SetNextItemWidth(320);
+                ImGui::InputDouble("Max $ per call (0 = none)", &cfg_.claude.maxBudgetUsd, 0.1, 1.0, "%.2f");
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Passed to claude --max-budget-usd. Relevant for API-key billing.");
+            } else {
+                struct Preset {
+                    const char* label;
+                    const char* name;
+                    const char* url;
+                    const char* model;
+                };
+                static const Preset presets[] = {
+                    {"Qwen - Model Studio Token Plan, Singapore", "Qwen",
+                     "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1", "qwen4-max"},
+                    {"Qwen - Model Studio pay-as-you-go, Singapore", "Qwen",
+                     "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "qwen4-max"},
+                    {"DeepSeek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"},
+                    {"OpenRouter", "OpenRouter", "https://openrouter.ai/api/v1", ""},
+                    {"Ollama on this computer", "Ollama", "http://localhost:11434/v1", ""},
+                };
+                ImGui::SetNextItemWidth(380);
+                if (ImGui::BeginCombo("Preset", "Fill in from a preset...")) {
+                    for (const auto& pr : presets) {
+                        if (ImGui::Selectable(pr.label)) {
+                            cfg_.api.name = pr.name;
+                            cfg_.api.baseUrl = pr.url;
+                            cfg_.api.model = pr.model;
+                        }
+                    }
+                    ImGui::EndCombo();
+                }
+                ImGui::SetNextItemWidth(380);
+                ImGui::InputText("Name", &cfg_.api.name);
+                ImGui::SetNextItemWidth(-140);
+                ImGui::InputText("Base URL", &cfg_.api.baseUrl);
+                ImGui::SetNextItemWidth(380);
+                ImGui::InputText("Model", &cfg_.api.model);
+                ImGui::TextDisabled(
+                    "Qwen Token Plan: keys start with sk-sp- and only work with the token-plan base URL.\n"
+                    "Copy the exact base URL and model name from Model Studio > My Subscriptions.");
 
-            static const char* models[] = {"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
-                                           "claude-fable-5-2"};
-            ImGui::SetNextItemWidth(320);
-            if (ImGui::BeginCombo("Model", cfg_.claude.model.empty() ? "(CLI default)" : cfg_.claude.model.c_str())) {
-                if (ImGui::Selectable("(CLI default)", cfg_.claude.model.empty())) cfg_.claude.model.clear();
-                for (const char* m : models)
-                    if (ImGui::Selectable(m, cfg_.claude.model == m)) cfg_.claude.model = m;
-                ImGui::EndCombo();
+                if (keys_.aiKeyFromEnvironment) {
+                    ImGui::TextColored(theme::v4(theme::kUp), "API key comes from an environment variable.");
+                } else if (!keys_.aiKey.empty()) {
+                    std::string k = keys_.aiKey;
+                    ImGui::TextColored(theme::v4(theme::kUp), "API key set: %s...%s", k.substr(0, std::min<size_t>(5, k.size())).c_str(),
+                                       k.size() > 8 ? k.substr(k.size() - 3).c_str() : "");
+                } else {
+                    ImGui::TextColored(theme::v4(theme::kWarn), "No API key yet.");
+                }
+                ImGui::SetNextItemWidth(-140);
+                ImGui::InputTextWithHint("##aikey", "API key", &aiKeyEdit_, ImGuiInputTextFlags_Password);
+                ImGui::SameLine();
+                if (ImGui::Button("Save key")) {
+                    if (!trim(aiKeyEdit_).empty()) {
+                        keys_.aiKey = trim(aiKeyEdit_);
+                        keys_.aiKeyFromEnvironment = false;
+                        cfg_.aiApiKey = keys_.aiKey;
+                        saveKeys(keys_, rememberKeys_);
+                        aiKeyEdit_.clear();
+                    }
+                }
+                ImGui::Checkbox("Remember the key on this computer", &keys_.rememberAiKey);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Stored in %s/keys.json (permissions 0600, not encrypted).\n"
+                                      "Or set CANDLEWICK_AI_API_KEY / DASHSCOPE_API_KEY instead.",
+                                      configDir().c_str());
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Forget key")) {
+                    keys_.aiKey.clear();
+                    cfg_.aiApiKey.clear();
+                    saveKeys(keys_, rememberKeys_);
+                }
+                static const char* jsonModes[] = {"Ask in the prompt only", "JSON mode (json_object)",
+                                                  "Strict schema (json_schema)"};
+                ImGui::SetNextItemWidth(380);
+                ImGui::Combo("Structured replies", &cfg_.api.jsonMode, jsonModes, 3);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("How decisions and strategies are requested as JSON.\n"
+                                      "JSON mode works with Qwen and most providers; use 'prompt only' if the\n"
+                                      "provider rejects response_format.");
+                ImGui::SetNextItemWidth(-140);
+                ImGui::InputTextWithHint("Extra JSON", "e.g. {\"temperature\": 0.3}", &cfg_.api.extraBody);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Merged into every request body. Example for Qwen hybrid-thinking models:\n"
+                                      "{\"enable_thinking\": false}");
             }
-            ImGui::SetNextItemWidth(320);
-            ImGui::InputText("Custom model id", &cfg_.claude.model);
-            static const char* efforts[] = {"", "low", "medium", "high", "xhigh", "max"};
-            ImGui::SetNextItemWidth(320);
-            if (ImGui::BeginCombo("Effort", cfg_.claude.effort.empty() ? "(default)" : cfg_.claude.effort.c_str())) {
-                for (const char* e : efforts)
-                    if (ImGui::Selectable(*e ? e : "(default)", cfg_.claude.effort == e)) cfg_.claude.effort = e;
-                ImGui::EndCombo();
-            }
+            ImGui::Separator();
             ImGui::SetNextItemWidth(320);
             ImGui::SliderInt("Candles sent", &cfg_.claude.candlesInPrompt, 30, 500);
             ImGui::SetNextItemWidth(320);
             ImGui::SliderInt("Timeout (s)", &cfg_.claude.timeoutSec, 30, 900);
-            ImGui::SetNextItemWidth(320);
-            ImGui::InputDouble("Max $ per call (0 = none)", &cfg_.claude.maxBudgetUsd, 0.1, 1.0, "%.2f");
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Passed to claude --max-budget-usd. Relevant for API-key billing.");
 
             ImGui::BeginDisabled(claudeTester_.busy());
-            if (ImGui::Button(claudeTester_.busy() ? "Testing..." : "Test Claude")) {
-                ClaudeRequest r;
-                r.cliPath = cfg_.claude.cliPath;
-                r.model = cfg_.claude.model;
-                r.effort = "low";
+            std::string testLabel = claudeTester_.busy() ? "Testing..." : "Test " + aiName(cfg_);
+            if (ImGui::Button(testLabel.c_str())) {
+                ClaudeRequest r = aiRequest(cfg_);
+                if (!cfg_.useApi) r.effort = "low";
                 r.timeoutSec = 120;
-                r.systemPrompt = "Reply with exactly: Candlewick connection OK";
-                r.prompt = "ping";
+                r.systemPrompt = "You are a connection test.";
+                r.prompt = "Set reply to exactly: Candlewick connection OK";
+                r.jsonSchema = R"({"type":"object","properties":{"reply":{"type":"string"}},"required":["reply"],"additionalProperties":false})";
                 claudeTester_.start(r);
                 claudeTestResult_.clear();
             }
             ImGui::EndDisabled();
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Sends a tiny request and checks that a JSON reply comes back");
             if (auto res = claudeTester_.take()) {
-                claudeTestResult_ = res->ok ? "OK: " + trim(res->text) + "  (" + fmt(res->durationSec, 1) + " s)"
-                                            : "Failed: " + res->error;
+                if (res->ok && res->structured.is_object())
+                    claudeTestResult_ = "OK: \"" + res->structured.value("reply", std::string("?")) + "\" in " +
+                                        fmt(res->durationSec, 1) + " s" +
+                                        (res->inputTokens ? ", " + std::to_string(res->inputTokens + res->outputTokens) + " tokens" : "");
+                else
+                    claudeTestResult_ = "Failed: " + (res->error.empty() ? std::string("no JSON in the reply") : res->error);
             }
             if (!claudeTestResult_.empty()) ImGui::TextWrapped("%s", claudeTestResult_.c_str());
             ImGui::EndTabItem();
@@ -839,6 +1005,10 @@ void App::drawModals() {
     if (armAutopilotOpen_) {
         ImGui::OpenPopup("Start autopilot with REAL money?");
         armAutopilotOpen_ = false;
+    }
+    if (armRunnerOpen_) {
+        ImGui::OpenPopup("Trade this strategy with REAL money?");
+        armRunnerOpen_ = false;
     }
     if (confirmOrderOpen_) {
         ImGui::OpenPopup("Confirm LIVE order");
@@ -884,10 +1054,11 @@ void App::drawModals() {
     ImGui::SetNextWindowSize(ImVec2(600, 0));
     if (ImGui::BeginPopupModal("Start autopilot with REAL money?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         const auto& l = cfg_.autopilot.limits;
-        ImGui::TextColored(theme::v4(theme::kDown), "Claude will open and close positions on your LIVE account.");
+        ImGui::TextColored(theme::v4(theme::kDown), "%s will open and close positions on your LIVE account.",
+                           aiName(cfg_).c_str());
         ImGui::TextWrapped(
             "An AI model cannot predict markets reliably and can be wrong many times in a row. Only risk money you "
-            "can afford to lose. The limits below are enforced by Candlewick, not by Claude:");
+            "can afford to lose. The limits below are enforced by Candlewick, not by the AI:");
         ImGui::BulletText("Symbol %s, timeframe %s", md_.symbol().c_str(), md_.timeframe().label);
         ImGui::BulletText("Max position %s USDT, max leverage %dx", fmt(l.maxPositionUsdt, 2).c_str(), l.maxLeverage);
         ImGui::BulletText("Max loss per trade %s%% of equity, stop-loss %s", fmt(l.maxRiskPerTradePct, 2).c_str(),
@@ -899,7 +1070,34 @@ void App::drawModals() {
         ImGui::InputText("##arm", &confirmText_);
         ImGui::BeginDisabled(toUpper(trim(confirmText_)) != md_.symbol());
         if (ImGui::Button("Start LIVE autopilot", ImVec2(200, 0))) {
+            runner_.stop("the AI autopilot took over");
             autopilot_.enable(md_, broker_->account().equity);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(600, 0));
+    if (ImGui::BeginPopupModal("Trade this strategy with REAL money?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        const auto& l = cfg_.autopilot.limits;
+        ImGui::TextColored(theme::v4(theme::kDown), "Candlewick will open and close positions on your LIVE account.");
+        ImGui::TextWrapped(
+            "A good backtest does not guarantee future profits: markets change, and a strategy that worked on "
+            "the past can lose. Only risk money you can afford to lose. These limits still apply:");
+        ImGui::BulletText("Symbol %s, timeframe %s", md_.symbol().c_str(), md_.timeframe().label);
+        ImGui::BulletText("Max position %s USDT, max leverage %dx", fmt(l.maxPositionUsdt, 2).c_str(), l.maxLeverage);
+        ImGui::BulletText("Max loss per trade %s%% of equity", fmt(l.maxRiskPerTradePct, 2).c_str());
+        ImGui::BulletText("Max %d trades/day, stop after %s%% daily loss", l.maxTradesPerDay, fmt(l.maxDailyLossPct, 2).c_str());
+        ImGui::Text("Type %s to start:", md_.symbol().c_str());
+        ImGui::SetNextItemWidth(200);
+        ImGui::InputText("##armrunner", &confirmText_);
+        ImGui::BeginDisabled(toUpper(trim(confirmText_)) != md_.symbol());
+        if (ImGui::Button("Start LIVE trading", ImVec2(200, 0))) {
+            startRunner();
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndDisabled();

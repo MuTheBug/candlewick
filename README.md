@@ -1,8 +1,10 @@
 # Candlewick
 
 A native desktop charting and trading terminal for **Bybit**, written in C++20,
-with **Claude** (through the Claude Code CLI) built in for chart analysis and an
-optional, risk-limited **autopilot**.
+with an AI of your choice built in: **Claude** (through the Claude Code CLI) or any
+**OpenAI-compatible API** such as Qwen on Alibaba Cloud Model Studio. It includes a
+**Strategy Lab** that backtests strategies, lets the AI propose better ones and trades the
+best one, plus an optional, risk-limited AI **autopilot**.
 
 > **Read this first.** Candlewick can place real orders with real money. Crypto
 > futures are leveraged and volatile, and an AI model cannot predict markets
@@ -27,6 +29,9 @@ optional, risk-limited **autopilot**.
   readout and resizable indicator panes.
 - Volume overlay, order book, recent trades, watchlist with 24h change.
 - Your positions, stop-loss / take-profit, liquidation estimate, open orders and fills drawn on the chart.
+- A **Show...** menu hides anything you do not want to see: volume, legend, grid, crosshair, last
+  price, each indicator, positions, fills, AI drawings and backtest trades, or **Clean chart** in
+  one click.
 
 **22 indicators** (all parameters editable, any number of copies)
 - On the price chart: SMA, EMA, WMA, Hull MA, VWAP (daily), Bollinger Bands, Keltner Channels,
@@ -43,28 +48,48 @@ optional, risk-limited **autopilot**.
 - Positions, open orders and trade history tables; close, cancel and edit stops in place.
 - "Stop all" button: stops the autopilot, cancels orders and closes every position.
 
-**Claude**
-- **Ask Claude**: sends the chart (recent candles, key indicators, your own indicators and,
+**Strategy Lab** (toolbar button)
+- Backtests about 80 built-in strategy variants (moving-average crosses, trend pullbacks,
+  Supertrend, Donchian breakouts, RSI and Bollinger reversals, MACD, failed breakouts...) on up to
+  10,000 bars of the chart's symbol and timeframe, with fees and slippage.
+- Optionally asks your AI, in 1 or 2 rounds, to design strategies that beat the best results. The
+  AI writes them in a JSON rule format the engine runs, so its ideas are backtested exactly like
+  the built-in ones. In round 2 it sees how its first ideas did and refines them.
+- Honest ranking: the history is split into a training part (first 70%) and an unseen test part
+  (last 30%). A strategy is **validated** only if it made money in both with enough trades, and the
+  ranking uses the weaker of the two periods, so a lucky fit to the past does not win.
+- For the selected strategy: plain-language rules, train/test statistics, equity curve against buy
+  and hold, the trade list, and every backtest trade drawn on the chart.
+- **Trade it**: runs the chosen strategy on the chart's symbol on Paper, Demo, Testnet or Live. The
+  same rules are checked on every closed bar (no AI call per bar), and every entry goes through the
+  risk manager below. Live needs a typed confirmation.
+- The backtester reads signals on closed bars and fills at the next bar's open, so it never uses
+  future data. When one bar touches both the stop and the target, it counts the stop.
+
+**AI** (Claude or your own provider)
+- **Ask**: sends the chart (recent candles, key indicators, your own indicators and,
   optionally, your position) and gets back trend, levels, momentum and bull/bear scenarios.
   You can add a question. Answers are kept in the app and appended to `analyses.md`.
-- **Claude strategy**: sends everything on screen (candles, indicators, live order book, recent
+- **Suggest strategy + examples** (AI tab): sends everything on screen (candles, indicators, live order book, recent
   trades, funding, your position) and gets back a rule-based strategy for this market, written for
   learners, with 3-6 past example trades **drawn on the chart** like position tools (entry, stop
   zone, target zone, exit), the key levels, the setup right now and suggested indicators.
   Candlewick re-checks every example against the real candles (was the entry price traded, which
-  came first, stop or target) and shows the real result next to Claude's claim. One click adds the
+  came first, stop or target) and shows the real result next to the AI's claim. One click adds the
   suggested indicators or copies the rules into the autopilot's strategy notes. Results are kept in
   `claude_history.json` across restarts.
-- **Autopilot**: on each candle close (or every N minutes) Claude returns one structured decision:
+- **Autopilot**: on each candle close (or every N minutes) the AI returns one structured decision:
   `hold`, `open_long`, `open_short`, `close` or `update_stops`, with size, leverage, stops,
   confidence and reasoning. Candlewick's **risk manager** then approves, shrinks or rejects it.
 
 ## How the autopilot is kept on a leash
 
-Claude never talks to Bybit. It runs as `claude -p` with **every tool disabled**
-(`--tools ""`), in `--safe-mode`, in an empty working directory, and can only reply
-with JSON that must match a schema. Everything after that is ordinary C++ you can read
-in [`src/trading/risk.cpp`](src/trading/risk.cpp):
+The AI never talks to Bybit. Claude runs as `claude -p` with **every tool disabled**
+(`--tools ""`), in `--safe-mode`, in an empty working directory; API providers only receive
+a chat request. Either way the AI can only reply with JSON that must match a schema.
+Everything after that is ordinary C++ you can read in
+[`src/trading/risk.cpp`](src/trading/risk.cpp). The same limits apply to strategies started
+from the Strategy Lab:
 
 | Rule | Default |
 |---|---|
@@ -78,7 +103,7 @@ in [`src/trading/risk.cpp`](src/trading/risk.cpp):
 | Daily loss limit | 3%, then the autopilot switches itself off |
 
 It also refuses to pyramid or flip (an opposite position must be closed first), refuses
-stops on the wrong side of the price, switches off after three failed Claude calls in a row,
+stops on the wrong side of the price, switches off after three failed AI calls in a row,
 and stops if you change the chart's symbol or timeframe. On a Live account you must type the
 symbol to arm it, and the app always starts in Paper mode. Every decision, risk verdict and
 execution result is written to `journal.jsonl`.
@@ -115,21 +140,35 @@ ctest --test-dir build
 Command-line helpers (no window):
 
 ```sh
-./build/candlewick --check               # test the Bybit connection and find the Claude CLI
-./build/candlewick --decide ETHUSDT 4h   # dry run: what would the autopilot do right now?
+./build/candlewick --check                     # test the Bybit connection and find the Claude CLI
+./build/candlewick --backtest BTCUSDT 1h 3000  # Strategy Lab leaderboard (add 1 for an AI round)
+./build/candlewick --decide ETHUSDT 4h         # dry run: what would the autopilot do right now?
 ```
 
-`--decide` fetches live data, asks Claude for a decision with your configured model, risk
+`--decide` fetches live data, asks the AI for a decision with your configured model, risk
 limits and strategy notes, and prints the decision and the risk manager's verdict. It never
 places an order.
 
-## Setting up Claude
+## Choosing the AI
 
-Install [Claude Code](https://claude.com/claude-code) and log in once (`claude` in a terminal).
-Candlewick finds the `claude` binary on your `PATH` (or in `~/.local/bin`); you can set
-the path, model and effort under **Settings → Claude**, and use **Test Claude** to check it.
-Each analysis or autopilot run is one `claude -p` call billed to your Claude account or API key
-like any other Claude Code use.
+Open **Settings → AI** and pick one:
+
+- **Claude**: install [Claude Code](https://claude.com/claude-code) and log in once (`claude` in a
+  terminal). Candlewick finds the `claude` binary on your `PATH` (or in `~/.local/bin`). Each
+  request is one `claude -p` call billed to your Claude account like any other Claude Code use.
+- **Your own AI**: any OpenAI-compatible chat completions API. Presets fill in the base URL:
+  - Qwen, Alibaba Cloud Model Studio **Token Plan, Singapore**:
+    `https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1`
+    (Token Plan keys start with `sk-sp-` and only work with this URL)
+  - Qwen, Model Studio pay-as-you-go, Singapore: `https://dashscope-intl.aliyuncs.com/compatible-mode/v1`
+  - DeepSeek, OpenRouter, or a local Ollama / LM Studio server
+
+  Enter the model name exactly as your provider's console shows it, paste the API key and press
+  **Test**: it checks that a valid JSON reply comes back. The key is kept in memory, or in
+  `~/.config/candlewick/keys.json` (0600) if you tick *Remember*; `CANDLEWICK_AI_API_KEY` or
+  `DASHSCOPE_API_KEY` in the environment also work. If your provider rejects `response_format`,
+  set *Structured replies* to "Ask in the prompt only". *Extra JSON* is merged into every request
+  (for example `{"temperature": 0.3}`).
 
 ## Setting up Bybit keys
 
@@ -173,7 +212,8 @@ src/
   market/      candle history, live stream, order book, tickers
   indicators/  indicator math and the indicator registry
   trading/     Broker interface, paper simulator, Bybit broker, risk manager
-  ai/          Claude CLI runner, prompt builder, autopilot
+  ai/          Claude CLI runner, OpenAI-compatible client, prompts, autopilot, AI strategies
+  backtest/    strategy rule format, backtest engine, built-in library, Strategy Lab, runner
   app/         UI: chart renderer, panels, settings, theme
 tests/         unit tests (indicators, signing, parsing, paper broker, risk, CLI runner)
 third_party/   Dear ImGui 1.93.0, ImPlot 1.1, nlohmann/json 3.12.0 (MIT)

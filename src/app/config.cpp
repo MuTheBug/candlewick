@@ -48,6 +48,31 @@ std::string envKeyName(TradeEnv e) {
     return "paper";
 }
 
+std::string aiName(const Config& cfg) {
+    if (!cfg.useApi) return "Claude";
+    return cfg.api.name.empty() ? std::string("AI") : cfg.api.name;
+}
+
+ClaudeRequest aiRequest(const Config& cfg) {
+    ClaudeRequest r;
+    r.timeoutSec = cfg.claude.timeoutSec;
+    r.maxBudgetUsd = cfg.claude.maxBudgetUsd;
+    if (cfg.useApi) {
+        r.useApi = true;
+        r.apiName = aiName(cfg);
+        r.apiBaseUrl = trim(cfg.api.baseUrl);
+        r.apiKey = cfg.aiApiKey;
+        r.model = trim(cfg.api.model);
+        r.jsonMode = cfg.api.jsonMode;
+        r.extraBody = cfg.api.extraBody;
+    } else {
+        r.cliPath = cfg.claude.cliPath;
+        r.model = cfg.claude.model;
+        r.effort = cfg.claude.effort;
+    }
+    return r;
+}
+
 static std::string configPath() { return configDir() + "/config.json"; }
 static std::string keysPath() { return configDir() + "/keys.json"; }
 
@@ -89,6 +114,15 @@ Config loadConfig() {
             c.chart.autoScale = ch.value("autoScale", true);
             c.chart.localTime = ch.value("localTime", true);
             c.chart.showPositions = ch.value("showPositions", true);
+            c.chart.showLegend = ch.value("showLegend", true);
+            c.chart.showGrid = ch.value("showGrid", true);
+            c.chart.showCrosshair = ch.value("showCrosshair", true);
+            c.chart.showLastPrice = ch.value("showLastPrice", true);
+            c.chart.showFills = ch.value("showFills", true);
+            c.chart.showAiLevels = ch.value("showAiLevels", true);
+            c.chart.showAiTrades = ch.value("showAiTrades", true);
+            c.chart.showAiSetup = ch.value("showAiSetup", true);
+            c.chart.showBacktestTrades = ch.value("showBacktestTrades", true);
             c.chart.renkoUseAtr = ch.value("renkoUseAtr", true);
             c.chart.renkoAtrLength = std::clamp(ch.value("renkoAtrLength", 14), 1, 500);
             c.chart.renkoBox = std::max(0.0, ch.value("renkoBox", 0.0));
@@ -106,6 +140,15 @@ Config loadConfig() {
                     c.chart.indicators.push_back(x);
                 }
             }
+        }
+        c.useApi = j.value("useApi", false);
+        if (j.contains("api")) {
+            const auto& a = j["api"];
+            c.api.name = a.value("name", c.api.name);
+            c.api.baseUrl = a.value("baseUrl", c.api.baseUrl);
+            c.api.model = a.value("model", c.api.model);
+            c.api.jsonMode = std::clamp(a.value("jsonMode", 1), 0, 2);
+            c.api.extraBody = a.value("extraBody", std::string());
         }
         if (j.contains("claude")) {
             const auto& cl = j["claude"];
@@ -158,11 +201,26 @@ std::string serializeConfig(const Config& c) {
                   {"autoScale", c.chart.autoScale},
                   {"localTime", c.chart.localTime},
                   {"showPositions", c.chart.showPositions},
+                  {"showLegend", c.chart.showLegend},
+                  {"showGrid", c.chart.showGrid},
+                  {"showCrosshair", c.chart.showCrosshair},
+                  {"showLastPrice", c.chart.showLastPrice},
+                  {"showFills", c.chart.showFills},
+                  {"showAiLevels", c.chart.showAiLevels},
+                  {"showAiTrades", c.chart.showAiTrades},
+                  {"showAiSetup", c.chart.showAiSetup},
+                  {"showBacktestTrades", c.chart.showBacktestTrades},
                   {"renkoUseAtr", c.chart.renkoUseAtr},
                   {"renkoAtrLength", c.chart.renkoAtrLength},
                   {"renkoBox", c.chart.renkoBox},
                   {"nextUid", c.chart.nextUid},
                   {"indicators", inds}};
+    j["useApi"] = c.useApi;
+    j["api"] = {{"name", c.api.name},
+                {"baseUrl", c.api.baseUrl},
+                {"model", c.api.model},
+                {"jsonMode", c.api.jsonMode},
+                {"extraBody", c.api.extraBody}};
     j["claude"] = {{"cliPath", c.claude.cliPath},
                    {"model", c.claude.model},
                    {"effort", c.claude.effort},
@@ -197,6 +255,7 @@ KeyStore loadKeys() {
                 std::string n = envKeyName(e);
                 if (j.contains(n)) ks.keys[e] = {j[n].value("key", ""), j[n].value("secret", "")};
             }
+            if (j.contains("ai")) ks.aiKey = j["ai"].value("key", "");
         } catch (...) {
             logWarn("keys.json unreadable - ignoring stored keys");
         }
@@ -210,6 +269,14 @@ KeyStore loadKeys() {
             ks.fromEnvironment[e] = true;
         }
     }
+    for (const char* var : {"CANDLEWICK_AI_API_KEY", "DASHSCOPE_API_KEY"}) {
+        const char* v = std::getenv(var);
+        if (v && *v) {
+            ks.aiKey = v;
+            ks.aiKeyFromEnvironment = true;
+            break;
+        }
+    }
     return ks;
 }
 
@@ -221,6 +288,10 @@ void saveKeys(const KeyStore& ks, const std::map<TradeEnv, bool>& persist) {
         if (it == persist.end() || !it->second || !k.valid()) continue;
         if (ks.fromEnvironment.count(e) && ks.fromEnvironment.at(e)) continue;  // never copy env secrets to disk
         j[envKeyName(e)] = {{"key", k.key}, {"secret", k.secret}};
+        any = true;
+    }
+    if (ks.rememberAiKey && !ks.aiKeyFromEnvironment && !ks.aiKey.empty()) {
+        j["ai"] = {{"key", ks.aiKey}};
         any = true;
     }
     if (any) writeFile(keysPath(), j.dump(2), true);

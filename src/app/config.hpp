@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "ai/claude_cli.hpp"
 #include "bybit/rest.hpp"
 #include "core/types.hpp"
 #include "indicators/indicators.hpp"
@@ -27,7 +28,17 @@ struct ChartSettings {
     bool showVolume = true;
     bool autoScale = true;
     bool localTime = true;
-    bool showPositions = true;
+    bool showPositions = true;   // positions, stops, orders
+    // Layers the "Show" menu can hide.
+    bool showLegend = true;
+    bool showGrid = true;
+    bool showCrosshair = true;
+    bool showLastPrice = true;
+    bool showFills = true;          // buy/sell arrows for your fills
+    bool showAiLevels = true;       // AI strategy: key levels
+    bool showAiTrades = true;       // AI strategy: example trades
+    bool showAiSetup = true;        // AI strategy: setup to the right of the last bar
+    bool showBacktestTrades = true; // Strategy Lab: trades of the selected backtest
     // Renko box: ATR of the loaded candles (default) or a fixed price step.
     bool renkoUseAtr = true;
     int renkoAtrLength = 14;
@@ -44,6 +55,16 @@ struct ClaudeSettings {
     int timeoutSec = 300;
     double maxBudgetUsd = 1.0;   // per call; 0 = no limit
     std::string extraInstructions;  // appended to the autopilot prompt (your strategy notes)
+};
+
+// "Your own AI": any OpenAI-compatible chat completions API.
+struct ApiSettings {
+    std::string name = "Qwen";
+    // Alibaba Cloud Model Studio Token Plan, Singapore (keys start with sk-sp-).
+    std::string baseUrl = "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1";
+    std::string model = "qwen4-max";
+    int jsonMode = 1;        // 0 = prompt only, 1 = json_object, 2 = json_schema
+    std::string extraBody;   // extra JSON merged into each request, e.g. {"temperature":0.3}
 };
 
 enum class Cadence { OnCandleClose, EveryNMinutes };
@@ -64,9 +85,17 @@ struct Config {
     bool confirmRealOrders = true;
     float fontSize = 17.0f;
     ChartSettings chart;
+    bool useApi = false;     // false = Claude Code CLI, true = the API provider below
+    ApiSettings api;
+    std::string aiApiKey;    // runtime only, never written to config.json
     ClaudeSettings claude;
     AutopilotSettings autopilot;
 };
+
+// Display name of the AI in use ("Claude" or e.g. "Qwen").
+std::string aiName(const Config& cfg);
+// A request pre-filled with the chosen provider, model, timeout and budget.
+ClaudeRequest aiRequest(const Config& cfg);
 
 Config loadConfig();
 void saveConfig(const Config& cfg);
@@ -75,6 +104,11 @@ std::string serializeConfig(const Config& cfg);
 struct KeyStore {
     std::map<TradeEnv, bybit::ApiKeys> keys;
     std::map<TradeEnv, bool> fromEnvironment;
+    // API key for the "your own AI" provider. Environment variables
+    // CANDLEWICK_AI_API_KEY or DASHSCOPE_API_KEY take priority.
+    std::string aiKey;
+    bool aiKeyFromEnvironment = false;
+    bool rememberAiKey = true;
 };
 
 KeyStore loadKeys();

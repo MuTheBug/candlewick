@@ -652,6 +652,13 @@ std::vector<IndicatorDef> buildRegistry() {
                      Output o;
                      o.lines.push_back(line("Up", st.up, kGreen, 2.0f));
                      o.lines.push_back(line("Down", st.down, kRed, 2.0f));
+                     // +1 while the trend is up, -1 while down (for strategies).
+                     Series dir(c.size(), kNaN);
+                     for (size_t i = 0; i < c.size(); ++i)
+                         if (st.dir[i] != 0) dir[i] = st.dir[i];
+                     auto d = line("Dir", dir, kGray);
+                     d.hidden = true;
+                     o.lines.push_back(std::move(d));
                      return o;
                  }});
     r.push_back({"psar", "Parabolic SAR", "Stop-and-reverse dots that trail price.", Pane::Overlay,

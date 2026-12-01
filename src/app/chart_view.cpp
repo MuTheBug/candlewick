@@ -302,7 +302,8 @@ void ChartView::clampView() {
 }
 
 void ChartView::setupX(bool bottom) {
-    ImPlotAxisFlags xf = ImPlotAxisFlags_NoMenus | ImPlotAxisFlags_NoHighlight | (bottom ? 0 : ImPlotAxisFlags_NoTickLabels);
+    ImPlotAxisFlags xf = ImPlotAxisFlags_NoMenus | ImPlotAxisFlags_NoHighlight | (bottom ? 0 : ImPlotAxisFlags_NoTickLabels) |
+                         (showGrid_ ? 0 : ImPlotAxisFlags_NoGridLines);
     ImPlot::SetupAxis(ImAxis_X1, nullptr, xf);
     if (indexMode_) ImPlot::SetupAxisFormat(ImAxis_X1, indexTimeFormatter, this);
     else ImPlot::SetupAxisScale(ImAxis_X1, ImPlotScale_Time);
@@ -395,6 +396,9 @@ void ChartView::draw(MarketData& md, ChartSettings& s, const std::vector<PriceLi
     }
 
     ImPlot::GetStyle().UseLocalTime = s.localTime;
+    showGrid_ = s.showGrid;
+    showCrosshair_ = s.showCrosshair;
+    showLegend_ = s.showLegend;
     hoverIdx_ = hoverX_ >= 0 ? static_cast<long>(indexAt(hoverX_)) : -1;
     if (ImPlot::BeginSubplots("##cw_chart", rows, 1, avail, ImPlotSubplotFlags_NoTitle | ImPlotSubplotFlags_NoMenus,
                               rowRatios_.data())) {
@@ -441,6 +445,7 @@ void ChartView::drawLines(const ind::Output& out, size_t i0, size_t i1, int uid)
     char label[48];
     for (size_t k = 0; k < out.lines.size(); ++k) {
         const auto& l = out.lines[k];
+        if (l.hidden) continue;
         int shift = l.shift;
         size_t j0 = static_cast<size_t>(std::max<long>(0, static_cast<long>(i0) - std::abs(shift) - 2));
         size_t j1 = static_cast<size_t>(std::min<long>(static_cast<long>(n), static_cast<long>(i1) + std::abs(shift) + 2));
@@ -490,6 +495,7 @@ void ChartView::drawLines(const ind::Output& out, size_t i0, size_t i1, int uid)
 }
 
 void ChartView::drawCrosshair(bool hoveredHere, bool bottom, bool pricePane) {
+    if (!showCrosshair_) return;
     ImPlot::PushPlotClipRect();
     ImDrawList* dl = ImPlot::GetPlotDrawList();
     ImVec2 pos = ImPlot::GetPlotPos(), size = ImPlot::GetPlotSize();
@@ -616,6 +622,7 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
     for (const auto& in : inds_) {
         if (in.pane != ind::Pane::Overlay) continue;
         for (const auto& l : in.out.lines) {
+            if (l.hidden) continue;
             long j0 = std::max<long>(0, static_cast<long>(i0) - l.shift);
             long j1 = std::min<long>(static_cast<long>(l.v.size()), static_cast<long>(i1) - l.shift);
             for (long j = j0; j < j1; ++j) {
@@ -651,7 +658,8 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
     }
 
     setupX(bottom);
-    ImPlot::SetupAxis(ImAxis_Y1, nullptr, ImPlotAxisFlags_Opposite | ImPlotAxisFlags_NoMenus | ImPlotAxisFlags_NoSideSwitch);
+    ImPlot::SetupAxis(ImAxis_Y1, nullptr, ImPlotAxisFlags_Opposite | ImPlotAxisFlags_NoMenus | ImPlotAxisFlags_NoSideSwitch |
+                                              (showGrid_ ? 0 : ImPlotAxisFlags_NoGridLines));
     ImPlot::SetupAxisFormat(ImAxis_Y1, yFmt_);
     ImPlot::SetupAxisLimits(ImAxis_Y1, yMin_, yMax_, ImPlotCond_Always);  // price range is managed here
     if (s.showVolume) {
@@ -817,10 +825,10 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
     const Candle& lastRaw = md.candles().back();
     double lastPx = md.ticker().last > 0 && md.ticker().symbol == md.symbol() ? md.ticker().last : lastRaw.c;
     ImU32 lastCol = lastPx >= lastRaw.o ? theme::kUp : theme::kDown;
-    dashedH(dl, plotPos.x, plotPos.x + plotSize.x, Y(lastPx), withAlpha(lastCol, 170), 2, 3);
+    if (s.showLastPrice) dashedH(dl, plotPos.x, plotPos.x + plotSize.x, Y(lastPx), withAlpha(lastCol, 170), 2, 3);
     ImPlot::PopPlotClipRect();
     for (const auto& pl : lines) ImPlot::TagY(pl.price, theme::v4(pl.color), yFmt_, pl.price);
-    ImPlot::TagY(lastPx, theme::v4(lastCol), yFmt_, lastPx);
+    if (s.showLastPrice) ImPlot::TagY(lastPx, theme::v4(lastCol), yFmt_, lastPx);
 
     if (hovered) {
         nextHoverX_ = xs_[indexAt(ImPlot::GetPlotMousePos().x)];
@@ -831,6 +839,7 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
     // Legend: symbol, OHLC of the hovered (or last) bar, overlay values.
     ImPlot::PushPlotClipRect();
     dl = ImPlot::GetPlotDrawList();
+    if (s.showLegend) {
     size_t idx = hoverIdx_ >= 0 && static_cast<size_t>(hoverIdx_) < disp_.size() ? static_cast<size_t>(hoverIdx_)
                                                                                    : disp_.size() - 1;
     const Candle& c = disp_[idx];
@@ -872,12 +881,14 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
         TextRun t{dl, ImVec2(plotPos.x + 8, y)};
         t.put(ind::label(in.inst), in.inst.color);
         for (const auto& l : in.out.lines) {
+            if (l.hidden) continue;
             long j = static_cast<long>(idx) - l.shift;
             double v = j >= 0 && static_cast<size_t>(j) < l.v.size() ? l.v[static_cast<size_t>(j)] : kNaN;
             t.put("  " + (isNum(v) ? fmt(v, pd) : std::string("-")), l.color);
         }
         y += lh;
     }
+    }  // showLegend
     if (md.loading()) {
         const char* msg = "loading history...";
         ImVec2 ts = ImGui::CalcTextSize(msg);
@@ -933,7 +944,8 @@ void ChartView::drawPane(const Ind& in, bool bottom) {
     double pad = (hi - lo) * (fixed ? 0.04 : 0.1);
 
     setupX(bottom);
-    ImPlot::SetupAxis(ImAxis_Y1, nullptr, ImPlotAxisFlags_Opposite | ImPlotAxisFlags_NoMenus | ImPlotAxisFlags_NoSideSwitch);
+    ImPlot::SetupAxis(ImAxis_Y1, nullptr, ImPlotAxisFlags_Opposite | ImPlotAxisFlags_NoMenus | ImPlotAxisFlags_NoSideSwitch |
+                                              (showGrid_ ? 0 : ImPlotAxisFlags_NoGridLines));
     ImPlot::SetupAxisFormat(ImAxis_Y1, compactFormatter);
     ImPlot::SetupAxisLimits(ImAxis_Y1, lo - pad, hi + pad, ImPlotCond_Always);
     ImPlot::SetupFinish();
@@ -965,6 +977,7 @@ void ChartView::drawPane(const Ind& in, bool bottom) {
     TextRun t{dl, ImVec2(plotPos.x + 8, plotPos.y + 4)};
     t.put(ind::label(in.inst), in.inst.color);
     for (const auto& l : out.lines) {
+        if (!showLegend_) break;
         double v = idx < l.v.size() ? l.v[idx] : kNaN;
         ImU32 col = l.color;
         if (l.draw == ind::Draw::Histogram)

@@ -1,0 +1,179 @@
+#include "backtest/library.hpp"
+
+#include <cstdio>
+#include <string>
+
+namespace cw::bt {
+
+namespace {
+
+Operand P(const char* field, int shift = 0) {
+    Operand o;
+    o.kind = Operand::Kind::Price;
+    o.field = field;
+    o.shift = shift;
+    return o;
+}
+
+Operand I(const char* id, std::vector<double> params, int line = 0, int shift = 0) {
+    Operand o;
+    o.kind = Operand::Kind::Indicator;
+    o.id = id;
+    o.params = std::move(params);
+    o.line = line;
+    o.shift = shift;
+    return o;
+}
+
+Operand V(double v) {
+    Operand o;
+    o.kind = Operand::Kind::Value;
+    o.value = v;
+    return o;
+}
+
+Condition C(Operand l, Op op, Operand r) { return {std::move(l), op, std::move(r)}; }
+
+Group all(std::vector<Condition> c) { return {false, std::move(c)}; }
+
+std::string f(const char* fmt, double a, double b = 0, double c = 0, double d = 0) {
+    char buf[160];
+    std::snprintf(buf, sizeof(buf), fmt, a, b, c, d);
+    return buf;
+}
+
+Spec base(std::string name, double atrStop, double targetR) {
+    Spec s;
+    s.name = std::move(name);
+    s.stop = {StopRule::Type::Atr, atrStop, 14};
+    s.target = targetR > 0 ? TargetRule{TargetRule::Type::R, targetR, 14} : TargetRule{TargetRule::Type::None, 0, 14};
+    s.riskPct = 1.0;
+    return s;
+}
+
+}  // namespace
+
+std::vector<Spec> libraryStrategies() {
+    std::vector<Spec> out;
+    const Operand close = P("close");
+
+    // 1. Moving-average crossover.
+    for (double fast : {9.0, 20.0})
+        for (double slow : {50.0, 100.0, 200.0})
+            for (double stop : {1.5, 2.5})
+                for (double tr : {2.0, 3.0}) {
+                    Spec s = base(f("EMA %g/%g cross (stop %gxATR, %gR)", fast, slow, stop, tr), stop, tr);
+                    s.entryLong = all({C(I("ema", {fast}), Op::CrossAbove, I("ema", {slow}))});
+                    s.entryShort = all({C(I("ema", {fast}), Op::CrossBelow, I("ema", {slow}))});
+                    out.push_back(s);
+                }
+
+    // 2. Trend pullback: trade bounces off a fast EMA in the direction of the EMA 200.
+    for (double fast : {20.0, 50.0})
+        for (double stop : {1.5, 2.0})
+            for (double tr : {1.5, 2.5}) {
+                Spec s = base(f("Pullback to EMA %g in EMA 200 trend (stop %gxATR, %gR)", fast, stop, tr), stop, tr);
+                s.entryLong = all({C(close, Op::Gt, I("ema", {200})), C(P("low"), Op::Lt, I("ema", {fast})),
+                                   C(close, Op::Gt, I("ema", {fast})), C(close, Op::Gt, P("open"))});
+                s.entryShort = all({C(close, Op::Lt, I("ema", {200})), C(P("high"), Op::Gt, I("ema", {fast})),
+                                    C(close, Op::Lt, I("ema", {fast})), C(close, Op::Lt, P("open"))});
+                out.push_back(s);
+            }
+
+    // 3. Supertrend flips, exit on the opposite flip (optionally with a target).
+    for (double len : {10.0, 14.0})
+        for (double mult : {2.0, 3.0, 4.0})
+            for (double tr : {0.0, 3.0}) {
+                Spec s = base(tr > 0 ? f("Supertrend %g,%g flip (%gR)", len, mult, tr) : f("Supertrend %g,%g flip (ride trend)", len, mult),
+                              2.0, tr);
+                Operand dir = I("supertrend", {len, mult}, 2);
+                s.entryLong = all({C(dir, Op::CrossAbove, V(0))});
+                s.entryShort = all({C(dir, Op::CrossBelow, V(0))});
+                s.exitLong = all({C(dir, Op::Lt, V(0))});
+                s.exitShort = all({C(dir, Op::Gt, V(0))});
+                out.push_back(s);
+            }
+
+    // 4. Donchian channel breakout (turtle style).
+    for (double n : {20.0, 55.0})
+        for (double stop : {2.0, 3.0})
+            for (double tr : {2.0, 3.0}) {
+                Spec s = base(f("Donchian %g breakout (stop %gxATR, %gR)", n, stop, tr), stop, tr);
+                s.entryLong = all({C(close, Op::Gt, I("dc", {n}, 0, 1))});
+                s.entryShort = all({C(close, Op::Lt, I("dc", {n}, 2, 1))});
+                out.push_back(s);
+            }
+
+    // 5. RSI mean reversion, with and without an EMA 200 trend filter.
+    for (double lvl : {25.0, 30.0})
+        for (bool filter : {true, false})
+            for (double tr : {1.5, 2.0}) {
+                Spec s = base("", 2.0, tr);
+                if (filter) s.name = f("RSI 14 reversal at %g/%g with EMA 200 filter (stop 2xATR, %gR)", lvl, 100 - lvl, tr);
+                else s.name = f("RSI 14 reversal at %g/%g (stop 2xATR, %gR)", lvl, 100 - lvl, tr);
+                std::vector<Condition> L = {C(I("rsi", {14}), Op::CrossAbove, V(lvl))};
+                std::vector<Condition> S = {C(I("rsi", {14}), Op::CrossBelow, V(100 - lvl))};
+                if (filter) {
+                    L.push_back(C(close, Op::Gt, I("ema", {200})));
+                    S.push_back(C(close, Op::Lt, I("ema", {200})));
+                }
+                s.entryLong = all(L);
+                s.entryShort = all(S);
+                out.push_back(s);
+            }
+
+    // 6. Bollinger band re-entry (mean reversion).
+    for (double k : {2.0, 2.5})
+        for (double stop : {1.5, 2.0})
+            for (double tr : {1.5, 2.0}) {
+                Spec s = base(f("Bollinger 20,%g re-entry (stop %gxATR, %gR)", k, stop, tr), stop, tr);
+                s.entryLong = all({C(close, Op::CrossAbove, I("bb", {20, k}, 2))});
+                s.entryShort = all({C(close, Op::CrossBelow, I("bb", {20, k}, 0))});
+                out.push_back(s);
+            }
+
+    // 7. Bollinger breakout confirmed by trend strength (ADX).
+    for (double adx : {20.0, 25.0})
+        for (double tr : {2.0, 3.0}) {
+            Spec s = base(f("Bollinger breakout with ADX > %g (stop 2xATR, %gR)", adx, tr), 2.0, tr);
+            s.entryLong = all({C(close, Op::CrossAbove, I("bb", {20, 2}, 0)), C(I("adx", {14}), Op::Gt, V(adx))});
+            s.entryShort = all({C(close, Op::CrossBelow, I("bb", {20, 2}, 2)), C(I("adx", {14}), Op::Gt, V(adx))});
+            out.push_back(s);
+        }
+
+    // 8. MACD signal-line cross with the EMA 200 trend.
+    for (double stop : {1.5, 2.5})
+        for (double tr : {2.0, 3.0}) {
+            Spec s = base(f("MACD cross with EMA 200 trend (stop %gxATR, %gR)", stop, tr), stop, tr);
+            s.entryLong = all({C(I("macd", {12, 26, 9}, 1), Op::CrossAbove, I("macd", {12, 26, 9}, 2)),
+                               C(close, Op::Gt, I("ema", {200}))});
+            s.entryShort = all({C(I("macd", {12, 26, 9}, 1), Op::CrossBelow, I("macd", {12, 26, 9}, 2)),
+                                C(close, Op::Lt, I("ema", {200}))});
+            out.push_back(s);
+        }
+
+    // 9. Failed breakout (sweep and reclaim of the previous N-bar range).
+    for (double n : {20.0, 30.0})
+        for (double tr : {1.5, 2.0, 3.0}) {
+            Spec s = base(f("Failed breakout of %g-bar range (stop past the sweep, %gR)", n, tr), 0, tr);
+            s.stop = {StopRule::Type::Swing, 0.1, 1};
+            s.entryLong = all({C(P("low"), Op::Lt, I("dc", {n}, 2, 1)), C(close, Op::Gt, I("dc", {n}, 2, 1)),
+                               C(close, Op::Gt, P("hl2"))});
+            s.entryShort = all({C(P("high"), Op::Gt, I("dc", {n}, 0, 1)), C(close, Op::Lt, I("dc", {n}, 0, 1)),
+                                C(close, Op::Lt, P("hl2"))});
+            out.push_back(s);
+        }
+
+    // 10. Stochastic cross in the direction of the trend.
+    for (double tr : {1.5, 2.5}) {
+        Spec s = base(f("Stochastic cross in EMA 200 trend (stop 2xATR, %gR)", tr), 2.0, tr);
+        s.entryLong = all({C(I("stoch", {14, 3, 3}, 0), Op::CrossAbove, I("stoch", {14, 3, 3}, 1)),
+                           C(I("stoch", {14, 3, 3}, 0), Op::Lt, V(30)), C(close, Op::Gt, I("ema", {200}))});
+        s.entryShort = all({C(I("stoch", {14, 3, 3}, 0), Op::CrossBelow, I("stoch", {14, 3, 3}, 1)),
+                            C(I("stoch", {14, 3, 3}, 0), Op::Gt, V(70)), C(close, Op::Lt, I("ema", {200}))});
+        out.push_back(s);
+    }
+    return out;
+}
+
+}  // namespace cw::bt

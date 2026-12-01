@@ -1,0 +1,93 @@
+// Strategy Lab: finds the best strategy for one symbol and timeframe.
+//
+//   1. Download the history (or reuse the chart's candles).
+//   2. Backtest every built-in strategy variant.
+//   3. Show the best results to the AI and ask it for better strategies in
+//      the engine's JSON format; backtest those. Optionally a second round in
+//      which the AI sees how its first ideas did and refines them.
+//   4. Rank everything by the weaker of the train and test results.
+// Runs on its own thread; the UI polls progress() and take().
+#pragma once
+
+#include <atomic>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "ai/claude_cli.hpp"
+#include "ai/prompt.hpp"
+#include "backtest/engine.hpp"
+#include "backtest/spec.hpp"
+
+namespace cw::bt {
+
+struct LabEntry {
+    Spec spec;
+    Result result;
+    int round = 0;  // 0 = built-in library, 1..n = AI round
+};
+
+struct LabRequest {
+    std::string marketRest;  // REST base for history downloads
+    Category category = Category::Linear;
+    std::string symbol;
+    Timeframe tf = kTimeframes[5];
+    int bars = 3000;
+    std::vector<Candle> candles;  // optional: the chart's candles, used if there are enough
+    int aiRounds = 1;             // 0 = built-in library only
+    ClaudeRequest ai;             // provider settings; the lab fills in the prompt
+    std::string aiName = "AI";
+    MarketSnapshot snapshot;      // live context for the AI (book, trades, indicators)
+    std::string idea;             // optional wish from the user ("trend following", ...)
+    Config bt;
+};
+
+struct LabResult {
+    std::string symbol, timeframe;
+    Category category = Category::Linear;
+    std::vector<Candle> candles;
+    std::vector<LabEntry> entries;  // best first
+    std::string aiNotes;
+    std::vector<std::string> warnings;
+    std::string error;
+    double buyHoldPct = 0, buyHoldTrainPct = 0, buyHoldTestPct = 0;
+    double aiCost = 0;
+    long aiTokens = 0;
+    int libraryCount = 0, aiCount = 0;
+    double finishedAt = 0;
+};
+
+class Lab {
+public:
+    ~Lab();
+    bool busy() const { return busy_.load(); }
+    void start(LabRequest req);
+    void cancel() { cancel_ = true; }
+    float progress() const { return progress_.load(); }
+    std::string status() const;
+    std::optional<LabResult> take();
+
+private:
+    void runJob(LabRequest req);
+    void setStatus(const std::string& s, float p);
+
+    std::thread th_;
+    std::atomic<bool> busy_{false}, cancel_{false};
+    std::atomic<float> progress_{0};
+    mutable std::mutex mu_;
+    std::string status_;
+    std::optional<LabResult> result_;
+};
+
+// Downloads up to `bars` closed candles, newest last (several REST pages).
+std::vector<Candle> fetchHistory(const std::string& marketRest, Category cat, const std::string& symbol,
+                                 const Timeframe& tf, int bars, const std::atomic<bool>* cancel, std::string* err);
+
+// The prompt that asks the AI for strategies (exposed for tests).
+std::string labSystemPrompt();
+std::string labPrompt(const LabRequest& req, const std::vector<Candle>& candles, const std::vector<LabEntry>& ranked,
+                      const std::vector<LabEntry>& previousAi, int round);
+
+}  // namespace cw::bt

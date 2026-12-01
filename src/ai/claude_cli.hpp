@@ -13,7 +13,17 @@
 
 namespace cw {
 
+// One request to the configured AI. Despite the name it can also go to an
+// OpenAI-compatible HTTP API (Qwen, DeepSeek, OpenRouter, a local Ollama...).
 struct ClaudeRequest {
+    // Provider: the Claude Code CLI (default) or an OpenAI-compatible API.
+    bool useApi = false;
+    std::string apiName = "AI";
+    std::string apiBaseUrl;     // e.g. https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1
+    std::string apiKey;
+    int jsonMode = 1;           // 0 = prompt only, 1 = response_format json_object, 2 = json_schema
+    std::string extraBody;      // JSON object merged into the request body
+
     std::string cliPath = "claude";
     std::string model;          // empty = the CLI's default model
     std::string effort;         // empty, or low/medium/high/xhigh/max
@@ -26,6 +36,7 @@ struct ClaudeRequest {
 
 struct ClaudeResult {
     bool ok = false;
+    long inputTokens = 0, outputTokens = 0;  // reported by API providers
     std::string text;           // the model's answer ("result")
     nlohmann::json structured;  // parsed object when a schema was used
     double costUsd = 0;
@@ -43,5 +54,17 @@ ClaudeResult runClaude(const ClaudeRequest& req, const std::atomic<bool>* cancel
 
 // Parses the JSON that `claude -p --output-format json` prints.
 ClaudeResult parseClaudeOutput(const std::string& stdoutText);
+
+// Sends the request to an OpenAI-compatible /chat/completions endpoint.
+// With a schema, the reply must be a JSON object; one corrective retry is
+// made if it is not.
+ClaudeResult runOpenAICompatible(const ClaudeRequest& req, const std::atomic<bool>* cancel = nullptr);
+
+// Runs the request on whichever provider it names.
+ClaudeResult runAi(const ClaudeRequest& req, const std::atomic<bool>* cancel = nullptr);
+
+// Pulls the first JSON object out of a model reply (handles ```json fences
+// and text around it). Returns null json when there is none.
+nlohmann::json extractJsonObject(const std::string& text, std::string* err = nullptr);
 
 }  // namespace cw

@@ -1,5 +1,5 @@
-// Runs one Claude CLI request at a time on a background thread; the UI polls
-// take() each frame for the result.
+// Runs one AI request (Claude CLI or API provider) at a time on a background
+// thread; the UI polls take() each frame for the result.
 #pragma once
 
 #include <atomic>
@@ -32,7 +32,7 @@ public:
         cancel_ = false;
         startedAt_ = monoSeconds();
         th_ = std::thread([this, req = std::move(req)] {
-            ClaudeResult r = runClaude(req, &cancel_);
+            ClaudeResult r = runAi(req, &cancel_);
             {
                 std::lock_guard lock(mu_);
                 result_ = std::move(r);

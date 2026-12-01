@@ -101,7 +101,7 @@ void Autopilot::tick(Inputs in) {
         return;
     }
     if (claude_.busy()) {
-        status_ = "asking Claude... " + fmt(claude_.elapsed(), 0) + " s";
+        status_ = "asking " + aiName(in.cfg) + "... " + fmt(claude_.elapsed(), 0) + " s";
         return;
     }
 
@@ -166,12 +166,7 @@ void Autopilot::launch(Inputs& in) {
         ++taken;
     }
 
-    ClaudeRequest req;
-    req.cliPath = in.cfg.claude.cliPath;
-    req.model = in.cfg.claude.model;
-    req.effort = in.cfg.claude.effort;
-    req.timeoutSec = in.cfg.claude.timeoutSec;
-    req.maxBudgetUsd = in.cfg.claude.maxBudgetUsd;
+    ClaudeRequest req = aiRequest(in.cfg);
     req.systemPrompt = autopilotSystemPrompt();
     req.jsonSchema = decisionSchema();
     req.prompt = buildAutopilotPrompt(m, a, in.cfg.autopilot.limits, recent, in.cfg.claude.candlesInPrompt,
@@ -189,8 +184,8 @@ void Autopilot::launch(Inputs& in) {
     pendingSeq_ = e.seq;
 
     claude_.start(std::move(req));
-    status_ = "asking Claude...";
-    logAI("autopilot: asking Claude about " + symbol_ + " " + m.tf.label);
+    status_ = "asking " + aiName(in.cfg) + "...";
+    logAI("autopilot: asking " + aiName(in.cfg) + " about " + symbol_ + " " + m.tf.label);
 }
 
 void Autopilot::handleResult(Inputs& in, ClaudeResult res) {
@@ -205,7 +200,7 @@ void Autopilot::handleResult(Inputs& in, ClaudeResult res) {
         e->verdict = "no decision";
         journal(*e, "error");
         logError("autopilot: " + res.error);
-        if (++consecutiveErrors_ >= 3) disable("Claude failed 3 times in a row");
+        if (++consecutiveErrors_ >= 3) disable("the AI failed 3 times in a row");
         return;
     }
     std::string perr;
@@ -214,7 +209,7 @@ void Autopilot::handleResult(Inputs& in, ClaudeResult res) {
         e->error = "unusable decision: " + perr;
         e->verdict = "no decision";
         journal(*e, "error");
-        if (++consecutiveErrors_ >= 3) disable("Claude failed 3 times in a row");
+        if (++consecutiveErrors_ >= 3) disable("the AI failed 3 times in a row");
         return;
     }
     consecutiveErrors_ = 0;
