@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <array>
 #include <functional>
+#include <filesystem>
 #include <random>
 #include <string>
 #include <vector>
@@ -17,6 +18,8 @@
 #include "app/config.hpp"
 #include "ai/prompt.hpp"
 #include "ai/strategy.hpp"
+#include "auto/auto_trader.hpp"
+#include "auto/watchdog.hpp"
 #include "backtest/engine.hpp"
 #include "backtest/lab.hpp"
 #include "backtest/library.hpp"
@@ -790,6 +793,7 @@ TEST(backtest_entry_next_open_fees_and_r) {
     auto c = btSeries(40, {{106.2, 107, 105.5, 106.8}, {107, 111, 106.5, 110}, {110, 110.5, 109, 109.5}});
     bt::Config cfg;
     cfg.slippagePct = 0;
+    cfg.volSlippage = 0;
     bt::Evaluator ev(c);
     auto r = bt::run(btLongAbove105(), ev, cfg);
     CHECK(r.trades.size() >= 1);
@@ -810,6 +814,7 @@ TEST(backtest_entry_next_open_fees_and_r) {
 TEST(backtest_stop_rules) {
     bt::Config cfg;
     cfg.slippagePct = 0;
+    cfg.volSlippage = 0;
     // Bar 42 touches both the stop (104.08) and the target: the stop is assumed first.
     auto c = btSeries(40, {{106.2, 106.5, 105.9, 106}, {106, 111, 103, 108}});
     bt::Evaluator ev(c);
@@ -829,6 +834,7 @@ TEST(backtest_no_lookahead) {
     auto c = btSeries(40, {{120, 121, 119, 120}});
     bt::Config cfg;
     cfg.slippagePct = 0;
+    cfg.volSlippage = 0;
     bt::Evaluator ev(c);
     auto r = bt::run(btLongAbove105(), ev, cfg);
     CHECK(!r.trades.empty());
@@ -895,9 +901,11 @@ TEST(backtest_validation_and_lab_prompt) {
     std::vector<bt::LabEntry> entries;
     for (size_t i = 0; i < 5; ++i) entries.push_back({lib[i], bt::run(lib[i], ev, bt::Config{}), 0});
     for (const auto& e : entries) {
-        bool v = e.result.train.netPct > 0.5 && e.result.test.netPct > 0.5 && e.result.train.trades >= 8 && e.result.test.trades >= 3;
-        CHECK(v == e.result.validated);
-        CHECK(e.result.splitBar == 840);
+        const auto& r = e.result;
+        CHECK(!r.validated || (r.passesDev && r.beatsLuck && r.robust && r.holdoutOk));
+        CHECK(r.splitBar == 960);  // last 20% is the holdout
+        CHECK(r.foldNet.size() == 4);
+        CHECK(!r.verdict.empty());
     }
     bt::LabRequest req;
     req.symbol = "BTCUSDT";
@@ -976,7 +984,270 @@ TEST(kelly_sizing) {
     CHECK(kellyFractionFor(0) == 0.25 && kellyFractionFor(1) == 0.5 && kellyFractionFor(2) == 1.0);
 }
 
+// ---- validation, costs, trailing ---------------------------------------------------------
+
+static std::vector<Candle> randomWalk(size_t n, unsigned seed) {
+    std::mt19937 rng(seed);
+    std::normal_distribution<double> ret(0.0, 0.008), wick(0.0, 0.003);
+    std::vector<Candle> c;
+    double px = 100;
+    for (size_t i = 0; i < n; ++i) {
+        Candle k;
+        k.t = 1700000000.0 + i * 3600.0;
+        k.o = px;
+        px *= std::exp(ret(rng));
+        k.c = px;
+        k.h = std::max(k.o, k.c) * (1 + std::fabs(wick(rng)));
+        k.l = std::min(k.o, k.c) * (1 - std::fabs(wick(rng)));
+        k.v = 1000;
+        c.push_back(k);
+    }
+    return c;
+}
+
+TEST(backtest_funding_is_charged) {
+    auto c = btSeries(40, {{106.2, 107, 105.5, 106.8}, {106.8, 107.5, 106, 107}, {107, 111, 106.5, 110}});
+    bt::Config cfg;
+    cfg.slippagePct = 0;
+    cfg.volSlippage = 0;
+    bt::Evaluator ev(c);
+    auto base = bt::run(btLongAbove105(), ev, cfg);
+    cfg.funding = {{c[42].t, 0.001}};  // 0.1% settles while the long is open
+    auto paid = bt::run(btLongAbove105(), ev, cfg);
+    CHECK(!base.trades.empty() && !paid.trades.empty());
+    if (!base.trades.empty() && !paid.trades.empty()) {
+        double expected = paid.trades[0].qty * c[42].o * 0.001;
+        CHECK_NEAR(paid.trades[0].funding, expected, 1e-9);
+        CHECK_NEAR(base.trades[0].pnl - paid.trades[0].pnl, expected, 1e-6);
+    }
+    cfg.funding = {{c[42].t, -0.001}};  // negative funding: longs are paid
+    auto received = bt::run(btLongAbove105(), ev, cfg);
+    if (!received.trades.empty()) CHECK(received.trades[0].pnl > base.trades[0].pnl);
+}
+
+TEST(backtest_trailing_and_breakeven) {
+    bt::Config cfg;
+    cfg.slippagePct = 0;
+    cfg.volSlippage = 0;
+    // Breakeven at 1R: the trade runs +1R, then falls back through the entry.
+    auto spec = btLongAbove105();
+    spec.target = {bt::TargetRule::Type::None, 0, 14};
+    spec.trail = {bt::TrailRule::Type::Breakeven, 1.0, 14};
+    auto c = btSeries(40, {{106.2, 108.6, 106.0, 108.0}, {108.0, 108.2, 105.0, 105.5}});
+    bt::Evaluator ev(c);
+    auto r = bt::run(spec, ev, cfg);
+    CHECK(!r.trades.empty());
+    if (!r.trades.empty()) {
+        CHECK(r.trades[0].reason == "stop");
+        CHECK_NEAR(r.trades[0].exit, 106.2, 1e-9);  // stopped at the entry, not at the original stop
+    }
+    // An ATR trail never loosens and never sits above the close.
+    bt::Spec t = btLongAbove105();
+    t.trail = {bt::TrailRule::Type::Atr, 2.0, 14};
+    auto rc = randomCandles(200);
+    bt::Evaluator ev2(rc);
+    double stop = rc[100].c * 0.9;
+    double s1 = bt::trailStop(t, ev2, 100, true, rc[100].c, stop, stop);
+    CHECK(s1 >= stop && s1 < rc[100].c);
+    double s0 = bt::trailStop(t, ev2, 100, true, rc[100].c, stop, rc[100].c * 0.999);
+    CHECK(s0 <= rc[100].c);
+    bt::Spec back = *bt::parseSpec(bt::toJson(spec), nullptr);
+    CHECK(back.trail.type == bt::TrailRule::Type::Breakeven && back.trail.value == 1.0);
+    CHECK(bt::describe(spec).find("entry price once") != std::string::npos);
+}
+
+TEST(backtest_shuffle_perturb_correlation) {
+    auto c = randomWalk(500, 3);
+    auto s = bt::shuffledBars(c, 9);
+    CHECK(s.size() == c.size());
+    double moveA = 0, moveB = 0;
+    for (size_t i = 0; i < c.size(); ++i) {
+        moveA += std::log(c[i].c / c[i].o);
+        moveB += std::log(s[i].c / s[i].o);
+        CHECK(s[i].h >= std::max(s[i].o, s[i].c) - 1e-9);
+        CHECK(s[i].l <= std::min(s[i].o, s[i].c) + 1e-9);
+    }
+    CHECK_NEAR(moveA, moveB, 1e-9);  // same bars, different order
+    std::mt19937 rng(1);
+    auto lib = bt::libraryStrategies();
+    for (const auto& spec : lib) {
+        bt::Spec v = bt::perturb(spec, rng);
+        CHECK(bt::parseSpec(bt::toJson(v), nullptr).has_value());
+    }
+    CHECK_NEAR(bt::correlation(c, c), 1.0, 1e-9);
+    auto other = randomWalk(500, 4);
+    CHECK(std::fabs(bt::correlation(c, other)) < 0.2);
+}
+
+TEST(backtest_random_data_rarely_validates) {
+    // No strategy can have a real edge on a random walk. With the old 70/30
+    // check about 1 in 7 strategies "validated" here; the new checks must
+    // keep false passes rare.
+    auto lib = bt::libraryStrategies();
+    bt::Config cfg;
+    int symbols = 6, falsePicks = 0;
+    for (int k = 0; k < symbols; ++k) {
+        auto c = randomWalk(2000, 500 + static_cast<unsigned>(k));
+        bt::Evaluator ev(c);
+        std::vector<bt::Candidate> cands;
+        for (const auto& s : lib) cands.push_back({s, bt::run(s, ev, cfg), 0});
+        double luck = bt::luckThreshold(c, lib, cfg, 5, 77 + static_cast<unsigned>(k));
+        CHECK(luck > 0);
+        bt::rankCandidates(cands, ev, cfg, luck);
+        if (cands.front().result.validated) ++falsePicks;
+    }
+    CHECK(falsePicks <= 1);
+}
+
+// ---- live watchdog, shadows, state ----------------------------------------------------
+
+TEST(watchdog_pauses_on_streak_drawdown_and_mean) {
+    autotrade::Expectation e{0.3, 4, 6.0};
+    CHECK(autotrade::streakLimit(e) == 6);  // max(4, 4 + 2, 1.5 x 4)
+    CHECK_NEAR(autotrade::drawdownLimitR(e), 9.0, 1e-12);
+    autotrade::LiveStats s;
+    for (int k = 0; k < 5; ++k) CHECK(!autotrade::recordTrade(s, -1.0, e).pause);
+    auto pc = autotrade::recordTrade(s, -1.0, e);  // 6th loss in a row
+    CHECK(pc.pause);
+    CHECK(pc.reason.find("6 losses in a row") != std::string::npos);
+    CHECK(s.trades == 6 && s.lossStreak == 6);
+    CHECK_NEAR(s.drawdownR, 6.0, 1e-12);
+
+    // Drawdown in R without a long streak: win, lose 2, win small, lose 2...
+    autotrade::LiveStats d;
+    autotrade::Expectation e2{0.3, 10, 3.0};  // limits: streak 15, drawdown max(4, 4.5, 6) = 6R
+    bool paused = false;
+    for (int k = 0; k < 6 && !paused; ++k) {
+        paused |= autotrade::recordTrade(d, 0.2, e2).pause;
+        paused |= autotrade::recordTrade(d, -1.0, e2).pause;
+        paused |= autotrade::recordTrade(d, -1.0, e2).pause;
+    }
+    CHECK(paused);
+    CHECK(d.drawdownR >= 6.0);
+
+    // Slow bleed over many trades.
+    autotrade::LiveStats m;
+    autotrade::Expectation e3{0.5, 20, 30.0};
+    paused = false;
+    for (int k = 0; k < 30 && !paused; ++k) paused = autotrade::recordTrade(m, k % 3 == 0 ? 0.8 : -0.7, e3).pause;
+    CHECK(paused);
+    CHECK(m.trades >= 15 && m.meanR() < 0);
+
+    // A healthy record never pauses.
+    autotrade::LiveStats h;
+    paused = false;
+    for (int k = 0; k < 60; ++k) paused |= autotrade::recordTrade(h, k % 2 ? 1.6 : -1.0, e).pause;
+    CHECK(!paused);
+    auto back = autotrade::liveStatsFromJson(autotrade::toJson(h));
+    CHECK(back.trades == h.trades && back.sumR == h.sumR && back.lossStreak == h.lossStreak);
+}
+
+TEST(drawdown_scale_levels) {
+    CHECK(autotrade::drawdownScale(0, 5, 10, 20) == 1);
+    CHECK(autotrade::drawdownScale(4.99, 5, 10, 20) == 1);
+    CHECK(autotrade::drawdownScale(5, 5, 10, 20) == 0.5);
+    CHECK(autotrade::drawdownScale(12, 5, 10, 20) == 0.25);
+    CHECK(autotrade::drawdownScale(20, 5, 10, 20) == 0);
+}
+
+TEST(shadow_trades_and_exit_fills) {
+    // Long at 106.2 with stop 104.1 and target 110.4 (2R): the third bar hits the target.
+    auto c = btSeries(40, {{106.2, 107, 105.5, 106.8}, {106.8, 107.5, 106, 107}, {107, 111, 106.5, 110}});
+    bt::Evaluator ev(c);
+    autotrade::ShadowTrade t;
+    t.isLong = true;
+    t.entry = 106.2;
+    t.stop = t.initialStop = 104.1;
+    t.target = 110.4;
+    t.entryBarTime = t.lastBarTime = c[40].t;  // the signal bar
+    bt::Spec s = btLongAbove105();
+    s.exitLong = {};
+    CHECK(autotrade::advanceShadow(t, s, ev, 0));
+    CHECK(t.reason == "target");
+    CHECK_NEAR(t.r, 2.0, 1e-9);
+    CHECK(t.bars == 3);
+    auto j = autotrade::shadowFromJson(autotrade::toJson(t));
+    CHECK(j.done && j.reason == "target" && j.r == t.r);
+    // Bars already applied are not applied twice.
+    autotrade::ShadowTrade u = t;
+    u.done = false;
+    u.bars = 0;
+    CHECK(!autotrade::advanceShadow(u, s, ev, 0));
+    CHECK(u.bars == 0);
+
+    std::vector<Fill> fills;
+    fills.push_back({1000, "BTCUSDT", Side::Buy, 100, 1, 0, 0, "open"});
+    fills.push_back({1100, "BTCUSDT", Side::Sell, 98, 0.5, 0, 0, "close"});
+    fills.push_back({1101, "BTCUSDT", Side::Sell, 96, 0.5, 0, 0, "close"});
+    fills.push_back({1102, "ETHUSDT", Side::Sell, 5, 3, 0, 0, "close"});
+    CHECK_NEAR(autotrade::exitFromFills(fills, "BTCUSDT", true, 1000), 97, 1e-12);
+    CHECK(autotrade::exitFromFills(fills, "BTCUSDT", true, 2000) == 0);
+    CHECK_NEAR(autotrade::tradeR(true, 100, 98, 99, 0), -2.0, 1e-12);
+    CHECK_NEAR(autotrade::tradeR(false, 100, 98, 101, 0), 2.0, 1e-12);
+}
+
+TEST(auto_trader_scores_closed_trades_and_pauses) {
+    auto paper = std::make_shared<PaperBroker>("", 10000);
+    Instrument ins = btcInstrument();
+    Config cfg;
+    cfg.autoTrade.watchdog = true;
+    // A closed port: no network in this test.
+    AutoTrader at(paper, "http://127.0.0.1:9", cfg);
+    AutoSlot slot;
+    slot.symbol = "BTCUSDT";
+    slot.ins = ins;
+    slot.spec = btLongAbove105();
+    slot.expect = {0.3, 2, 3.0};  // streak limit 4
+    for (int k = 0; k < 4; ++k) {
+        paper->onPrice("BTCUSDT", 100);
+        OrderRequest r;
+        r.symbol = "BTCUSDT";
+        r.side = Side::Buy;
+        r.qty = 1;
+        r.stopLoss = 95;
+        CHECK(paper->placeOrder(r, ins).ok);
+        slot.open = {true, true, 100, 95, 1, nowSeconds() - 5, false};
+        at.testSetSlots({slot});
+        paper->onPrice("BTCUSDT", 94.9);  // stop hit
+        CHECK(paper->positions().empty());
+        at.testTrackClosed();
+        auto st = at.status();
+        CHECK(st.slots.size() == 1);
+        if (st.slots.empty()) break;
+        slot = st.slots[0];
+        CHECK(!slot.open.active);
+        CHECK(slot.live.trades == k + 1);
+        CHECK(slot.live.sumR < -(k + 1) * 0.99 && slot.live.sumR > -(k + 1) * 1.1);
+    }
+    CHECK(slot.paused);
+    CHECK(slot.pauseReason.find("losses in a row") != std::string::npos);
+
+    // Resume clears the pause but keeps the record (applied by the trading thread).
+    at.resumePair("BTCUSDT");
+    at.testSave();
+    AutoTrader again(paper, "http://127.0.0.1:9", cfg);
+    again.testLoad();
+    auto st = again.status();
+    CHECK(st.restored);
+    CHECK(st.slots.size() == 1);
+    if (!st.slots.empty()) {
+        const auto& s = st.slots[0];
+        CHECK(s.symbol == "BTCUSDT" && s.paused && s.live.trades == 4);
+        CHECK(s.spec.name == slot.spec.name);
+        CHECK(s.ins.tickSizeStr == "0.10" && s.ins.qtyStep == 0.001);  // saved contract details (exchange unreachable)
+        CHECK(s.expect.maxLossStreak == 2);
+    }
+    CHECK(std::filesystem::exists(AutoTrader::statePath(TradeEnv::Paper)));
+    CHECK(AutoTrader::statePath(TradeEnv::Paper).rfind("/tmp/cw_", 0) == 0);  // never the real data folder
+}
+
 int main() {
+    // Never touch the user's real data or config (state files, journal, keys).
+    char tmpl[] = "/tmp/cw_tests_XXXXXX";
+    std::string home = mkdtemp(tmpl);
+    setenv("XDG_DATA_HOME", (home + "/data").c_str(), 1);
+    setenv("XDG_CONFIG_HOME", (home + "/config").c_str(), 1);
+    unsetenv("CANDLEWICK_TELEGRAM_TOKEN");
     for (auto& [name, fn] : tests()) {
         g_current = name;
         int before = g_failed;

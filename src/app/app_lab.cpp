@@ -150,12 +150,16 @@ void App::drawLabWindow() {
         if (!lab_.busy()) {
             ImGui::Spacing();
             ImGui::TextWrapped(
-                "The lab backtests about 80 built-in strategy variants on this market's history, then (optionally) "
+                "The lab backtests about 90 built-in strategy variants on this market's history, then (optionally) "
                 "asks %s to design better ones, and backtests those too.\n\n"
-                "How results are judged: the history is split into a training part (the first 70%%) and a test part "
-                "(the last 30%%). A strategy is only 'validated' if it made money in BOTH, with enough trades. The "
-                "ranking uses the weaker of the two, so a lucky fit to the past does not win.\n\n"
-                "Fees (0.055%% per side) and slippage are included. Past results do not guarantee future results.",
+                "How results are judged: strategies are ranked on the development part of the history (the first "
+                "80%%) only. To count as 'validated' a strategy must (1) make money with at least 20 trades and in at "
+                "least 3 of 4 periods of the development part, (2) have an edge bigger than the best any built-in "
+                "strategy reaches on shuffled prices, where every pattern is luck, (3) stay profitable when its "
+                "settings are nudged, and (4) still make money on the last 20%% of the data, which played no part in "
+                "choosing it.\n\n"
+                "Fees (0.055%% per side), slippage (more on volatile bars) and Bybit's real funding payments are "
+                "included. Past results do not guarantee future results.",
                 aiName(cfg_).c_str());
         }
         ImGui::End();
@@ -171,10 +175,12 @@ void App::drawLabWindow() {
     // ---- Results ----
     ImGui::SeparatorText("Results");
     ImGui::TextWrapped("%s %s: %zu bars, %s to %s. Tested %d built-in + %d AI strategies. Buy and hold: %+.1f%% "
-                       "(training %+.1f%%, test %+.1f%%).",
+                       "(development %+.1f%%, holdout %+.1f%%).",
                        R.symbol.c_str(), R.timeframe.c_str(), R.candles.size(), fmtTime(R.candles.front().t, true).c_str(),
                        fmtTime(R.candles.back().t, true).c_str(), R.libraryCount, R.aiCount, R.buyHoldPct,
                        R.buyHoldTrainPct, R.buyHoldTestPct);
+    ImGui::TextDisabled("Luck bar: shuffled prices reach an edge of t=%.2f. Costs: fees, slippage%s.", R.luckThreshold,
+                        R.fundingIncluded ? " and real funding" : " (no funding history)");
     if (R.aiTokens > 0 || R.aiCost > 0)
         ImGui::TextDisabled("AI usage: %s%s", R.aiCost > 0 ? ("$" + fmt(R.aiCost, 4) + " ").c_str() : "",
                             R.aiTokens > 0 ? (std::to_string(R.aiTokens) + " tokens").c_str() : "");
@@ -187,15 +193,16 @@ void App::drawLabWindow() {
     float tableH = std::max(140.0f, ImGui::GetContentRegionAvail().y * 0.42f);
     ImGuiTableFlags tf = ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerV |
                          ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_Resizable;
-    if (ImGui::BeginTable("##lab", 9, tf, ImVec2(0, tableH))) {
+    if (ImGui::BeginTable("##lab", 10, tf, ImVec2(0, tableH))) {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed, 28);
         ImGui::TableSetupColumn("Strategy", ImGuiTableColumnFlags_WidthStretch, 4.0f);
         ImGui::TableSetupColumn("By", ImGuiTableColumnFlags_WidthStretch, 0.8f);
         ImGui::TableSetupColumn("Trades", ImGuiTableColumnFlags_WidthStretch, 0.7f);
         ImGui::TableSetupColumn("Win", ImGuiTableColumnFlags_WidthStretch, 0.6f);
-        ImGui::TableSetupColumn("Train", ImGuiTableColumnFlags_WidthStretch, 0.8f);
-        ImGui::TableSetupColumn("Test", ImGuiTableColumnFlags_WidthStretch, 0.8f);
+        ImGui::TableSetupColumn("Dev", ImGuiTableColumnFlags_WidthStretch, 0.8f);
+        ImGui::TableSetupColumn("Edge t", ImGuiTableColumnFlags_WidthStretch, 0.6f);
+        ImGui::TableSetupColumn("Holdout", ImGuiTableColumnFlags_WidthStretch, 0.8f);
         ImGui::TableSetupColumn("Max DD", ImGuiTableColumnFlags_WidthStretch, 0.8f);
         ImGui::TableSetupColumn("Valid", ImGuiTableColumnFlags_WidthStretch, 0.6f);
         ImGui::TableHeadersRow();
@@ -222,6 +229,8 @@ void App::drawLabWindow() {
             ImGui::TableNextColumn();
             pct(e.result.train.netPct);
             ImGui::TableNextColumn();
+            ImGui::TextColored(theme::v4(e.result.beatsLuck ? theme::kUp : theme::kTextDim), "%.2f", e.result.train.tStat);
+            ImGui::TableNextColumn();
             pct(e.result.test.netPct);
             ImGui::TableNextColumn();
             ImGui::Text("%.1f%%", e.result.all.maxDrawdownPct);
@@ -241,10 +250,19 @@ void App::drawLabWindow() {
     ImGui::PushFont(fonts_.bold, 0.0f);
     ImGui::TextWrapped("#%d  %s", labSelected_ + 1, sel.spec.name.c_str());
     ImGui::PopFont();
-    if (res.validated)
-        ImGui::TextColored(theme::v4(theme::kUp), "Validated: made money in training and in the unseen test period.");
-    else
-        ImGui::TextColored(theme::v4(theme::kWarn), "Not validated: it lost money (or traded too little) in at least one period.");
+    ImGui::PushStyleColor(ImGuiCol_Text, theme::v4(res.validated ? theme::kUp : theme::kWarn));
+    ImGui::TextWrapped("%s%s", res.validated ? "" : "Not validated: ", res.verdict.c_str());
+    ImGui::PopStyleColor();
+    if (!res.foldNet.empty()) {
+        std::string folds;
+        for (double f : res.foldNet) folds += (folds.empty() ? "" : ", ") + std::string(f >= 0 ? "+" : "") + fmt(f, 1) + "%";
+        ImGui::PushStyleColor(ImGuiCol_Text, theme::v4(theme::kTextDim));
+        ImGui::TextWrapped("Development periods: %s.  Nudged settings: %s.", folds.c_str(),
+                           res.robustShare < 0 ? "not checked (failed earlier)"
+                                               : (fmt(res.robustShare * 100, 0) + "% profitable, median " +
+                                                  fmt(res.robustMedian, 1) + "%").c_str());
+        ImGui::PopStyleColor();
+    }
 
     // Actions.
     bool matches = labMatchesChart();
@@ -286,8 +304,8 @@ void App::drawLabWindow() {
     // Stats.
     if (ImGui::BeginTable("##stats", 3, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_BordersInnerV)) {
         ImGui::TableSetupColumn("");
-        ImGui::TableSetupColumn("Training (first 70%)");
-        ImGui::TableSetupColumn("Test (last 30%, unseen)");
+        ImGui::TableSetupColumn("Development (first 80%)");
+        ImGui::TableSetupColumn("Holdout (last 20%, never used to choose)");
         ImGui::TableHeadersRow();
         auto row = [&](const char* name, auto fn) {
             ImGui::TableNextRow();
@@ -302,7 +320,7 @@ void App::drawLabWindow() {
             ImGui::TextColored(theme::v4(s.netPct >= 0 ? theme::kUp : theme::kDown), "%+.1f%%", s.netPct);
         });
         row("Trades", [](const bt::Stats& s) { ImGui::Text("%d (%d won, %.0f%%)", s.trades, s.wins, s.winRate); });
-        row("Average trade", [](const bt::Stats& s) { ImGui::Text("%+.2fR", s.avgR); });
+        row("Average trade", [](const bt::Stats& s) { ImGui::Text("%+.2fR (t=%.2f)", s.avgR, s.tStat); });
         row("Profit factor", [](const bt::Stats& s) { ImGui::Text("%.2f", s.profitFactor); });
         row("Max drawdown", [](const bt::Stats& s) { ImGui::Text("%.1f%%", s.maxDrawdownPct); });
         ImGui::EndTable();
@@ -331,7 +349,7 @@ void App::drawLabWindow() {
         ss.LineColor = theme::v4(theme::kWarn);
         ss.Flags = ImPlotItemFlags_NoLegend;
         ImPlot::PlotInfLines("##split", &split, 1, ss);
-        ImPlot::PlotText("test period", split, ImPlot::GetPlotLimits().Y.Max, ImVec2(42, 10));
+        ImPlot::PlotText("holdout", split, ImPlot::GetPlotLimits().Y.Max, ImVec2(42, 10));
         ImPlot::EndPlot();
     }
 

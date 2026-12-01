@@ -43,9 +43,11 @@ std::string statsText(const Stats& s) {
 
 std::string scanSystemPrompt() {
     return "You are the portfolio manager of an automated crypto trading system. A backtesting engine has tested "
-           "rule-based strategies on several Bybit USDT perpetuals (training period and a later, unseen test "
-           "period). You receive those results, live market stats and recent news headlines. Decide which pairs "
-           "are worth trading NOW: favour strategies validated in both periods, enough liquidity, and no "
+           "rule-based strategies on several Bybit USDT perpetuals: each pair's best strategy was chosen on a "
+           "development period, checked against a luck bar from shuffled prices and against nudged settings, and "
+           "then tested on an untouched holdout. Only validated pairs can be traded at all. You receive those "
+           "results, live market stats and recent news headlines. Decide which pairs are worth trading NOW: "
+           "favour clear passes, enough liquidity, and no "
            "threatening news (delistings, hacks, maintenance, regulatory actions, extreme events). Give each pair "
            "a weight between 0 and 1.5 for how much of the normal risk it deserves. You may also propose ONE "
            "improved strategy for up to three pairs in the engine's JSON format; it will be backtested like the "
@@ -125,6 +127,8 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
     // 2) Backtest every pair.
     auto lib = libraryStrategies();
     std::map<std::string, std::vector<Candle>> history;
+    std::map<std::string, Config> configs;
+    bybit::Rest frest(marketRest);
     for (size_t k = 0; k < universe.size(); ++k) {
         if (cancelled()) return out;
         const Ticker& t = universe[k];
@@ -132,25 +136,36 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
         report("backtesting " + t.symbol + " (" + std::to_string(k + 1) + " of " + std::to_string(universe.size()) + ")", p);
         std::string e;
         auto candles = fetchHistory(marketRest, Category::Linear, t.symbol, tf, s.bars, cancel, &e);
-        if (candles.size() < 500) {
-            out.warnings.push_back(t.symbol + ": skipped, only " + std::to_string(candles.size()) + " bars of history");
+        if (candles.size() < std::max<size_t>(500, static_cast<size_t>(s.bars * s.minHistoryShare))) {
+            out.warnings.push_back(t.symbol + ": skipped, only " + std::to_string(candles.size()) +
+                                   " bars of history (recently listed coins are too risky to judge)");
             continue;
         }
+        // Costs for this pair: real funding history, more slippage when thinly traded.
+        Config cfg = s.bt;
+        cfg.funding = frest.fundingHistory(t.symbol, static_cast<int64_t>(candles.front().t * 1000),
+                                           static_cast<int64_t>(candles.back().t * 1000) + 3600000, nullptr);
+        if (t.turnover24h < 100e6) cfg.slippagePct = std::max(cfg.slippagePct, 0.05);
         Evaluator ev(candles);
         PairResult pr;
         pr.symbol = t.symbol;
         pr.ins = insMap[t.symbol];
         pr.ticker = t;
         pr.buyHoldPct = buyAndHoldPct(candles, 0, candles.size() - 1);
-        bool first = true;
-        for (const auto& spec : lib) {
-            Result r = run(spec, ev, s.bt);
-            if (r.validated) ++pr.validatedCount;
-            if (first || r.rankKey > pr.best.result.rankKey) {
-                pr.best = {spec, std::move(r), 0};
-                first = false;
-            }
-        }
+        size_t week = static_cast<size_t>(7 * 86400 / tf.seconds);
+        if (candles.size() > week + 1)
+            pr.weekMovePct = (candles.back().c / candles[candles.size() - 1 - week].c - 1.0) * 100.0;
+        std::vector<Candidate> cands;
+        for (const auto& spec : lib) cands.push_back({spec, run(spec, ev, cfg), 0});
+        report("measuring the luck bar for " + t.symbol, p + 0.3f / universe.size());
+        pr.luck = luckThreshold(candles, lib, cfg, 5, 1234 + static_cast<unsigned>(k));
+        rankCandidates(cands, ev, cfg, pr.luck);
+        for (const auto& c : cands)
+            if (c.result.passesDev && c.result.beatsLuck) ++pr.checkedCount;
+        pr.best = cands.front();  // single best on development data; its holdout decides
+        if (std::fabs(pr.weekMovePct) > s.maxWeekMovePct)
+            pr.skipReason = "moved " + fmt(pr.weekMovePct, 0) + "% in 7 days (too hot to trust a backtest)";
+        configs[t.symbol] = cfg;
         history[t.symbol] = std::move(candles);
         out.pairs.push_back(std::move(pr));
     }
@@ -185,16 +200,17 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
         for (const auto& d : ind::registry()) ids.push_back(d.id);
         std::ostringstream o;
         double now = nowSeconds();
-        o << "## Scan on the " << tf.label << " timeframe, " << s.bars << " bars per pair (70% training, 30% test)\n";
+        o << "## Scan on the " << tf.label << " timeframe, " << s.bars << " bars per pair (first 80% development, last 20% holdout; fees, slippage and funding included)\n";
         for (const auto& p : out.pairs) {
             o << "\n### " << p.symbol << "\n";
             o << "Last " << fmt(p.ticker.last, decimalsOf(p.ins.tickSizeStr)) << ", 24h " << fmt(p.ticker.change24hPct, 2)
               << "%, turnover " << fmtCompact(p.ticker.turnover24h) << " USDT, funding " << fmt(p.ticker.fundingRate * 100, 4)
               << "%, buy and hold over the data " << fmt(p.buyHoldPct, 1) << "%\n";
-            o << "Strategies validated: " << p.validatedCount << " of " << lib.size() << ". Best: " << p.best.spec.name
-              << "\n  train: " << statsText(p.best.result.train) << "\n  test: " << statsText(p.best.result.test)
-              << (p.best.result.validated ? " (validated)" : " (NOT validated)") << "\n  rules: " << toJson(p.best.spec).dump()
-              << "\n";
+            o << "Strategies passing the development and luck checks: " << p.checkedCount << " of " << lib.size()
+              << ". Best: " << p.best.spec.name << "\n  development: " << statsText(p.best.result.train)
+              << "\n  holdout: " << statsText(p.best.result.test) << "\n  checks: " << p.best.result.verdict
+              << "\n  rules: " << toJson(p.best.spec).dump() << "\n";
+            if (!p.skipReason.empty()) o << "  note: " << p.skipReason << "\n";
             if (s.useNews) o << "News mentioning " << p.ins.base << ":\n" << (p.news.empty() ? "- none found\n" : news::toPrompt(p.news, now));
         }
         if (s.useNews && !out.marketNews.empty()) o << "\n## General crypto news\n" << news::toPrompt(out.marketNews, now);
@@ -235,16 +251,17 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
                 spec->source = aiName;
                 report("backtesting " + aiName + "'s strategy for " + sym, 0.9f);
                 Evaluator ev(it->second);
-                Result r = run(*spec, ev, s.bt);
                 for (auto& p : out.pairs) {
                     if (p.symbol != sym) continue;
-                    std::string verdict = r.validated ? "validated" : "not validated";
-                    if (r.rankKey > p.best.result.rankKey) {
-                        out.warnings.push_back(aiName + "'s strategy for " + sym + " beat the built-in best (" + verdict + ")");
-                        p.best = {*spec, std::move(r), 1};
+                    std::vector<Candidate> two = {p.best, {*spec, run(*spec, ev, configs[sym]), 1}};
+                    rankCandidates(two, ev, configs[sym], p.luck);
+                    const Candidate& ai = two[0].round == 1 ? two[0] : two[1];
+                    if (two[0].round == 1) {
+                        out.warnings.push_back(aiName + "'s strategy for " + sym + " beat the built-in best: " + ai.result.verdict);
+                        p.best = two[0];
                     } else {
-                        out.warnings.push_back(aiName + "'s strategy for " + sym + " did not beat the built-in best (" +
-                                               verdict + ")");
+                        out.warnings.push_back(aiName + "'s strategy for " + sym + " did not beat the built-in best: " +
+                                               ai.result.verdict);
                     }
                     break;
                 }
@@ -253,11 +270,28 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
         rankPairs();
     }
 
-    // 5) Pick and size.
+    // 5) Correlations, then pick and size. Two pairs that move together are
+    //    really one bet, so only the better one is picked.
+    for (size_t i = 0; i < out.pairs.size(); ++i)
+        for (size_t j = i + 1; j < out.pairs.size(); ++j) {
+            double rho = correlation(history[out.pairs[i].symbol], history[out.pairs[j].symbol]);
+            out.correlations[out.pairs[i].symbol][out.pairs[j].symbol] = rho;
+            out.correlations[out.pairs[j].symbol][out.pairs[i].symbol] = rho;
+        }
     for (auto& p : out.pairs) {
         p.riskPct = kellyRiskPct(p.best.result, s.kellyFraction, s.maxRiskPct) * std::min(1.0, p.aiWeight);
-        if (static_cast<int>(out.picks.size()) < s.picks && p.best.result.validated && p.aiKeep && p.aiWeight > 0 &&
-            p.riskPct > 0) {
+        bool ok = p.best.result.validated && p.aiKeep && p.aiWeight > 0 && p.riskPct > 0 && p.skipReason.empty();
+        if (ok) {
+            for (const auto& other : out.picks) {
+                double rho = out.correlations[p.symbol][other];
+                if (rho > s.maxCorrelation) {
+                    p.skipReason = "moves with " + other + " (correlation " + fmt(rho, 2) + ")";
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if (ok && static_cast<int>(out.picks.size()) < s.picks) {
             p.picked = true;
             out.picks.push_back(p.symbol);
         }

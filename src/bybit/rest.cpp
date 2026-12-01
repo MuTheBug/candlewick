@@ -1,5 +1,7 @@
 #include "bybit/rest.hpp"
 
+#include <algorithm>
+
 #include "core/util.hpp"
 #include "net/crypto.hpp"
 #include "net/http.hpp"
@@ -155,6 +157,35 @@ std::vector<Instrument> Rest::instruments(Category cat, std::string* err) const 
         cursor = str(r.result, "nextPageCursor");
         if (cursor.empty()) break;
     }
+    return out;
+}
+
+std::vector<std::pair<double, double>> Rest::fundingHistory(const std::string& symbol, int64_t startMs, int64_t endMs,
+                                                            std::string* err) const {
+    std::vector<std::pair<double, double>> out;
+    int64_t end = endMs;
+    for (int page = 0; page < 40 && end > startMs; ++page) {
+        Result r = publicGet("/v5/market/funding/history", {{"category", "linear"},
+                                                            {"symbol", symbol},
+                                                            {"endTime", std::to_string(end)},
+                                                            {"limit", "200"}});
+        if (!r.ok) {
+            if (err) *err = r.describe();
+            break;
+        }
+        auto list = r.result.value("list", json::array());
+        if (list.empty()) break;
+        int64_t oldest = end;
+        for (const auto& item : list) {
+            double ts = num(item, "fundingRateTimestamp");
+            if (ts >= static_cast<double>(startMs)) out.push_back({ts / 1000.0, num(item, "fundingRate")});
+            oldest = std::min(oldest, static_cast<int64_t>(ts));
+        }
+        if (list.size() < 200) break;
+        end = oldest - 1;
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.first == b.first; }), out.end());
     return out;
 }
 

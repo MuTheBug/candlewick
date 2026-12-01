@@ -7,6 +7,7 @@
 //    "entry_short": {...}, "exit_long": {...}, "exit_short": {...},
 //    "stop":   {"type": "atr" | "percent" | "swing", "value": n, "period": n},
 //    "target": {"type": "r" | "atr" | "percent" | "none", "value": n, "period": n},
+//    "trail":  {"type": "none" | "atr" | "breakeven", "value": n, "period": n},
 //    "max_bars": n, "risk_pct": n}
 //
 //   condition: {"left": operand, "op": ">" | "<" | ">=" | "<=" | "crosses_above" | "crosses_below",
@@ -18,6 +19,9 @@
 // Stops: atr = value x ATR(period) from entry; percent = value % from entry;
 // swing = beyond the lowest low / highest high of the last `period` bars,
 // plus a `value` % buffer. Targets: r = value x the stop distance.
+// Trailing: atr = after each closed bar, pull the stop to value x ATR(period)
+// behind the close (never loosen it); breakeven = move the stop to the entry
+// once price has gone `value` R in your favour.
 #pragma once
 
 #include <nlohmann/json.hpp>
@@ -66,6 +70,13 @@ struct TargetRule {
     int period = 14;
 };
 
+struct TrailRule {
+    enum class Type { None, Atr, Breakeven };
+    Type type = Type::None;
+    double value = 0;
+    int period = 14;
+};
+
 struct Spec {
     std::string name;
     std::string source = "library";  // "library" or the AI's name
@@ -73,6 +84,7 @@ struct Spec {
     Group entryLong, entryShort, exitLong, exitShort;
     StopRule stop;
     TargetRule target;
+    TrailRule trail;
     int maxBars = 0;       // 0 = no time exit
     double riskPct = 1.0;  // equity risked per trade at the stop
 };

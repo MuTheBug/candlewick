@@ -76,7 +76,7 @@ const char* autoModeName(AutoMode m);
 struct AutoSettings {
     AutoMode mode = AutoMode::Rules;
     int tfIndex = 5;                  // 1h (15m .. 1D allowed)
-    int bars = 2000;                  // history per pair for the backtests
+    int bars = 4000;                  // history per pair for the backtests
     int universe = 20;                // liquid pairs to scan
     double minTurnoverMillions = 50;  // 24h turnover filter
     std::string symbols;              // optional comma list; overrides the universe filter
@@ -88,6 +88,21 @@ struct AutoSettings {
     int sizing = 0;                   // 0 = 1/4 Kelly, 1 = 1/2 Kelly, 2 = full Kelly (always capped)
     double maxTotalRiskPct = 3.0;     // open risk across all pairs, % of equity
     double maxPositionPctEquity = 200; // notional per position, % of equity
+    double maxSameSideRiskPct = 2.0;  // open risk on one side (all longs or all shorts), % of equity
+    // Drawdown from the account's high-water mark: risk is halved, then
+    // quartered, and at the last level no new trades are opened until you
+    // reset the mark.
+    double ddHalfPct = 5, ddQuarterPct = 10, ddStopPct = 20;
+    bool watchdog = true;             // pause a pair whose live results break from its backtest
+};
+
+// Optional Telegram alerts. The bot token is a secret and lives with the
+// other keys (keys.json or CANDLEWICK_TELEGRAM_TOKEN), not in config.json.
+struct AlertSettings {
+    std::string telegramChatId;
+    bool trades = true;    // entries and exits
+    bool problems = true;  // pauses, halts, failed orders, scan errors
+    bool daily = true;     // a summary when the UTC day ends
 };
 double kellyFractionFor(int sizing);
 
@@ -113,6 +128,8 @@ struct Config {
     ClaudeSettings claude;
     AutopilotSettings autopilot;
     AutoSettings autoTrade;
+    AlertSettings alerts;
+    std::string telegramToken;  // runtime only, never written to config.json
 };
 
 // Display name of the AI in use ("Claude" or e.g. "Qwen").
@@ -132,6 +149,8 @@ struct KeyStore {
     std::string aiKey;
     bool aiKeyFromEnvironment = false;
     bool rememberAiKey = true;
+    std::string telegramToken;  // CANDLEWICK_TELEGRAM_TOKEN takes priority
+    bool telegramFromEnvironment = false;
 };
 
 KeyStore loadKeys();

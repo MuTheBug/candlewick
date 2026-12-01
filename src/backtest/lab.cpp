@@ -1,6 +1,8 @@
 #include "backtest/lab.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <cmath>
 #include <sstream>
 
@@ -69,6 +71,14 @@ std::vector<Candle> fetchHistory(const std::string& marketRest, Category cat, co
         if (cancel && cancel->load()) break;
         std::string e;
         auto page = rest.klines(cat, symbol, tf.api, end, 1000, &e);
+        // A failed page (timeout, rate limit) is retried before giving up, otherwise a
+        // passing hiccup would make a coin look recently listed.
+        for (int attempt = 1; page.empty() && !e.empty() && attempt <= 3; ++attempt) {
+            if (cancel && cancel->load()) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(700 * attempt));
+            e.clear();
+            page = rest.klines(cat, symbol, tf.api, end, 1000, &e);
+        }
         if (page.empty()) {
             if (!e.empty() && err) *err = e;
             break;
@@ -98,6 +108,7 @@ const char* kFormatDoc = R"(Strategy JSON format (the engine can only run strate
  "entry_short": {...}, "exit_long": {...}, "exit_short": {...},          exits are optional ([] = none)
  "stop":   {"type": "atr" | "percent" | "swing", "value": number, "period": integer},
  "target": {"type": "r" | "atr" | "percent" | "none", "value": number, "period": integer},
+ "trail":  {"type": "none" | "atr" | "breakeven", "value": number, "period": integer},
  "max_bars": integer (0 = no time exit), "risk_pct": number (0.25 to 2)}
 condition: {"left": operand, "op": ">" | "<" | ">=" | "<=" | "crosses_above" | "crosses_below", "right": operand}
 operand (give every field; unused ones may be 0 / "" / []):
@@ -107,20 +118,18 @@ operand (give every field; unused ones may be 0 / "" / []):
 "shift": 1 = the previous bar. Signals are read on closed bars; orders fill at the next bar's open.
 stop atr: value x ATR(period) from entry. stop percent: value % from entry.
 stop swing: beyond the lowest low (long) / highest high (short) of the last `period` bars, plus value % buffer.
-target r: value x the stop distance. Fees 0.055% per side and slippage are charged.
+target r: value x the stop distance.
+"trail": {"type": "none" | "atr" | "breakeven", "value": number, "period": integer}: atr pulls the stop to
+value x ATR(period) behind each close; breakeven moves it to the entry after value R of profit.
+Fees 0.055% per side, slippage (more on volatile bars) and the real funding payments are charged.
 Tip: the previous N-bar high/low is indicator dc with params [N], line 0 / 2, shift 1.
 Tip: supertrend line 2 is the trend direction (+1 up, -1 down).)";
 
 std::string statsLine(const Stats& s) {
     std::ostringstream o;
     o << s.trades << " trades, win " << fmt(s.winRate, 0) << "%, net " << (s.netPct >= 0 ? "+" : "") << fmt(s.netPct, 1)
-      << "%, max drawdown " << fmt(s.maxDrawdownPct, 1) << "%, profit factor " << fmt(s.profitFactor, 2);
+      << "%, max drawdown " << fmt(s.maxDrawdownPct, 1) << "%, t=" << fmt(s.tStat, 2);
     return o.str();
-}
-
-void rank(std::vector<LabEntry>& v) {
-    std::stable_sort(v.begin(), v.end(),
-                     [](const LabEntry& a, const LabEntry& b) { return a.result.rankKey > b.result.rankKey; });
 }
 
 }  // namespace
@@ -130,10 +139,11 @@ std::string strategyFormatDoc() { return kFormatDoc; }
 std::string labSystemPrompt() {
     return "You are a quantitative trading researcher working with a backtesting engine. You design simple, "
            "robust, rule-based strategies for ONE market and timeframe, written in the engine's JSON format. The "
-           "engine tests each strategy on a training period and on a later test period it never tunes on; only "
-           "strategies that make money in both count. Avoid curve fitting: use few conditions, standard indicator "
+           "engine chooses strategies on a development period (first 80%) and only trusts one that is profitable "
+           "in most of its sub-periods, beats a luck bar measured on shuffled prices, still works with nudged "
+           "settings, and finally makes money on an untouched holdout (last 20%). Avoid curve fitting: use few conditions, standard indicator "
            "settings and stops that give the trade room. Each strategy should take enough trades to mean "
-           "something (roughly 15 or more in the training period). Make the strategies genuinely different ideas, "
+           "something (at least 20 in the development period). Make the strategies genuinely different ideas, "
            "not small tweaks of each other, unless you are asked to refine. Only use indicator ids and lines from "
            "the reference list. Write the notes for a learner: plain words, short sentences.";
 }
@@ -144,14 +154,15 @@ std::string labPrompt(const LabRequest& req, const std::vector<Candle>& c, const
     MarketSnapshot m = req.snapshot;
     m.candles = c;  // context from the same data the engine uses
     o << buildMarketContext(m, 120) << "\n";
-    size_t split = static_cast<size_t>(std::floor(c.size() * req.bt.trainFrac));
+    size_t split = static_cast<size_t>(std::floor(c.size() * (1.0 - req.bt.holdoutFrac)));
     o << "## Backtest data\n";
     o << c.size() << " closed " << req.tf.label << " bars from " << fmtTime(c.front().t, false) << " to "
-      << fmtTime(c.back().t, false) << " UTC. Training period ends at " << fmtTime(c[split].t, false)
-      << " UTC; the rest is the test period.\n";
-    o << "Buy and hold: " << fmt(buyAndHoldPct(c, 0, c.size() - 1), 1) << "% overall, "
-      << fmt(buyAndHoldPct(c, 0, split), 1) << "% in training, " << fmt(buyAndHoldPct(c, split, c.size() - 1), 1)
-      << "% in test.\n\n";
+      << fmtTime(c.back().t, false) << " UTC. Development part ends at " << fmtTime(c[split].t, false)
+      << " UTC; the rest is the holdout, which you are not shown.\n";
+    o << "Buy and hold over the development part: " << fmt(buyAndHoldPct(c, 0, split), 1) << "%.\n";
+    if (!ranked.empty())
+        o << "Luck bar: shuffled prices reach a t-statistic of " << fmt(ranked.front().result.luckThreshold, 2)
+          << "; a real edge must beat it.\n\n";
     o << "## " << kFormatDoc << "\n\n## Indicator reference (id, params in order, output lines)\n"
       << indicatorReference() << "\n";
     o << "## Best strategies so far (backtested on this data)\n";
@@ -159,21 +170,21 @@ std::string labPrompt(const LabRequest& req, const std::vector<Candle>& c, const
     for (const auto& e : ranked) {
         if (shown++ >= 10) break;
         o << shown << ". " << e.spec.name << (e.round > 0 ? " [your earlier idea]" : " [built-in]") << "\n";
-        o << "   train: " << statsLine(e.result.train) << "\n   test: " << statsLine(e.result.test)
-          << (e.result.validated ? "  (validated)" : "  (not validated)") << "\n";
+        o << "   development: " << statsLine(e.result.train) << ", profitable in " << e.result.foldsPositive << " of "
+          << e.result.foldNet.size() << " periods\n   check: " << e.result.verdict.substr(0, e.result.verdict.find("holdout")) << "\n";
         o << "   rules: " << toJson(e.spec).dump() << "\n";
     }
     if (round > 1 && !previousAi.empty()) {
         o << "\n## How your previous ideas did\n";
         for (const auto& e : previousAi)
-            o << "- " << e.spec.name << ": train " << statsLine(e.result.train) << "; test " << statsLine(e.result.test)
-              << "\n";
+            o << "- " << e.spec.name << ": development " << statsLine(e.result.train) << "; "
+              << e.result.verdict.substr(0, e.result.verdict.find("holdout")) << "\n";
     }
     if (!trim(req.idea).empty()) o << "\n## What the user wants\n" << req.idea << "\n";
     if (round <= 1) {
         o << "\nPropose 4 new strategies for " << req.symbol << " " << req.tf.label
-          << " that you expect to beat the list above in BOTH periods. Explain briefly in notes why each might "
-             "work here.\n";
+          << " that you expect to pass the checks: profitable across the development periods, above the luck bar, "
+             "and robust to small changes of their settings. Explain briefly in notes why each might work here.\n";
     } else {
         o << "\nPropose up to 3 refined strategies that improve on the best results above (change one thing at a "
              "time and keep what worked). Explain in notes what you changed and why.\n";
@@ -207,7 +218,18 @@ void Lab::runJob(LabRequest req) {
             out.warnings.push_back("Only " + std::to_string(candles.size()) + " bars of history exist for this market.");
     }
     if (cancel_) return;
-    size_t split = static_cast<size_t>(std::floor(candles.size() * req.bt.trainFrac));
+    // Real funding payments for perpetuals; thinly traded markets get more slippage.
+    if (req.category == Category::Linear) {
+        setStatus("downloading funding history...", 0.06f);
+        std::string ferr;
+        bybit::Rest rest(req.marketRest);
+        req.bt.funding = rest.fundingHistory(req.symbol, static_cast<int64_t>(candles.front().t * 1000),
+                                             static_cast<int64_t>(candles.back().t * 1000) + 3600000, &ferr);
+        out.fundingIncluded = !req.bt.funding.empty();
+        if (!out.fundingIncluded) out.warnings.push_back("funding history unavailable" + (ferr.empty() ? "" : ": " + ferr));
+    }
+    if (req.snapshot.ticker.turnover24h > 0 && req.snapshot.ticker.turnover24h < 100e6) req.bt.slippagePct = 0.05;
+    size_t split = static_cast<size_t>(std::floor(candles.size() * (1.0 - req.bt.holdoutFrac)));
     out.buyHoldPct = buyAndHoldPct(candles, 0, candles.size() - 1);
     out.buyHoldTrainPct = buyAndHoldPct(candles, 0, split);
     out.buyHoldTestPct = buyAndHoldPct(candles, split, candles.size() - 1);
@@ -219,11 +241,15 @@ void Lab::runJob(LabRequest req) {
     for (size_t i = 0; i < lib.size(); ++i) {
         if (cancel_) return;
         setStatus("backtesting built-in strategy " + std::to_string(i + 1) + " of " + std::to_string(lib.size()),
-                  0.1f + 0.3f * static_cast<float>(i) / lib.size());
+                  0.1f + 0.2f * static_cast<float>(i) / lib.size());
         entries.push_back({lib[i], run(lib[i], ev, req.bt), 0});
     }
     out.libraryCount = static_cast<int>(lib.size());
-    rank(entries);
+    setStatus("measuring the luck bar on shuffled prices...", 0.32f);
+    out.luckThreshold = luckThreshold(candles, lib, req.bt, 5, 1234);
+    if (cancel_) return;
+    setStatus("checking the best strategies with nudged settings...", 0.38f);
+    rankCandidates(entries, ev, req.bt, out.luckThreshold);
 
     // 3) AI rounds.
     std::vector<std::string> ids;
@@ -269,7 +295,10 @@ void Lab::runJob(LabRequest req) {
         }
         out.aiCount += n;
         if (n == 0) out.warnings.push_back(req.aiName + " round " + std::to_string(round) + " gave no usable strategy");
-        rank(entries);
+        rankCandidates(entries, ev, req.bt, out.luckThreshold);
+        for (auto& e : lastAi)  // report the AI's ideas with their checked results
+            for (const auto& x : entries)
+                if (x.round == e.round && x.spec.name == e.spec.name) e = x;
     }
 
     setStatus("done", 1.0f);

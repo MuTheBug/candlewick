@@ -11,6 +11,7 @@
 #include "bybit/rest.hpp"
 #include "core/log.hpp"
 #include "core/util.hpp"
+#include "notify/notifier.hpp"
 #include "trading/bybit_broker.hpp"
 
 namespace cw {
@@ -20,6 +21,7 @@ App::App(SDL_Window* window, theme::Fonts fonts) : window_(window), fonts_(fonts
     savedConfig_ = serializeConfig(cfg_);
     keys_ = loadKeys();
     cfg_.aiApiKey = keys_.aiKey;
+    cfg_.telegramToken = keys_.telegramToken;
     for (auto& [e, k] : keys_.keys) rememberKeys_[e] = !keys_.fromEnvironment[e];
 
     paper_ = std::make_shared<PaperBroker>(dataDir() + "/paper_account.json", cfg_.paperStartBalance);
@@ -989,6 +991,62 @@ void App::drawSettingsWindow() {
                     claudeTestResult_ = "Failed: " + (res->error.empty() ? std::string("no JSON in the reply") : res->error);
             }
             if (!claudeTestResult_.empty()) ImGui::TextWrapped("%s", claudeTestResult_.c_str());
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Alerts")) {
+            ImGui::TextWrapped(
+                "The Auto Trader can message you on Telegram: entries and exits, pauses, the daily loss limit, the "
+                "drawdown stop, failed orders, and a summary when each UTC day ends. Create a bot with @BotFather, "
+                "send it any message, then find your chat id (for example with @userinfobot).");
+            if (keys_.telegramFromEnvironment) {
+                ImGui::TextColored(theme::v4(theme::kUp), "Bot token comes from CANDLEWICK_TELEGRAM_TOKEN.");
+            } else if (!keys_.telegramToken.empty()) {
+                const std::string& k = keys_.telegramToken;
+                ImGui::TextColored(theme::v4(theme::kUp), "Bot token set: %s...%s", k.substr(0, std::min<size_t>(4, k.size())).c_str(),
+                                   k.size() > 8 ? k.substr(k.size() - 3).c_str() : "");
+            } else {
+                ImGui::TextColored(theme::v4(theme::kWarn), "No bot token yet: alerts are off.");
+            }
+            ImGui::SetNextItemWidth(-140);
+            ImGui::InputTextWithHint("##tgtoken", "Bot token from @BotFather", &telegramTokenEdit_, ImGuiInputTextFlags_Password);
+            ImGui::SameLine();
+            if (ImGui::Button("Save token") && !trim(telegramTokenEdit_).empty()) {
+                keys_.telegramToken = trim(telegramTokenEdit_);
+                keys_.telegramFromEnvironment = false;
+                cfg_.telegramToken = keys_.telegramToken;
+                saveKeys(keys_, rememberKeys_);
+                telegramTokenEdit_.clear();
+            }
+            if (!keys_.telegramToken.empty() && !keys_.telegramFromEnvironment) {
+                if (ImGui::SmallButton("Forget token")) {
+                    keys_.telegramToken.clear();
+                    cfg_.telegramToken.clear();
+                    saveKeys(keys_, rememberKeys_);
+                }
+                ImGui::SameLine();
+                ImGui::TextDisabled("Stored in %s/keys.json (permissions 0600).", configDir().c_str());
+            }
+            ImGui::SetNextItemWidth(260);
+            ImGui::InputTextWithHint("Chat id", "e.g. 123456789", &cfg_.alerts.telegramChatId);
+            ImGui::Checkbox("Trades", &cfg_.alerts.trades);
+            ImGui::SameLine(0, 24);
+            ImGui::Checkbox("Problems (pauses, halts, failures)", &cfg_.alerts.problems);
+            ImGui::SameLine(0, 24);
+            ImGui::Checkbox("Daily summary", &cfg_.alerts.daily);
+            if (ImGui::Button("Send a test message")) {
+                *telegramTestResult_ = "sending...";
+                std::string token = cfg_.telegramToken, chat = cfg_.alerts.telegramChatId;
+                auto out = telegramTestResult_;
+                exec_.post([token, chat, out] {
+                    Notifier n(token, chat);
+                    std::string err = n.sendNow("test message - alerts work");
+                    std::string msg = err.empty() ? "sent - check Telegram" : "failed: " + err;
+                    postToMain([out, msg] { *out = msg; });  // the UI thread owns the text
+                });
+            }
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", telegramTestResult_->c_str());
+            ImGui::TextDisabled("Changes apply the next time the Auto Trader starts.");
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Display")) {

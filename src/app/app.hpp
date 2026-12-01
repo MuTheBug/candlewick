@@ -215,6 +215,8 @@ private:
     std::string keyTestResult_;
     std::string claudeTestResult_;
     std::string aiKeyEdit_;
+    std::string telegramTokenEdit_;
+    std::shared_ptr<std::string> telegramTestResult_ = std::make_shared<std::string>();
     AsyncClaude claudeTester_;
     std::string devTab_;
     int devFrames_ = 0;

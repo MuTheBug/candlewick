@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 
 #include "core/util.hpp"
 
@@ -23,6 +24,14 @@ const ind::OutLine* Evaluator::line(const std::string& id, const std::vector<dou
     return &lines[static_cast<size_t>(lineIdx)];
 }
 
+const ind::OutLine* Evaluator::lineFor(const Operand& o) {
+    auto it = shortcut_.find(&o);
+    if (it != shortcut_.end()) return it->second;
+    const ind::OutLine* l = line(o.id, o.params, o.line);
+    shortcut_[&o] = l;
+    return l;
+}
+
 double Evaluator::value(const Operand& o, size_t bar) {
     if (o.kind == Operand::Kind::Value) return o.value;
     if (bar < static_cast<size_t>(o.shift)) return kNaN;
@@ -38,7 +47,7 @@ double Evaluator::value(const Operand& o, size_t bar) {
         if (o.field == "volume") return k.v;
         return k.c;
     }
-    const ind::OutLine* l = line(o.id, o.params, o.line);
+    const ind::OutLine* l = lineFor(o);
     if (!l) return kNaN;
     // A line drawn with a shift shows at bar j the value computed at j - shift.
     long k = static_cast<long>(j) - l->shift;
@@ -121,13 +130,35 @@ bool tradeLevels(const Spec& s, Evaluator& ev, size_t i, bool isLong, double ent
     return true;
 }
 
+double trailStop(const Spec& s, Evaluator& ev, size_t bar, bool isLong, double entry, double initialStop,
+                 double currentStop) {
+    const auto& c = ev.candles();
+    if (bar >= c.size()) return currentStop;
+    double st = currentStop;
+    if (s.trail.type == TrailRule::Type::Breakeven) {
+        double risk = std::fabs(entry - initialStop);
+        double favour = isLong ? c[bar].h - entry : entry - c[bar].l;
+        if (risk > 0 && favour >= s.trail.value * risk) st = isLong ? std::max(st, entry) : std::min(st, entry);
+    } else if (s.trail.type == TrailRule::Type::Atr) {
+        double a = ev.atr(s.trail.period, bar);
+        if (isNum(a) && a > 0) {
+            double cand = isLong ? c[bar].c - s.trail.value * a : c[bar].c + s.trail.value * a;
+            st = isLong ? std::max(st, cand) : std::min(st, cand);
+        }
+    }
+    // Never put the stop on the wrong side of the last close.
+    if (isLong ? st >= c[bar].c : st <= c[bar].c) return currentStop;
+    return st;
+}
+
 // ---- Simulation ----------------------------------------------------------------
 
-static Stats segmentStats(const Result& r, size_t from, size_t to, const Config& cfg, bool isTrain) {
+static Stats segmentStats(const Result& r, size_t from, size_t to, const Config& cfg) {
     Stats s;
     if (to <= from || r.equity.empty()) return s;
     to = std::min(to, r.equity.size());
-    double grossWin = 0, grossLoss = 0, sumR = 0;
+    double grossWin = 0, grossLoss = 0;
+    std::vector<double> rs;
     for (const auto& t : r.trades) {
         if (t.entryBar < from || t.entryBar >= to) continue;
         ++s.trades;
@@ -137,7 +168,7 @@ static Stats segmentStats(const Result& r, size_t from, size_t to, const Config&
         } else {
             grossLoss -= t.pnl;
         }
-        sumR += t.r;
+        rs.push_back(t.r);
     }
     double startEq = from > 0 ? r.equity[from - 1] : cfg.startEquity;
     double endEq = r.equity[to - 1];
@@ -150,28 +181,53 @@ static Stats segmentStats(const Result& r, size_t from, size_t to, const Config&
     s.maxDrawdownPct = dd;
     s.winRate = s.trades ? 100.0 * s.wins / s.trades : 0;
     s.profitFactor = grossLoss > 0 ? grossWin / grossLoss : (grossWin > 0 ? 99.0 : 0);
-    s.avgR = s.trades ? sumR / s.trades : 0;
-    double needed = isTrain ? 15.0 : 6.0;
-    s.score = s.netPct / std::max(dd, 3.0) * std::min(1.0, s.trades / needed);
+    if (!rs.empty()) {
+        double mean = std::accumulate(rs.begin(), rs.end(), 0.0) / rs.size();
+        s.avgR = mean;
+        if (rs.size() >= 2) {
+            double var = 0;
+            for (double x : rs) var += (x - mean) * (x - mean);
+            var /= (rs.size() - 1);
+            double sd = std::sqrt(var);
+            s.tStat = sd > 1e-12 ? mean / sd * std::sqrt(static_cast<double>(rs.size())) : (mean > 0 ? 10.0 : 0.0);
+        }
+    }
+    s.score = s.tStat;
     return s;
 }
 
 Result run(const Spec& s, Evaluator& ev, const Config& cfg) {
+    struct Reset {
+        Evaluator& e;
+        ~Reset() { e.resetShortcuts(); }
+    } reset{ev};
+    ev.resetShortcuts();
     const auto& c = ev.candles();
     Result r;
     const size_t n = c.size();
     r.equity.assign(n, cfg.startEquity);
-    r.splitBar = static_cast<size_t>(std::floor(n * cfg.trainFrac));
+    r.splitBar = static_cast<size_t>(std::floor(n * (1.0 - cfg.holdoutFrac)));
     if (n < 30) return r;
 
-    const double slip = cfg.slippagePct / 100.0;
-    double cash = cfg.startEquity;  // realized equity
+    double cash = cfg.startEquity;
     bool inPos = false;
     Trade cur;
     int pendingEntry = 0;  // +1 long, -1 short, filled at the next open
     size_t signalBar = 0;
     bool pendingExit = false;
     std::string pendingExitReason;
+    size_t fi = 0;  // next funding event
+    while (fi < cfg.funding.size() && cfg.funding[fi].first <= c[0].t) ++fi;
+
+    // Slippage on a market fill at bar i: base plus a share of the bar's volatility.
+    auto slipAt = [&](size_t i) {
+        double extra = 0;
+        if (cfg.volSlippage > 0 && i > 0) {
+            double a = ev.atr(14, i - 1);
+            if (isNum(a) && c[i].o > 0) extra = cfg.volSlippage * a / c[i].o * 100.0;
+        }
+        return (cfg.slippagePct + extra) / 100.0;
+    };
 
     auto closeTrade = [&](size_t bar, double price, const char* reason) {
         double fee = cur.qty * price * cfg.feeRate;
@@ -180,22 +236,29 @@ Result run(const Spec& s, Evaluator& ev, const Config& cfg) {
         cur.exit = price;
         cur.exitBar = bar;
         cur.exitTime = c[bar].t;
-        cur.pnl = gross - fee - entryFee;
-        double riskAmt = std::fabs(cur.entry - cur.stop) * cur.qty;
+        cur.pnl = gross - fee - entryFee - cur.funding;
+        double riskAmt = std::fabs(cur.entry - cur.initialStop) * cur.qty;
         cur.r = riskAmt > 0 ? cur.pnl / riskAmt : 0;
         cur.reason = reason;
-        cash += gross - fee;  // entry fee was paid at entry
+        cash += gross - fee;  // entry fee and funding were paid along the way
         r.trades.push_back(cur);
         inPos = false;
     };
 
     for (size_t i = 1; i < n; ++i) {
         const Candle& k = c[i];
-        // 1) Orders placed at the previous close fill at this open.
-        if (inPos && pendingExit) {
-            double px = k.o * (cur.isLong ? 1 - slip : 1 + slip);
-            closeTrade(i, px, pendingExitReason.c_str());
+        // 0) Funding settlements since the previous bar.
+        while (fi < cfg.funding.size() && cfg.funding[fi].first <= k.t) {
+            if (inPos && cfg.funding[fi].first > cur.entryTime) {
+                double pay = cur.qty * k.o * cfg.funding[fi].second * (cur.isLong ? 1.0 : -1.0);
+                cur.funding += pay;
+                cash -= pay;
+            }
+            ++fi;
         }
+        const double slip = slipAt(i);
+        // 1) Orders placed at the previous close fill at this open.
+        if (inPos && pendingExit) closeTrade(i, k.o * (cur.isLong ? 1 - slip : 1 + slip), pendingExitReason.c_str());
         pendingExit = false;
         if (!inPos && pendingEntry != 0 && cash > 0) {
             bool isLong = pendingEntry > 0;
@@ -212,6 +275,7 @@ Result run(const Spec& s, Evaluator& ev, const Config& cfg) {
                     cur.entryTime = k.t;
                     cur.entry = entry;
                     cur.stop = st;
+                    cur.initialStop = st;
                     cur.target = tg;
                     cur.qty = qty;
                     cash -= qty * entry * cfg.feeRate;
@@ -234,8 +298,9 @@ Result run(const Spec& s, Evaluator& ev, const Config& cfg) {
             else if (hitTarget) closeTrade(i, cur.target, "target");
         }
 
-        // 3) Signals on this bar's close, executed at the next open.
+        // 3) On this bar's close: trailing stop, exits, new signals.
         if (inPos) {
+            cur.stop = trailStop(s, ev, i, cur.isLong, cur.entry, cur.initialStop, cur.stop);
             const Group& ex = cur.isLong ? s.exitLong : s.exitShort;
             if (!ex.empty() && ev.check(ex, i)) {
                 pendingExit = true;
@@ -265,17 +330,207 @@ Result run(const Spec& s, Evaluator& ev, const Config& cfg) {
         r.equity[n - 1] = cash;
     }
 
-    r.all = segmentStats(r, 1, n, cfg, true);
-    r.train = segmentStats(r, 1, r.splitBar, cfg, true);
-    r.test = segmentStats(r, r.splitBar, n, cfg, false);
-    // "Made money" means more than half a percent, so flat results do not count.
-    r.validated = r.train.netPct > 0.5 && r.test.netPct > 0.5 && r.train.trades >= 8 && r.test.trades >= 3;
-    // Rank by the weaker of the two periods, so a strategy has to work in both;
-    // validated strategies first, ones with almost no trades last.
-    r.rankKey = std::min(r.train.score, r.test.score);
-    if (r.validated) r.rankKey += 1000.0;
-    else if (r.all.trades < 10) r.rankKey -= 1000.0;
+    r.all = segmentStats(r, 1, n, cfg);
+    r.train = segmentStats(r, 1, r.splitBar, cfg);
+    r.test = segmentStats(r, r.splitBar, n, cfg);
+    // Development periods.
+    int folds = std::max(1, cfg.folds);
+    size_t devLen = r.splitBar > 1 ? r.splitBar - 1 : 0;
+    for (int f = 0; f < folds; ++f) {
+        size_t a = 1 + devLen * static_cast<size_t>(f) / static_cast<size_t>(folds);
+        size_t b = 1 + devLen * static_cast<size_t>(f + 1) / static_cast<size_t>(folds);
+        double net = segmentStats(r, a, b, cfg).netPct;
+        r.foldNet.push_back(net);
+        if (net > 0) ++r.foldsPositive;
+    }
+    // Normal pain, for the live watchdog.
+    double cum = 0, peak = 0;
+    int streak = 0;
+    for (const auto& t : r.trades) {
+        cum += t.r;
+        peak = std::max(peak, cum);
+        r.maxDrawdownR = std::max(r.maxDrawdownR, peak - cum);
+        streak = t.pnl <= 0 ? streak + 1 : 0;
+        r.maxLossStreak = std::max(r.maxLossStreak, streak);
+    }
+    applyGates(r, cfg);
     return r;
+}
+
+// ---- Validation -------------------------------------------------------------------
+
+std::vector<Candle> shuffledBars(const std::vector<Candle>& c, unsigned seed) {
+    std::vector<size_t> idx(c.size());
+    std::iota(idx.begin(), idx.end(), 0);
+    std::mt19937 rng(seed);
+    std::shuffle(idx.begin(), idx.end(), rng);
+    std::vector<Candle> out(c.size());
+    double px = c.empty() ? 0 : c.front().o;
+    for (size_t k = 0; k < c.size(); ++k) {
+        const Candle& src = c[idx[k]];
+        double o = src.o > 0 ? src.o : 1;
+        Candle& d = out[k];
+        d.t = c[k].t;
+        d.o = px;
+        d.h = px * src.h / o;
+        d.l = px * src.l / o;
+        d.c = px * src.c / o;
+        d.v = src.v;
+        d.turnover = src.turnover;
+        px = d.c;
+    }
+    return out;
+}
+
+double luckThreshold(const std::vector<Candle>& c, const std::vector<Spec>& lib, const Config& cfg, int shuffles,
+                     unsigned seed) {
+    Config plain = cfg;
+    plain.funding.clear();
+    double worstCase = 0;
+    for (int k = 0; k < shuffles; ++k) {
+        auto fake = shuffledBars(c, seed + static_cast<unsigned>(k) * 7919u);
+        Evaluator ev(fake);
+        double best = 0;
+        for (const auto& s : lib) {
+            Result r = run(s, ev, plain);
+            if (r.train.trades >= cfg.minDevTrades) best = std::max(best, r.train.tStat);
+        }
+        worstCase = std::max(worstCase, best);
+    }
+    return worstCase;
+}
+
+Spec perturb(const Spec& s, std::mt19937& rng) {
+    std::uniform_real_distribution<double> f(0.8, 1.25), small(0.92, 1.08);
+    Spec v = s;
+    // The same indicator settings must change the same way everywhere they appear.
+    std::map<std::string, std::vector<double>> changed;
+    auto nudge = [&](Operand& o) {
+        if (o.kind == Operand::Kind::Value) {
+            if (o.value != 0) o.value *= small(rng);
+            return;
+        }
+        if (o.kind != Operand::Kind::Indicator) return;
+        std::string key = o.id;
+        for (double p : o.params) key += "," + std::to_string(p);
+        auto it = changed.find(key);
+        if (it == changed.end()) {
+            std::vector<double> p = o.params;
+            for (double& x : p) {
+                bool integer = std::fabs(x - std::round(x)) < 1e-9;
+                x = integer ? std::max(1.0, std::round(x * f(rng))) : x * f(rng);
+            }
+            it = changed.emplace(key, p).first;
+        }
+        o.params = it->second;
+    };
+    for (Group* g : {&v.entryLong, &v.entryShort, &v.exitLong, &v.exitShort})
+        for (auto& c : g->conditions) {
+            nudge(c.left);
+            nudge(c.right);
+        }
+    if (v.stop.value > 0) v.stop.value *= f(rng);
+    if (v.target.value > 0) v.target.value *= f(rng);
+    if (v.trail.value > 0) v.trail.value *= f(rng);
+    return v;
+}
+
+void checkRobustness(const Spec& s, Evaluator& ev, const Config& cfg, Result& r, int variants, unsigned seed) {
+    std::mt19937 rng(seed);
+    std::vector<double> nets;
+    int good = 0;
+    for (int k = 0; k < variants; ++k) {
+        Result v = run(perturb(s, rng), ev, cfg);
+        nets.push_back(v.train.netPct);
+        if (v.train.netPct > 0) ++good;
+    }
+    std::sort(nets.begin(), nets.end());
+    r.robustShare = variants > 0 ? static_cast<double>(good) / variants : 0;
+    r.robustMedian = nets.empty() ? 0 : nets[nets.size() / 2];
+    r.robust = r.robustShare >= 0.625 && r.robustMedian > 0;
+}
+
+void applyGates(Result& r, const Config& cfg) {
+    int needFolds = static_cast<int>(std::ceil(0.75 * std::max(1, cfg.folds)));
+    r.passesDev = r.train.trades >= cfg.minDevTrades && r.train.netPct > 0 && r.foldsPositive >= needFolds &&
+                  r.train.tStat > 0;
+    r.beatsLuck = r.train.tStat > r.luckThreshold;
+    r.holdoutOk = r.test.trades >= 2 && r.test.netPct > 0;
+    r.validated = r.passesDev && r.beatsLuck && r.robustShare >= 0 && r.robust && r.holdoutOk;
+
+    // Ranking uses the development data only.
+    int level = 0;
+    if (r.passesDev) level = 1;
+    if (r.passesDev && r.beatsLuck) level = 2;
+    if (level == 2 && r.robustShare >= 0) level = r.robust ? 3 : 1;
+    r.rankKey = level * 1000.0 + r.train.tStat - (r.train.trades < cfg.minDevTrades ? 500.0 : 0.0);
+
+    // Verdict: the first check that failed, or why it passed.
+    char buf[200];
+    if (r.train.trades < cfg.minDevTrades) {
+        std::snprintf(buf, sizeof(buf), "too few trades in development (%d, need %d)", r.train.trades, cfg.minDevTrades);
+    } else if (r.train.netPct <= 0) {
+        std::snprintf(buf, sizeof(buf), "lost money in development (%+.1f%%)", r.train.netPct);
+    } else if (r.foldsPositive < needFolds) {
+        std::snprintf(buf, sizeof(buf), "profitable in only %d of %d development periods", r.foldsPositive,
+                      static_cast<int>(r.foldNet.size()));
+    } else if (!r.beatsLuck) {
+        std::snprintf(buf, sizeof(buf), "edge t=%.2f is below the luck bar %.2f (what shuffled prices reach)", r.train.tStat,
+                      r.luckThreshold);
+    } else if (r.robustShare < 0) {
+        std::snprintf(buf, sizeof(buf), "passed development and luck checks (t=%.2f > %.2f); neighbours not checked",
+                      r.train.tStat, r.luckThreshold);
+    } else if (!r.robust) {
+        std::snprintf(buf, sizeof(buf), "fragile: only %.0f%% of nudged settings were profitable", r.robustShare * 100);
+    } else if (!r.holdoutOk) {
+        std::snprintf(buf, sizeof(buf), "passed every development check but lost money (or barely traded) in the holdout");
+    } else {
+        std::snprintf(buf, sizeof(buf), "VALIDATED: %d/%d periods, t=%.2f > luck %.2f, %.0f%% of neighbours profitable, holdout %+.1f%%",
+                      r.foldsPositive, static_cast<int>(r.foldNet.size()), r.train.tStat, r.luckThreshold,
+                      r.robustShare * 100, r.test.netPct);
+    }
+    r.verdict = buf;
+}
+
+void rankCandidates(std::vector<Candidate>& v, Evaluator& ev, const Config& cfg, double luck, int robustTop) {
+    for (auto& c : v) {
+        c.result.luckThreshold = luck;
+        applyGates(c.result, cfg);
+    }
+    auto byKey = [](const Candidate& a, const Candidate& b) { return a.result.rankKey > b.result.rankKey; };
+    std::stable_sort(v.begin(), v.end(), byKey);
+    int checked = 0;
+    for (auto& c : v) {
+        if (checked >= robustTop) break;
+        if (!(c.result.passesDev && c.result.beatsLuck)) continue;
+        if (c.result.robustShare < 0) checkRobustness(c.spec, ev, cfg, c.result);
+        applyGates(c.result, cfg);
+        ++checked;
+    }
+    std::stable_sort(v.begin(), v.end(), byKey);
+}
+
+double correlation(const std::vector<Candle>& a, const std::vector<Candle>& b, size_t lookback) {
+    if (a.size() < 3 || b.size() < 3) return 0;
+    std::map<double, double> bClose;
+    for (const auto& k : b) bClose[k.t] = k.c;
+    std::vector<double> x, y;
+    size_t from = a.size() > lookback + 1 ? a.size() - lookback - 1 : 1;
+    for (size_t i = from; i < a.size(); ++i) {
+        auto cur = bClose.find(a[i].t), prev = bClose.find(a[i - 1].t);
+        if (cur == bClose.end() || prev == bClose.end() || prev->second <= 0 || a[i - 1].c <= 0) continue;
+        x.push_back(std::log(a[i].c / a[i - 1].c));
+        y.push_back(std::log(cur->second / prev->second));
+    }
+    if (x.size() < 30) return 0;
+    double mx = std::accumulate(x.begin(), x.end(), 0.0) / x.size(), my = std::accumulate(y.begin(), y.end(), 0.0) / y.size();
+    double sxy = 0, sxx = 0, syy = 0;
+    for (size_t i = 0; i < x.size(); ++i) {
+        sxy += (x[i] - mx) * (y[i] - my);
+        sxx += (x[i] - mx) * (x[i] - mx);
+        syy += (y[i] - my) * (y[i] - my);
+    }
+    return sxx > 0 && syy > 0 ? sxy / std::sqrt(sxx * syy) : 0;
 }
 
 double buyAndHoldPct(const std::vector<Candle>& c, size_t from, size_t to) {

@@ -23,11 +23,7 @@
 
 namespace cw::bt {
 
-struct LabEntry {
-    Spec spec;
-    Result result;
-    int round = 0;  // 0 = built-in library, 1..n = AI round
-};
+using LabEntry = Candidate;  // spec, result, round (0 = built-in, 1.. = AI round)
 
 struct LabRequest {
     std::string marketRest;  // REST base for history downloads
@@ -52,6 +48,8 @@ struct LabResult {
     std::string aiNotes;
     std::vector<std::string> warnings;
     std::string error;
+    double luckThreshold = 0;  // t-statistic shuffled prices reach
+    bool fundingIncluded = false;
     double buyHoldPct = 0, buyHoldTrainPct = 0, buyHoldTestPct = 0;
     double aiCost = 0;
     long aiTokens = 0;

@@ -56,6 +56,7 @@ private:
     int tf_ = 0;
     double lastBar_ = 0;
     double entryBarTime_ = 0;  // bar the runner's position was opened on
+    double entryPrice_ = 0, initialStop_ = 0;  // for trailing / break-even stops
     bool busy_ = false;        // an order is on its way
     std::string status_ = "off";
     std::deque<std::string> log_;

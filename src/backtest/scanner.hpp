@@ -35,6 +35,9 @@ struct ScanSettings {
     bool useAi = true;
     bool useNews = true;
     bool cryptoOnly = true;          // skip TradFi perpetuals (gold, stocks, ETFs)
+    double maxCorrelation = 0.8;     // do not pick two pairs that move together more than this
+    double maxWeekMovePct = 60;      // skip pairs that moved more than this in the last 7 days
+    double minHistoryShare = 0.8;    // need this share of `bars` (skips recently listed coins)
     double kellyFraction = 0.25;     // share of full Kelly used for sizing
     double maxRiskPct = 1.0;         // hard cap on risk per trade
     Config bt;
@@ -44,8 +47,11 @@ struct PairResult {
     std::string symbol;
     Instrument ins;
     Ticker ticker;
-    LabEntry best;                     // best strategy for this pair
-    int validatedCount = 0;            // strategies that passed train and test
+    LabEntry best;                     // best strategy for this pair (chosen on development data)
+    int checkedCount = 0;              // strategies that passed the development and luck checks
+    double luck = 0;                   // luck bar for this pair
+    double weekMovePct = 0;
+    std::string skipReason;            // why it cannot be picked (pump, correlation...)
     double buyHoldPct = 0;
     std::vector<news::Item> news;
     bool aiKeep = true;
@@ -60,6 +66,7 @@ struct ScanResult {
     int tfIndex = 5;
     std::vector<PairResult> pairs;     // best first
     std::vector<std::string> picks;    // symbols chosen to trade
+    std::map<std::string, std::map<std::string, double>> correlations;  // between scanned pairs
     std::vector<news::Item> marketNews;
     std::string aiNotes;
     std::vector<std::string> warnings;

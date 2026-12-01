@@ -1,19 +1,36 @@
-// Backtest engine for bt::Spec strategies.
+// Backtest engine for bt::Spec strategies, and the checks that decide
+// whether a backtest result is more than luck.
 //
-// Rules of the simulation (no look-ahead):
-//  * Entry and exit signals are read on the CLOSE of a bar; the order fills
-//    at the OPEN of the next bar, with slippage against you.
-//  * Stop-loss and take-profit are checked inside every bar after entry,
-//    including the entry bar. If one bar touches both, the stop is assumed
-//    to have been hit first. A bar that opens past the stop fills at its open.
-//  * One position at a time. Size = equity x risk% / stop distance, capped by
-//    the leverage limit. Fees are charged on entry and exit.
-//  * The data is split in two: the first part ("train") and the last part
-//    ("test"). A strategy counts as validated only if it made money in both.
+// Simulation (no look-ahead):
+//  * Signals are read on the CLOSE of a bar; orders fill at the OPEN of the
+//    next bar with slippage against you (a base amount plus more on volatile
+//    bars).
+//  * Stop-loss and take-profit are checked inside every bar after entry; if
+//    one bar touches both, the stop counts. A bar that opens past the stop
+//    fills at its open. Trailing / break-even stops move after each close.
+//  * Fees on entry and exit; funding payments (real Bybit history when
+//    given) while a position is open.
+//  * One position at a time; size = equity x risk% / stop distance, capped
+//    by leverage.
+//
+// Validation (why a strategy is trusted):
+//  * The history is split into a development part (first 80%) and a holdout
+//    (last 20%). Strategies are chosen using the development part only.
+//  * Development: enough trades, profitable overall AND in at least 3 of 4
+//    consecutive periods, and a per-trade t-statistic above the "luck bar":
+//    the best t-statistic any built-in strategy reaches on shuffled copies of
+//    the same prices (same moves, random order, so no real pattern).
+//  * Neighbour settings: randomly nudged versions of the strategy (indicator
+//    lengths, thresholds, stops) must mostly be profitable too.
+//  * Holdout: the chosen strategy must also make money on the untouched last
+//    20%. Only then is it "validated".
 #pragma once
 
 #include <map>
+#include <random>
+#include <unordered_map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "backtest/spec.hpp"
@@ -24,35 +41,54 @@ namespace cw::bt {
 
 struct Config {
     double startEquity = 10000;
-    double feeRate = 0.00055;   // per side (Bybit taker)
-    double slippagePct = 0.02;  // % against you on market fills
+    double feeRate = 0.00055;    // per side (Bybit taker)
+    double slippagePct = 0.02;   // base slippage on market fills, % against you
+    double volSlippage = 0.05;   // extra slippage = this x the bar's ATR in % of price
     double maxLeverage = 5;
-    double trainFrac = 0.7;     // share of bars in the training part
+    double holdoutFrac = 0.2;    // last part of the data, never used to choose
+    int folds = 4;               // consecutive periods inside the development part
+    int minDevTrades = 20;
+    std::vector<std::pair<double, double>> funding;  // (unix time, rate), ascending; empty = no funding
 };
 
 struct Trade {
     bool isLong = true;
     size_t entryBar = 0, exitBar = 0;
     double entryTime = 0, exitTime = 0;
-    double entry = 0, exit = 0, stop = 0, target = 0, qty = 0;
-    double pnl = 0;  // after fees
-    double r = 0;    // pnl in units of the money risked
+    double entry = 0, exit = 0, stop = 0, initialStop = 0, target = 0, qty = 0;
+    double funding = 0;  // funding paid (+) or received (-)
+    double pnl = 0;      // after fees and funding
+    double r = 0;        // pnl in units of the money risked
     std::string reason;  // "target", "stop", "signal", "time", "end"
 };
 
 struct Stats {
     int trades = 0, wins = 0;
     double winRate = 0, netPct = 0, profitFactor = 0, maxDrawdownPct = 0, avgR = 0;
-    double score = 0;  // return / drawdown, scaled down when there are few trades
+    double tStat = 0;  // mean(R) / sd(R) x sqrt(trades): how unlikely the edge is to be noise
+    double score = 0;  // = tStat (kept for display/sorting)
 };
 
 struct Result {
     std::vector<Trade> trades;
     std::vector<double> equity;  // marked to market at every bar close
-    size_t splitBar = 0;
-    Stats all, train, test;
-    bool validated = false;
-    double rankKey = 0;
+    size_t splitBar = 0;         // first bar of the holdout
+    Stats all;
+    Stats train;  // development part (first 80%)
+    Stats test;   // holdout (last 20%)
+    std::vector<double> foldNet;  // net % in each development period
+    int foldsPositive = 0;
+    double luckThreshold = 0;
+    bool beatsLuck = false;
+    double robustShare = -1;  // share of nudged variants that were profitable (-1 = not checked)
+    double robustMedian = 0;
+    bool robust = false;
+    bool passesDev = false, holdoutOk = false, validated = false;
+    std::string verdict;  // plain-language summary of the checks
+    double rankKey = 0;   // development-only ranking
+    // For the live watchdog: what the backtest considers normal.
+    double maxDrawdownR = 0;
+    int maxLossStreak = 0;
 };
 
 // Computes and caches indicator lines for one candle series.
@@ -63,22 +99,60 @@ public:
     bool check(const Group& g, size_t bar);
     double atr(int period, size_t bar);
     const std::vector<Candle>& candles() const { return c_; }
+    // Forget operand shortcuts (operands of a finished strategy may be freed).
+    void resetShortcuts() { shortcut_.clear(); }
 
 private:
     const ind::OutLine* line(const std::string& id, const std::vector<double>& params, int line);
+    const ind::OutLine* lineFor(const Operand& o);
     const std::vector<Candle>& c_;
     std::map<std::string, ind::Output> cache_;
+    std::unordered_map<const Operand*, const ind::OutLine*> shortcut_;  // per-strategy lookup cache
 };
 
-// Stop and target for a signal on `signalBar` filled at `entryPrice`.
-// Returns false if the rules give no valid stop (e.g. the swing low is above
-// the entry).
 bool tradeLevels(const Spec& s, Evaluator& ev, size_t signalBar, bool isLong, double entryPrice, double* stop,
                  double* target);
 
+// New stop after the close of `bar` for an open trade (trailing / break-even).
+// Returns the old stop when nothing moves.
+double trailStop(const Spec& s, Evaluator& ev, size_t bar, bool isLong, double entry, double initialStop,
+                 double currentStop);
+
 Result run(const Spec& s, Evaluator& ev, const Config& cfg);
 
-// Price change over [from, to] in percent (the "just buy and hold" yardstick).
+// ---- Validation -------------------------------------------------------------------
+
+struct Candidate {
+    Spec spec;
+    Result result;
+    int round = 0;  // 0 = built-in library, 1.. = AI round
+};
+
+// Same bars in random order (each bar keeps its own shape and move).
+std::vector<Candle> shuffledBars(const std::vector<Candle>& c, unsigned seed);
+
+// Best development t-statistic that any of `lib` reaches on `shuffles`
+// shuffled copies of the series: the bar a real edge has to clear.
+double luckThreshold(const std::vector<Candle>& c, const std::vector<Spec>& lib, const Config& cfg, int shuffles,
+                     unsigned seed);
+
+// A randomly nudged copy (indicator lengths, thresholds, stops, targets).
+Spec perturb(const Spec& s, std::mt19937& rng);
+
+// Backtests `variants` nudged copies and records how many were profitable.
+void checkRobustness(const Spec& s, Evaluator& ev, const Config& cfg, Result& r, int variants = 8, unsigned seed = 7);
+
+// Sets the pass/fail flags, the verdict text and the ranking key.
+void applyGates(Result& r, const Config& cfg);
+
+// Runs the checks on a set of backtested candidates of one series and sorts
+// them best first (development data only decides the order).
+void rankCandidates(std::vector<Candidate>& v, Evaluator& ev, const Config& cfg, double luck, int robustTop = 6);
+
+// Correlation of bar returns between two series over the last `lookback`
+// bars they share (by time).
+double correlation(const std::vector<Candle>& a, const std::vector<Candle>& b, size_t lookback = 1000);
+
 double buyAndHoldPct(const std::vector<Candle>& c, size_t from, size_t to);
 
 }  // namespace cw::bt

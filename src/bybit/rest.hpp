@@ -65,6 +65,9 @@ public:
                                int64_t endMs, int limit, std::string* err) const;
     std::vector<Instrument> instruments(Category cat, std::string* err) const;
     std::vector<Ticker> tickers(Category cat, std::string* err) const;
+    // Funding rate history (unix seconds, rate), oldest first, for [startMs, endMs].
+    std::vector<std::pair<double, double>> fundingHistory(const std::string& symbol, int64_t startMs, int64_t endMs,
+                                                          std::string* err) const;
 
 private:
     static std::string buildQuery(const Query& q);

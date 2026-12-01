@@ -176,7 +176,7 @@ Config loadConfig() {
             auto& t = c.autoTrade;
             t.mode = static_cast<AutoMode>(std::clamp(a.value("mode", 0), 0, 2));
             t.tfIndex = std::clamp(a.value("tfIndex", 5), 3, 10);
-            t.bars = std::clamp(a.value("bars", 2000), 500, 10000);
+            t.bars = std::clamp(a.value("bars", 4000), 500, 20000);
             t.universe = std::clamp(a.value("universe", 20), 1, 100);
             t.minTurnoverMillions = std::max(0.0, a.value("minTurnoverMillions", 50.0));
             t.symbols = a.value("symbols", std::string());
@@ -188,6 +188,18 @@ Config loadConfig() {
             t.sizing = std::clamp(a.value("sizing", 0), 0, 2);
             t.maxTotalRiskPct = std::clamp(a.value("maxTotalRiskPct", 3.0), 0.1, 50.0);
             t.maxPositionPctEquity = std::clamp(a.value("maxPositionPctEquity", 200.0), 1.0, 5000.0);
+            t.maxSameSideRiskPct = std::clamp(a.value("maxSameSideRiskPct", 2.0), 0.1, 50.0);
+            t.ddHalfPct = std::clamp(a.value("ddHalfPct", 5.0), 0.5, 90.0);
+            t.ddQuarterPct = std::clamp(a.value("ddQuarterPct", 10.0), t.ddHalfPct, 95.0);
+            t.ddStopPct = std::clamp(a.value("ddStopPct", 20.0), t.ddQuarterPct, 99.0);
+            t.watchdog = a.value("watchdog", true);
+        }
+        if (j.contains("alerts")) {
+            const auto& al = j["alerts"];
+            c.alerts.telegramChatId = al.value("telegramChatId", std::string());
+            c.alerts.trades = al.value("trades", true);
+            c.alerts.problems = al.value("problems", true);
+            c.alerts.daily = al.value("daily", true);
         }
         if (j.contains("autopilot")) {
             const auto& ap = j["autopilot"];
@@ -271,7 +283,16 @@ std::string serializeConfig(const Config& c) {
                       {"rescanHours", t.rescanHours},
                       {"sizing", t.sizing},
                       {"maxTotalRiskPct", t.maxTotalRiskPct},
-                      {"maxPositionPctEquity", t.maxPositionPctEquity}};
+                      {"maxPositionPctEquity", t.maxPositionPctEquity},
+                      {"maxSameSideRiskPct", t.maxSameSideRiskPct},
+                      {"ddHalfPct", t.ddHalfPct},
+                      {"ddQuarterPct", t.ddQuarterPct},
+                      {"ddStopPct", t.ddStopPct},
+                      {"watchdog", t.watchdog}};
+    j["alerts"] = {{"telegramChatId", c.alerts.telegramChatId},
+                   {"trades", c.alerts.trades},
+                   {"problems", c.alerts.problems},
+                   {"daily", c.alerts.daily}};
     const auto& l = c.autopilot.limits;
     j["autopilot"] = {{"cadence", static_cast<int>(c.autopilot.cadence)},
                       {"everyMinutes", c.autopilot.everyMinutes},
@@ -300,6 +321,7 @@ KeyStore loadKeys() {
                 if (j.contains(n)) ks.keys[e] = {j[n].value("key", ""), j[n].value("secret", "")};
             }
             if (j.contains("ai")) ks.aiKey = j["ai"].value("key", "");
+            if (j.contains("telegram")) ks.telegramToken = j["telegram"].value("token", "");
         } catch (...) {
             logWarn("keys.json unreadable - ignoring stored keys");
         }
@@ -321,6 +343,10 @@ KeyStore loadKeys() {
             break;
         }
     }
+    if (const char* v = std::getenv("CANDLEWICK_TELEGRAM_TOKEN"); v && *v) {
+        ks.telegramToken = v;
+        ks.telegramFromEnvironment = true;
+    }
     return ks;
 }
 
@@ -336,6 +362,10 @@ void saveKeys(const KeyStore& ks, const std::map<TradeEnv, bool>& persist) {
     }
     if (ks.rememberAiKey && !ks.aiKeyFromEnvironment && !ks.aiKey.empty()) {
         j["ai"] = {{"key", ks.aiKey}};
+        any = true;
+    }
+    if (!ks.telegramFromEnvironment && !ks.telegramToken.empty()) {
+        j["telegram"] = {{"token", ks.telegramToken}};
         any = true;
     }
     if (any) writeFile(keysPath(), j.dump(2), true);

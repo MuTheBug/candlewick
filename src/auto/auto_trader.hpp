@@ -4,6 +4,9 @@
 //
 // Each loop it:
 //   * refreshes the account (balance, equity, positions) and the prices;
+//   * notices positions that closed (stop, target, manual) and scores them in
+//     R against what the backtest called normal; a pair that does clearly
+//     worse is paused (the watchdog);
 //   * re-runs the scan every `rescanHours` and rotates pairs (a pair that is
 //     dropped keeps being managed until its position is closed);
 //   * when a bar closes on a traded pair, acts according to the mode:
@@ -12,11 +15,21 @@
 //                       may skip it or shrink it;
 //       AiDecides     - the AI decides for the pair, with its backtested
 //                       rules and the news as guidance.
+//     Trailing / break-even stops are moved on the exchange after each bar.
 //
 // Sizing uses the account equity: risk per trade = the pair's backtested
 // Kelly share (fraction set by the user) capped by the max risk per trade,
 // leverage only as high as needed, and every order passes the risk manager.
-// Open risk across all pairs and the daily loss are capped as well.
+// Open risk is capped across all pairs and per side (alts move together),
+// the daily loss is capped, and risk shrinks as the account falls below its
+// high-water mark, stopping new trades at the last level.
+//
+// Every rule signal is also followed as a "shadow" trade on paper, so the
+// window can show whether the AI adds money compared with the rules alone.
+//
+// State (pairs, open trades, live records, pauses, high-water mark) is saved
+// to auto_state_<env>.json, so a restart carries on where it stopped and
+// reconciles with the positions the exchange reports.
 #pragma once
 
 #include <atomic>
@@ -26,29 +39,59 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "app/config.hpp"
+#include "auto/watchdog.hpp"
 #include "backtest/scanner.hpp"
 #include "bybit/rest.hpp"
+#include "notify/notifier.hpp"
 #include "trading/broker.hpp"
 
 namespace cw {
+
+// A live position opened by the Auto Trader, kept to score it when it closes.
+struct OpenTrade {
+    bool active = false;
+    bool isLong = true;
+    double entry = 0, initialStop = 0, qty = 0;
+    double time = 0;     // when it was opened (seconds)
+    bool byAi = false;   // opened by the AI in "AI decides" mode
+};
 
 struct AutoSlot {
     std::string symbol;
     Instrument ins;
     bt::Spec spec;
-    bt::Stats train, test;
-    double riskPct = 0;      // risk per trade, % of equity
-    bool retiring = false;   // dropped by the last scan; manage until flat
-    double lastBar = 0;      // open time of the last closed bar handled
+    bt::Stats train, test;    // development and holdout results
+    std::string verdict;      // the backtest checks, in words
+    autotrade::Expectation expect;
+    double riskPct = 0;       // risk per trade, % of equity
+    bool retiring = false;    // dropped by the last scan; manage until flat
+    double lastBar = 0;       // open time of the last closed bar handled
     double entryBarTime = 0;
     int trades = 0;
     std::string state = "waiting for the next bar";
     std::deque<std::string> aiMemory;  // recent AI decisions for this pair
+    // Watchdog.
+    autotrade::LiveStats live;
+    bool paused = false;
+    std::string pauseReason;
+    OpenTrade open;
+    std::vector<autotrade::ShadowTrade> shadows;  // rule trades followed on paper
+};
+
+// What the AI changed compared with the rules alone, in R.
+struct AiValue {
+    int signals = 0;        // finished shadow trades
+    double rulesR = 0;      // what the rules alone made on them
+    double withAiR = 0;     // the same trades sized by the AI's check (0 when skipped)
+    int skipped = 0;
+    int aiTrades = 0;       // "AI decides": the AI's own closed trades
+    double aiTradesR = 0;
 };
 
 struct AutoStatus {
@@ -59,12 +102,19 @@ struct AutoStatus {
     double dayStartEquity = 0;
     int tradesToday = 0;
     bool haltedToday = false;
+    double highWater = 0;     // highest equity seen
+    double drawdownPct = 0;   // from the high-water mark
+    double riskScale = 1;     // 1, 0.5, 0.25 or 0
+    bool drawdownStop = false;
     std::vector<AutoSlot> slots;
     std::optional<bt::ScanResult> scan;
+    bool restored = false;    // pairs came from the saved state
     double nextScanAt = 0;
     std::deque<std::string> log;
     double aiCost = 0;
     long aiTokens = 0;
+    AiValue aiValue;
+    bool alertsOn = false;
 };
 
 class AutoTrader {
@@ -80,41 +130,65 @@ public:
     void stop();
     bool running() const { return running_.load(); }
     void requestRescan() { rescan_ = true; }
+    // "*" resumes every paused pair. Applied by the trading thread.
+    void resumePair(const std::string& symbol);
+    void resetHighWater() { resetHwm_ = true; }
     void setLogSink(LogSink sink) { sink_ = std::move(sink); }
     AutoStatus status() const;
 
+    static std::string statePath(TradeEnv env);
+
     // For tests: handle one closed bar of `slot` right now (no scan, no loop).
     void testHandleBar(AutoSlot& slot, const std::vector<Candle>& closed);
+    // For tests: score positions that closed and apply the watchdog.
+    void testTrackClosed() { trackClosedTrades(); }
+    void testSetSlots(std::vector<AutoSlot> slots);
+    void testSave() { saveState(); }
+    void testLoad() { loadState(); }
 
 private:
     void loop();
     void log(const std::string& text);
+    void alert(int kind, const std::string& text);  // 0 trade, 1 problem, 2 daily
     void setPhase(const std::string& p);
     void refreshAccount(bool force);
     void pollPrices();
     void runScanNow();
+    void applyRequests();
+    void trackClosedTrades();
     void handleBar(AutoSlot& slot, const std::vector<Candle>& closed);
+    void manageOpen(AutoSlot& slot, const Position& pos, bt::Evaluator& ev, const std::vector<Candle>& closed);
+    void advanceShadows(AutoSlot& slot, bt::Evaluator& ev);
     void ruleEntry(AutoSlot& slot, const std::vector<Candle>& closed, int signal);
     void aiDecide(AutoSlot& slot, const std::vector<Candle>& closed);
     bool aiCheck(AutoSlot& slot, const std::vector<Candle>& closed, bool isLong, double price, double stop, double target,
                  double* sizeFactor, std::string* reason);
+    void recordOpen(AutoSlot& slot, bool isLong, double fallbackEntry, double stop, bool byAi);
     MarketSnapshot snapshotFor(const AutoSlot& slot, const std::vector<Candle>& closed);
     RiskLimits limitsNow() const;
-    double openRiskPct() const;
+    double openRiskPct(int side = 0) const;  // 0 = both sides, +1 longs, -1 shorts
+    double riskRoomPct(bool isLong) const;   // what the total and same-side caps still allow
     bool sleepFor(double seconds);
+    void saveState();
+    void loadState();
+    void reconcile();
 
     std::shared_ptr<Broker> broker_;
     std::string marketRest_;
     Config cfg_;  // frozen copy taken at construction
     bybit::Rest rest_;
     LogSink sink_;
+    std::unique_ptr<Notifier> notify_;
 
     std::thread th_;
-    std::atomic<bool> stop_{false}, running_{false}, rescan_{false};
+    std::atomic<bool> stop_{false}, running_{false}, rescan_{false}, resetHwm_{false};
     mutable std::mutex mu_;
     AutoStatus st_;
+    std::set<std::string> resumeRequests_;  // guarded by mu_
     std::map<std::string, Ticker> tickers_;
-    double lastRefresh_ = 0, lastPrices_ = 0;
+    std::set<std::string> unmanagedLogged_;
+    double lastRefresh_ = 0, lastPrices_ = 0, lastSave_ = 0;
+    double startedAt_ = 0;  // trades opened before this closed while the trader was off
     long day_ = -1;
 };
 

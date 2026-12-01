@@ -173,6 +173,42 @@ std::vector<Spec> libraryStrategies() {
                             C(I("stoch", {14, 3, 3}, 0), Op::Gt, V(70)), C(close, Op::Lt, I("ema", {200}))});
         out.push_back(s);
     }
+    // 11. Trend following that rides the move with a trailing stop instead of a fixed target.
+    for (double n : {20.0, 55.0})
+        for (double trail : {2.5, 3.5}) {
+            Spec s = base(f("Donchian %g breakout, %gxATR trailing stop", n, trail), 2.0, 0);
+            s.trail = {TrailRule::Type::Atr, trail, 14};
+            s.entryLong = all({C(close, Op::Gt, I("dc", {n}, 0, 1))});
+            s.entryShort = all({C(close, Op::Lt, I("dc", {n}, 2, 1))});
+            out.push_back(s);
+        }
+    for (double fast : {20.0, 50.0})
+        for (double trail : {3.0}) {
+            double slow = fast == 20 ? 100 : 200;
+            Spec s = base(f("EMA %g/%g cross, %gxATR trailing stop", fast, slow, trail), 2.0, 0);
+            s.trail = {TrailRule::Type::Atr, trail, 14};
+            s.entryLong = all({C(I("ema", {fast}), Op::CrossAbove, I("ema", {slow}))});
+            s.entryShort = all({C(I("ema", {fast}), Op::CrossBelow, I("ema", {slow}))});
+            out.push_back(s);
+        }
+
+    // 12. Break-even protection: move the stop to the entry after 1R.
+    for (double fast : {20.0, 50.0}) {
+        Spec s = base(f("Pullback to EMA %g in EMA 200 trend, break-even at 1R (3R)", fast), 2.0, 3.0);
+        s.trail = {TrailRule::Type::Breakeven, 1.0, 14};
+        s.entryLong = all({C(close, Op::Gt, I("ema", {200})), C(P("low"), Op::Lt, I("ema", {fast})),
+                           C(close, Op::Gt, I("ema", {fast})), C(close, Op::Gt, P("open"))});
+        s.entryShort = all({C(close, Op::Lt, I("ema", {200})), C(P("high"), Op::Gt, I("ema", {fast})),
+                            C(close, Op::Lt, I("ema", {fast})), C(close, Op::Lt, P("open"))});
+        out.push_back(s);
+    }
+    for (double n : {20.0, 55.0}) {
+        Spec s = base(f("Donchian %g breakout, break-even at 1R (3R)", n), 2.0, 3.0);
+        s.trail = {TrailRule::Type::Breakeven, 1.0, 14};
+        s.entryLong = all({C(close, Op::Gt, I("dc", {n}, 0, 1))});
+        s.entryShort = all({C(close, Op::Lt, I("dc", {n}, 2, 1))});
+        out.push_back(s);
+    }
     return out;
 }
 

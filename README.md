@@ -49,17 +49,32 @@ best one, plus an optional, risk-limited AI **autopilot**.
 - "Stop all" button: stops the autopilot, cancels orders and closes every position.
 
 **Strategy Lab** (toolbar button)
-- Backtests about 80 built-in strategy variants (moving-average crosses, trend pullbacks,
-  Supertrend, Donchian breakouts, RSI and Bollinger reversals, MACD, failed breakouts...) on up to
-  10,000 bars of the chart's symbol and timeframe, with fees and slippage.
+- Backtests about 90 built-in strategy variants (moving-average crosses, trend pullbacks,
+  Supertrend, Donchian breakouts, RSI and Bollinger reversals, MACD, failed breakouts, trailing-stop
+  and break-even versions...) on up to 10,000 bars of the chart's symbol and timeframe.
+- Costs are charged like the exchange would: 0.055% taker fee per side, slippage that grows on
+  volatile bars (and on thinly traded pairs), and Bybit's **real funding history** for the period.
+- Stops can trail: `"trail": {"type": "atr", "value": 3, "period": 14}` pulls the stop to 3 x ATR
+  behind each close, `"type": "breakeven"` moves it to the entry after `value` R of profit. Running
+  strategies move the stop on the exchange the same way.
 - Optionally asks your AI, in 1 or 2 rounds, to design strategies that beat the best results. The
   AI writes them in a JSON rule format the engine runs, so its ideas are backtested exactly like
   the built-in ones. In round 2 it sees how its first ideas did and refines them.
-- Honest ranking: the history is split into a training part (first 70%) and an unseen test part
-  (last 30%). A strategy is **validated** only if it made money in both with enough trades, and the
-  ranking uses the weaker of the two periods, so a lucky fit to the past does not win.
-- For the selected strategy: plain-language rules, train/test statistics, equity curve against buy
-  and hold, the trade list, and every backtest trade drawn on the chart.
+- Checks that resist luck. Testing ~90 strategies on one history always finds some that look good
+  by chance (on random prices the old 70/30 check passed 1 in 7 strategies). Now:
+  1. Strategies are ranked on the **development** part (first 80%) only.
+  2. They need 20+ trades, a profit overall and in at least **3 of 4 periods** of that part.
+  3. Their edge (the t-statistic of the per-trade results) must beat the **luck bar**: the best edge
+     any built-in strategy reaches on 5 shuffled copies of the same prices, where every pattern is
+     luck.
+  4. Randomly **nudged settings** (indicator lengths, thresholds, stops) must mostly stay
+     profitable, so a lucky parameter combination does not pass.
+  5. The chosen strategy must also make money on the **holdout** (last 20%), which played no part
+     in choosing it. Only then is it **validated**.
+  On 20 random-walk price series this let 1 strategy through, against 19 with the old check.
+  Expect "no pair passed" often: it means no edge was found, and nothing is traded.
+- For the selected strategy: plain-language rules, the verdict of every check, development and
+  holdout statistics, equity curve against buy and hold, and every backtest trade drawn on the chart.
 - **Trade it**: runs the chosen strategy on the chart's symbol on Paper, Demo, Testnet or Live. The
   same rules are checked on every closed bar (no AI call per bar), and every entry goes through the
   risk manager below. Live needs a typed confirmation.
@@ -68,7 +83,10 @@ best one, plus an optional, risk-limited AI **autopilot**.
 
 **Auto Trader** (toolbar button, or `--auto` in a terminal)
 - Scans the most liquid USDT perpetuals (crypto only by default; or your own list), backtests every
-  built-in strategy on each pair and keeps the validated ones.
+  built-in strategy on each pair with that pair's funding history and the checks above, and picks
+  the validated ones. It skips coins listed too recently for the requested history, coins that moved
+  more than 60% in the last 7 days (a pump or crash breaks the backtest), and a pair whose returns
+  move with an already picked pair (correlation above 0.8), since that would be the same bet twice.
 - Optionally the AI reviews the whole scan together with the latest **news** (CoinDesk,
   Cointelegraph, Decrypt and Bybit's own listing / delisting / maintenance announcements). It can
   skip pairs, weight them and propose better rules, which are backtested too. Result: a ranked list
@@ -86,6 +104,29 @@ best one, plus an optional, risk-limited AI **autopilot**.
   opens nothing new until 00:00 UTC. Every order goes through the same risk manager as the autopilot.
   No sizing method guarantees profit: full Kelly maximises growth only if the backtest edge is real,
   and it is usually smaller live, so the default is 1/4 Kelly.
+- Portfolio limits: open risk is capped across all pairs (3%) and per side (2%: most coins follow
+  Bitcoin, so three longs are close to one bet). A stop moved past the entry counts as no risk.
+- Drawdown guard: measured from the highest equity it has seen, risk per trade is halved at 5%
+  down, quartered at 10%, and at 20% it opens nothing new until you press **Reset high-water mark**
+  (levels configurable).
+- **Watchdog**: every closed trade is scored in R and compared with what the pair's backtest
+  called normal. A pair is paused after clearly more losses in a row (more than the backtest's worst
+  + 2, or x1.5), a deeper drawdown in R than the backtest ever had (x1.5 or + 3R), or a losing
+  average over 15+ live trades. A paused pair still manages its open position; **Resume** it in the
+  window, `--resume-paused` in the terminal, or let a rescan give it a different strategy.
+- Every managed position must have a stop on the exchange: one found without a stop (after a
+  restart, or set by hand) gets the strategy's stop at the next bar.
+- **Is the AI worth it?** Every rule signal is also followed bar by bar on paper. In *Rules + AI
+  check* the window shows what the rules alone made on those signals and what they made with the
+  AI's skips and size cuts; in *AI decides* it compares the AI's own closed trades with the rules
+  followed on paper. Both in R, so the numbers do not depend on position size.
+- **Restart-safe**: pairs, open trades, live records, pauses, the high-water mark, today's counters
+  and the AI score are saved to `auto_state_<env>.json`. After a restart it carries on with the same
+  pairs until the next scan is due, adopts positions it finds on the exchange for its pairs, scores
+  trades that closed while it was off when the fills are still available, and leaves positions on
+  other symbols alone.
+- **Telegram alerts** (optional, Settings > Alerts): entries and exits, pauses, the daily loss
+  limit, the drawdown stop, failed orders and a daily summary.
 
 **AI** (Claude or your own provider)
 - **Ask**: sends the chart (recent candles, key indicators, your own indicators and,
@@ -162,7 +203,7 @@ Command-line helpers (no window):
 
 ```sh
 ./build/candlewick --check                     # test the Bybit connection and find the Claude CLI
-./build/candlewick --backtest BTCUSDT 1h 3000  # Strategy Lab leaderboard (add 1 for an AI round)
+./build/candlewick --backtest BTCUSDT 1h 4000  # Strategy Lab leaderboard (add 1 for an AI round)
 ./build/candlewick --decide ETHUSDT 4h         # dry run: what would the autopilot do right now?
 ./build/candlewick --scan --tf 1h --pairs 3    # suggest the best pairs to trade (no trading)
 ./build/candlewick --auto --env paper --mode rules --tf 1h --pairs 3   # trade until Ctrl+C
@@ -173,7 +214,9 @@ options (`candlewick --help`) default to the Auto Trader settings saved by the a
 `--env paper|demo|testnet|live`, `--mode rules|ai-check|ai`, `--tf 15m..1D`, `--pairs`,
 `--universe`, `--min-turnover`, `--symbols BTCUSDT,ETHUSDT`, `--no-news`, `--no-ai-scan`,
 `--include-tradfi`, `--rescan HOURS`, `--sizing conservative|balanced|aggressive`, `--risk`,
-`--leverage`, `--daily-loss`, `--total-risk`, `--balance` (paper). Paper trading from the terminal
+`--leverage`, `--daily-loss`, `--total-risk`, `--side-risk`, `--drawdown-stop`, `--no-watchdog`,
+`--resume-paused`, `--reset-high-water`, `--telegram-chat ID`, `--test-alert`, `--balance` (paper).
+The Telegram bot token comes from the app's Alerts settings or `CANDLEWICK_TELEGRAM_TOKEN`. Paper trading from the terminal
 uses its own account file, `paper_auto.json`. Ctrl+C stops it; open positions keep their stop-loss
 and take-profit on the exchange. For `--env live` it asks you to type `LIVE`; when it runs without a
 terminal (for example as a service) it refuses unless you add `--yes-live`.
@@ -247,9 +290,10 @@ Your Bybit account must be a Unified Trading Account using one-way position mode
 | Path | Contents |
 |---|---|
 | `~/.config/candlewick/config.json` | Settings, indicators, watchlist, risk limits |
-| `~/.config/candlewick/keys.json` | API keys, only if you chose to remember them |
+| `~/.config/candlewick/keys.json` | API keys and the Telegram bot token, only if you chose to remember them |
 | `~/.local/share/candlewick/paper_account.json` | Paper balance, positions, history |
 | `~/.local/share/candlewick/paper_auto.json` | Paper account used by `--auto` in the terminal |
+| `~/.local/share/candlewick/auto_state_<env>.json` | Auto Trader pairs, open trades, live records, pauses, high-water mark |
 | `~/.local/share/candlewick/journal.jsonl` | Every autopilot decision and outcome |
 | `~/.local/share/candlewick/analyses.md` | Every Claude analysis and strategy (readable text) |
 | `~/.local/share/candlewick/claude_history.json` | Claude results reopened by the app |
@@ -267,15 +311,19 @@ src/
   trading/     Broker interface, paper simulator, Bybit broker, risk manager
   ai/          Claude CLI runner, OpenAI-compatible client, prompts, autopilot, AI strategies
   backtest/    strategy rule format, backtest engine, built-in library, Strategy Lab, runner, scanner
-  auto/        Auto Trader (multi-pair scanning and trading, used by the window and --auto)
+  auto/        Auto Trader (multi-pair scanning and trading, used by the window and --auto),
+               watchdog, drawdown guard and shadow trades
+  notify/      optional Telegram alerts
   news/        RSS and Bybit announcement news for the AI
   app/         UI: chart renderer, panels, settings, theme
-tests/         unit tests (indicators, signing, parsing, paper broker, risk, CLI runner)
+tests/         unit tests (indicators, signing, parsing, paper broker, risk, CLI runner, backtest
+               validation, watchdog, state)
 third_party/   Dear ImGui 1.93.0, ImPlot 1.1, nlohmann/json 3.12.0 (MIT)
 ```
 
 Network calls run on worker threads and post results back to the UI thread, so the
-interface never blocks. The paper simulator does not model funding payments or slippage.
+interface never blocks. The paper simulator does not model funding payments or slippage (the
+backtester does).
 
 ## License
 

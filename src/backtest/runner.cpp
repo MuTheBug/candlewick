@@ -132,6 +132,22 @@ void Runner::tick(Inputs in) {
             status_ = "closing position";
         } else {
             status_ = std::string("in a ") + (isLong ? "long" : "short") + " - stop and target are on the exchange";
+            // Trailing / break-even: move the stop on the exchange after the close.
+            if (spec_.trail.type != TrailRule::Type::None && pos->stopLoss > 0) {
+                double entry = entryPrice_ > 0 ? entryPrice_ : pos->entry;
+                double init = initialStop_ > 0 ? initialStop_ : pos->stopLoss;
+                double ns = trailStop(spec_, ev, i, isLong, entry, init, pos->stopLoss);
+                double price = in.md.ticker().last > 0 ? in.md.ticker().last : candles[i].c;
+                bool better = isLong ? ns > pos->stopLoss : ns < pos->stopLoss;
+                bool safe = isLong ? ns < price : ns > price;
+                if (better && safe && std::fabs(ns - pos->stopLoss) >= ins->tickSize) {
+                    std::string sym = symbol_;
+                    double tp = pos->takeProfit;
+                    exec([sym, ns, tp](Broker& b, const Instrument& ins2) { return b.setStops(sym, ns, tp, ins2); },
+                         "move the stop to " + fmt(ns, decimalsOf(ins->tickSizeStr)));
+                    status_ = "moving the trailing stop";
+                }
+            }
         }
         return;
     }
@@ -182,6 +198,8 @@ void Runner::tick(Inputs in) {
     }
     ++tradesToday_;
     entryBarTime_ = candles[i].t;
+    entryPrice_ = price;
+    initialStop_ = stopPx;
     OrderRequest order = v.order;
     order.tag = "strategy";
     exec([order](Broker& b, const Instrument& ins) { return b.placeOrder(order, ins); },

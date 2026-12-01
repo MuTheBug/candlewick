@@ -201,6 +201,14 @@ std::optional<Spec> parseSpec(const json& j, std::string* err) {
         s.target.value = std::max(0.0, tg.value("value", 2.0));
         s.target.period = std::clamp(tg.value("period", 14), 1, 500);
     }
+    if (j.contains("trail") && j["trail"].is_object()) {
+        const auto& tr = j["trail"];
+        std::string t = tr.value("type", std::string("none"));
+        s.trail.type = t == "atr" ? TrailRule::Type::Atr : t == "breakeven" ? TrailRule::Type::Breakeven : TrailRule::Type::None;
+        s.trail.value = std::max(0.0, tr.value("value", 0.0));
+        s.trail.period = std::clamp(tr.value("period", 14), 1, 500);
+        if (s.trail.value <= 0) s.trail.type = TrailRule::Type::None;
+    }
     s.maxBars = std::clamp(j.value("max_bars", 0), 0, 100000);
     s.riskPct = std::clamp(j.value("risk_pct", 1.0), 0.05, 5.0);
     if (s.stop.value <= 0 && s.stop.type != StopRule::Type::Swing) s.stop.value = 2.0;
@@ -228,6 +236,10 @@ json toJson(const Spec& s) {
             {"exit_short", groupJson(s.exitShort)},
             {"stop", {{"type", stopType}, {"value", s.stop.value}, {"period", s.stop.period}}},
             {"target", {{"type", tgType}, {"value", s.target.value}, {"period", s.target.period}}},
+            {"trail",
+             {{"type", s.trail.type == TrailRule::Type::Atr ? "atr" : s.trail.type == TrailRule::Type::Breakeven ? "breakeven" : "none"},
+              {"value", s.trail.value},
+              {"period", s.trail.period}}},
             {"max_bars", s.maxBars},
             {"risk_pct", s.riskPct}};
 }
@@ -255,6 +267,11 @@ std::string describe(const Spec& s) {
     out += ".\n";
     if (!s.exitLong.empty()) out += "Close a long early when " + groupText(s.exitLong) + ".\n";
     if (!s.exitShort.empty()) out += "Close a short early when " + groupText(s.exitShort) + ".\n";
+    if (s.trail.type == TrailRule::Type::Atr)
+        out += "Trailing stop: after each bar, pull the stop to " + num(s.trail.value) + " x ATR(" +
+               std::to_string(s.trail.period) + ") behind the close (it only moves in your favour).\n";
+    if (s.trail.type == TrailRule::Type::Breakeven)
+        out += "Move the stop to the entry price once the trade is " + num(s.trail.value) + "R in profit.\n";
     if (s.maxBars > 0) out += "Close any trade after " + std::to_string(s.maxBars) + " bars.\n";
     out += "Risk " + num(s.riskPct) + "% of the account per trade (size = risk / stop distance). "
            "Signals are read on closed bars; orders go in at the next bar's open.";
@@ -304,6 +321,13 @@ json specSchema(const std::vector<std::string>& indicatorIds) {
                      {"period", {{"type", "integer"}}}}},
                    {"required", {"type", "value", "period"}},
                    {"additionalProperties", false}};
+    json trail = {{"type", "object"},
+                  {"properties",
+                   {{"type", {{"type", "string"}, {"enum", {"none", "atr", "breakeven"}}}},
+                    {"value", {{"type", "number"}}},
+                    {"period", {{"type", "integer"}}}}},
+                  {"required", {"type", "value", "period"}},
+                  {"additionalProperties", false}};
     return {{"type", "object"},
             {"properties",
              {{"name", {{"type", "string"}}},
@@ -314,11 +338,12 @@ json specSchema(const std::vector<std::string>& indicatorIds) {
               {"exit_short", group},
               {"stop", stop},
               {"target", target},
+              {"trail", trail},
               {"max_bars", {{"type", "integer"}, {"minimum", 0}}},
               {"risk_pct", {{"type", "number"}}}}},
             {"required",
-             {"name", "direction", "entry_long", "entry_short", "exit_long", "exit_short", "stop", "target", "max_bars",
-              "risk_pct"}},
+             {"name", "direction", "entry_long", "entry_short", "exit_long", "exit_short", "stop", "target", "trail",
+              "max_bars", "risk_pct"}},
             {"additionalProperties", false}};
 }
 

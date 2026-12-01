@@ -3,6 +3,7 @@
 #include <misc/imgui_stdlib.h>
 
 #include <algorithm>
+#include <filesystem>
 
 #include "app/app.hpp"
 #include "core/log.hpp"
@@ -11,6 +12,12 @@
 namespace cw {
 
 namespace {
+// TextColored does not wrap; long status lines must.
+void wrappedColored(ImU32 color, const std::string& text) {
+    ImGui::PushStyleColor(ImGuiCol_Text, theme::v4(color));
+    ImGui::TextWrapped("%s", text.c_str());
+    ImGui::PopStyleColor();
+}
 const char* kSizing[] = {"Conservative (1/4 Kelly)", "Balanced (1/2 Kelly)", "Aggressive (full Kelly)"};
 const char* kModeHelp[] = {
     "The backtested rules of each pair decide every trade. No AI while trading.",
@@ -89,6 +96,37 @@ void App::drawAutoWindow() {
                         day >= 0 ? "+" : "", fmt(day, 2).c_str(), st.tradesToday,
                         st.haltedToday ? "   DAILY LOSS LIMIT HIT - no new trades today" : "");
         }
+        if (st.highWater > 0) {
+            ImU32 c = st.drawdownStop ? theme::kDown : st.riskScale < 1 ? IM_COL32(230, 170, 60, 255) : theme::kTextDim;
+            wrappedColored(c, "Drawdown " + fmt(st.drawdownPct, 1) + "% from the high of " + fmt(st.highWater, 2) +
+                                  " USDT - risk per trade x" + fmt(st.riskScale, 2) +
+                                  (st.drawdownStop ? "   DRAWDOWN STOP: no new trades" : ""));
+            if (st.drawdownStop || st.riskScale < 1) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Reset high-water mark")) auto_->resetHighWater();
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Starts measuring the drawdown from the current equity again,\n"
+                                      "which lifts the risk cut and the drawdown stop. Do this only after\n"
+                                      "you have looked at what went wrong.");
+            }
+        }
+        if (a.mode != AutoMode::Rules) {
+            const AiValue& v = st.aiValue;
+            char buf[320];
+            if (a.mode == AutoMode::RulesAiCheck && v.signals > 0) {
+                std::snprintf(buf, sizeof(buf),
+                              "AI check value: %d signals followed on paper - rules alone %+.2fR, with the AI %+.2fR (%d skipped)",
+                              v.signals, v.rulesR, v.withAiR, v.skipped);
+                wrappedColored(v.withAiR >= v.rulesR ? theme::kUp : theme::kDown, buf);
+            } else if (a.mode == AutoMode::AiDecides && (v.aiTrades > 0 || v.signals > 0)) {
+                std::snprintf(buf, sizeof(buf),
+                              "AI value: the AI's %d closed trades made %+.2fR; the rules alone, followed on paper, made %+.2fR over %d trades",
+                              v.aiTrades, v.aiTradesR, v.rulesR, v.signals);
+                wrappedColored(v.aiTradesR >= v.rulesR ? theme::kUp : theme::kDown, buf);
+            } else {
+                wrappedColored(theme::kTextDim, "AI value: measured once rule signals have played out (each one is followed on paper).");
+            }
+        }
         if (st.nextScanAt > 0)
             ImGui::TextDisabled("Next scan in %s h. AI usage: %s", fmt(std::max(0.0, st.nextScanAt - nowSeconds()) / 3600.0, 1).c_str(),
                                 st.aiCost > 0 ? ("$" + fmt(st.aiCost, 4)).c_str()
@@ -98,14 +136,29 @@ void App::drawAutoWindow() {
         ImGui::PopStyleColor();
         ImGui::SameLine();
         if (ImGui::Button("Rescan now")) auto_->requestRescan();
+        bool anyPaused = std::any_of(st.slots.begin(), st.slots.end(), [](const AutoSlot& s) { return s.paused; });
+        if (anyPaused) {
+            ImGui::SameLine();
+            if (ImGui::Button("Resume paused pairs")) auto_->resumePair("*");
+        }
         ImGui::SameLine();
-        ImGui::TextDisabled("Open positions keep their stop-loss and take-profit when stopped.");
+        ImGui::TextDisabled("Open positions keep their stop-loss and take-profit when stopped.%s",
+                            st.alertsOn ? " Telegram alerts on." : "");
     } else {
         ImGui::TextWrapped(
             "Scans the most liquid USDT perpetuals (or your list), backtests every built-in strategy on each, "
             "lets %s review the results with the latest news, picks the best pairs and trades them on %s. It "
             "rescans every %s h and rotates pairs.",
             aiName(cfg_).c_str(), envLabel(cfg_.env), fmt(a.rescanHours, 0).c_str());
+        ImGui::PushStyleColor(ImGuiCol_Text, theme::v4(theme::kTextDim));
+        ImGui::TextWrapped(
+            "A strategy is only traded if it passes every check: profitable in most periods of the development "
+            "data, an edge bigger than what shuffled prices give by luck, still profitable with nudged settings, "
+            "and profitable on the last 20%% of the data it was never chosen on. Real funding, fees and slippage "
+            "are charged. Often no pair passes: then nothing is traded.");
+        if (std::filesystem::exists(AutoTrader::statePath(cfg_.env)))
+            ImGui::TextWrapped("Saved state from the last run found: starting continues with its pairs, open trades and records.");
+        ImGui::PopStyleColor();
     }
 
     // ---- Settings ----
@@ -139,7 +192,7 @@ void App::drawAutoWindow() {
         ImGui::SameLine(0, 24);
         ImGui::SetNextItemWidth(w);
         if (ImGui::BeginCombo("History", (std::to_string(a.bars) + " bars").c_str())) {
-            for (int b : {1000, 2000, 3000, 5000})
+            for (int b : {2000, 4000, 6000, 10000})
                 if (ImGui::Selectable((std::to_string(b) + " bars").c_str(), b == a.bars)) a.bars = b;
             ImGui::EndCombo();
         }
@@ -162,13 +215,34 @@ void App::drawAutoWindow() {
         ImGui::InputDouble("Max risk per trade (% of equity)", &lim.maxRiskPerTradePct, 0.1, 0.5, "%.2f");
         ImGui::SetNextItemWidth(w);
         ImGui::InputDouble("Max open risk, all pairs (%)", &a.maxTotalRiskPct, 0.5, 1, "%.2f");
+        ImGui::SameLine(0, 24);
+        ImGui::SetNextItemWidth(w);
+        ImGui::InputDouble("Max open risk, one side (%)", &a.maxSameSideRiskPct, 0.5, 1, "%.2f");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Most coins move with Bitcoin, so three longs are close to one big bet.\n"
+                              "This caps the risk of all longs together (and of all shorts).");
         ImGui::SetNextItemWidth(w);
         ImGui::SliderInt("Max leverage", &lim.maxLeverage, 1, 25, "%dx");
         ImGui::SetNextItemWidth(w);
         ImGui::InputDouble("Max position (% of equity)", &a.maxPositionPctEquity, 10, 50, "%.0f");
         ImGui::SetNextItemWidth(w);
         ImGui::InputDouble("Daily loss limit (%)", &lim.maxDailyLossPct, 0.5, 1, "%.2f");
+        ImGui::SetNextItemWidth(w);
+        float dd[3] = {static_cast<float>(a.ddHalfPct), static_cast<float>(a.ddQuarterPct), static_cast<float>(a.ddStopPct)};
+        if (ImGui::InputFloat3("Drawdown: half risk / quarter risk / stop (%)", dd, "%.0f")) {
+            a.ddHalfPct = std::clamp<double>(dd[0], 0.5, 90);
+            a.ddQuarterPct = std::clamp<double>(dd[1], a.ddHalfPct, 95);
+            a.ddStopPct = std::clamp<double>(dd[2], a.ddQuarterPct, 99);
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Measured from the highest equity the Auto Trader has seen. At the last level it\n"
+                              "opens no new trades until you reset the high-water mark.");
+        ImGui::Checkbox("Watchdog: pause a pair whose live results break from its backtest", &a.watchdog);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("A pair is paused after clearly more losses in a row, or a deeper drawdown (in R),\n"
+                              "than its backtest ever had, or when it loses on average over 15+ live trades.");
         lim.maxRiskPerTradePct = std::clamp(lim.maxRiskPerTradePct, 0.05, 10.0);
+        a.maxSameSideRiskPct = std::clamp(a.maxSameSideRiskPct, 0.1, 50.0);
         a.maxTotalRiskPct = std::clamp(a.maxTotalRiskPct, 0.1, 50.0);
         a.maxPositionPctEquity = std::clamp(a.maxPositionPctEquity, 1.0, 5000.0);
         lim.maxDailyLossPct = std::clamp(lim.maxDailyLossPct, 0.1, 100.0);
@@ -206,14 +280,33 @@ void App::drawAutoWindow() {
     if (!st.slots.empty()) {
         ImGui::SeparatorText("Pairs being traded");
         if (ImGui::BeginTable("##slots", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerV)) {
-            for (const char* h : {"Pair", "Strategy", "Risk", "Position", "Trades", "State"}) ImGui::TableSetupColumn(h);
+            for (const char* h : {"Pair", "Strategy", "Risk", "Position", "Live record", "State"}) ImGui::TableSetupColumn(h);
             ImGui::TableHeadersRow();
             for (const auto& s : st.slots) {
+                ImGui::PushID(s.symbol.c_str());
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
                 ImGui::Text("%s%s", s.symbol.c_str(), s.retiring ? " (leaving)" : "");
+                if (s.paused) {
+                    ImGui::TextColored(theme::v4(theme::kDown), "PAUSED");
+                    if (running && ImGui::SmallButton("Resume")) auto_->resumePair(s.symbol);
+                }
                 ImGui::TableNextColumn();
                 ImGui::TextWrapped("%s", s.spec.name.c_str());
+                if (ImGui::IsItemHovered()) {
+                    ImGui::BeginTooltip();
+                    ImGui::PushTextWrapPos(560);
+                    ImGui::TextUnformatted(bt::describe(s.spec).c_str());
+                    ImGui::Separator();
+                    ImGui::Text("Development: %d trades, %+.1f%%, t=%.2f   Holdout: %d trades, %+.1f%%", s.train.trades,
+                                s.train.netPct, s.train.tStat, s.test.trades, s.test.netPct);
+                    if (!s.verdict.empty()) ImGui::TextWrapped("%s", s.verdict.c_str());
+                    ImGui::TextDisabled("Watchdog limits: %d losses in a row, %.1fR drawdown (backtest worst: %d, %.1fR)",
+                                        autotrade::streakLimit(s.expect), autotrade::drawdownLimitR(s.expect),
+                                        s.expect.maxLossStreak, s.expect.maxDrawdownR);
+                    ImGui::PopTextWrapPos();
+                    ImGui::EndTooltip();
+                }
                 ImGui::TableNextColumn();
                 ImGui::Text("%s%%", fmt(s.riskPct, 2).c_str());
                 ImGui::TableNextColumn();
@@ -222,9 +315,16 @@ void App::drawAutoWindow() {
                     pos = std::string(p.size > 0 ? "long " : "short ") + (p.upnl >= 0 ? "+" : "") + fmt(p.upnl, 2);
                 ImGui::TextUnformatted(pos.c_str());
                 ImGui::TableNextColumn();
-                ImGui::Text("%d", s.trades);
+                if (s.live.trades == 0) {
+                    ImGui::TextDisabled("no closed trades");
+                } else {
+                    ImGui::TextColored(theme::v4(s.live.sumR >= 0 ? theme::kUp : theme::kDown), "%d trades %+.2fR", s.live.trades,
+                                       s.live.sumR);
+                    ImGui::TextDisabled("%.2fR/trade (backtest %.2fR)", s.live.meanR(), s.expect.avgR);
+                }
                 ImGui::TableNextColumn();
-                ImGui::TextDisabled("%s", s.state.c_str());
+                ImGui::TextWrapped("%s", s.state.c_str());
+                ImGui::PopID();
             }
             ImGui::EndTable();
         }
@@ -244,9 +344,10 @@ void App::drawAutoWindow() {
         ImGuiTableFlags tf = ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp |
                              ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable;
         float h = std::max(160.0f, ImGui::GetContentRegionAvail().y * (running ? 0.5f : 0.95f));
-        if (ImGui::BeginTable("##scan", 9, tf, ImVec2(0, h))) {
+        if (ImGui::BeginTable("##scan", 10, tf, ImVec2(0, h))) {
             ImGui::TableSetupScrollFreeze(0, 1);
-            for (const char* c : {"Pick", "Pair", "Best strategy", "Trades", "Train", "Test", "Valid", "Risk", "AI / news"})
+            for (const char* c : {"Pick", "Pair", "Best strategy (development)", "Trades", "Dev", "Edge t / luck", "Holdout",
+                                  "Valid", "Risk", "Checks / AI / news"})
                 ImGui::TableSetupColumn(c);
             ImGui::TableHeadersRow();
             for (size_t i = 0; i < scan->pairs.size(); ++i) {
@@ -265,10 +366,13 @@ void App::drawAutoWindow() {
                 ImGui::TableNextColumn();
                 ImGui::TextWrapped("%s%s", p.best.round > 0 ? "[AI] " : "", p.best.spec.name.c_str());
                 ImGui::TableNextColumn();
-                ImGui::Text("%d", p.best.result.all.trades);
+                ImGui::Text("%d", p.best.result.train.trades);
                 ImGui::TableNextColumn();
                 ImGui::TextColored(theme::v4(p.best.result.train.netPct >= 0 ? theme::kUp : theme::kDown), "%+.1f%%",
                                    p.best.result.train.netPct);
+                ImGui::TableNextColumn();
+                ImGui::TextColored(theme::v4(p.best.result.beatsLuck ? theme::kUp : theme::kTextDim), "%.2f / %.2f",
+                                   p.best.result.train.tStat, p.best.result.luckThreshold);
                 ImGui::TableNextColumn();
                 ImGui::TextColored(theme::v4(p.best.result.test.netPct >= 0 ? theme::kUp : theme::kDown), "%+.1f%%",
                                    p.best.result.test.netPct);
@@ -278,8 +382,11 @@ void App::drawAutoWindow() {
                 ImGui::TableNextColumn();
                 ImGui::Text("%s%%", fmt(p.riskPct, 2).c_str());
                 ImGui::TableNextColumn();
-                std::string ai = p.aiReason.empty() ? "" : (p.aiKeep ? "trade: " : "skip: ") + p.aiReason;
-                ImGui::TextWrapped("%s%s", ai.c_str(), p.news.empty() ? "" : ("  (" + std::to_string(p.news.size()) + " news)").c_str());
+                ImGui::TextWrapped("%s", p.best.result.verdict.c_str());
+                if (!p.skipReason.empty()) ImGui::TextColored(theme::v4(IM_COL32(230, 170, 60, 255)), "not picked: %s", p.skipReason.c_str());
+                std::string ai = p.aiReason.empty() ? "" : aiName(cfg_) + (p.aiKeep ? " - trade: " : " - skip: ") + p.aiReason;
+                if (!ai.empty() || !p.news.empty())
+                    ImGui::TextWrapped("%s%s", ai.c_str(), p.news.empty() ? "" : ("  (" + std::to_string(p.news.size()) + " news)").c_str());
                 if (!p.news.empty() && ImGui::IsItemHovered()) {
                     ImGui::BeginTooltip();
                     ImGui::PushTextWrapPos(520);

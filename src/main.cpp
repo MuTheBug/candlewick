@@ -23,6 +23,7 @@
 #include "ai/claude_cli.hpp"
 #include "ai/prompt.hpp"
 #include "auto/auto_trader.hpp"
+#include "notify/notifier.hpp"
 #include "backtest/lab.hpp"
 #include "backtest/scanner.hpp"
 #include "trading/bybit_broker.hpp"
@@ -68,6 +69,9 @@ struct AutoArgs {
     double balance = 0;
     bool yesLive = false;
     bool scanOnly = false;
+    bool resumePaused = false;
+    bool resetHighWater = false;
+    bool testAlert = false;
     std::string error;
 };
 
@@ -108,7 +112,7 @@ AutoArgs parseAutoArgs(int argc, char** argv, int from, cw::Config& cfg) {
             else t.tfIndex = found;
         } else if (k == "--pairs") t.pairs = std::clamp(std::atoi(val().c_str()), 1, 20);
         else if (k == "--universe") t.universe = std::clamp(std::atoi(val().c_str()), 1, 100);
-        else if (k == "--bars") t.bars = std::clamp(std::atoi(val().c_str()), 500, 10000);
+        else if (k == "--bars") t.bars = std::clamp(std::atoi(val().c_str()), 500, 20000);
         else if (k == "--min-turnover") t.minTurnoverMillions = std::max(0.0, std::atof(val().c_str()));
         else if (k == "--symbols") t.symbols = val();
         else if (k == "--rescan") t.rescanHours = std::clamp(std::atof(val().c_str()), 1.0, 720.0);
@@ -123,6 +127,16 @@ AutoArgs parseAutoArgs(int argc, char** argv, int from, cw::Config& cfg) {
         else if (k == "--leverage") l.maxLeverage = std::clamp(std::atoi(val().c_str()), 1, 50);
         else if (k == "--daily-loss") l.maxDailyLossPct = std::clamp(std::atof(val().c_str()), 0.1, 100.0);
         else if (k == "--total-risk") t.maxTotalRiskPct = std::clamp(std::atof(val().c_str()), 0.1, 50.0);
+        else if (k == "--side-risk") t.maxSameSideRiskPct = std::clamp(std::atof(val().c_str()), 0.1, 50.0);
+        else if (k == "--drawdown-stop") {
+            t.ddStopPct = std::clamp(std::atof(val().c_str()), 1.0, 99.0);
+            t.ddQuarterPct = std::min(t.ddQuarterPct, t.ddStopPct);
+            t.ddHalfPct = std::min(t.ddHalfPct, t.ddQuarterPct);
+        } else if (k == "--no-watchdog") t.watchdog = false;
+        else if (k == "--resume-paused") a.resumePaused = true;
+        else if (k == "--reset-high-water") a.resetHighWater = true;
+        else if (k == "--telegram-chat") cfg.alerts.telegramChatId = val();
+        else if (k == "--test-alert") a.testAlert = true;
         else if (k == "--balance") a.balance = std::max(10.0, std::atof(val().c_str()));
         else if (k == "--yes-live") a.yesLive = true;
         else a.error = "unknown option " + k;
@@ -134,13 +148,17 @@ AutoArgs parseAutoArgs(int argc, char** argv, int from, cw::Config& cfg) {
 void printScan(const cw::bt::ScanResult& r, const std::string& ai) {
     using namespace cw;
     for (const auto& w : r.warnings) std::printf("note: %s\n", w.c_str());
-    std::printf("\n%-14s %-52s %7s %8s %8s %6s %6s  %s\n", "pair", "best strategy", "trades", "train", "test", "valid",
-                "risk", ai.c_str());
+    std::printf("\n%-14s %-46s %6s %8s %6s %6s %8s %6s %6s\n", "pair", "best strategy (development data)", "trades",
+                "dev", "t", "luck", "holdout", "valid", "risk");
     for (const auto& p : r.pairs) {
-        std::printf("%s%-13s %-52.52s %7d %+7.1f%% %+7.1f%% %6s %5.2f%%  %s\n", p.picked ? "*" : " ", p.symbol.c_str(),
-                    p.best.spec.name.c_str(), p.best.result.all.trades, p.best.result.train.netPct,
-                    p.best.result.test.netPct, p.best.result.validated ? "yes" : "no", p.riskPct,
-                    p.aiReason.empty() ? "" : ((p.aiKeep ? "trade: " : "skip: ") + p.aiReason.substr(0, 90)).c_str());
+        const auto& res = p.best.result;
+        std::printf("%s%-13s %-46.46s %6d %+7.1f%% %6.2f %6.2f %+7.1f%% %6s %5.2f%%\n", p.picked ? "*" : " ", p.symbol.c_str(),
+                    p.best.spec.name.c_str(), res.train.trades, res.train.netPct, res.train.tStat, res.luckThreshold,
+                    res.test.netPct, res.validated ? "yes" : "no", p.riskPct);
+        std::printf("               %s\n", res.verdict.c_str());
+        if (!p.skipReason.empty()) std::printf("               not picked: %s\n", p.skipReason.c_str());
+        if (!p.aiReason.empty())
+            std::printf("               %s %s: %s\n", ai.c_str(), p.aiKeep ? "trade" : "skip", p.aiReason.substr(0, 160).c_str());
     }
     std::printf("\n* = picked to trade");
     if (!r.picks.empty()) {
@@ -156,6 +174,7 @@ int runAuto(int argc, char** argv, int from, bool scanOnly) {
     Config cfg = loadConfig();
     KeyStore keys = loadKeys();
     cfg.aiApiKey = keys.aiKey;
+    cfg.telegramToken = keys.telegramToken;
     AutoArgs args = parseAutoArgs(argc, argv, from, cfg);
     if (!args.error.empty()) {
         std::fprintf(stderr, "%s\n", args.error.c_str());
@@ -202,9 +221,14 @@ int runAuto(int argc, char** argv, int from, bool scanOnly) {
         return 0;
     }
 
-    std::printf("  risk: max %s%% per trade (%s Kelly), max %s%% open across pairs, max leverage %dx, daily loss stop %s%%\n",
+    std::printf("  risk: max %s%% per trade (%s Kelly), max %s%% open across pairs (%s%% per side), max leverage %dx, daily loss stop %s%%\n",
                 fmt(l.maxRiskPerTradePct, 2).c_str(), t.sizing == 2 ? "full" : t.sizing == 1 ? "1/2" : "1/4",
-                fmt(t.maxTotalRiskPct, 2).c_str(), l.maxLeverage, fmt(l.maxDailyLossPct, 2).c_str());
+                fmt(t.maxTotalRiskPct, 2).c_str(), fmt(t.maxSameSideRiskPct, 2).c_str(), l.maxLeverage,
+                fmt(l.maxDailyLossPct, 2).c_str());
+    std::printf("  drawdown from the high: risk x0.5 at %s%%, x0.25 at %s%%, no new trades at %s%%; watchdog %s; Telegram %s\n",
+                fmt(t.ddHalfPct, 0).c_str(), fmt(t.ddQuarterPct, 0).c_str(), fmt(t.ddStopPct, 0).c_str(),
+                t.watchdog ? "on" : "off",
+                !cfg.telegramToken.empty() && !cfg.alerts.telegramChatId.empty() ? "on" : "off");
     std::shared_ptr<Broker> broker;
     if (args.env == TradeEnv::Paper) {
         auto paper = std::make_shared<PaperBroker>(dataDir() + "/paper_auto.json",
@@ -249,7 +273,15 @@ int runAuto(int argc, char** argv, int from, bool scanOnly) {
     }
     std::signal(SIGINT, onStopSignal);
     std::signal(SIGTERM, onStopSignal);
+    if (args.testAlert) {
+        Notifier n(cfg.telegramToken, cfg.alerts.telegramChatId);
+        std::string err = n.sendNow("test alert from the terminal");
+        std::printf("Telegram test: %s\n", err.empty() ? "sent" : err.c_str());
+        if (!err.empty()) return 1;
+    }
     AutoTrader at(broker, bybit::endpointsFor(args.env).marketRest, cfg);
+    if (args.resumePaused) at.resumePair("*");
+    if (args.resetHighWater) at.resetHighWater();
     at.setLogSink([](const std::string& line) {
         std::printf("%s\n", line.c_str());
         std::fflush(stdout);
@@ -265,8 +297,12 @@ int runAuto(int argc, char** argv, int from, bool scanOnly) {
             std::string pos;
             for (const auto& p : broker->positions())
                 pos += " " + p.symbol + (p.size > 0 ? " long " : " short ") + (p.upnl >= 0 ? "+" : "") + fmt(p.upnl, 2);
-            std::printf("%s  status: %s | equity %s | trades today %d | positions:%s\n", fmtTime(nowSeconds(), true, true).c_str(),
-                        st.phase.c_str(), fmt(st.account.equity, 2).c_str(), st.tradesToday, pos.empty() ? " none" : pos.c_str());
+            int paused = 0;
+            for (const auto& s : st.slots) paused += s.paused ? 1 : 0;
+            std::printf("%s  status: %s | equity %s | drawdown %s%% (risk x%s)%s | trades today %d | paused pairs %d | positions:%s\n",
+                        fmtTime(nowSeconds(), true, true).c_str(), st.phase.c_str(), fmt(st.account.equity, 2).c_str(),
+                        fmt(st.drawdownPct, 1).c_str(), fmt(st.riskScale, 2).c_str(), st.drawdownStop ? " STOPPED" : "",
+                        st.tradesToday, paused, pos.empty() ? " none" : pos.c_str());
             std::fflush(stdout);
         }
     }
@@ -280,7 +316,11 @@ int runAuto(int argc, char** argv, int from, bool scanOnly) {
 int runBacktest(const std::string& symbol, const std::string& tfLabel, int bars, int rounds) {
     using namespace cw;
     Config cfg = loadConfig();
-    cfg.aiApiKey = loadKeys().aiKey;
+    {
+        KeyStore ks = loadKeys();
+        cfg.aiApiKey = ks.aiKey;
+        cfg.telegramToken = ks.telegramToken;
+    }
     int tf = -1;
     for (size_t i = 0; i < kTimeframes.size(); ++i)
         if (tfLabel == kTimeframes[i].label || tfLabel == kTimeframes[i].api) tf = static_cast<int>(i);
@@ -318,17 +358,18 @@ int runBacktest(const std::string& symbol, const std::string& tfLabel, int bars,
         return 1;
     }
     for (const auto& w : res->warnings) std::printf("warning: %s\n", w.c_str());
-    std::printf("%s %s: %zu bars %s .. %s UTC; buy & hold %+.1f%% (train %+.1f%%, test %+.1f%%)\n", symbol.c_str(),
+    std::printf("%s %s: %zu bars %s .. %s UTC; buy & hold %+.1f%% (development %+.1f%%, holdout %+.1f%%)\n", symbol.c_str(),
                 req.tf.label, res->candles.size(), fmtTime(res->candles.front().t, false).c_str(),
                 fmtTime(res->candles.back().t, false).c_str(), res->buyHoldPct, res->buyHoldTrainPct, res->buyHoldTestPct);
-    std::printf("%d built-in + %d AI strategies tested. Top 10 (ranked by the weaker of train and test):\n",
-                res->libraryCount, res->aiCount);
-    std::printf("  %-62s %6s %8s %8s %7s %5s  %s\n", "strategy", "trades", "train", "test", "maxDD", "win", "ok");
+    std::printf("%d built-in + %d AI strategies tested. Luck bar (shuffled prices): t=%.2f. Funding %s.\n",
+                res->libraryCount, res->aiCount, res->luckThreshold, res->fundingIncluded ? "included" : "not available");
+    std::printf("Top 10, ranked on the development data only:\n");
+    std::printf("  %-56s %6s %8s %6s %8s %7s  %s\n", "strategy", "trades", "dev", "t", "holdout", "maxDD", "checks");
     for (size_t i = 0; i < res->entries.size() && i < 10; ++i) {
         const auto& e = res->entries[i];
-        std::printf("  %-62.62s %6d %+7.1f%% %+7.1f%% %6.1f%% %4.0f%%  %s\n", e.spec.name.c_str(), e.result.all.trades,
-                    e.result.train.netPct, e.result.test.netPct, e.result.all.maxDrawdownPct, e.result.all.winRate,
-                    e.result.validated ? "validated" : "-");
+        std::printf("  %-56.56s %6d %+7.1f%% %6.2f %+7.1f%% %6.1f%%  %s\n", e.spec.name.c_str(), e.result.train.trades,
+                    e.result.train.netPct, e.result.train.tStat, e.result.test.netPct, e.result.all.maxDrawdownPct,
+                    e.result.verdict.c_str());
     }
     if (!res->aiNotes.empty()) std::printf("\n%s notes:\n%s\n", req.aiName.c_str(), res->aiNotes.c_str());
     if (res->aiTokens || res->aiCost > 0) std::printf("AI usage: $%.4f, %ld tokens\n", res->aiCost, res->aiTokens);
@@ -378,7 +419,11 @@ int runDecide(const std::string& symbol, const std::string& tfLabel) {
     a.env = TradeEnv::Paper;
     a.account = paper.account();
 
-    cfg.aiApiKey = loadKeys().aiKey;
+    {
+        KeyStore ks = loadKeys();
+        cfg.aiApiKey = ks.aiKey;
+        cfg.telegramToken = ks.telegramToken;
+    }
     ClaudeRequest req = aiRequest(cfg);
     req.systemPrompt = autopilotSystemPrompt();
     req.jsonSchema = decisionSchema();
@@ -512,9 +557,11 @@ int main(int argc, char** argv) {
                         "  --scan [options]        backtest the most liquid pairs and suggest which to trade\n"
                         "  --auto [options]        trade automatically from the terminal until Ctrl+C\n"
                         "      --env paper|demo|testnet|live   --mode rules|ai-check|ai   --tf 1h\n"
-                        "      --pairs 3 --universe 20 --min-turnover 50 --symbols BTCUSDT,ETHUSDT --bars 2000\n"
+                        "      --pairs 3 --universe 20 --min-turnover 50 --symbols BTCUSDT,ETHUSDT --bars 4000\n"
                         "      --no-news --no-ai-scan --include-tradfi --rescan 24 --sizing conservative|balanced|aggressive\n"
-                        "      --risk 1 --leverage 3 --daily-loss 3 --total-risk 3 --balance 10000 (paper) --yes-live\n"
+                        "      --risk 1 --leverage 3 --daily-loss 3 --total-risk 3 --side-risk 2 --drawdown-stop 20\n"
+                        "      --balance 10000 (paper) --yes-live --no-watchdog --resume-paused --reset-high-water\n"
+                        "      --telegram-chat ID --test-alert   (bot token: CANDLEWICK_TELEGRAM_TOKEN or the app's Alerts settings)\n"
                         "      (defaults come from the app's Auto Trader settings)\n"
                         "  --decide SYMBOL [TF]    dry-run one autopilot decision (e.g. --decide ETHUSDT 4h);\n"
                         "                          asks the AI and runs the risk checks, never places an order\n"
