@@ -109,10 +109,20 @@ AutoArgs parseAutoArgs(int argc, char** argv, int from, cw::Config& cfg) {
             for (int j = 3; j <= 10; ++j)
                 if (v == kTimeframes[static_cast<size_t>(j)].label) found = j;
             if (found < 0) a.error = "--tf must be one of 15m 30m 1h 2h 4h 6h 12h 1D";
-            else t.tfIndex = found;
+            else {
+                t.tfIndex = found;
+                t.allTimeframes = false;  // one timeframe asked for
+            }
+        } else if (k == "--all-timeframes") {
+            t.allTimeframes = true;
+        } else if (k == "--tailor") {
+            t.tailorPairs = std::clamp(std::atoi(val().c_str()), 0, 20);
+            if (t.tailorPairs > 0) t.aiInScan = true;
+        } else if (k == "--no-fill") {
+            t.fillUniverse = false;
         } else if (k == "--pairs") t.pairs = std::clamp(std::atoi(val().c_str()), 1, 20);
         else if (k == "--universe") t.universe = std::clamp(std::atoi(val().c_str()), 1, 100);
-        else if (k == "--bars") t.bars = std::clamp(std::atoi(val().c_str()), 500, 20000);
+        else if (k == "--bars") t.bars = std::clamp(std::atoi(val().c_str()), 1000, 20000);
         else if (k == "--min-turnover") t.minTurnoverMillions = std::max(0.0, std::atof(val().c_str()));
         else if (k == "--symbols") t.symbols = val();
         else if (k == "--rescan") t.rescanHours = std::clamp(std::atof(val().c_str()), 1.0, 720.0);
@@ -148,13 +158,14 @@ AutoArgs parseAutoArgs(int argc, char** argv, int from, cw::Config& cfg) {
 void printScan(const cw::bt::ScanResult& r, const std::string& ai) {
     using namespace cw;
     for (const auto& w : r.warnings) std::printf("note: %s\n", w.c_str());
-    std::printf("\n%-14s %-46s %6s %8s %6s %6s %8s %6s %6s\n", "pair", "best strategy (development data)", "trades",
+    std::printf("\n%-14s %-4s %-46s %6s %8s %6s %6s %8s %6s %6s\n", "pair", "tf", "best strategy (development data)", "trades",
                 "dev", "t", "luck", "holdout", "valid", "risk");
     for (const auto& p : r.pairs) {
         const auto& res = p.best.result;
-        std::printf("%s%-13s %-46.46s %6d %+7.1f%% %6.2f %6.2f %+7.1f%% %6s %5.2f%%\n", p.picked ? "*" : " ", p.symbol.c_str(),
-                    p.best.spec.name.c_str(), res.train.trades, res.train.netPct, res.train.tStat, res.luckThreshold,
-                    res.test.netPct, res.validated ? "yes" : "no", p.riskPct);
+        std::printf("%s%-13s %-4s %-46.46s %6d %+7.1f%% %6.2f %6.2f %+7.1f%% %6s %5.2f%%\n", p.picked ? "*" : " ", p.symbol.c_str(),
+                    kTimeframes[static_cast<size_t>(p.tfIndex)].label, (std::string(p.best.round > 0 ? "[AI] " : "") + p.best.spec.name).c_str(),
+                    res.train.trades, res.train.netPct, res.train.tStat, res.luckThreshold, res.test.netPct,
+                    res.validated ? "yes" : "no", p.riskPct);
         std::printf("               %s\n", res.verdict.c_str());
         if (!p.skipReason.empty()) std::printf("               not picked: %s\n", p.skipReason.c_str());
         if (!p.aiReason.empty())
@@ -183,7 +194,8 @@ int runAuto(int argc, char** argv, int from, bool scanOnly) {
     const auto& t = cfg.autoTrade;
     const auto& l = cfg.autopilot.limits;
     std::printf("Candlewick %s\n", scanOnly ? "pair scan" : ("auto trader on " + std::string(envLabel(args.env))).c_str());
-    std::printf("  timeframe %s, %s%s, %d pairs, news %s, AI %s (%s)\n", kTimeframes[static_cast<size_t>(t.tfIndex)].label,
+    std::printf("  timeframe %s, %s%s, %d pairs, news %s, AI %s (%s)\n",
+                t.allTimeframes ? "30m-12h (each pair on its best)" : kTimeframes[static_cast<size_t>(t.tfIndex)].label,
                 t.symbols.empty() ? ("top " + std::to_string(t.universe) + " pairs with turnover >= " +
                                      fmt(t.minTurnoverMillions, 0) + "M").c_str()
                                   : ("symbols " + t.symbols).c_str(),
@@ -191,23 +203,7 @@ int runAuto(int argc, char** argv, int from, bool scanOnly) {
                 t.aiInScan || (!scanOnly && t.mode != AutoMode::Rules) ? "on" : "off", aiName(cfg).c_str());
     if (!scanOnly) std::printf("  mode: %s\n", autoModeName(t.mode));
     if (scanOnly) {
-        bt::ScanSettings s;
-        s.tfIndex = t.tfIndex;
-        s.bars = t.bars;
-        s.universe = t.universe;
-        s.minTurnoverMillions = t.minTurnoverMillions;
-        for (size_t p = 0, q; p < t.symbols.size(); p = q + 1) {
-            q = t.symbols.find_first_of(", ", p);
-            if (q == std::string::npos) q = t.symbols.size();
-            std::string sym = toUpper(trim(t.symbols.substr(p, q - p)));
-            if (!sym.empty()) s.symbols.push_back(sym);
-        }
-        s.picks = t.pairs;
-        s.useAi = t.aiInScan;
-        s.useNews = t.useNews;
-        s.cryptoOnly = t.cryptoOnly;
-        s.kellyFraction = kellyFractionFor(t.sizing);
-        s.maxRiskPct = l.maxRiskPerTradePct;
+        bt::ScanSettings s = scanSettingsFrom(cfg);
         std::string last;
         auto r = bt::runScan(bybit::endpointsFor(TradeEnv::Paper).marketRest, s, aiRequest(cfg), aiName(cfg), nullptr,
                              [&](const std::string& st, float) {
@@ -556,7 +552,9 @@ int main(int argc, char** argv) {
                         "                          (and AI proposals if AI_ROUNDS > 0) and print the best\n"
                         "  --scan [options]        backtest the most liquid pairs and suggest which to trade\n"
                         "  --auto [options]        trade automatically from the terminal until Ctrl+C\n"
-                        "      --env paper|demo|testnet|live   --mode rules|ai-check|ai   --tf 1h\n"
+                        "      --env paper|demo|testnet|live   --mode rules|ai-check|ai\n"
+                        "      --all-timeframes (30m-12h, each pair on its best) or --tf 1h (one timeframe)\n"
+                        "      --tailor 6 (AI designs strategies for the 6 most promising pairs; 0 = off) --no-fill\n"
                         "      --pairs 3 --universe 20 --min-turnover 50 --symbols BTCUSDT,ETHUSDT --bars 4000\n"
                         "      --no-news --no-ai-scan --include-tradfi --rescan 24 --sizing conservative|balanced|aggressive\n"
                         "      --risk 1 --leverage 3 --daily-loss 3 --total-risk 3 --side-risk 2 --drawdown-stop 20\n"
@@ -568,7 +566,7 @@ int main(int argc, char** argv) {
                         "  --version               print the version\n"
                         "Developer options (screenshots):\n"
                         "  --screenshot FILE.ppm [--screenshot-after SECONDS]\n"
-                        "  --tab trade|claude|autopilot|book|watchlist   --open settings|indicators\n"
+                        "  --tab trade|claude|autopilot|book|watchlist   --open settings|indicators|auto\n"
                         "  --input-test PREFIX     scripted drag/zoom/swipe with screenshots\n"
                         "  --auto-strategy         ask the AI for a strategy once data is loaded\n"
                         "  --auto-lab / --auto-scan   run the Strategy Lab / a 5-pair scan once\n"

@@ -50,6 +50,7 @@ void App::devSetup(const std::string& tab, const std::string& open) {
     devTab_ = tab;
     showSettings_ = open == "settings";
     showIndicators_ = open == "indicators";
+    showAuto_ = showAuto_ || open == "auto";
 }
 
 void App::shutdown() {

@@ -3,8 +3,8 @@
 //
 // Simulation (no look-ahead):
 //  * Signals are read on the CLOSE of a bar; orders fill at the OPEN of the
-//    next bar with slippage against you (a base amount plus more on volatile
-//    bars).
+//    next bar with slippage against you. Stop-loss fills slip more, in
+//    proportion to how volatile the market is.
 //  * Stop-loss and take-profit are checked inside every bar after entry; if
 //    one bar touches both, the stop counts. A bar that opens past the stop
 //    fills at its open. Trailing / break-even stops move after each close.
@@ -42,8 +42,8 @@ namespace cw::bt {
 struct Config {
     double startEquity = 10000;
     double feeRate = 0.00055;    // per side (Bybit taker)
-    double slippagePct = 0.02;   // base slippage on market fills, % against you
-    double volSlippage = 0.05;   // extra slippage = this x the bar's ATR in % of price
+    double slippagePct = 0.02;   // slippage on every market fill, % against you (more on thin markets)
+    double volSlippage = 0.02;   // stop-loss fills slip more: extra = this x ATR(14) in % of price
     double maxLeverage = 5;
     double holdoutFrac = 0.2;    // last part of the data, never used to choose
     int folds = 4;               // consecutive periods inside the development part
@@ -126,6 +126,7 @@ struct Candidate {
     Spec spec;
     Result result;
     int round = 0;  // 0 = built-in library, 1.. = AI round
+    int tfIndex = -1;  // timeframe it was tested on (scanner; -1 = the only one)
 };
 
 // Same bars in random order (each bar keeps its own shape and move).

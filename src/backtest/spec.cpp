@@ -13,7 +13,7 @@ using json = nlohmann::json;
 
 namespace {
 
-const std::vector<std::string> kPriceFields = {"open", "high", "low", "close", "hl2", "hlc3", "volume"};
+const std::vector<std::string> kPriceFields = {"open", "high", "low", "close", "hl2", "hlc3", "volume", "hour", "weekday"};
 
 // Output line names of each registered indicator, found by running it once.
 const std::vector<std::string>& lineNames(const std::string& id) {
@@ -129,7 +129,9 @@ std::string operandText(const Operand& o) {
     std::string base;
     switch (o.kind) {
         case Operand::Kind::Value: return num(o.value);
-        case Operand::Kind::Price: base = o.field; break;
+        case Operand::Kind::Price:
+            base = o.field == "hour" ? "UTC hour of the bar" : o.field == "weekday" ? "weekday (0 Mon .. 6 Sun)" : o.field;
+            break;
         case Operand::Kind::Indicator: {
             ind::Instance inst;
             inst.id = o.id;

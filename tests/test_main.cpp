@@ -1198,6 +1198,7 @@ TEST(auto_trader_scores_closed_trades_and_pauses) {
     slot.ins = ins;
     slot.spec = btLongAbove105();
     slot.expect = {0.3, 2, 3.0};  // streak limit 4
+    slot.tfIndex = 7;             // trades on 4h
     for (int k = 0; k < 4; ++k) {
         paper->onPrice("BTCUSDT", 100);
         OrderRequest r;
@@ -1236,9 +1237,104 @@ TEST(auto_trader_scores_closed_trades_and_pauses) {
         CHECK(s.spec.name == slot.spec.name);
         CHECK(s.ins.tickSizeStr == "0.10" && s.ins.qtyStep == 0.001);  // saved contract details (exchange unreachable)
         CHECK(s.expect.maxLossStreak == 2);
+        CHECK(s.tfIndex == 7);
     }
     CHECK(std::filesystem::exists(AutoTrader::statePath(TradeEnv::Paper)));
     CHECK(AutoTrader::statePath(TradeEnv::Paper).rfind("/tmp/cw_", 0) == 0);  // never the real data folder
+}
+
+// ---- tailoring, calendar fields, costs, per-pair timeframe --------------------------------
+
+TEST(calendar_fields_hour_and_weekday) {
+    std::vector<Candle> c(3);
+    c[0].t = 1796112000;           // 2026-12-01 08:00 UTC, a Tuesday
+    c[1].t = 1796112000 + 5 * 3600; // 13:00
+    c[2].t = 1796112000 + 4 * 86400; // Saturday 08:00
+    for (auto& k : c) k.o = k.h = k.l = k.c = 1;
+    bt::Evaluator ev(c);
+    bt::Operand hour, wd;
+    hour.kind = wd.kind = bt::Operand::Kind::Price;
+    hour.field = "hour";
+    wd.field = "weekday";
+    CHECK(ev.value(hour, 0) == 8);
+    CHECK(ev.value(hour, 1) == 13);
+    CHECK(ev.value(wd, 0) == 1);  // Tuesday
+    CHECK(ev.value(wd, 2) == 5);  // Saturday
+    std::string err;
+    auto spec = bt::parseSpec(nlohmann::json::parse(
+        R"({"name":"US session","direction":"long","entry_long":{"mode":"all","conditions":[{"left":{"type":"price","field":"hour"},"op":">=","right":{"type":"value","value":13}}]},"entry_short":{"mode":"all","conditions":[]},"stop":{"type":"atr","value":2,"period":14},"target":{"type":"r","value":2,"period":14}})"), &err);
+    CHECK(spec.has_value() && err.empty());
+    if (spec) CHECK(bt::describe(*spec).find("UTC hour") != std::string::npos);
+}
+
+TEST(entry_slippage_does_not_grow_with_bar_size) {
+    // A huge volatility factor must not touch entries and exits at the open, only stop fills.
+    auto c = btSeries(40, {{106.2, 107, 105.5, 106.8}, {107, 111, 106.5, 110}, {110, 110.5, 109, 109.5}});
+    bt::Config cfg;
+    cfg.slippagePct = 0;
+    cfg.volSlippage = 10;
+    bt::Evaluator ev(c);
+    auto r = bt::run(btLongAbove105(), ev, cfg);
+    CHECK(!r.trades.empty());
+    if (!r.trades.empty()) CHECK_NEAR(r.trades[0].entry, 106.2, 1e-9);
+    // A stop fill does slip with volatility.
+    auto stopped = btSeries(40, {{106.2, 106.5, 103.0, 103.5}});
+    bt::Evaluator ev2(stopped);
+    auto r2 = bt::run(btLongAbove105(), ev2, cfg);
+    CHECK(!r2.trades.empty());
+    if (!r2.trades.empty()) CHECK(r2.trades[0].exit < r2.trades[0].initialStop - 1e-6);
+}
+
+TEST(ai_never_sees_the_holdout) {
+    auto c = randomWalk(1500, 42);
+    bt::Config cfg;
+    size_t split = static_cast<size_t>(std::floor(c.size() * (1.0 - cfg.holdoutFrac)));
+    // The market profile only reads the development part.
+    std::string p1 = bt::marketProfile(c, split, kTimeframes[5], {});
+    auto changed = c;
+    for (size_t i = split; i < changed.size(); ++i) {
+        changed[i].c *= 3;
+        changed[i].h *= 3;
+    }
+    CHECK(bt::marketProfile(changed, split, kTimeframes[5], {}) == p1);
+    // The tailoring prompt prints no holdout result.
+    bt::Evaluator ev(c);
+    std::vector<bt::Candidate> ranked;
+    for (const auto& spec : bt::libraryStrategies()) {
+        ranked.push_back({spec, bt::run(spec, ev, cfg), 0});
+        if (ranked.size() >= 10) break;
+    }
+    std::string prompt = bt::tailorPrompt("TESTUSDT", kTimeframes[5], c, cfg, ranked, 4);
+    auto tampered = ranked;
+    for (auto& e : tampered) {
+        e.result.test.netPct = 987.6;
+        e.result.test.trades = 543;
+        e.result.holdoutOk = !e.result.holdoutOk;
+        e.result.validated = !e.result.validated;
+        e.result.verdict = "holdout secret";
+    }
+    CHECK(bt::tailorPrompt("TESTUSDT", kTimeframes[5], changed, cfg, tampered, 4) == prompt);
+    CHECK(prompt.find("987.6") == std::string::npos && prompt.find("holdout secret") == std::string::npos);
+    for (const auto& e : ranked) CHECK(bt::devSummary(e.result, cfg).find("holdout") == std::string::npos);
+}
+
+TEST(rank_ignores_huge_t_from_tiny_samples) {
+    bt::Config cfg;
+    bt::Result tiny, good;
+    tiny.train.trades = 2;
+    tiny.train.netPct = 3;
+    tiny.train.tStat = 9903;  // two almost identical trades
+    tiny.foldNet = {1, 1, 1, 1};
+    tiny.foldsPositive = 4;
+    good.train.trades = 40;
+    good.train.netPct = 20;
+    good.train.tStat = 2.5;
+    good.foldNet = {1, 1, 1, -1};
+    good.foldsPositive = 3;
+    bt::applyGates(tiny, cfg);
+    bt::applyGates(good, cfg);
+    CHECK(good.passesDev && !tiny.passesDev);
+    CHECK(good.rankKey > tiny.rankKey);
 }
 
 int main() {

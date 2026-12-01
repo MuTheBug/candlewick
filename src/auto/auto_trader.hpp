@@ -35,6 +35,7 @@
 #include <atomic>
 #include <deque>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -53,6 +54,10 @@
 
 namespace cw {
 
+// Scan settings from the Auto Trader settings (shared by the window, the
+// Auto Trader and the terminal).
+bt::ScanSettings scanSettingsFrom(const Config& cfg);
+
 // A live position opened by the Auto Trader, kept to score it when it closes.
 struct OpenTrade {
     bool active = false;
@@ -64,6 +69,7 @@ struct OpenTrade {
 
 struct AutoSlot {
     std::string symbol;
+    int tfIndex = 5;          // the timeframe this pair trades on (its best in the scan)
     Instrument ins;
     bt::Spec spec;
     bt::Stats train, test;    // development and holdout results
@@ -153,7 +159,8 @@ private:
     void setPhase(const std::string& p);
     void refreshAccount(bool force);
     void pollPrices();
-    void runScanNow();
+    void startScan();                  // runs the scan on its own thread; trading continues meanwhile
+    void applyScan(bt::ScanResult r);  // rotates pairs (trading thread)
     void applyRequests();
     void trackClosedTrades();
     void handleBar(AutoSlot& slot, const std::vector<Candle>& closed);
@@ -185,6 +192,8 @@ private:
     mutable std::mutex mu_;
     AutoStatus st_;
     std::set<std::string> resumeRequests_;  // guarded by mu_
+    std::future<bt::ScanResult> scanFuture_;
+    std::string scanStatus_;                // guarded by mu_
     std::map<std::string, Ticker> tickers_;
     std::set<std::string> unmanagedLogged_;
     double lastRefresh_ = 0, lastPrices_ = 0, lastSave_ = 0;

@@ -112,7 +112,9 @@ const char* kFormatDoc = R"(Strategy JSON format (the engine can only run strate
  "max_bars": integer (0 = no time exit), "risk_pct": number (0.25 to 2)}
 condition: {"left": operand, "op": ">" | "<" | ">=" | "<=" | "crosses_above" | "crosses_below", "right": operand}
 operand (give every field; unused ones may be 0 / "" / []):
-  {"type": "price", "field": "open|high|low|close|hl2|hlc3|volume", "id": "", "params": [], "line": 0, "shift": 0, "value": 0}
+  {"type": "price", "field": "open|high|low|close|hl2|hlc3|volume|hour|weekday", "id": "", "params": [], "line": 0, "shift": 0, "value": 0}
+  hour = the bar's opening hour in UTC (0-23), weekday = 0 Monday .. 6 Sunday: use them for session or weekend effects,
+  e.g. {"left": hour, "op": ">=", "right": value 13} and {"left": hour, "op": "<", "right": value 21} for the US session.
   {"type": "indicator", "field": "close", "id": "<indicator id>", "params": [..], "line": <output line>, "shift": 0, "value": 0}
   {"type": "value", "field": "close", "id": "", "params": [], "line": 0, "shift": 0, "value": 30}
 "shift": 1 = the previous bar. Signals are read on closed bars; orders fill at the next bar's open.
@@ -148,6 +150,142 @@ std::string labSystemPrompt() {
            "the reference list. Write the notes for a learner: plain words, short sentences.";
 }
 
+std::string marketProfile(const std::vector<Candle>& c, size_t devEnd, const Timeframe& tf,
+                          const std::vector<std::pair<double, double>>& funding) {
+    devEnd = std::min(devEnd, c.size());
+    std::ostringstream o;
+    if (devEnd < 50) return "not enough data\n";
+    std::vector<double> r;
+    for (size_t i = 1; i < devEnd; ++i)
+        if (c[i - 1].c > 0 && c[i].c > 0) r.push_back(std::log(c[i].c / c[i - 1].c));
+    const double n = static_cast<double>(r.size());
+    double mean = 0, var = 0, absMean = 0;
+    for (double x : r) {
+        mean += x;
+        absMean += std::fabs(x);
+    }
+    mean /= n;
+    absMean /= n;
+    for (double x : r) var += (x - mean) * (x - mean);
+    var /= n;
+    double ac = 0;
+    for (size_t i = 1; i < r.size(); ++i) ac += (r[i] - mean) * (r[i - 1] - mean);
+    ac = var > 0 ? ac / (n * var) : 0;
+    const size_t q = 8;
+    double vq = 0;
+    size_t cnt = 0;
+    for (size_t i = q; i <= r.size(); ++i) {
+        double s = 0;
+        for (size_t k = i - q; k < i; ++k) s += r[k] - mean;
+        vq += s * s;
+        ++cnt;
+    }
+    double vr = cnt && var > 0 ? vq / cnt / (q * var) : 1;
+    double ema = c[0].c, alpha = 2.0 / 201.0, range = 0;
+    int above = 0, counted = 0;
+    for (size_t i = 0; i < devEnd; ++i) {
+        ema += alpha * (c[i].c - ema);
+        if (i >= 200) {
+            above += c[i].c > ema ? 1 : 0;
+            ++counted;
+        }
+        if (c[i].c > 0) range += (c[i].h - c[i].l) / c[i].c;
+    }
+    o << "Average bar range " << fmt(range / devEnd * 100, 2) << "%, average absolute bar return " << fmt(absMean * 100, 3)
+      << "%.\n";
+    o << "Lag-1 autocorrelation of bar returns " << fmt(ac, 3) << " (negative = moves tend to reverse, positive = they "
+      << "continue). Variance ratio over 8 bars " << fmt(vr, 2) << " (below 1 = mean reverting, above 1 = trending).\n";
+    if (counted > 0)
+        o << "Close above its EMA 200 on " << fmt(100.0 * above / counted, 0) << "% of bars. Buy and hold over the "
+          << "development part " << fmt(buyAndHoldPct(c, 0, devEnd - 1), 1) << "%.\n";
+    // Calendar effects (noisy: a t below 2 is weak evidence).
+    auto buckets = [&](int count, auto keyOf, auto label) {
+        std::vector<double> sum(static_cast<size_t>(count), 0), sq(static_cast<size_t>(count), 0);
+        std::vector<int> num(static_cast<size_t>(count), 0);
+        for (size_t i = 1; i < devEnd; ++i) {
+            if (c[i - 1].c <= 0 || c[i].c <= 0) continue;
+            double x = std::log(c[i].c / c[i - 1].c) * 100;
+            size_t k = static_cast<size_t>(keyOf(c[i].t));
+            sum[k] += x;
+            sq[k] += x * x;
+            ++num[k];
+        }
+        std::string line;
+        for (int k = 0; k < count; ++k) {
+            size_t u = static_cast<size_t>(k);
+            if (num[u] < 10) continue;
+            double m = sum[u] / num[u];
+            double sd = std::sqrt(std::max(0.0, sq[u] / num[u] - m * m));
+            double t = sd > 0 ? m / sd * std::sqrt(static_cast<double>(num[u])) : 0;
+            line += std::string(line.empty() ? "" : ", ") + label(k) + " " + (m >= 0 ? "+" : "") + fmt(m, 3) + "% (t " + fmt(t, 1) + ")";
+        }
+        return line;
+    };
+    if (tf.seconds <= 4 * 3600) {
+        o << "Average return of bars opening at each UTC hour: "
+          << buckets(24, [](double t) { return static_cast<int>(std::fmod(t, 86400.0) / 3600.0); },
+                     [](int h) { return std::string(h < 10 ? "0" : "") + std::to_string(h) + "h"; })
+          << ".\n";
+    }
+    static const char* days[] = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
+    if (tf.seconds <= 86400)
+        o << "Average bar return by weekday: "
+          << buckets(7, [](double t) { return static_cast<int>((static_cast<long long>(std::floor(t / 86400.0)) + 3) % 7); },
+                     [&](int d) { return std::string(days[d]); })
+          << ".\n";
+    double fsum = 0;
+    int fn = 0, fpos = 0;
+    for (const auto& f : funding)
+        if (f.first >= c[0].t && f.first < c[devEnd - 1].t) {
+            fsum += f.second;
+            ++fn;
+            fpos += f.second > 0 ? 1 : 0;
+        }
+    if (fn > 0)
+        o << "Funding: average " << fmt(fsum / fn * 100, 4) << "% per settlement, positive " << fmt(100.0 * fpos / fn, 0)
+          << "% of the time (positive = longs pay shorts).\n";
+    return o.str();
+}
+
+std::string devSummary(const Result& r, const Config& cfg) {
+    std::ostringstream o;
+    o << statsLine(r.train) << ", profitable in " << r.foldsPositive << " of " << r.foldNet.size() << " periods";
+    int needFolds = static_cast<int>(std::ceil(0.75 * std::max(1, cfg.folds)));
+    if (r.train.trades < cfg.minDevTrades) o << " - too few trades";
+    else if (r.train.netPct <= 0) o << " - loses money";
+    else if (r.foldsPositive < needFolds) o << " - not steady across periods";
+    else if (!r.beatsLuck) o << " - edge below the luck bar " << fmt(r.luckThreshold, 2);
+    else if (r.robustShare >= 0 && !r.robust) o << " - fragile: only " << fmt(r.robustShare * 100, 0) << "% of nudged settings profitable";
+    else o << " - passes the development checks";
+    return o.str();
+}
+
+std::string tailorPrompt(const std::string& symbol, const Timeframe& tf, const std::vector<Candle>& c, const Config& cfg,
+                         const std::vector<Candidate>& ranked, int ideas) {
+    std::ostringstream o;
+    size_t split = static_cast<size_t>(std::floor(c.size() * (1.0 - cfg.holdoutFrac)));
+    o << "## Market: " << symbol << " USDT perpetual on Bybit, " << tf.label << " bars\n";
+    o << "Development data: " << split << " bars from " << fmtTime(c.front().t, false) << " to " << fmtTime(c[split - 1].t, false)
+      << " UTC. Later data is kept back as a final test and is not shown.\n\n";
+    o << "## How this market behaved in the development data\n" << marketProfile(c, split, tf, cfg.funding) << "\n";
+    if (!ranked.empty())
+        o << "## Luck bar\nOn shuffled copies of these prices (same moves, random order) the best built-in strategy reaches "
+          << "t = " << fmt(ranked.front().result.luckThreshold, 2) << ". A strategy must beat that to count.\n\n";
+    o << "## Best built-in strategies on the development data\n";
+    size_t shown = 0;
+    for (const auto& e : ranked) {
+        if (shown++ >= 8) break;
+        o << shown << ". " << e.spec.name << ": " << devSummary(e.result, cfg) << "\n   rules: " << toJson(e.spec).dump() << "\n";
+    }
+    o << "\n## " << kFormatDoc << "\n\n## Indicator reference (id, params in order, output lines)\n" << indicatorReference() << "\n";
+    o << "Design " << ideas << " strategies tailored to THIS market's character above (trend or mean reversion, "
+      << "volatility, hour/weekday effects, funding). Each must take at least 25 trades in the development data and "
+      << "pass: profitable in at least 3 of 4 consecutive periods, a per-trade t-statistic above the luck bar, and "
+      << "still profitable when its settings are nudged by about 20%. Prefer few conditions and standard settings; "
+      << "costs (0.055% fee per side, slippage, funding) are charged. Explain each idea in one sentence in notes.\n";
+    return o.str();
+}
+
 std::string labPrompt(const LabRequest& req, const std::vector<Candle>& c, const std::vector<LabEntry>& ranked,
                       const std::vector<LabEntry>& previousAi, int round) {
     std::ostringstream o;
@@ -160,6 +298,7 @@ std::string labPrompt(const LabRequest& req, const std::vector<Candle>& c, const
       << fmtTime(c.back().t, false) << " UTC. Development part ends at " << fmtTime(c[split].t, false)
       << " UTC; the rest is the holdout, which you are not shown.\n";
     o << "Buy and hold over the development part: " << fmt(buyAndHoldPct(c, 0, split), 1) << "%.\n";
+    o << "\n## How this market behaved in the development data\n" << marketProfile(c, split, req.tf, req.bt.funding) << "\n";
     if (!ranked.empty())
         o << "Luck bar: shuffled prices reach a t-statistic of " << fmt(ranked.front().result.luckThreshold, 2)
           << "; a real edge must beat it.\n\n";
@@ -170,21 +309,20 @@ std::string labPrompt(const LabRequest& req, const std::vector<Candle>& c, const
     for (const auto& e : ranked) {
         if (shown++ >= 10) break;
         o << shown << ". " << e.spec.name << (e.round > 0 ? " [your earlier idea]" : " [built-in]") << "\n";
-        o << "   development: " << statsLine(e.result.train) << ", profitable in " << e.result.foldsPositive << " of "
-          << e.result.foldNet.size() << " periods\n   check: " << e.result.verdict.substr(0, e.result.verdict.find("holdout")) << "\n";
+        o << "   development: " << devSummary(e.result, req.bt) << "\n";
         o << "   rules: " << toJson(e.spec).dump() << "\n";
     }
     if (round > 1 && !previousAi.empty()) {
         o << "\n## How your previous ideas did\n";
         for (const auto& e : previousAi)
-            o << "- " << e.spec.name << ": development " << statsLine(e.result.train) << "; "
-              << e.result.verdict.substr(0, e.result.verdict.find("holdout")) << "\n";
+            o << "- " << e.spec.name << ": development " << devSummary(e.result, req.bt) << "\n";
     }
     if (!trim(req.idea).empty()) o << "\n## What the user wants\n" << req.idea << "\n";
     if (round <= 1) {
         o << "\nPropose 4 new strategies for " << req.symbol << " " << req.tf.label
-          << " that you expect to pass the checks: profitable across the development periods, above the luck bar, "
-             "and robust to small changes of their settings. Explain briefly in notes why each might work here.\n";
+          << " tailored to how this market behaves (see above) that you expect to pass the checks: profitable across "
+             "the development periods, above the luck bar, and robust to small changes of their settings. Explain "
+             "briefly in notes why each fits this market.\n";
     } else {
         o << "\nPropose up to 3 refined strategies that improve on the best results above (change one thing at a "
              "time and keep what worked). Explain in notes what you changed and why.\n";

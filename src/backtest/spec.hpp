@@ -13,6 +13,8 @@
 //   condition: {"left": operand, "op": ">" | "<" | ">=" | "<=" | "crosses_above" | "crosses_below",
 //               "right": operand}
 //   operand:   {"type": "price" | "indicator" | "value", "field": "close", "id": "ema",
+//               (price fields: open high low close hl2 hlc3 volume, plus hour = UTC hour
+//               of the bar 0-23 and weekday = 0 Monday .. 6 Sunday)
 //               "params": [20], "line": 0, "shift": 0, "value": 0}
 //
 // Conditions are checked on CLOSED bars. "shift": 1 means the previous bar.

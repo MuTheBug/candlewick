@@ -193,6 +193,9 @@ Config loadConfig() {
             t.ddQuarterPct = std::clamp(a.value("ddQuarterPct", 10.0), t.ddHalfPct, 95.0);
             t.ddStopPct = std::clamp(a.value("ddStopPct", 20.0), t.ddQuarterPct, 99.0);
             t.watchdog = a.value("watchdog", true);
+            t.allTimeframes = a.value("allTimeframes", true);
+            t.tailorPairs = std::clamp(a.value("tailorPairs", 6), 0, 20);
+            t.fillUniverse = a.value("fillUniverse", true);
         }
         if (j.contains("alerts")) {
             const auto& al = j["alerts"];
@@ -288,7 +291,10 @@ std::string serializeConfig(const Config& c) {
                       {"ddHalfPct", t.ddHalfPct},
                       {"ddQuarterPct", t.ddQuarterPct},
                       {"ddStopPct", t.ddStopPct},
-                      {"watchdog", t.watchdog}};
+                      {"watchdog", t.watchdog},
+                      {"allTimeframes", t.allTimeframes},
+                      {"tailorPairs", t.tailorPairs},
+                      {"fillUniverse", t.fillUniverse}};
     j["alerts"] = {{"telegramChatId", c.alerts.telegramChatId},
                    {"trades", c.alerts.trades},
                    {"problems", c.alerts.problems},

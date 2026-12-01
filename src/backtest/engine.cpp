@@ -45,6 +45,9 @@ double Evaluator::value(const Operand& o, size_t bar) {
         if (o.field == "hl2") return (k.h + k.l) / 2;
         if (o.field == "hlc3") return (k.h + k.l + k.c) / 3;
         if (o.field == "volume") return k.v;
+        // Calendar fields of the bar's open time (UTC). 1970-01-01 was a Thursday.
+        if (o.field == "hour") return std::floor(std::fmod(k.t, 86400.0) / 3600.0);
+        if (o.field == "weekday") return static_cast<double>((static_cast<long long>(std::floor(k.t / 86400.0)) + 3) % 7);
         return k.c;
     }
     const ind::OutLine* l = lineFor(o);
@@ -219,14 +222,17 @@ Result run(const Spec& s, Evaluator& ev, const Config& cfg) {
     size_t fi = 0;  // next funding event
     while (fi < cfg.funding.size() && cfg.funding[fi].first <= c[0].t) ++fi;
 
-    // Slippage on a market fill at bar i: base plus a share of the bar's volatility.
-    auto slipAt = [&](size_t i) {
+    // A market order at the open slips by the base amount whatever the timeframe.
+    // A stop-loss is a market order fired into a fast move, so it slips more:
+    // a share of the recent volatility (ATR) on top.
+    const double slip = cfg.slippagePct / 100.0;
+    auto stopSlipAt = [&](size_t i) {
         double extra = 0;
         if (cfg.volSlippage > 0 && i > 0) {
             double a = ev.atr(14, i - 1);
             if (isNum(a) && c[i].o > 0) extra = cfg.volSlippage * a / c[i].o * 100.0;
         }
-        return (cfg.slippagePct + extra) / 100.0;
+        return slip + extra / 100.0;
     };
 
     auto closeTrade = [&](size_t bar, double price, const char* reason) {
@@ -256,7 +262,6 @@ Result run(const Spec& s, Evaluator& ev, const Config& cfg) {
             }
             ++fi;
         }
-        const double slip = slipAt(i);
         // 1) Orders placed at the previous close fill at this open.
         if (inPos && pendingExit) closeTrade(i, k.o * (cur.isLong ? 1 - slip : 1 + slip), pendingExitReason.c_str());
         pendingExit = false;
@@ -292,8 +297,9 @@ Result run(const Spec& s, Evaluator& ev, const Config& cfg) {
             bool hitStop = L ? k.l <= cur.stop : k.h >= cur.stop;
             bool hitTarget = cur.target > 0 && (L ? k.h >= cur.target : k.l <= cur.target);
             bool gapTarget = cur.target > 0 && (L ? k.o >= cur.target : k.o <= cur.target);
-            if (gapStop) closeTrade(i, k.o * (L ? 1 - slip : 1 + slip), "stop");
-            else if (hitStop) closeTrade(i, cur.stop * (L ? 1 - slip : 1 + slip), "stop");
+            const double ss = stopSlipAt(i);
+            if (gapStop) closeTrade(i, k.o * (L ? 1 - ss : 1 + ss), "stop");
+            else if (hitStop) closeTrade(i, cur.stop * (L ? 1 - ss : 1 + ss), "stop");
             else if (gapTarget && i > cur.entryBar) closeTrade(i, k.o, "target");
             else if (hitTarget) closeTrade(i, cur.target, "target");
         }
@@ -463,7 +469,10 @@ void applyGates(Result& r, const Config& cfg) {
     if (r.passesDev) level = 1;
     if (r.passesDev && r.beatsLuck) level = 2;
     if (level == 2 && r.robustShare >= 0) level = r.robust ? 3 : 1;
-    r.rankKey = level * 1000.0 + r.train.tStat - (r.train.trades < cfg.minDevTrades ? 500.0 : 0.0);
+    // The t-statistic only orders strategies within a level. It is capped: with
+    // two nearly identical trades it can be in the thousands and must never
+    // outrank a strategy that passed more checks.
+    r.rankKey = level * 1000.0 + std::clamp(r.train.tStat, -50.0, 50.0) - (r.train.trades < cfg.minDevTrades ? 500.0 : 0.0);
 
     // Verdict: the first check that failed, or why it passed.
     char buf[200];

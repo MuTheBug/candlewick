@@ -52,8 +52,11 @@ best one, plus an optional, risk-limited AI **autopilot**.
 - Backtests about 90 built-in strategy variants (moving-average crosses, trend pullbacks,
   Supertrend, Donchian breakouts, RSI and Bollinger reversals, MACD, failed breakouts, trailing-stop
   and break-even versions...) on up to 10,000 bars of the chart's symbol and timeframe.
-- Costs are charged like the exchange would: 0.055% taker fee per side, slippage that grows on
-  volatile bars (and on thinly traded pairs), and Bybit's **real funding history** for the period.
+- Costs are charged like the exchange would: 0.055% taker fee per side, 0.02% slippage on every
+  market fill (0.05% on pairs trading under 100M a day), extra slippage on stop-loss fills in
+  proportion to volatility, and Bybit's **real funding history** for the period.
+- Conditions can use the bar's UTC `hour` (0-23) and `weekday` (0 Monday .. 6 Sunday), for session
+  and weekend effects.
 - Stops can trail: `"trail": {"type": "atr", "value": 3, "period": 14}` pulls the stop to 3 x ATR
   behind each close, `"type": "breakeven"` moves it to the entry after `value` R of profit. Running
   strategies move the stop on the exchange the same way.
@@ -84,14 +87,25 @@ best one, plus an optional, risk-limited AI **autopilot**.
 **Auto Trader** (toolbar button, or `--auto` in a terminal)
 - Scans the most liquid USDT perpetuals (crypto only by default; or your own list), backtests every
   built-in strategy on each pair with that pair's funding history and the checks above, and picks
-  the validated ones. It skips coins listed too recently for the requested history, coins that moved
+  the validated ones. Pairs are backtested in parallel on all CPU cores.
+- **Searches hard, honestly.** By default every pair is tested on 30m, 1h, 2h, 4h, 6h and 12h, and
+  trades on the timeframe where its best strategy is. The luck bar is then the best result the
+  same six-timeframe search reaches on shuffled prices, so searching six times more does not let
+  more luck through. If fewer pairs trade your minimum turnover than you asked to scan, the minimum
+  is lowered (down to 5M USDT a day) to reach the count.
+- **Strategies tailored by the AI.** For the pairs closest to passing that do not pass yet (6 by
+  default; chosen on development results only) the AI receives a profile of the pair's development data (trend or mean reversion, volatility, returns by UTC hour
+  and weekday, funding, what worked) and designs strategies for it. They are backtested and must
+  pass the same checks. The AI never sees the holdout results, so they still work as a final exam. It skips coins listed too recently for the requested history, coins that moved
   more than 60% in the last 7 days (a pump or crash breaks the backtest), and a pair whose returns
   move with an already picked pair (correlation above 0.8), since that would be the same bet twice.
 - Optionally the AI reviews the whole scan together with the latest **news** (CoinDesk,
   Cointelegraph, Decrypt and Bybit's own listing / delisting / maintenance announcements). It can
   skip pairs, weight them and propose better rules, which are backtested too. Result: a ranked list
   of pairs to trade (**Scan now** shows it without trading).
-- Trades the best pairs at once and rescans every N hours, rotating pairs. Three modes:
+- Trades the best pairs at once and rescans every N hours, rotating pairs. A rescan runs beside
+  trading, so open positions are still managed while it works (a full scan with the AI takes about
+  10 minutes). Each pair trades on its own timeframe. Three modes:
   - **Rules**: each pair's backtested rules decide every trade. No AI while trading.
   - **Rules + AI check**: the rules find the trades; the AI looks at each signal with the chart and
     the news first and may skip or shrink it.
@@ -211,9 +225,10 @@ Command-line helpers (no window):
 
 `--auto` keeps running and does everything by itself: scan, backtest, pick, trade, rescan. Its
 options (`candlewick --help`) default to the Auto Trader settings saved by the app:
-`--env paper|demo|testnet|live`, `--mode rules|ai-check|ai`, `--tf 15m..1D`, `--pairs`,
+`--env paper|demo|testnet|live`, `--mode rules|ai-check|ai`, `--tf 15m..1D` (one timeframe), `--pairs`,
 `--universe`, `--min-turnover`, `--symbols BTCUSDT,ETHUSDT`, `--no-news`, `--no-ai-scan`,
 `--include-tradfi`, `--rescan HOURS`, `--sizing conservative|balanced|aggressive`, `--risk`,
+`--all-timeframes`, `--tailor N`, `--no-fill`,
 `--leverage`, `--daily-loss`, `--total-risk`, `--side-risk`, `--drawdown-stop`, `--no-watchdog`,
 `--resume-paused`, `--reset-high-water`, `--telegram-chat ID`, `--test-alert`, `--balance` (paper).
 The Telegram bot token comes from the app's Alerts settings or `CANDLEWICK_TELEGRAM_TOKEN`. Paper trading from the terminal

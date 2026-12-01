@@ -94,6 +94,10 @@ struct AutoSettings {
     // reset the mark.
     double ddHalfPct = 5, ddQuarterPct = 10, ddStopPct = 20;
     bool watchdog = true;             // pause a pair whose live results break from its backtest
+    // How hard the scan searches.
+    bool allTimeframes = true;        // test 30m, 1h, 2h, 4h, 6h and 12h, each pair on its best one
+    int tailorPairs = 6;              // the AI designs strategies for this many promising pairs (0 = off)
+    bool fillUniverse = true;         // lower the turnover minimum (down to 5M) to reach "pairs to scan"
 };
 
 // Optional Telegram alerts. The bot token is a secret and lives with the

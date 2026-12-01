@@ -5,7 +5,8 @@
 //   3. Show the best results to the AI and ask it for better strategies in
 //      the engine's JSON format; backtest those. Optionally a second round in
 //      which the AI sees how its first ideas did and refines them.
-//   4. Rank everything by the weaker of the train and test results.
+//   4. Rank everything on the development data with the luck and robustness
+//      checks; the holdout decides at the end. The AI never sees the holdout.
 // Runs on its own thread; the UI polls progress() and take().
 #pragma once
 
@@ -88,6 +89,21 @@ std::string strategyFormatDoc();
 
 // The prompt that asks the AI for strategies (exposed for tests).
 std::string labSystemPrompt();
+
+// How this market behaves in the development part (bars [0, devEnd)): trend
+// or mean reversion, volatility, returns by UTC hour and weekday, funding.
+// Used so the AI can tailor strategies to the market. Never looks past devEnd.
+std::string marketProfile(const std::vector<Candle>& c, size_t devEnd, const Timeframe& tf,
+                          const std::vector<std::pair<double, double>>& funding);
+
+// A strategy's development results and checks in one line. Says nothing
+// about the holdout, so it is safe to show to the AI.
+std::string devSummary(const Result& r, const Config& cfg);
+
+// Prompt asking the AI for `ideas` strategies tailored to one market, from
+// development data only (used by the scanner).
+std::string tailorPrompt(const std::string& symbol, const Timeframe& tf, const std::vector<Candle>& c, const Config& cfg,
+                         const std::vector<Candidate>& ranked, int ideas);
 std::string labPrompt(const LabRequest& req, const std::vector<Candle>& candles, const std::vector<LabEntry>& ranked,
                       const std::vector<LabEntry>& previousAi, int round);
 

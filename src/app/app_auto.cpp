@@ -28,27 +28,7 @@ const char* kModeHelp[] = {
 };
 }  // namespace
 
-bt::ScanSettings App::scanSettingsFromConfig() const {
-    const auto& a = cfg_.autoTrade;
-    bt::ScanSettings s;
-    s.tfIndex = a.tfIndex;
-    s.bars = a.bars;
-    s.universe = a.universe;
-    s.minTurnoverMillions = a.minTurnoverMillions;
-    for (size_t p = 0, q; p < a.symbols.size(); p = q + 1) {
-        q = a.symbols.find_first_of(", ", p);
-        if (q == std::string::npos) q = a.symbols.size();
-        std::string sym = toUpper(trim(a.symbols.substr(p, q - p)));
-        if (!sym.empty()) s.symbols.push_back(sym);
-    }
-    s.picks = a.pairs;
-    s.useAi = a.aiInScan;
-    s.useNews = a.useNews;
-    s.cryptoOnly = a.cryptoOnly;
-    s.kellyFraction = kellyFractionFor(a.sizing);
-    s.maxRiskPct = cfg_.autopilot.limits.maxRiskPerTradePct;
-    return s;
-}
+bt::ScanSettings App::scanSettingsFromConfig() const { return scanSettingsFrom(cfg_); }
 
 void App::startAutoTrader() {
     stopAuto("");
@@ -172,33 +152,54 @@ void App::drawAutoWindow() {
         ImGui::TextDisabled("%s", kModeHelp[mode]);
 
         float w = 150;
-        ImGui::SetNextItemWidth(w);
-        if (ImGui::BeginCombo("Timeframe", kTimeframes[static_cast<size_t>(a.tfIndex)].label)) {
-            for (int i = 3; i <= 10; ++i)
-                if (ImGui::Selectable(kTimeframes[static_cast<size_t>(i)].label, i == a.tfIndex)) a.tfIndex = i;
-            ImGui::EndCombo();
+        ImGui::Checkbox("Search every timeframe (30m to 12h)", &a.allTimeframes);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Each pair is tested on 30m, 1h, 2h, 4h, 6h and 12h and trades on the timeframe\n"
+                              "where its best strategy is. The luck bar is measured with the same wide search,\n"
+                              "so looking harder does not let more luck through.");
+        if (!a.allTimeframes) {
+            ImGui::SameLine(0, 24);
+            ImGui::SetNextItemWidth(w);
+            if (ImGui::BeginCombo("Timeframe", kTimeframes[static_cast<size_t>(a.tfIndex)].label)) {
+                for (int i = 3; i <= 10; ++i)
+                    if (ImGui::Selectable(kTimeframes[static_cast<size_t>(i)].label, i == a.tfIndex)) a.tfIndex = i;
+                ImGui::EndCombo();
+            }
         }
-        ImGui::SameLine(0, 24);
+        ImGui::SetNextItemWidth(w);
         ImGui::SetNextItemWidth(w);
         ImGui::SliderInt("Pairs to trade", &a.pairs, 1, 10);
-        ImGui::SetNextItemWidth(w);
-        ImGui::SliderInt("Pairs to scan", &a.universe, 3, 50);
         ImGui::SameLine(0, 24);
         ImGui::SetNextItemWidth(w);
+        ImGui::SliderInt("Pairs to scan", &a.universe, 3, 80);
+        ImGui::SetNextItemWidth(w);
         ImGui::InputDouble("Min 24h turnover (M USDT)", &a.minTurnoverMillions, 10, 50, "%.0f");
+        ImGui::SameLine(0, 24);
+        ImGui::Checkbox("Lower it if needed", &a.fillUniverse);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("When fewer pairs trade this much than \"Pairs to scan\", the minimum is lowered\n"
+                              "(down to 5M USDT a day) until the count is reached.");
         ImGui::SetNextItemWidth(-1);
         ImGui::InputTextWithHint("##symbols", "Or your own list, e.g. BTCUSDT, ETHUSDT, SOLUSDT (empty = scan the market)", &a.symbols);
         ImGui::Checkbox("Crypto only (skip gold, stocks)", &a.cryptoOnly);
         ImGui::SameLine(0, 24);
         ImGui::SetNextItemWidth(w);
         if (ImGui::BeginCombo("History", (std::to_string(a.bars) + " bars").c_str())) {
-            for (int b : {2000, 4000, 6000, 10000})
+            for (int b : {2000, 4000, 6000, 10000, 20000})
                 if (ImGui::Selectable((std::to_string(b) + " bars").c_str(), b == a.bars)) a.bars = b;
             ImGui::EndCombo();
         }
-        std::string aiReview = aiName(cfg_) + " reviews the scan and may improve the rules";
+        std::string aiReview = "Use " + aiName(cfg_) + " in the scan";
         ImGui::Checkbox(aiReview.c_str(), &a.aiInScan);
-        ImGui::SameLine(0, 24);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("The AI designs strategies tailored to the most promising pairs (from their\n"
+                              "development data only; it never sees the final test) and reviews the\n"
+                              "validated pairs with the news before they are traded.");
+        if (a.aiInScan) {
+            ImGui::SameLine(0, 24);
+            ImGui::SetNextItemWidth(w);
+            ImGui::SliderInt("Pairs it designs strategies for", &a.tailorPairs, 0, 20);
+        }
         ImGui::Checkbox("Use news (CoinDesk, Cointelegraph, Decrypt, Bybit announcements)", &a.useNews);
         ImGui::SetNextItemWidth(w);
         float rescan = static_cast<float>(a.rescanHours);
@@ -286,7 +287,8 @@ void App::drawAutoWindow() {
                 ImGui::PushID(s.symbol.c_str());
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
-                ImGui::Text("%s%s", s.symbol.c_str(), s.retiring ? " (leaving)" : "");
+                ImGui::Text("%s %s%s", s.symbol.c_str(), kTimeframes[static_cast<size_t>(s.tfIndex)].label,
+                            s.retiring ? " (leaving)" : "");
                 if (s.paused) {
                     ImGui::TextColored(theme::v4(theme::kDown), "PAUSED");
                     if (running && ImGui::SmallButton("Resume")) auto_->resumePair(s.symbol);
@@ -344,9 +346,9 @@ void App::drawAutoWindow() {
         ImGuiTableFlags tf = ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp |
                              ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable;
         float h = std::max(160.0f, ImGui::GetContentRegionAvail().y * (running ? 0.5f : 0.95f));
-        if (ImGui::BeginTable("##scan", 10, tf, ImVec2(0, h))) {
+        if (ImGui::BeginTable("##scan", 11, tf, ImVec2(0, h))) {
             ImGui::TableSetupScrollFreeze(0, 1);
-            for (const char* c : {"Pick", "Pair", "Best strategy (development)", "Trades", "Dev", "Edge t / luck", "Holdout",
+            for (const char* c : {"Pick", "Pair", "TF", "Best strategy (development)", "Trades", "Dev", "Edge t / luck", "Holdout",
                                   "Valid", "Risk", "Checks / AI / news"})
                 ImGui::TableSetupColumn(c);
             ImGui::TableHeadersRow();
@@ -359,10 +361,12 @@ void App::drawAutoWindow() {
                 ImGui::TableNextColumn();
                 if (ImGui::Selectable(p.symbol.c_str(), false, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap)) {
                     if (!autopilot_.enabled() && !runner_.running()) {
-                        int tf2 = scan->tfIndex;
+                        int tf2 = p.tfIndex;
                         changeSeries(Category::Linear, p.symbol, tf2);
                     }
                 }
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(kTimeframes[static_cast<size_t>(p.tfIndex)].label);
                 ImGui::TableNextColumn();
                 ImGui::TextWrapped("%s%s", p.best.round > 0 ? "[AI] " : "", p.best.spec.name.c_str());
                 ImGui::TableNextColumn();

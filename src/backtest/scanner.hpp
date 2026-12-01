@@ -1,13 +1,21 @@
 // Multi-symbol scanner: finds the pairs worth trading.
 //
 //   1. Universe: the most liquid USDT perpetuals (24h turnover), or the
-//      user's own list.
-//   2. Backtest every built-in strategy on each pair (train/test split).
-//   3. Optionally ask the AI, once, with all results plus news headlines:
-//      it can keep or skip pairs, weight them, and propose better rules for
-//      its picks (those are backtested too).
-//   4. Pick the best validated pairs and suggest a risk per trade for each
-//      from its backtest (fractional Kelly, capped by the user's limit).
+//      user's own list. When fewer pairs pass the turnover minimum than were
+//      asked for, the minimum is lowered (down to a floor) to reach the count.
+//   2. For every pair, on one or several timeframes: backtest every built-in
+//      strategy, measure the luck bar on shuffled prices, and rank on the
+//      development data. With several timeframes the luck bar is the best
+//      result the same multi-timeframe search reaches on shuffled prices, so
+//      searching more does not let more luck through. Pairs run in parallel.
+//   3. Optionally the AI designs strategies tailored to the most promising
+//      pairs from a profile of their development data (it never sees the
+//      holdout); they are backtested and ranked with the rest.
+//   4. Each pair's single best strategy on the development data is then
+//      judged once on the holdout.
+//   5. Optionally the AI reviews the validated pairs with the news.
+//   6. Pick the best validated pairs that do not move together, and suggest
+//      a risk per trade for each (fractional Kelly, capped by the user).
 #pragma once
 
 #include <atomic>
@@ -27,17 +35,23 @@ namespace cw::bt {
 
 struct ScanSettings {
     int tfIndex = 5;                 // 1h
-    int bars = 2000;
+    std::vector<int> tfIndices;      // timeframes to search; empty = only tfIndex
+    int bars = 4000;                 // per timeframe, fewer if the market is younger
+    int minBars = 1200;              // a timeframe with less history is skipped
     int universe = 20;               // how many liquid symbols to test
     double minTurnoverMillions = 50; // 24h turnover filter (USDT)
+    double turnoverFloorMillions = 5;  // lowest the filter may go to reach `universe` pairs (0 = never lower it)
     std::vector<std::string> symbols;  // explicit list (overrides the universe filter)
     int picks = 3;                   // pairs to trade
-    bool useAi = true;
+    bool useAi = true;               // AI reviews the validated pairs with the news
+    int tailorPairs = 0;             // AI designs strategies for this many of the most promising pairs
+    int tailorIdeas = 4;             // strategies per tailored pair
+    int threads = 0;                 // 0 = one per CPU core (at most 8)
     bool useNews = true;
     bool cryptoOnly = true;          // skip TradFi perpetuals (gold, stocks, ETFs)
     double maxCorrelation = 0.8;     // do not pick two pairs that move together more than this
     double maxWeekMovePct = 60;      // skip pairs that moved more than this in the last 7 days
-    double minHistoryShare = 0.8;    // need this share of `bars` (skips recently listed coins)
+    double minHistoryShare = 0.8;    // need this share of `bars` on the first timeframe (skips young coins)
     double kellyFraction = 0.25;     // share of full Kelly used for sizing
     double maxRiskPct = 1.0;         // hard cap on risk per trade
     Config bt;
@@ -48,6 +62,9 @@ struct PairResult {
     Instrument ins;
     Ticker ticker;
     LabEntry best;                     // best strategy for this pair (chosen on development data)
+    int tfIndex = 5;                   // timeframe of the best strategy
+    int timeframesTested = 0;
+    bool tailored = false;             // the AI designed strategies for this pair
     int checkedCount = 0;              // strategies that passed the development and luck checks
     double luck = 0;                   // luck bar for this pair
     double weekMovePct = 0;
@@ -62,8 +79,10 @@ struct PairResult {
 };
 
 struct ScanResult {
-    std::string timeframe;
-    int tfIndex = 5;
+    std::string timeframe;             // e.g. "1h" or "30m-12h"
+    int tfIndex = 5;                   // the first timeframe searched
+    std::vector<int> tfIndices;
+    double turnoverUsedMillions = 0;   // turnover minimum actually used
     std::vector<PairResult> pairs;     // best first
     std::vector<std::string> picks;    // symbols chosen to trade
     std::map<std::string, std::map<std::string, double>> correlations;  // between scanned pairs
