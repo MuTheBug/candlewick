@@ -58,16 +58,18 @@ struct ShadowTrade {
     double entry = 0, stop = 0, initialStop = 0, target = 0;
     double entryBarTime = 0;  // open time of the signal bar
     double lastBarTime = 0;   // last bar already applied
-    int bars = 0;
+    int bars = 0;             // real candles followed
+    int signalBars = 0;       // the strategy's own bars completed since entry (for max_bars)
     double factor = 1;        // AI's size factor (0 = skipped, 1 = full size)
     bool done = false;
     double r = 0;             // result in R (fees included)
     std::string reason;       // how it ended
 };
 
-// Moves an open shadow trade through the closed bars it has not seen yet
-// (same rules as the backtest: stop first, then target, then trailing,
-// exit rule and time exit on the close). Returns true once it has ended.
+// Moves an open shadow trade through the closed candles it has not seen yet
+// (same rules as the backtest: stop first, then target on the real candle,
+// then trailing, exit rule and time exit on the strategy's own bars that the
+// candle completed). Returns true once it has ended.
 bool advanceShadow(ShadowTrade& t, const bt::Spec& s, bt::Evaluator& ev, double feeRate = 0.00055);
 
 // Size-weighted average price of the fills that closed a position opened at

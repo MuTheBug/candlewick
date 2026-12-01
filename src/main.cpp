@@ -120,6 +120,12 @@ AutoArgs parseAutoArgs(int argc, char** argv, int from, cw::Config& cfg) {
             if (t.tailorPairs > 0) t.aiInScan = true;
         } else if (k == "--no-fill") {
             t.fillUniverse = false;
+        } else if (k == "--candles-only") {
+            t.searchHeikinAshi = t.searchRenko = false;
+        } else if (k == "--no-renko") {
+            t.searchRenko = false;
+        } else if (k == "--no-heikin-ashi") {
+            t.searchHeikinAshi = false;
         } else if (k == "--pairs") t.pairs = std::clamp(std::atoi(val().c_str()), 1, 20);
         else if (k == "--universe") t.universe = std::clamp(std::atoi(val().c_str()), 1, 100);
         else if (k == "--bars") t.bars = std::clamp(std::atoi(val().c_str()), 1000, 20000);
@@ -158,12 +164,12 @@ AutoArgs parseAutoArgs(int argc, char** argv, int from, cw::Config& cfg) {
 void printScan(const cw::bt::ScanResult& r, const std::string& ai) {
     using namespace cw;
     for (const auto& w : r.warnings) std::printf("note: %s\n", w.c_str());
-    std::printf("\n%-14s %-4s %-46s %6s %8s %6s %6s %8s %6s %6s\n", "pair", "tf", "best strategy (development data)", "trades",
+    std::printf("\n%-14s %-16s %-46s %6s %8s %6s %6s %8s %6s %6s\n", "pair", "tf / bars", "best strategy (development data)", "trades",
                 "dev", "t", "luck", "holdout", "valid", "risk");
     for (const auto& p : r.pairs) {
         const auto& res = p.best.result;
-        std::printf("%s%-13s %-4s %-46.46s %6d %+7.1f%% %6.2f %6.2f %+7.1f%% %6s %5.2f%%\n", p.picked ? "*" : " ", p.symbol.c_str(),
-                    kTimeframes[static_cast<size_t>(p.tfIndex)].label, (std::string(p.best.round > 0 ? "[AI] " : "") + p.best.spec.name).c_str(),
+        std::printf("%s%-13s %-16.16s %-46.46s %6d %+7.1f%% %6.2f %6.2f %+7.1f%% %6s %5.2f%%\n", p.picked ? "*" : " ", p.symbol.c_str(),
+                    (std::string(kTimeframes[static_cast<size_t>(p.tfIndex)].label) + (p.source.plain() ? "" : " " + p.source.shortLabel())).c_str(), (std::string(p.best.round > 0 ? "[AI] " : "") + p.best.spec.name).c_str(),
                     res.train.trades, res.train.netPct, res.train.tStat, res.luckThreshold, res.test.netPct,
                     res.validated ? "yes" : "no", p.riskPct);
         std::printf("               %s\n", res.verdict.c_str());
@@ -201,6 +207,7 @@ int runAuto(int argc, char** argv, int from, bool scanOnly) {
                                   : ("symbols " + t.symbols).c_str(),
                 t.cryptoOnly ? " (crypto only)" : "", t.pairs, t.useNews ? "on" : "off",
                 t.aiInScan || (!scanOnly && t.mode != AutoMode::Rules) ? "on" : "off", aiName(cfg).c_str());
+    std::printf("  bars searched: candles%s%s\n", t.searchHeikinAshi ? ", Heikin-Ashi" : "", t.searchRenko ? ", Renko (box = ATR 14)" : "");
     if (!scanOnly) std::printf("  mode: %s\n", autoModeName(t.mode));
     if (scanOnly) {
         bt::ScanSettings s = scanSettingsFrom(cfg);
@@ -574,6 +581,7 @@ int main(int argc, char** argv) {
                         "      --env paper|demo|testnet|live   --mode rules|ai-check|ai\n"
                         "      --all-timeframes (30m-12h, each pair on its best) or --tf 1h (one timeframe)\n"
                         "      --tailor 6 (AI designs strategies for the 6 most promising pairs; 0 = off) --no-fill\n"
+                        "      --candles-only / --no-renko / --no-heikin-ashi (bar types searched; default: all three)\n"
                         "      --pairs 3 --universe 20 --min-turnover 50 --symbols BTCUSDT,ETHUSDT --bars 4000\n"
                         "      --no-news --no-ai-scan --include-tradfi --rescan 24 --sizing conservative|balanced|aggressive\n"
                         "      --risk 1 --leverage 3 --daily-loss 3 --total-risk 3 --side-risk 2 --drawdown-stop 20\n"

@@ -157,6 +157,21 @@ void App::drawAutoWindow() {
             ImGui::SetTooltip("Each pair is tested on 30m, 1h, 2h, 4h, 6h and 12h and trades on the timeframe\n"
                               "where its best strategy is. The luck bar is measured with the same wide search,\n"
                               "so looking harder does not let more luck through.");
+        ImGui::SameLine(0, 24);
+        ImGui::TextUnformatted("Bars:");
+        ImGui::SameLine();
+        ImGui::BeginDisabled();
+        bool candlesAlways = true;
+        ImGui::Checkbox("Candles", &candlesAlways);
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::Checkbox("Heikin-Ashi", &a.searchHeikinAshi);
+        ImGui::SameLine();
+        ImGui::Checkbox("Renko", &a.searchRenko);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Also read signals on Renko bricks (box = ATR 14 of the history, like the chart's\n"
+                              "default; it stays fixed while the pair is traded) and Heikin-Ashi candles.\n"
+                              "Orders always fill at real prices. The luck bar includes these searches.");
         if (!a.allTimeframes) {
             ImGui::SameLine(0, 24);
             ImGui::SetNextItemWidth(w);
@@ -287,8 +302,8 @@ void App::drawAutoWindow() {
                 ImGui::PushID(s.symbol.c_str());
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
-                ImGui::Text("%s %s%s", s.symbol.c_str(), kTimeframes[static_cast<size_t>(s.tfIndex)].label,
-                            s.retiring ? " (leaving)" : "");
+                ImGui::Text("%s %s%s%s", s.symbol.c_str(), kTimeframes[static_cast<size_t>(s.tfIndex)].label,
+                            s.source.plain() ? "" : (" " + s.source.shortLabel()).c_str(), s.retiring ? " (leaving)" : "");
                 if (s.paused) {
                     ImGui::TextColored(theme::v4(theme::kDown), "PAUSED");
                     if (running && ImGui::SmallButton("Resume")) auto_->resumePair(s.symbol);
@@ -348,7 +363,7 @@ void App::drawAutoWindow() {
         float h = std::max(160.0f, ImGui::GetContentRegionAvail().y * (running ? 0.5f : 0.95f));
         if (ImGui::BeginTable("##scan", 11, tf, ImVec2(0, h))) {
             ImGui::TableSetupScrollFreeze(0, 1);
-            for (const char* c : {"Pick", "Pair", "TF", "Best strategy (development)", "Trades", "Dev", "Edge t / luck", "Holdout",
+            for (const char* c : {"Pick", "Pair", "TF / bars", "Best strategy (development)", "Trades", "Dev", "Edge t / luck", "Holdout",
                                   "Valid", "Risk", "Checks / AI / news"})
                 ImGui::TableSetupColumn(c);
             ImGui::TableHeadersRow();
@@ -366,7 +381,8 @@ void App::drawAutoWindow() {
                     }
                 }
                 ImGui::TableNextColumn();
-                ImGui::TextUnformatted(kTimeframes[static_cast<size_t>(p.tfIndex)].label);
+                ImGui::Text("%s%s", kTimeframes[static_cast<size_t>(p.tfIndex)].label,
+                            p.source.plain() ? "" : (" " + p.source.shortLabel()).c_str());
                 ImGui::TableNextColumn();
                 ImGui::TextWrapped("%s%s", p.best.round > 0 ? "[AI] " : "", p.best.spec.name.c_str());
                 ImGui::TableNextColumn();

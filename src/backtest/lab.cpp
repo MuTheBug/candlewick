@@ -261,12 +261,13 @@ std::string devSummary(const Result& r, const Config& cfg) {
 }
 
 std::string tailorPrompt(const std::string& symbol, const Timeframe& tf, const std::vector<Candle>& c, const Config& cfg,
-                         const std::vector<Candidate>& ranked, int ideas) {
+                         const std::vector<Candidate>& ranked, int ideas, const BarSource& src) {
     std::ostringstream o;
     size_t split = static_cast<size_t>(std::floor(c.size() * (1.0 - cfg.holdoutFrac)));
     o << "## Market: " << symbol << " USDT perpetual on Bybit, " << tf.label << " bars\n";
     o << "Development data: " << split << " bars from " << fmtTime(c.front().t, false) << " to " << fmtTime(c[split - 1].t, false)
-      << " UTC. Later data is kept back as a final test and is not shown.\n\n";
+      << " UTC. Later data is kept back as a final test and is not shown.\n";
+    o << "Bars: " << src.explanation() << "\n\n";
     o << "## How this market behaved in the development data\n" << marketProfile(c, split, tf, cfg.funding) << "\n";
     if (!ranked.empty())
         o << "## Luck bar\nOn shuffled copies of these prices (same moves, random order) the best built-in strategy reaches "

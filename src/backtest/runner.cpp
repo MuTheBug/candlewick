@@ -18,13 +18,6 @@ std::vector<Candle> closedCandles(const MarketData& md) {
     return {c.begin(), c.end() - 1};
 }
 
-// Signal bars completed by the last closed candle: one for ordinary or
-// Heikin-Ashi candles, zero or several Renko bricks. Returns [first, end).
-std::pair<size_t, size_t> newBars(const Evaluator& ev, size_t lastReal) {
-    size_t n = ev.candles().size(), first = n;
-    while (first > 0 && ev.realIndex(first - 1) == lastReal) --first;
-    return {first, n};
-}
 }  // namespace
 
 double Runner::closedBar(const MarketData& md) const {
@@ -50,7 +43,7 @@ int Runner::signalNow(const Spec& spec, const MarketData& md, const BarSource& s
     if (c.size() < 50) return 0;
     SignalSeries sig = source.plain() ? SignalSeries{} : makeSignalSeries(c, source);
     Evaluator ev = source.plain() ? Evaluator(c) : Evaluator(sig.bars, c, sig.realIndex);
-    auto [first, end] = newBars(ev, c.size() - 1);
+    auto [first, end] = barsCompletedAt(ev, c.size() - 1);
     int signal = 0;
     for (size_t b = first; b < end; ++b) {
         if (spec.allowLong && ev.check(spec.entryLong, b)) signal = 1;
@@ -118,7 +111,7 @@ void Runner::tick(Inputs in) {
     SignalSeries sig = source_.plain() ? SignalSeries{} : makeSignalSeries(candles, source_);
     Evaluator ev = source_.plain() ? Evaluator(candles) : Evaluator(sig.bars, candles, sig.realIndex);
     const size_t i = candles.size() - 1;
-    const auto [firstNew, endNew] = newBars(ev, i);
+    const auto [firstNew, endNew] = barsCompletedAt(ev, i);
     const bool anyNew = firstNew < endNew;
     std::optional<Position> pos;
     for (auto& p : in.broker->positionsFor(symbol_)) pos = p;

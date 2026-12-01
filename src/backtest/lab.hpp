@@ -106,7 +106,7 @@ std::string devSummary(const Result& r, const Config& cfg);
 // Prompt asking the AI for `ideas` strategies tailored to one market, from
 // development data only (used by the scanner).
 std::string tailorPrompt(const std::string& symbol, const Timeframe& tf, const std::vector<Candle>& c, const Config& cfg,
-                         const std::vector<Candidate>& ranked, int ideas);
+                         const std::vector<Candidate>& ranked, int ideas, const BarSource& src = {});
 std::string labPrompt(const LabRequest& req, const std::vector<Candle>& candles, const std::vector<LabEntry>& ranked,
                       const std::vector<LabEntry>& previousAi, int round);
 

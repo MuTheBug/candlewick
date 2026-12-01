@@ -1418,6 +1418,62 @@ TEST(heikin_ashi_signals_fill_at_real_prices) {
     CHECK(src.label() == "Heikin-Ashi candles");
 }
 
+TEST(auto_bar_types_shadows_and_state) {
+    // A shadow trade on Renko bricks fills and stops on real prices.
+    std::vector<Candle> c;
+    for (int i = 0; i < 40; ++i) c.push_back({i * 3600.0, 100, 100.3, 99.7, 100, 10, 0});
+    c.push_back({40 * 3600.0, 100, 106.2, 99.9, 106, 10, 0});   // six 1.0 bricks
+    c.push_back({41 * 3600.0, 106.5, 107, 106, 106.8, 10, 0});
+    c.push_back({42 * 3600.0, 106.8, 106.9, 103.5, 104, 10, 0}); // real low 103.5 hits the stop
+    bt::BarSource src;
+    src.kind = bt::BarSource::Kind::Renko;
+    src.renkoBox = 1.0;
+    auto sig = bt::makeSignalSeries(c, src);
+    bt::Evaluator ev(sig.bars, c, sig.realIndex);
+    auto [first, end] = bt::barsCompletedAt(ev, 40);
+    CHECK(first == 0 && end == 6);
+    auto none = bt::barsCompletedAt(ev, 41);
+    CHECK(none.first == none.second);  // no brick in candle 41
+    bt::Spec spec = btLongAbove105();
+    spec.exitLong = {};
+    autotrade::ShadowTrade t;
+    t.isLong = true;
+    t.entry = 106.5;
+    t.stop = t.initialStop = 104.0;
+    t.entryBarTime = t.lastBarTime = c[40].t;
+    CHECK(autotrade::advanceShadow(t, spec, ev, 0));
+    CHECK(t.reason == "stop");
+    CHECK_NEAR(t.r, (104.0 - 106.5) / 2.5, 1e-9);  // stopped at the real stop price: -1R
+    CHECK(t.bars == 2);
+
+    // The bar type of a traded pair survives a restart.
+    auto paper = std::make_shared<PaperBroker>("", 10000);
+    Config cfg;
+    AutoTrader at(paper, "http://127.0.0.1:9", cfg);
+    AutoSlot slot;
+    slot.symbol = "BTCUSDT";
+    slot.ins = btcInstrument();
+    slot.spec = btLongAbove105();
+    slot.tfIndex = 7;
+    slot.source = src;
+    slot.source.renkoBox = 52.5;
+    at.testSetSlots({slot});
+    at.testSave();
+    AutoTrader again(paper, "http://127.0.0.1:9", cfg);
+    again.testLoad();
+    auto st = again.status();
+    CHECK(st.slots.size() == 1);
+    if (!st.slots.empty()) {
+        CHECK(st.slots[0].source.kind == bt::BarSource::Kind::Renko);
+        CHECK_NEAR(st.slots[0].source.renkoBox, 52.5, 1e-12);
+        CHECK(st.slots[0].source.shortLabel() == "Renko 52.5");
+    }
+    bt::BarSource tiny;
+    tiny.kind = bt::BarSource::Kind::Renko;
+    tiny.renkoBox = 0.0000123;
+    CHECK(tiny.shortLabel() == "Renko 0.0000123");
+}
+
 int main() {
     // Never touch the user's real data or config (state files, journal, keys).
     char tmpl[] = "/tmp/cw_tests_XXXXXX";

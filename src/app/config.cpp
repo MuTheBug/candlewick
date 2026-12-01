@@ -196,6 +196,8 @@ Config loadConfig() {
             t.allTimeframes = a.value("allTimeframes", true);
             t.tailorPairs = std::clamp(a.value("tailorPairs", 6), 0, 20);
             t.fillUniverse = a.value("fillUniverse", true);
+            t.searchHeikinAshi = a.value("searchHeikinAshi", true);
+            t.searchRenko = a.value("searchRenko", true);
         }
         if (j.contains("alerts")) {
             const auto& al = j["alerts"];
@@ -294,7 +296,9 @@ std::string serializeConfig(const Config& c) {
                       {"watchdog", t.watchdog},
                       {"allTimeframes", t.allTimeframes},
                       {"tailorPairs", t.tailorPairs},
-                      {"fillUniverse", t.fillUniverse}};
+                      {"fillUniverse", t.fillUniverse},
+                      {"searchHeikinAshi", t.searchHeikinAshi},
+                      {"searchRenko", t.searchRenko}};
     j["alerts"] = {{"telegramChatId", c.alerts.telegramChatId},
                    {"trades", c.alerts.trades},
                    {"problems", c.alerts.problems},

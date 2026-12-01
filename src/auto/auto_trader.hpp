@@ -70,6 +70,7 @@ struct OpenTrade {
 struct AutoSlot {
     std::string symbol;
     int tfIndex = 5;          // the timeframe this pair trades on (its best in the scan)
+    bt::BarSource source;     // the bars its signals are read on (candles, Heikin-Ashi, Renko box fixed at the scan)
     Instrument ins;
     bt::Spec spec;
     bt::Stats train, test;    // development and holdout results
@@ -166,7 +167,10 @@ private:
     void handleBar(AutoSlot& slot, const std::vector<Candle>& closed);
     void manageOpen(AutoSlot& slot, const Position& pos, bt::Evaluator& ev, const std::vector<Candle>& closed);
     void advanceShadows(AutoSlot& slot, bt::Evaluator& ev);
-    void ruleEntry(AutoSlot& slot, const std::vector<Candle>& closed, int signal);
+    void ruleEntry(AutoSlot& slot, bt::Evaluator& ev, const std::vector<Candle>& closed, int signal, size_t signalBar);
+    // Closed candles of a pair with enough history for its indicators and
+    // Renko bricks: downloaded once, then topped up with the latest bars.
+    std::vector<Candle> closedHistory(const std::string& symbol, int tfIndex);
     void aiDecide(AutoSlot& slot, const std::vector<Candle>& closed);
     bool aiCheck(AutoSlot& slot, const std::vector<Candle>& closed, bool isLong, double price, double stop, double target,
                  double* sizeFactor, std::string* reason);
@@ -195,6 +199,8 @@ private:
     std::future<bt::ScanResult> scanFuture_;
     std::string scanStatus_;                // guarded by mu_
     std::map<std::string, Ticker> tickers_;
+    std::map<std::string, std::vector<Candle>> history_;  // "SYMBOL|tf" -> closed candles (trading thread)
+    std::map<std::string, double> historyRetryAt_;        // after a failed download, wait before trying again
     std::set<std::string> unmanagedLogged_;
     double lastRefresh_ = 0, lastPrices_ = 0, lastSave_ = 0;
     double startedAt_ = 0;  // trades opened before this closed while the trader was off

@@ -9,6 +9,7 @@
 
 #include "backtest/library.hpp"
 #include "bybit/rest.hpp"
+#include "indicators/indicators.hpp"
 #include "core/util.hpp"
 
 namespace cw::bt {
@@ -72,10 +73,12 @@ std::string scanSchema(const std::vector<std::string>& symbols) {
     return schema.dump();
 }
 
-// One timeframe of one pair.
+// One timeframe and bar type of one pair.
 struct Series {
     int tfIndex = 5;
-    std::vector<Candle> candles;
+    BarSource src;
+    const std::vector<Candle>* candles = nullptr;  // the real candles of the timeframe
+    SignalSeries sig;                              // the bars the signals are read on
     Config cfg;
     std::unique_ptr<Evaluator> ev;
 };
@@ -83,24 +86,21 @@ struct Series {
 // Everything the scan keeps about one pair while it works.
 struct PairWork {
     Ticker ticker;
-    std::vector<std::unique_ptr<Series>> series;  // pointers: evaluators refer to the candles
+    std::vector<std::unique_ptr<std::vector<Candle>>> reals;  // real candles per timeframe
+    std::vector<std::unique_ptr<Series>> series;  // pointers: evaluators refer to the bars
     std::vector<Candidate> cands;
     double luck = 0;
     bool ok = false;
     std::vector<std::string> notes;
     PairResult pr;
-    Series* find(int tf) {
-        for (auto& s : series)
-            if (s->tfIndex == tf) return s.get();
-        return nullptr;
-    }
+    Series* of(const Candidate& c) { return series[static_cast<size_t>(c.series)].get(); }
 };
 
 // Ranks candidates from several timeframes of one pair against the pair's
 // luck bar (development data only), checking nudged settings for the best.
 void rankPair(PairWork& w, int robustTop = 6) {
     for (auto& c : w.cands) {
-        Series* s = w.find(c.tfIndex);
+        Series* s = w.of(c);
         c.result.luckThreshold = w.luck;
         applyGates(c.result, s->cfg);
     }
@@ -110,7 +110,7 @@ void rankPair(PairWork& w, int robustTop = 6) {
     for (auto& c : w.cands) {
         if (checked >= robustTop) break;
         if (!(c.result.passesDev && c.result.beatsLuck)) continue;
-        Series* s = w.find(c.tfIndex);
+        Series* s = w.of(c);
         if (c.result.robustShare < 0) checkRobustness(c.spec, *s->ev, s->cfg, c.result);
         applyGates(c.result, s->cfg);
         ++checked;
@@ -122,6 +122,7 @@ void fillResult(PairWork& w) {
     auto& pr = w.pr;
     pr.best = w.cands.front();  // the single best on development data; its holdout decides
     pr.tfIndex = pr.best.tfIndex;
+    pr.source = pr.best.source;
     pr.luck = w.luck;
     pr.checkedCount = 0;
     for (const auto& c : w.cands)
@@ -209,43 +210,68 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
                 std::string e;
                 auto candles = fetchHistory(marketRest, Category::Linear, sym, tf, s.bars, cancel, &e);
                 if (ti == 0 && candles.size() < std::max<size_t>(500, static_cast<size_t>(s.bars * s.minHistoryShare))) {
-                    w.notes.push_back(sym + ": skipped, only " + std::to_string(candles.size()) + " " + tf.label +
-                                      " bars of history (recently listed coins are too risky to judge)" +
-                                      (e.empty() ? "" : " - " + e));
+                    if (!e.empty())
+                        w.notes.push_back(sym + ": skipped this scan, the " + tf.label + " history download failed (" + e + ")");
+                    else
+                        w.notes.push_back(sym + ": skipped, only " + std::to_string(candles.size()) + " " + tf.label +
+                                          " bars of history (recently listed coins are too risky to judge)");
                     break;
                 }
                 if (static_cast<int>(candles.size()) < s.minBars) continue;
-                auto ser = std::make_unique<Series>();
-                ser->tfIndex = tfs[ti];
-                ser->candles = std::move(candles);
-                w.series.push_back(std::move(ser));
+                // Every bar type to search, built from the same real candles.
+                w.reals.push_back(std::make_unique<std::vector<Candle>>(std::move(candles)));
+                const auto* real = w.reals.back().get();
+                for (BarSource::Kind kind : s.barKinds) {
+                    auto ser = std::make_unique<Series>();
+                    ser->tfIndex = tfs[ti];
+                    ser->candles = real;
+                    ser->src.kind = kind;
+                    if (kind == BarSource::Kind::Renko) {
+                        // The chart's default box: ATR 14 on the tick grid, at least 0.02% of the price.
+                        double box = ind::renkoAtrBox(*real, 14);
+                        const auto& ins = insMap[sym];
+                        if (ins.tickSize > 0) box = std::max(ins.tickSize, roundToStep(box, ins.tickSize));
+                        ser->src.renkoBox = std::max(box, real->back().c * 0.0002);
+                    }
+                    if (!ser->src.plain()) {
+                        ser->sig = makeSignalSeries(*real, ser->src);
+                        if (ser->sig.bars.size() < 150) continue;  // too few bricks to judge
+                    }
+                    w.series.push_back(std::move(ser));
+                }
             }
             if (w.series.empty() || cancelled()) {
                 ++donePairs;
                 continue;
             }
             // Costs: real funding history over the longest series, more slippage when thinly traded.
-            double from = w.series.front()->candles.front().t;
-            for (auto& se : w.series) from = std::min(from, se->candles.front().t);
+            double from = w.series.front()->candles->front().t;
+            for (auto& se : w.series) from = std::min(from, se->candles->front().t);
             bybit::Rest frest(marketRest);
             auto funding = frest.fundingHistory(sym, static_cast<int64_t>(from * 1000), static_cast<int64_t>(nowSeconds() * 1000), nullptr);
             for (auto& se : w.series) {
                 se->cfg = s.bt;
                 se->cfg.funding = funding;
                 if (w.ticker.turnover24h < 100e6) se->cfg.slippagePct = std::max(se->cfg.slippagePct, 0.05);
-                se->ev = std::make_unique<Evaluator>(se->candles);
+                se->ev = se->src.plain() ? std::make_unique<Evaluator>(*se->candles)
+                                         : std::make_unique<Evaluator>(se->sig.bars, *se->candles, se->sig.realIndex);
             }
-            // Library on every timeframe; the pair's luck bar is the best any of them reaches on shuffled prices.
+            // Library on every timeframe and bar type; the pair's luck bar is the best any
+            // of them reaches on shuffled prices, so the wide search keeps luck out.
             unsigned seed = 1234;
             for (char ch : sym) seed = seed * 31 + static_cast<unsigned char>(ch);
-            for (auto& se : w.series) {
+            for (size_t si = 0; si < w.series.size(); ++si) {
                 if (cancelled()) break;
+                Series& se = *w.series[si];
                 for (const auto& spec : lib) {
-                    Candidate c{spec, run(spec, *se->ev, se->cfg), 0};
-                    c.tfIndex = se->tfIndex;
+                    Candidate c{spec, run(spec, *se.ev, se.cfg), 0};
+                    c.tfIndex = se.tfIndex;
+                    c.series = static_cast<int>(si);
+                    c.source = se.src;
                     w.cands.push_back(std::move(c));
                 }
-                w.luck = std::max(w.luck, luckThreshold(se->candles, lib, se->cfg, 5, seed + static_cast<unsigned>(se->tfIndex) * 101u));
+                unsigned sseed = seed + static_cast<unsigned>(se.tfIndex) * 101u + static_cast<unsigned>(se.src.kind) * 7u;
+                w.luck = std::max(w.luck, luckThreshold(*se.candles, lib, se.cfg, 5, sseed, se.src));
             }
             if (cancelled() || w.cands.empty()) {
                 ++donePairs;
@@ -256,8 +282,9 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
             pr.symbol = sym;
             pr.ins = insMap[sym];
             pr.ticker = w.ticker;
-            pr.timeframesTested = static_cast<int>(w.series.size());
-            const auto& base = w.series.front()->candles;
+            pr.timeframesTested = static_cast<int>(w.reals.size());
+            pr.seriesTested = static_cast<int>(w.series.size());
+            const auto& base = *w.series.front()->candles;
             const Timeframe& btf = kTimeframes[static_cast<size_t>(w.series.front()->tfIndex)];
             pr.buyHoldPct = buyAndHoldPct(base, 0, base.size() - 1);
             size_t week = static_cast<size_t>(7 * 86400 / btf.seconds);
@@ -268,7 +295,7 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
             w.ok = true;
             size_t done = ++donePairs;
             report("backtested " + std::to_string(done) + " of " + std::to_string(universe.size()) + " pairs (" + sym + ": " +
-                       std::to_string(w.series.size()) + " timeframes)",
+                       std::to_string(w.reals.size()) + " timeframes, " + std::to_string(w.series.size()) + " bar series)",
                    0.05f + 0.6f * static_cast<float>(done) / universe.size());
         }
     };
@@ -320,15 +347,16 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
                 size_t k = nextT++;
                 if (k >= count || cancelled()) return;
                 PairWork& w = *targets[k];
-                Series* se = w.find(w.pr.tfIndex);
+                const int si = w.pr.best.series;
+                Series* se = w.series[static_cast<size_t>(si)].get();
                 const Timeframe& tf = kTimeframes[static_cast<size_t>(se->tfIndex)];
                 std::vector<Candidate> sameTf;
                 for (const auto& c : w.cands)
-                    if (c.tfIndex == se->tfIndex) sameTf.push_back(c);
+                    if (c.series == si) sameTf.push_back(c);
                 ClaudeRequest ai = aiBase;
                 ai.systemPrompt = labSystemPrompt();
                 ai.jsonSchema = proposalSchema(ids);
-                ai.prompt = tailorPrompt(w.ticker.symbol, tf, se->candles, se->cfg, sameTf, s.tailorIdeas);
+                ai.prompt = tailorPrompt(w.ticker.symbol, tf, *se->candles, se->cfg, sameTf, s.tailorIdeas, se->src);
                 ai.timeoutSec = std::max(ai.timeoutSec, 420);
                 ClaudeResult res = runAi(ai, cancel);
                 std::vector<std::string> notes;
@@ -343,6 +371,8 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
                         spec->source = aiName;
                         Candidate c{*spec, run(*spec, *se->ev, se->cfg), 1};
                         c.tfIndex = se->tfIndex;
+                        c.series = si;
+                        c.source = se->src;
                         w.cands.push_back(std::move(c));
                         ++added;
                     }
@@ -351,7 +381,7 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
                     fillResult(w);
                     w.pr.tailored = true;
                     notes.push_back(aiName + " designed " + std::to_string(added) + " strategies for " + w.ticker.symbol + " " +
-                                    tf.label + (w.pr.best.round > 0 ? "; one is now its best: " + w.pr.best.spec.name
+                                    tf.label + (se->src.plain() ? "" : " " + se->src.label()) + (w.pr.best.round > 0 ? "; one is now its best: " + w.pr.best.spec.name
                                                                      : "; none beat the built-in best"));
                 }
                 std::lock_guard lock(outMu);
@@ -439,7 +469,7 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
     // 6) Correlations, then pick and size. Two pairs that move together are
     //    really one bet, so only the better one is picked.
     std::map<std::string, const std::vector<Candle>*> base;
-    for (auto* w : ready) base[w->ticker.symbol] = &w->series.front()->candles;
+    for (auto* w : ready) base[w->ticker.symbol] = w->series.front()->candles;
     for (size_t i = 0; i < out.pairs.size(); ++i)
         for (size_t j = i + 1; j < out.pairs.size(); ++j) {
             double rho = correlation(*base[out.pairs[i].symbol], *base[out.pairs[j].symbol]);

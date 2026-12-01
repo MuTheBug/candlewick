@@ -73,10 +73,14 @@ double tradeR(bool isLong, double entry, double exit, double initialStop, double
 
 bool advanceShadow(ShadowTrade& t, const bt::Spec& s, bt::Evaluator& ev, double feeRate) {
     if (t.done) return true;
-    const auto& c = ev.candles();
-    for (size_t i = 0; i < c.size(); ++i) {
-        if (c[i].t <= t.lastBarTime || c[i].t <= t.entryBarTime) continue;
-        const Candle& k = c[i];
+    // Real candles decide fills, stops and targets; the strategy's own bars
+    // (candles, Heikin-Ashi or Renko bricks) decide trailing and exits.
+    const auto& real = ev.real();
+    const size_t nSig = ev.candles().size();
+    size_t sp = 0;
+    for (size_t j = 0; j < real.size(); ++j) {
+        if (real[j].t <= t.lastBarTime || real[j].t <= t.entryBarTime) continue;
+        const Candle& k = real[j];
         bool L = t.isLong;
         ++t.bars;
         t.lastBarTime = k.t;
@@ -89,10 +93,15 @@ bool advanceShadow(ShadowTrade& t, const bt::Spec& s, bt::Evaluator& ev, double 
         else if (L ? k.l <= t.stop : k.h >= t.stop) finish(t.stop, "stop");
         else if (t.target > 0 && (L ? k.h >= t.target : k.l <= t.target)) finish(t.target, "target");
         if (t.done) return true;
-        t.stop = bt::trailStop(s, ev, i, L, t.entry, t.initialStop, t.stop);
+        while (sp < nSig && ev.realIndex(sp) < j) ++sp;
         const bt::Group& ex = L ? s.exitLong : s.exitShort;
-        if (!ex.empty() && ev.check(ex, i)) finish(k.c, "signal");
-        else if (s.maxBars > 0 && t.bars >= s.maxBars) finish(k.c, "time");
+        for (; sp < nSig && ev.realIndex(sp) == j; ++sp) {  // signal bars this candle completed
+            ++t.signalBars;
+            double ns = bt::trailStop(s, ev, sp, L, t.entry, t.initialStop, t.stop);
+            if (L ? ns < k.c : ns > k.c) t.stop = ns;
+            if (!t.done && !ex.empty() && ev.check(ex, sp)) finish(k.c, "signal");
+            else if (!t.done && s.maxBars > 0 && t.signalBars >= s.maxBars) finish(k.c, "time");
+        }
         if (t.done) return true;
     }
     return false;
@@ -130,7 +139,7 @@ LiveStats liveStatsFromJson(const json& j) {
 json toJson(const ShadowTrade& t) {
     return {{"isLong", t.isLong}, {"entry", t.entry},   {"stop", t.stop},
             {"initialStop", t.initialStop}, {"target", t.target}, {"entryBarTime", t.entryBarTime},
-            {"lastBarTime", t.lastBarTime}, {"bars", t.bars},     {"factor", t.factor},
+            {"lastBarTime", t.lastBarTime}, {"bars", t.bars},     {"signalBars", t.signalBars}, {"factor", t.factor},
             {"done", t.done},     {"r", t.r},           {"reason", t.reason}};
 }
 
@@ -145,6 +154,7 @@ ShadowTrade shadowFromJson(const json& j) {
     t.entryBarTime = j.value("entryBarTime", 0.0);
     t.lastBarTime = j.value("lastBarTime", 0.0);
     t.bars = j.value("bars", 0);
+    t.signalBars = j.value("signalBars", t.bars);
     t.factor = j.value("factor", 1.0);
     t.done = j.value("done", false);
     t.r = j.value("r", 0.0);

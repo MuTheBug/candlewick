@@ -92,6 +92,9 @@ bt::ScanSettings scanSettingsFrom(const Config& cfg) {
     bt::ScanSettings s;
     s.tfIndex = a.tfIndex;
     if (a.allTimeframes) s.tfIndices = {4, 5, 6, 7, 8, 9};  // 30m, 1h, 2h, 4h, 6h, 12h
+    s.barKinds = {bt::BarSource::Kind::Candles};
+    if (a.searchHeikinAshi) s.barKinds.push_back(bt::BarSource::Kind::HeikinAshi);
+    if (a.searchRenko) s.barKinds.push_back(bt::BarSource::Kind::Renko);
     s.bars = a.bars;
     s.universe = a.universe;
     s.minTurnoverMillions = a.minTurnoverMillions;
@@ -376,7 +379,9 @@ void AutoTrader::applyScan(bt::ScanResult r) {
                 } else {
                     slot = &*it;
                 }
-                bool newStrategy = slot->spec.name != pr->best.spec.name || slot->tfIndex != pr->tfIndex;
+                bool newStrategy = slot->spec.name != pr->best.spec.name || slot->tfIndex != pr->tfIndex ||
+                                   !(slot->source == pr->source);
+                slot->source = pr->source;
                 if (newStrategy) {
                     // Start with the next bar close, like the backtest (signal on close, fill at the next open).
                     slot->tfIndex = pr->tfIndex;
@@ -406,7 +411,8 @@ void AutoTrader::applyScan(bt::ScanResult r) {
             if (r.picks.empty()) summary += "no pair passed validation, nothing to trade until the next scan";
             for (size_t i = 0; i < r.picks.size(); ++i) {
                 const auto* pr = r.find(r.picks[i]);
-                summary += (i ? ", " : "") + r.picks[i] + " " + kTimeframes[static_cast<size_t>(pr->tfIndex)].label + " (" +
+                summary += (i ? ", " : "") + r.picks[i] + " " + kTimeframes[static_cast<size_t>(pr->tfIndex)].label +
+                           (pr->source.plain() ? "" : " " + pr->source.shortLabel()) + " (" +
                            pr->best.spec.name + ", risk " + fmt(pr->riskPct, 2) + "%)";
             }
             st_.scan = std::move(r);
@@ -551,8 +557,25 @@ void AutoTrader::advanceShadows(AutoSlot& slot, bt::Evaluator& ev) {
 }
 
 void AutoTrader::handleBar(AutoSlot& slot, const std::vector<Candle>& closed) {
-    bt::Evaluator ev(closed);
+    // Signals on the pair's bars (candles, Heikin-Ashi or Renko); orders at market prices.
+    bt::SignalSeries sig = slot.source.plain() ? bt::SignalSeries{} : bt::makeSignalSeries(closed, slot.source);
+    bt::Evaluator ev = slot.source.plain() ? bt::Evaluator(closed) : bt::Evaluator(sig.bars, closed, sig.realIndex);
     const size_t i = closed.size() - 1;
+    const auto [firstNew, endNew] = bt::barsCompletedAt(ev, i);
+    // Entry signal on any bar the last candle completed; `at` = the bar that gave it.
+    auto entrySignal = [&](size_t* at) {
+        int signal = 0;
+        for (size_t b = firstNew; b < endNew; ++b) {
+            int s = 0;
+            if (slot.spec.allowLong && ev.check(slot.spec.entryLong, b)) s = 1;
+            else if (slot.spec.allowShort && ev.check(slot.spec.entryShort, b)) s = -1;
+            if (s != 0) {
+                signal = s;
+                *at = b;
+            }
+        }
+        return signal;
+    };
     advanceShadows(slot, ev);
     std::optional<Position> pos;
     for (auto& p : broker_->positionsFor(slot.symbol)) pos = p;
@@ -561,11 +584,10 @@ void AutoTrader::handleBar(AutoSlot& slot, const std::vector<Candle>& closed) {
     if (cfg_.autoTrade.mode == AutoMode::AiDecides) {
         // Follow what the rules alone would do, to measure the AI against them.
         if (!slot.retiring && !hasOpenShadow(slot)) {
-            int signal = 0;
-            if (slot.spec.allowLong && ev.check(slot.spec.entryLong, i)) signal = 1;
-            else if (slot.spec.allowShort && ev.check(slot.spec.entryShort, i)) signal = -1;
+            size_t at = 0;
+            int signal = entrySignal(&at);
             double st = 0, tg = 0;
-            if (signal != 0 && bt::tradeLevels(slot.spec, ev, i, signal > 0, closed[i].c, &st, &tg))
+            if (signal != 0 && bt::tradeLevels(slot.spec, ev, at, signal > 0, closed[i].c, &st, &tg))
                 slot.shadows.push_back(makeShadow(signal > 0, closed[i].c, st, tg, closed[i].t, 1.0));
         }
         if (slot.paused && !pos) {
@@ -585,19 +607,24 @@ void AutoTrader::handleBar(AutoSlot& slot, const std::vector<Candle>& closed) {
         return;
     }
     bool sittingOut = cfg_.autoTrade.mode == AutoMode::RulesAiCheck && hasOpenShadow(slot);
-    int signal = 0;
-    if (slot.spec.allowLong && ev.check(slot.spec.entryLong, i)) signal = 1;
-    else if (slot.spec.allowShort && ev.check(slot.spec.entryShort, i)) signal = -1;
+    if (firstNew == endNew) {
+        slot.state = "no new brick on the last candle";
+        return;
+    }
+    size_t at = endNew - 1;
+    int signal = entrySignal(&at);
     if (signal == 0 || sittingOut) {
         // While the rule trade the AI skipped is still running on paper, the rules alone would not act either.
         slot.state = sittingOut ? "sitting out: the rule trade the AI skipped is still running on paper" : "no signal on the last bar";
         return;
     }
-    ruleEntry(slot, closed, signal);
+    ruleEntry(slot, ev, closed, signal, at);
 }
 
 void AutoTrader::manageOpen(AutoSlot& slot, const Position& pos, bt::Evaluator& ev, const std::vector<Candle>& closed) {
     const size_t i = closed.size() - 1;
+    const auto [firstNew, endNew] = bt::barsCompletedAt(ev, i);
+    const size_t lastBar = ev.candles().empty() ? 0 : ev.candles().size() - 1;
     bool isLong = pos.size > 0;
     int pd = decimalsOf(slot.ins.tickSizeStr);
     double price = tickers_.count(slot.symbol) ? tickers_[slot.symbol].last : closed[i].c;
@@ -610,7 +637,7 @@ void AutoTrader::manageOpen(AutoSlot& slot, const Position& pos, bt::Evaluator& 
     // A managed position must always have a stop on the exchange.
     if (pos.stopLoss <= 0) {
         double st = 0, tg = 0;
-        if (bt::tradeLevels(slot.spec, ev, i, isLong, price, &st, &tg)) {
+        if (bt::tradeLevels(slot.spec, ev, lastBar, isLong, price, &st, &tg)) {
             ActionResult r = broker_->setStops(slot.symbol, st, pos.takeProfit, slot.ins);
             if (slot.open.initialStop <= 0) slot.open.initialStop = st;
             std::string text = slot.symbol + ": position had NO stop-loss; set one at " + fmt(st, pd) +
@@ -621,7 +648,8 @@ void AutoTrader::manageOpen(AutoSlot& slot, const Position& pos, bt::Evaluator& 
     } else if (cfg_.autoTrade.mode != AutoMode::AiDecides && slot.spec.trail.type != bt::TrailRule::Type::None) {
         double entry = slot.open.entry > 0 ? slot.open.entry : pos.entry;
         double init = slot.open.initialStop > 0 ? slot.open.initialStop : pos.stopLoss;
-        double ns = bt::trailStop(slot.spec, ev, i, isLong, entry, init, pos.stopLoss);
+        double ns = pos.stopLoss;
+        for (size_t b = firstNew; b < endNew; ++b) ns = bt::trailStop(slot.spec, ev, b, isLong, entry, init, ns);
         bool better = isLong ? ns > pos.stopLoss : ns < pos.stopLoss;
         bool safe = isLong ? ns < price : ns > price;
         double tick = slot.ins.tickSize > 0 ? slot.ins.tickSize : 0;
@@ -634,9 +662,12 @@ void AutoTrader::manageOpen(AutoSlot& slot, const Position& pos, bt::Evaluator& 
     }
     if (cfg_.autoTrade.mode == AutoMode::AiDecides) return;  // the AI manages its own exits
     const bt::Group& ex = isLong ? slot.spec.exitLong : slot.spec.exitShort;
-    double tf = kTimeframes[static_cast<size_t>(slot.tfIndex)].seconds;
-    bool exitSignal = !ex.empty() && ev.check(ex, i);
-    bool timeUp = slot.spec.maxBars > 0 && slot.entryBarTime > 0 && (closed[i].t - slot.entryBarTime) / tf + 1 >= slot.spec.maxBars;
+    bool exitSignal = false;
+    for (size_t b = firstNew; b < endNew && !ex.empty() && !exitSignal; ++b) exitSignal = ev.check(ex, b);
+    // Bars held = signal bars completed after the entry signal (as in the backtest).
+    int held = 0;
+    for (size_t b = ev.candles().size(); b-- > 0 && ev.candles()[b].t > slot.entryBarTime;) ++held;
+    bool timeUp = slot.spec.maxBars > 0 && slot.entryBarTime > 0 && held >= slot.spec.maxBars;
     if (exitSignal || timeUp) {
         if (broker_->env() == TradeEnv::Paper) broker_->onPrice(slot.symbol, price);
         ActionResult r = broker_->closePosition(slot.symbol, slot.ins);
@@ -646,6 +677,37 @@ void AutoTrader::manageOpen(AutoSlot& slot, const Position& pos, bt::Evaluator& 
         if (!r.ok) alert(1, slot.symbol + ": closing the position FAILED: " + r.message);
     }
     slot.state = std::string("in a ") + (isLong ? "long" : "short");
+}
+
+std::vector<Candle> AutoTrader::closedHistory(const std::string& symbol, int tfIndex) {
+    const Timeframe& tf = kTimeframes[static_cast<size_t>(tfIndex)];
+    std::vector<Candle>& h = history_[symbol + "|" + tf.label];
+    std::string err;
+    if (h.size() < 300) {
+        // First time: as much history as the scan used, so indicators and Renko bricks match the backtest.
+        double& retryAt = historyRetryAt_[symbol + "|" + tf.label];
+        if (monoSeconds() < retryAt) return {};
+        h = bt::fetchHistory(marketRest_, Category::Linear, symbol, tf, std::max(1000, cfg_.autoTrade.bars), &stop_, &err);
+        if (h.size() < 300) {
+            retryAt = monoSeconds() + 60;
+            log(symbol + ": could not download " + tf.label + " history (" + (err.empty() ? "too few bars" : err) +
+                "), retrying in a minute");
+        }
+    } else {
+        for (const auto& k : rest_.klines(Category::Linear, symbol, tf.api, 0, 200, &err)) {
+            if (k.t > h.back().t) {
+                h.push_back(k);
+            } else {
+                for (size_t j = h.size(); j-- > 0 && h[j].t >= k.t;)
+                    if (h[j].t == k.t) h[j] = k;  // a bar that was still forming last time
+            }
+        }
+        size_t cap = static_cast<size_t>(std::max(1000, cfg_.autoTrade.bars)) + 500;
+        if (h.size() > cap) h.erase(h.begin(), h.end() - static_cast<std::ptrdiff_t>(cap));
+    }
+    std::vector<Candle> closed = h;
+    while (!closed.empty() && closed.back().t + tf.seconds > nowSeconds()) closed.pop_back();  // forming bar
+    return closed;
 }
 
 void AutoTrader::recordOpen(AutoSlot& slot, bool isLong, double fallbackEntry, double stop, bool byAi) {
@@ -663,7 +725,7 @@ void AutoTrader::recordOpen(AutoSlot& slot, bool isLong, double fallbackEntry, d
     slot.open = o;
 }
 
-void AutoTrader::ruleEntry(AutoSlot& slot, const std::vector<Candle>& closed, int signal) {
+void AutoTrader::ruleEntry(AutoSlot& slot, bt::Evaluator& ev, const std::vector<Candle>& closed, int signal, size_t signalBar) {
     bool isLong = signal > 0;
     std::string side = isLong ? "long" : "short";
     double scale;
@@ -679,10 +741,9 @@ void AutoTrader::ruleEntry(AutoSlot& slot, const std::vector<Candle>& closed, in
         }
         scale = st_.riskScale;
     }
-    bt::Evaluator ev(closed);
     double price = tickers_.count(slot.symbol) ? tickers_[slot.symbol].last : closed.back().c;
     double stop = 0, target = 0;
-    if (!bt::tradeLevels(slot.spec, ev, closed.size() - 1, isLong, price, &stop, &target)) {
+    if (!bt::tradeLevels(slot.spec, ev, signalBar, isLong, price, &stop, &target)) {
         log(slot.symbol + ": " + side + " signal skipped, no valid stop at the current price");
         return;
     }
@@ -772,6 +833,7 @@ bool AutoTrader::aiCheck(AutoSlot& slot, const std::vector<Candle>& closed, bool
     prompt += std::string(isLong ? "LONG" : "SHORT") + " at about " + fmt(price, pd) + ", stop " + fmt(stop, pd) +
               (target > 0 ? ", target " + fmt(target, pd) : ", no fixed target (exit by rule)") + "\n";
     prompt += "Rules: " + bt::describe(slot.spec) + "\n";
+    if (!slot.source.plain()) prompt += "Bars: " + slot.source.explanation() + "\n";
     prompt += "Backtest: development " + fmt(slot.train.netPct, 1) + "% over " + std::to_string(slot.train.trades) +
               " trades, untouched holdout " + fmt(slot.test.netPct, 1) + "% over " + std::to_string(slot.test.trades) +
               " trades. Live so far: " + std::to_string(slot.live.trades) + " trades, " + signedR(slot.live.sumR) + ".\n";
@@ -829,6 +891,7 @@ void AutoTrader::aiDecide(AutoSlot& slot, const std::vector<Candle>& closed) {
         std::max(0.01, std::min(lim.maxRiskPerTradePct, std::max(0.05, slot.riskPct)) * std::max(scale, 0.01));
     std::string notes = "Backtested rules for this pair (\"" + slot.spec.name + "\": development " + fmt(slot.train.netPct, 1) +
                         "%, holdout " + fmt(slot.test.netPct, 1) + "%). Use them as your main guide:\n" + bt::describe(slot.spec);
+    if (!slot.source.plain()) notes += "\nThese rules read their signals on " + slot.source.label() + ": " + slot.source.explanation();
     if (slot.retiring) notes += "\nThis pair was dropped by the latest scan: do not open new positions, only manage or close.";
     if (noNew && !slot.retiring)
         notes += "\nNo new positions may be opened now (daily loss limit, drawdown stop or a paused pair): only manage or close.";
@@ -953,6 +1016,7 @@ void AutoTrader::saveState() {
             slots.push_back(
                 {{"symbol", s.symbol},
                  {"tfIndex", s.tfIndex},
+                 {"bars", {{"kind", static_cast<int>(s.source.kind)}, {"box", s.source.renkoBox}}},
                  {"ins", insJson(s.ins)},
                  {"spec", bt::toJson(s.spec)},
                  {"source", s.spec.source},
@@ -1010,6 +1074,10 @@ void AutoTrader::loadState() {
             AutoSlot s;
             s.symbol = sj.value("symbol", std::string());
             s.tfIndex = std::clamp(sj.value("tfIndex", savedTf), 0, static_cast<int>(kTimeframes.size()) - 1);
+            json bars = sj.value("bars", json::object());
+            s.source.kind = static_cast<bt::BarSource::Kind>(std::clamp(bars.value("kind", 0), 0, 2));
+            s.source.renkoBox = bars.value("box", 0.0);
+            if (s.source.kind == bt::BarSource::Kind::Renko && !(s.source.renkoBox > 0)) s.source = {};
             std::string perr;
             json specJson = sj.value("spec", json::object());
             auto spec = bt::parseSpec(specJson, &perr);
@@ -1189,9 +1257,7 @@ void AutoTrader::loop() {
             if (stop_) break;
             const Timeframe& tf = kTimeframes[static_cast<size_t>(tfi)];
             double lastClosed = std::floor(now / tf.seconds) * tf.seconds - tf.seconds;
-            std::string err;
-            auto candles = rest_.klines(Category::Linear, sym, tf.api, 0, 400, &err);
-            if (!candles.empty() && candles.back().t + tf.seconds > nowSeconds()) candles.pop_back();  // forming bar
+            auto candles = closedHistory(sym, tfi);
             if (candles.size() < 100 || candles.back().t < lastClosed) continue;  // exchange not caught up yet
             AutoSlot slot;
             {

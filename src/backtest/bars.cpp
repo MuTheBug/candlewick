@@ -1,19 +1,43 @@
 #include "backtest/bars.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 #include "core/util.hpp"
 #include "indicators/indicators.hpp"
 
 namespace cw::bt {
 
+namespace {
+// A box size with 4 significant digits, like a price: 52.3, 0.73, 0.0000123.
+std::string boxText(double b) {
+    if (!(b > 0)) return "0";
+    int decimals = std::clamp(3 - static_cast<int>(std::floor(std::log10(b))), 0, 12);
+    std::string s = fmt(b, decimals);
+    if (s.find('.') != std::string::npos) {
+        while (!s.empty() && s.back() == '0') s.pop_back();
+        if (!s.empty() && s.back() == '.') s.pop_back();
+    }
+    return s;
+}
+}  // namespace
+
 std::string BarSource::label() const {
     switch (kind) {
         case Kind::HeikinAshi: return "Heikin-Ashi candles";
-        case Kind::Renko: return "Renko bricks of " + fmtCompact(renkoBox);
+        case Kind::Renko: return "Renko bricks of " + boxText(renkoBox);
         case Kind::Candles: break;
     }
     return "candles";
+}
+
+std::string BarSource::shortLabel() const {
+    switch (kind) {
+        case Kind::HeikinAshi: return "Heikin-Ashi";
+        case Kind::Renko: return "Renko " + boxText(renkoBox);
+        case Kind::Candles: break;
+    }
+    return "";
 }
 
 std::string BarSource::explanation() const {
@@ -23,7 +47,7 @@ std::string BarSource::explanation() const {
                    "open = midpoint of the previous Heikin-Ashi candle). Indicators are computed on them. Orders fill "
                    "at REAL prices: the next real candle's open, and stops and targets are checked on real highs and lows.";
         case Kind::Renko:
-            return "Signals are read on Renko bricks of " + fmtCompact(renkoBox) +
+            return "Signals are read on Renko bricks of " + boxText(renkoBox) +
                    " (a new brick forms each time the close moves one brick further, or two bricks to reverse; time "
                    "does not matter). Indicators, 'shift' and max_bars count bricks, and ATR on bricks is about one "
                    "brick. Orders fill at REAL prices: the open of the real candle after the one that completed the "

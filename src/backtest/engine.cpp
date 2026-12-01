@@ -390,6 +390,14 @@ Result run(const Spec& s, Evaluator& ev, const Config& cfg) {
     return r;
 }
 
+std::pair<size_t, size_t> barsCompletedAt(const Evaluator& ev, size_t realBar) {
+    size_t n = ev.candles().size(), end = n;
+    while (end > 0 && ev.realIndex(end - 1) > realBar) --end;
+    size_t first = end;
+    while (first > 0 && ev.realIndex(first - 1) == realBar) --first;
+    return {first, end};
+}
+
 // ---- Validation -------------------------------------------------------------------
 
 std::vector<Candle> shuffledBars(const std::vector<Candle>& c, unsigned seed) {

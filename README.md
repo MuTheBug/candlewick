@@ -97,9 +97,13 @@ best one, plus an optional, risk-limited AI **autopilot**.
   built-in strategy on each pair with that pair's funding history and the checks above, and picks
   the validated ones. Pairs are backtested in parallel on all CPU cores.
 - **Searches hard, honestly.** By default every pair is tested on 30m, 1h, 2h, 4h, 6h and 12h, and
-  trades on the timeframe where its best strategy is. The luck bar is then the best result the
-  same six-timeframe search reaches on shuffled prices, so searching six times more does not let
-  more luck through. If fewer pairs trade your minimum turnover than you asked to scan, the minimum
+  on each of them with three kinds of bars: ordinary candles, Heikin-Ashi candles and Renko bricks
+  (box = ATR 14 of the history, the chart's default). The pair trades on the timeframe and bars
+  where its best strategy is; a Renko box stays fixed while it is traded. The luck bar is the best
+  result the same search reaches on shuffled prices, so searching more does not let more luck
+  through: on 150 random-price coins, 6.7% got a "validated" pick with candles alone and 8.0% with
+  all three bar types. That also means about 1 pair in 13 can pass by luck, which is what the
+  watchdog is for. If fewer pairs trade your minimum turnover than you asked to scan, the minimum
   is lowered (down to 5M USDT a day) to reach the count.
 - **Strategies tailored by the AI.** For the pairs closest to passing that do not pass yet (6 by
   default; chosen on development results only) the AI receives a profile of the pair's development data (trend or mean reversion, volatility, returns by UTC hour
@@ -113,7 +117,7 @@ best one, plus an optional, risk-limited AI **autopilot**.
   of pairs to trade (**Scan now** shows it without trading).
 - Trades the best pairs at once and rescans every N hours, rotating pairs. A rescan runs beside
   trading, so open positions are still managed while it works (a full scan with the AI takes about
-  10 minutes). Each pair trades on its own timeframe. Three modes:
+  10 minutes). Each pair trades on its own timeframe and bars (signals on its candles, Heikin-Ashi candles or Renko bricks; orders at market prices). Three modes:
   - **Rules**: each pair's backtested rules decide every trade. No AI while trading.
   - **Rules + AI check**: the rules find the trades; the AI looks at each signal with the chart and
     the news first and may skip or shrink it.
@@ -237,7 +241,7 @@ options (`candlewick --help`) default to the Auto Trader settings saved by the a
 `--env paper|demo|testnet|live`, `--mode rules|ai-check|ai`, `--tf 15m..1D` (one timeframe), `--pairs`,
 `--universe`, `--min-turnover`, `--symbols BTCUSDT,ETHUSDT`, `--no-news`, `--no-ai-scan`,
 `--include-tradfi`, `--rescan HOURS`, `--sizing conservative|balanced|aggressive`, `--risk`,
-`--all-timeframes`, `--tailor N`, `--no-fill`,
+`--all-timeframes`, `--tailor N`, `--no-fill`, `--candles-only`, `--no-renko`, `--no-heikin-ashi`,
 `--leverage`, `--daily-loss`, `--total-risk`, `--side-risk`, `--drawdown-stop`, `--no-watchdog`,
 `--resume-paused`, `--reset-high-water`, `--telegram-chat ID`, `--test-alert`, `--balance` (paper).
 The Telegram bot token comes from the app's Alerts settings or `CANDLEWICK_TELEGRAM_TOKEN`. Paper trading from the terminal

@@ -135,6 +135,10 @@ double trailStop(const Spec& s, Evaluator& ev, size_t bar, bool isLong, double e
 
 Result run(const Spec& s, Evaluator& ev, const Config& cfg);
 
+// Signal bars completed by the close of real candle `realBar`, as [first, end):
+// one for ordinary or Heikin-Ashi candles, none or several Renko bricks.
+std::pair<size_t, size_t> barsCompletedAt(const Evaluator& ev, size_t realBar);
+
 // ---- Validation -------------------------------------------------------------------
 
 struct Candidate {
@@ -142,6 +146,8 @@ struct Candidate {
     Result result;
     int round = 0;  // 0 = built-in library, 1.. = AI round
     int tfIndex = -1;  // timeframe it was tested on (scanner; -1 = the only one)
+    int series = -1;   // scanner: which timeframe + bar type of the pair
+    BarSource source = {};  // bars its signals are read on
 };
 
 // Same bars in random order (each bar keeps its own shape and move).

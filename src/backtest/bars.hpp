@@ -23,6 +23,7 @@ struct BarSource {
 
     bool plain() const { return kind == Kind::Candles; }
     std::string label() const;        // e.g. "Renko bricks of 52.3"
+    std::string shortLabel() const;   // "", "Heikin-Ashi" or "Renko 52.3" (for tables)
     std::string explanation() const;  // one paragraph for the AI and the UI
     bool operator==(const BarSource& o) const { return kind == o.kind && (kind != Kind::Renko || renkoBox == o.renkoBox); }
 };
