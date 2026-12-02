@@ -1,0 +1,140 @@
+package com.candlewick.app.ui
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CandlestickChart
+import androidx.compose.material.icons.rounded.Science
+import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.TravelExplore
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import com.candlewick.app.core.Repo
+import com.candlewick.app.ui.ai.AiSheet
+import com.candlewick.app.ui.auto.AutoScreen
+import com.candlewick.app.ui.chart.ChartScreen
+import com.candlewick.app.ui.lab.LabScreen
+import com.candlewick.app.ui.markets.MarketsScreen
+import com.candlewick.app.ui.settings.SettingsScreen
+import com.candlewick.app.ui.theme.Palette
+import com.candlewick.app.ui.trade.OrderSheet
+import com.candlewick.app.ui.trade.TradeScreen
+
+enum class Tab(val label: String) { Markets("Markets"), Chart("Chart"), Trade("Trade"), Lab("Lab"), Auto("Auto") }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AppRoot(initialTab: Tab = Tab.Chart, onStartAuto: () -> Unit = { Repo.send("autoStart") }) {
+    val state by Repo.state.collectAsState()
+    var tab by rememberSaveable { mutableStateOf(initialTab) }
+    var settings by remember { mutableStateOf(false) }
+    var order by remember { mutableStateOf<Boolean?>(null) }
+    var ai by remember { mutableStateOf(false) }
+    var symbolPicker by remember { mutableStateOf(false) }
+    val snackbar = remember { SnackbarHostState() }
+    var lastNotice by remember { mutableStateOf(state.noticeId) }
+    LaunchedEffect(state.noticeId) {
+        if (state.noticeId != lastNotice && state.notice.isNotEmpty()) {
+            lastNotice = state.noticeId
+            snackbar.showSnackbar(state.notice, duration = SnackbarDuration.Short)
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        Scaffold(
+            containerColor = Palette.Bg,
+            contentWindowInsets = WindowInsets(0),
+            snackbarHost = { SnackbarHost(snackbar) },
+            bottomBar = {
+                NavigationBar(containerColor = Palette.Surface, tonalElevation = androidx.compose.ui.unit.Dp(0f)) {
+                    for (t in Tab.entries) {
+                        NavigationBarItem(
+                            selected = t == tab,
+                            onClick = { tab = t },
+                            icon = {
+                                val icon = when (t) {
+                                    Tab.Markets -> Icons.Rounded.TravelExplore
+                                    Tab.Chart -> Icons.Rounded.CandlestickChart
+                                    Tab.Trade -> Icons.Rounded.SwapVert
+                                    Tab.Lab -> Icons.Rounded.Science
+                                    Tab.Auto -> Icons.Rounded.SmartToy
+                                }
+                                val dot = (t == Tab.Auto && state.autoRunning) || (t == Tab.Lab && (state.runnerRunning || state.labBusy)) ||
+                                    (t == Tab.Trade && state.positions.isNotEmpty())
+                                BadgedBox(badge = { if (dot) Badge(containerColor = if (t == Tab.Trade) Palette.Accent else Palette.Up) }) {
+                                    Icon(icon, t.label)
+                                }
+                            },
+                            label = { Text(t.label) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = Palette.Accent, selectedTextColor = Palette.Accent,
+                                indicatorColor = Palette.Accent.copy(alpha = 0.14f),
+                                unselectedIconColor = Palette.Dim, unselectedTextColor = Palette.Dim,
+                            ),
+                        )
+                    }
+                }
+            },
+        ) { padding ->
+            Box(Modifier.fillMaxSize().padding(padding)) {
+                when (tab) {
+                    Tab.Markets -> MarketsScreen(state.symbol, { cat, sym ->
+                        Repo.send("setSeries", "cat" to cat, "symbol" to sym)
+                        tab = Tab.Chart
+                    })
+                    Tab.Chart -> ChartScreen(state, onPickSymbol = { symbolPicker = true }, onOpenSettings = { settings = true },
+                        onTrade = { order = it }, onOpenAi = { ai = true }, onOpenPosition = { tab = Tab.Trade })
+                    Tab.Trade -> TradeScreen(state, onOpenSettings = { settings = true })
+                    Tab.Lab -> LabScreen(state, onShowChart = { tab = Tab.Chart })
+                    Tab.Auto -> AutoScreen(state, onStart = onStartAuto)
+                }
+            }
+        }
+        AnimatedVisibility(settings, enter = slideInHorizontally { it } + fadeIn(), exit = slideOutHorizontally { it } + fadeOut()) {
+            SettingsScreen(state, onClose = { settings = false })
+        }
+    }
+
+    order?.let { buy -> OrderSheet(state, buy) { order = null } }
+    if (ai) AiSheet(state, onOpenSettings = { settings = true }) { ai = false }
+    if (symbolPicker) {
+        val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(onDismissRequest = { symbolPicker = false }, sheetState = sheet, containerColor = Palette.Bg,
+            dragHandle = null, contentColor = Palette.Text) {
+            MarketsScreen(state.symbol, { cat, sym ->
+                Repo.send("setSeries", "cat" to cat, "symbol" to sym)
+                symbolPicker = false
+            }, title = "Choose a market")
+        }
+    }
+}

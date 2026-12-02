@@ -1,0 +1,164 @@
+// The Android app's engine: everything the desktop App does except drawing.
+// It owns the settings, market data, brokers, Strategy Lab, strategy runner,
+// Auto Trader and AI helpers, and runs them on one thread (the "main thread"
+// of the shared core: MainThreadQueue callbacks and MarketData updates happen
+// here). The Kotlin UI talks to it with small JSON commands (call()) and
+// fetches chart data as one header plus one array of numbers (chartFrame()).
+#pragma once
+
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <future>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "ai/async_claude.hpp"
+#include "ai/strategy.hpp"
+#include "app/config.hpp"
+#include "auto/auto_trader.hpp"
+#include "backtest/lab.hpp"
+#include "backtest/runner.hpp"
+#include "backtest/scanner.hpp"
+#include "core/task_queue.hpp"
+#include "market/market_data.hpp"
+#include "trading/paper_broker.hpp"
+
+namespace cw {
+
+struct ChartFrame {
+    std::string header;         // JSON: layout of `data`, indicator lines, overlays
+    std::vector<double> data;   // bars and indicator values
+};
+
+class Engine {
+public:
+    static Engine& get();
+
+    // Sets the data folders (app-private storage), loads the settings and
+    // starts the engine thread. Safe to call more than once.
+    void init(const std::string& filesDir);
+    bool started() const { return started_.load(); }
+
+    // Runs one command on the engine thread and returns its JSON answer.
+    std::string call(const std::string& request);
+
+    // Changes whenever the chart needs to be drawn again (cheap to poll).
+    int64_t chartVersion() const { return chartVersion_.load(); }
+    ChartFrame chartFrame();
+
+private:
+    Engine() = default;
+    void loop();
+    void runOnEngine(std::function<void()> fn);
+    nlohmann::json handle(const nlohmann::json& req);
+
+    // Commands.
+    nlohmann::json state();
+    nlohmann::json markets(Category cat);
+    nlohmann::json book();
+    nlohmann::json settingsJson() const;
+    void applySettings(const nlohmann::json& j);
+    nlohmann::json placeOrder(const nlohmann::json& j);
+    nlohmann::json labJson() const;
+    nlohmann::json labDetail(int index) const;
+    nlohmann::json autoJson() const;
+    nlohmann::json analysesJson() const;
+    nlohmann::json startLab(const nlohmann::json& j);
+    nlohmann::json startRunner(const nlohmann::json& j);
+    nlohmann::json startAi(const nlohmann::json& j);
+
+    // Same behaviour as the desktop App.
+    void switchEnv(TradeEnv env);
+    void changeSeries(Category cat, const std::string& symbol, int tf);
+    void requestRefresh();
+    void periodic();
+    void pollLab();
+    void pollAi();
+    void stopAuto(const std::string& reason);
+    void stopAll();
+    MarketSnapshot marketSnapshot() const;
+    AccountSnapshot accountSnapshot() const;
+    const Instrument* tradeInstrument(const std::string& symbol) const;
+    bt::BarSource chartBarSource() const;
+    bool labMatchesChart() const;
+    void saveAiHistory() const;
+    void loadAiHistory();
+    void notice(const std::string& text, bool ok = true);
+
+    // Chart (computed on the engine thread).
+    void rebuildChart();
+    std::string chartKey() const;
+
+    std::atomic<bool> started_{false}, quit_{false};
+    std::thread th_;
+    std::mutex qmu_;
+    std::condition_variable qcv_;
+    std::deque<std::function<void()>> queue_;
+
+    Config cfg_;
+    std::string savedConfig_;
+    KeyStore keys_;
+    std::map<TradeEnv, bool> rememberKeys_;
+    std::unique_ptr<MarketData> md_;
+    std::shared_ptr<PaperBroker> paper_;
+    std::shared_ptr<Broker> broker_;
+    std::unique_ptr<Worker> exec_;
+    std::shared_ptr<std::atomic<bool>> refreshing_ = std::make_shared<std::atomic<bool>>(false);
+    double lastRefresh_ = 0, lastSave_ = 0, lastOverlayCheck_ = 0;
+
+    // Messages for the UI (shown once).
+    std::string notice_;
+    bool noticeOk_ = true;
+    int64_t noticeId_ = 0;
+    std::shared_ptr<std::string> keyTest_ = std::make_shared<std::string>();
+    std::shared_ptr<std::string> aiTest_ = std::make_shared<std::string>();
+    std::shared_ptr<std::string> alertTest_ = std::make_shared<std::string>();
+    AsyncClaude aiTester_;
+
+    // AI answers.
+    struct Analysis {
+        double time = 0;
+        std::string symbol, timeframe, question, text, error;
+        double seconds = 0;
+        long tokens = 0;
+        bool isStrategy = false;
+        std::optional<Strategy> strategy;
+        nlohmann::json raw;
+    };
+    AsyncClaude analyst_;
+    std::vector<Analysis> analyses_;
+    int aiShown_ = -1;  // drawn on the chart (-1 = none)
+    std::string pendingQuestion_, pendingSymbol_, pendingTf_;
+    bool pendingStrategy_ = false;
+    std::vector<Candle> pendingCandles_;
+    double pendingTfSeconds_ = 3600;
+
+    // Strategy Lab, runner, Auto Trader.
+    bt::Lab lab_;
+    std::optional<bt::LabResult> labResult_;
+    int labSelected_ = 0;
+    std::string labNotice_;
+    bt::Runner runner_;
+    std::unique_ptr<AutoTrader> auto_;
+    std::optional<AutoStatus> autoLast_;
+    bt::Scanner scanner_;
+    std::optional<bt::ScanResult> scanResult_;
+
+    // Chart cache.
+    mutable std::mutex chartMu_;
+    ChartFrame frame_;
+    std::string frameKey_;
+    std::atomic<int64_t> chartVersion_{1};
+    uint64_t overlayHash_ = 0;
+    double renkoBox_ = 0, barVolume_ = 0;
+    std::string renkoKey_, volumeKey_;
+    std::map<int, nlohmann::json> otherTickers_;  // markets of categories the chart is not on
+};
+
+}  // namespace cw

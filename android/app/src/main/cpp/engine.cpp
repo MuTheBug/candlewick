@@ -1,0 +1,1514 @@
+#include "engine.hpp"
+
+#include <android/log.h>
+#include <sys/stat.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+
+#include "ai/prompt.hpp"
+#include "bybit/rest.hpp"
+#include "core/log.hpp"
+#include "core/util.hpp"
+#include "indicators/indicators.hpp"
+#include "notify/notifier.hpp"
+#include "trading/bybit_broker.hpp"
+
+namespace cw {
+
+using json = nlohmann::json;
+
+namespace {
+
+constexpr const char* kClaudeUrl = "https://api.anthropic.com/v1";
+
+// ImGui colors are 0xAABBGGRR; Android wants 0xAARRGGBB.
+int64_t argb(uint32_t c) {
+    uint32_t a = (c >> 24) & 0xFF, b = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, r = c & 0xFF;
+    return static_cast<int64_t>((a << 24) | (r << 16) | (g << 8) | b);
+}
+
+int priceDecimals(const Instrument* ins, double px) {
+    if (ins) return decimalsOf(ins->tickSizeStr);
+    return px <= 0 ? 2 : px < 1 ? 6 : px < 100 ? 4 : 2;
+}
+
+json tickerJson(const Ticker& t) {
+    return {{"s", t.symbol},     {"last", t.last},         {"chg", t.change24hPct}, {"high", t.high24h},
+            {"low", t.low24h},   {"vol", t.volume24h},     {"turnover", t.turnover24h},
+            {"funding", t.fundingRate}, {"mark", t.mark}, {"oi", t.openInterest}, {"nextFunding", t.nextFundingTime}};
+}
+
+json statsJson(const bt::Stats& s) {
+    return {{"trades", s.trades}, {"wins", s.wins},      {"winRate", s.winRate}, {"netPct", s.netPct},
+            {"pf", s.profitFactor}, {"maxDd", s.maxDrawdownPct}, {"avgR", s.avgR}, {"t", s.tStat}};
+}
+
+std::vector<double> downsample(const std::vector<double>& v, size_t maxPoints) {
+    if (v.size() <= maxPoints || maxPoints < 2) return v;
+    std::vector<double> out;
+    out.reserve(maxPoints);
+    for (size_t i = 0; i < maxPoints; ++i) out.push_back(v[i * (v.size() - 1) / (maxPoints - 1)]);
+    return out;
+}
+
+const char* modeKey(AutoMode m) {
+    switch (m) {
+        case AutoMode::Rules: return "rules";
+        case AutoMode::RulesAiCheck: return "ai-check";
+        case AutoMode::AiDecides: return "ai";
+    }
+    return "rules";
+}
+
+void ensureDir(const std::string& p) { ::mkdir(p.c_str(), 0700); }
+
+}  // namespace
+
+Engine& Engine::get() {
+    static Engine* e = new Engine();  // never destroyed: the process ends with it
+    return *e;
+}
+
+void Engine::init(const std::string& filesDir) {
+    if (started_.exchange(true)) return;
+    // The shared core keeps its files under $XDG_CONFIG_HOME/candlewick and
+    // $XDG_DATA_HOME/candlewick: point both into the app's private storage.
+    ensureDir(filesDir + "/config");
+    ensureDir(filesDir + "/data");
+    setenv("HOME", filesDir.c_str(), 1);
+    setenv("XDG_CONFIG_HOME", (filesDir + "/config").c_str(), 1);
+    setenv("XDG_DATA_HOME", (filesDir + "/data").c_str(), 1);
+    Log::get().setFile(dataDir() + "/candlewick.log");
+
+    const bool firstRun = !readFile(configDir() + "/config.json").has_value();
+    cfg_ = loadConfig();
+    keys_ = loadKeys();
+    // No Claude Code CLI on a phone: the AI is always an HTTP API, Claude's by default.
+    if (firstRun || !cfg_.useApi) {
+        cfg_.useApi = true;
+        if (firstRun || keys_.aiKey.empty()) {
+            cfg_.api.name = "Claude";
+            cfg_.api.baseUrl = kClaudeUrl;
+            cfg_.api.model = "claude-opus-5-5";
+        }
+    }
+    cfg_.aiApiKey = keys_.aiKey;
+    cfg_.telegramToken = keys_.telegramToken;
+    for (auto& [e, k] : keys_.keys) rememberKeys_[e] = !keys_.fromEnvironment[e];
+    savedConfig_ = serializeConfig(cfg_);
+
+    exec_ = std::make_unique<Worker>("exec");
+    md_ = std::make_unique<MarketData>();
+    paper_ = std::make_shared<PaperBroker>(dataDir() + "/paper_account.json", cfg_.paperStartBalance);
+    md_->setPriceListener([this](const std::string& sym, double px) {
+        // Testnet prices differ from mainnet; never feed them to the paper account.
+        if (cfg_.env != TradeEnv::Testnet) paper_->onPrice(sym, px);
+    });
+    TradeEnv startEnv = cfg_.env;
+    if (startEnv == TradeEnv::Live) {
+        // Never resume on real money silently.
+        startEnv = TradeEnv::Paper;
+        logWarn("started in PAPER mode; choose LIVE again to trade real funds");
+    }
+    switchEnv(startEnv);
+    changeSeries(cfg_.category, cfg_.symbol, cfg_.tfIndex);
+    loadAiHistory();
+    logInfo("Candlewick for Android started");
+    th_ = std::thread([this] { loop(); });
+}
+
+void Engine::runOnEngine(std::function<void()> fn) {
+    {
+        std::lock_guard lock(qmu_);
+        queue_.push_back(std::move(fn));
+    }
+    qcv_.notify_one();
+}
+
+std::string Engine::call(const std::string& request) {
+    if (!started_) return R"({"error":"not started"})";
+    json req;
+    try {
+        req = json::parse(request);
+    } catch (const std::exception& e) {
+        return json{{"error", std::string("bad request: ") + e.what()}}.dump();
+    }
+    auto prom = std::make_shared<std::promise<std::string>>();
+    auto fut = prom->get_future();
+    runOnEngine([this, req, prom] {
+        try {
+            prom->set_value(handle(req).dump(-1, ' ', false, json::error_handler_t::replace));
+        } catch (const std::exception& e) {
+            prom->set_value(json{{"error", e.what()}}.dump());
+        }
+    });
+    if (fut.wait_for(std::chrono::seconds(20)) != std::future_status::ready) return R"({"error":"the engine is busy"})";
+    return fut.get();
+}
+
+ChartFrame Engine::chartFrame() {
+    std::lock_guard lock(chartMu_);
+    return frame_;
+}
+
+void Engine::loop() {
+    for (;;) {
+        std::deque<std::function<void()>> jobs;
+        {
+            std::unique_lock lock(qmu_);
+            qcv_.wait_for(lock, std::chrono::milliseconds(33), [this] { return !queue_.empty() || quit_.load(); });
+            if (quit_) return;
+            jobs.swap(queue_);
+        }
+        for (auto& j : jobs) {
+            try {
+                j();
+            } catch (...) {
+            }
+        }
+        try {
+            MainThreadQueue::get().drain();
+            md_->update();
+            periodic();
+            runner_.tick({*md_, broker_, *exec_, cfg_});
+            pollLab();
+            pollAi();
+            if (auto r = scanner_.take()) {
+                scanResult_ = std::move(*r);
+                if (!scanResult_->error.empty()) notice(scanResult_->error, false);
+            }
+            if (auto r = aiTester_.take()) {
+                *aiTest_ = r->ok ? "OK - " + aiName(cfg_) + " answered (" + fmt(r->durationSec, 1) + " s)"
+                                 : "Failed: " + r->error;
+            }
+            rebuildChart();
+        } catch (const std::exception& e) {
+            __android_log_print(ANDROID_LOG_ERROR, "candlewick", "engine loop: %s", e.what());
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Desktop behaviour
+// ---------------------------------------------------------------------------
+
+void Engine::notice(const std::string& text, bool ok) {
+    notice_ = text;
+    noticeOk_ = ok;
+    ++noticeId_;
+}
+
+void Engine::switchEnv(TradeEnv env) {
+    runner_.stop("trading environment changed");
+    stopAuto("trading environment changed");
+    cfg_.env = env;
+    if (env == TradeEnv::Paper) {
+        broker_ = paper_;
+    } else {
+        broker_ = std::make_shared<BybitBroker>(env, keys_.keys[env]);
+        if (!keys_.keys[env].valid()) logWarn(std::string(envLabel(env)) + ": no API keys yet - add them in Settings");
+    }
+    md_->setEndpoints(bybit::endpointsFor(env));
+    lastRefresh_ = 0;
+    requestRefresh();
+    logInfo(std::string("trading environment: ") + envLabel(env));
+}
+
+void Engine::changeSeries(Category cat, const std::string& symbol, int tf) {
+    if (runner_.running() && (symbol != runner_.symbol() || tf != runner_.tfIndex())) {
+        notice("Stop the running strategy before switching symbol or timeframe.", false);
+        return;
+    }
+    cfg_.category = cat;
+    cfg_.symbol = symbol;
+    cfg_.tfIndex = std::clamp(tf, 0, static_cast<int>(kTimeframes.size()) - 1);
+    md_->setSeries(cat, symbol, cfg_.tfIndex);
+}
+
+void Engine::requestRefresh() {
+    lastRefresh_ = monoSeconds();
+    if (broker_->env() == TradeEnv::Paper) return;
+    if (refreshing_->exchange(true)) return;
+    auto b = broker_;
+    auto flag = refreshing_;
+    exec_->post([b, flag] {
+        b->refresh();
+        flag->store(false);
+    });
+}
+
+void Engine::periodic() {
+    double now = monoSeconds();
+    if (broker_->env() != TradeEnv::Paper && now - lastRefresh_ > 3.0) requestRefresh();
+    if (now - lastSave_ > 5.0) {
+        lastSave_ = now;
+        std::string s = serializeConfig(cfg_);
+        if (s != savedConfig_) {
+            saveConfig(cfg_);
+            savedConfig_ = s;
+        }
+    }
+}
+
+void Engine::stopAuto(const std::string& reason) {
+    if (!auto_) return;
+    if (auto_->running() && !reason.empty()) logInfo("Auto Trader stopped: " + reason);
+    autoLast_ = auto_->status();
+    auto_->stop();
+    auto_.reset();
+}
+
+void Engine::stopAll() {
+    runner_.stop("stop-all pressed");
+    stopAuto("stop-all pressed");
+    auto b = broker_;
+    std::vector<std::pair<std::string, Instrument>> syms;
+    for (const auto& p : b->positions()) {
+        const Instrument* ins = tradeInstrument(p.symbol);
+        Instrument i = ins ? *ins : Instrument{};
+        i.symbol = p.symbol;
+        syms.push_back({p.symbol, i});
+    }
+    auto orders = b->openOrders();
+    exec_->post([b, syms, orders] {
+        for (const auto& o : orders) b->cancelOrder(o.symbol, o.id);
+        for (const auto& [s, ins] : syms) {
+            ActionResult r = b->closePosition(s, ins);
+            if (!r.ok) logError("close " + s + ": " + r.message);
+        }
+        b->refresh();
+        logWarn("stop-all: strategies stopped, orders cancelled, positions closed");
+    });
+}
+
+const Instrument* Engine::tradeInstrument(const std::string& symbol) const {
+    return md_->instrument(Category::Linear, symbol);
+}
+
+MarketSnapshot Engine::marketSnapshot() const {
+    MarketSnapshot m;
+    m.category = md_->category();
+    m.symbol = md_->symbol();
+    m.tf = md_->timeframe();
+    m.candles = md_->candles();
+    m.ticker = md_->ticker();
+    if (const Instrument* ins = md_->currentInstrument()) m.ins = *ins;
+    else m.ins.symbol = m.symbol;
+    m.chartIndicators = cfg_.chart.indicators;
+    m.bids = md_->bids(25);
+    m.asks = md_->asks(25);
+    const auto& tr = md_->trades();
+    m.trades.assign(tr.begin(), tr.begin() + static_cast<long>(std::min<size_t>(tr.size(), 200)));
+    return m;
+}
+
+AccountSnapshot Engine::accountSnapshot() const {
+    AccountSnapshot a;
+    a.env = broker_->env();
+    a.account = broker_->account();
+    for (auto& p : broker_->positionsFor(md_->symbol())) a.position = p;
+    for (auto& o : broker_->openOrders())
+        if (o.symbol == md_->symbol()) a.orders.push_back(o);
+    return a;
+}
+
+bt::BarSource Engine::chartBarSource() const {
+    bt::BarSource s;
+    if (cfg_.chart.type == ChartType::HeikinAshi) {
+        s.kind = bt::BarSource::Kind::HeikinAshi;
+    } else if (cfg_.chart.type == ChartType::Renko) {
+        s.kind = bt::BarSource::Kind::Renko;
+        s.renkoBox = renkoBox_;
+    } else if (cfg_.chart.type == ChartType::VolumeCandles && cfg_.chart.volumeEqual) {
+        s.kind = bt::BarSource::Kind::Volume;
+        s.barVolume = barVolume_;
+    }
+    return s;
+}
+
+bool Engine::labMatchesChart() const {
+    return labResult_ && labResult_->error.empty() && labResult_->symbol == md_->symbol() &&
+           labResult_->timeframe == md_->timeframe().label && labResult_->category == md_->category();
+}
+
+void Engine::pollLab() {
+    auto res = lab_.take();
+    if (!res) return;
+    labResult_ = std::move(*res);
+    labSelected_ = 0;
+    if (!labResult_->error.empty()) {
+        logError(labResult_->error);
+        notice(labResult_->error, false);
+    } else {
+        logInfo("Strategy Lab finished: " + std::to_string(labResult_->entries.size()) + " strategies tested");
+    }
+}
+
+void Engine::pollAi() {
+    auto res = analyst_.take();
+    if (!res) return;
+    Analysis a;
+    a.time = nowSeconds();
+    a.symbol = pendingSymbol_;
+    a.timeframe = pendingTf_;
+    a.question = pendingQuestion_;
+    a.seconds = res->durationSec;
+    a.tokens = res->inputTokens + res->outputTokens;
+    a.isStrategy = pendingStrategy_;
+    if (!res->ok) {
+        a.error = res->error;
+    } else if (pendingStrategy_) {
+        std::string err;
+        a.raw = res->structured;
+        a.strategy = parseStrategy(res->structured, &err);
+        if (!a.strategy) a.error = "The strategy could not be read: " + err;
+        else verifyExamples(*a.strategy, pendingCandles_, pendingTfSeconds_);
+    } else {
+        a.text = res->text;
+    }
+    pendingCandles_.clear();
+    analyses_.push_back(std::move(a));
+    if (analyses_.size() > 30) analyses_.erase(analyses_.begin());
+    Analysis& cur = analyses_.back();
+    aiShown_ = cur.isStrategy && cur.strategy ? static_cast<int>(analyses_.size()) - 1 : aiShown_;
+    saveAiHistory();
+    if (!cur.error.empty()) {
+        logError(aiName(cfg_) + ": " + cur.error);
+        return;
+    }
+    if (cur.isStrategy) {
+        std::string md = "\n\n---\n## Strategy: " + cur.strategy->name + " (" + cur.symbol + " " + cur.timeframe + ", " +
+                         fmtTime(cur.time, true) + ")\n\n" + cur.strategy->summary + "\n\n" + strategyAsNotes(*cur.strategy) + "\n";
+        appendLine(dataDir() + "/analyses.md", md);
+    } else {
+        std::string md = "\n\n---\n## " + cur.symbol + " " + cur.timeframe + " - " + fmtTime(cur.time, true) +
+                         (cur.question.empty() ? "" : "\nQ: " + cur.question) + "\n\n" + cur.text + "\n";
+        appendLine(dataDir() + "/analyses.md", md);
+    }
+    logAI(aiName(cfg_) + " answered (" + fmt(cur.seconds, 0) + " s)");
+}
+
+void Engine::saveAiHistory() const {
+    json arr = json::array();
+    for (const auto& a : analyses_)
+        arr.push_back({{"time", a.time}, {"symbol", a.symbol}, {"timeframe", a.timeframe}, {"question", a.question},
+                       {"text", a.text}, {"error", a.error}, {"seconds", a.seconds}, {"tokens", a.tokens},
+                       {"isStrategy", a.isStrategy}, {"raw", a.raw}});
+    writeFile(dataDir() + "/ai_history.json", arr.dump());
+}
+
+void Engine::loadAiHistory() {
+    auto text = readFile(dataDir() + "/ai_history.json");
+    if (!text) return;
+    try {
+        for (const auto& j : json::parse(*text)) {
+            Analysis a;
+            a.time = j.value("time", 0.0);
+            a.symbol = j.value("symbol", "");
+            a.timeframe = j.value("timeframe", "");
+            a.question = j.value("question", "");
+            a.text = j.value("text", "");
+            a.error = j.value("error", "");
+            a.seconds = j.value("seconds", 0.0);
+            a.tokens = j.value("tokens", 0L);
+            a.isStrategy = j.value("isStrategy", false);
+            a.raw = j.value("raw", json());
+            if (a.isStrategy && a.raw.is_object()) {
+                std::string err;
+                a.strategy = parseStrategy(a.raw, &err);
+            }
+            analyses_.push_back(std::move(a));
+        }
+    } catch (...) {
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
+
+json Engine::handle(const json& req) {
+    const std::string op = req.value("op", "");
+    auto ok = [] { return json{{"ok", true}}; };
+
+    if (op == "state") return state();
+    if (op == "setSeries") {
+        int cat = req.value("cat", static_cast<int>(cfg_.category));
+        changeSeries(static_cast<Category>(std::clamp(cat, 0, 2)), toUpper(req.value("symbol", cfg_.symbol)),
+                     req.value("tf", cfg_.tfIndex));
+        return ok();
+    }
+    if (op == "loadOlder") {
+        if (!md_->loading() && !md_->historyExhausted()) md_->loadOlder();
+        return ok();
+    }
+    if (op == "reload") {
+        md_->reload();
+        return ok();
+    }
+    if (op == "setChart") {
+        auto& c = cfg_.chart;
+        if (req.contains("type")) c.type = static_cast<ChartType>(std::clamp(req["type"].get<int>(), 0, static_cast<int>(ChartType::Count) - 1));
+        c.showVolume = req.value("showVolume", c.showVolume);
+        c.showPositions = req.value("showPositions", c.showPositions);
+        c.showBacktestTrades = req.value("showBacktestTrades", c.showBacktestTrades);
+        c.showAiTrades = req.value("showAiTrades", c.showAiTrades);
+        c.showAiLevels = req.value("showAiLevels", c.showAiLevels);
+        c.showFills = req.value("showFills", c.showFills);
+        c.volumeEqual = req.value("volumeEqual", c.volumeEqual);
+        c.volumeUseAverage = req.value("volumeUseAverage", c.volumeUseAverage);
+        c.volumePerCandle = std::max(0.0, req.value("volumePerCandle", c.volumePerCandle));
+        c.renkoUseAtr = req.value("renkoUseAtr", c.renkoUseAtr);
+        c.renkoAtrLength = std::clamp(req.value("renkoAtrLength", c.renkoAtrLength), 1, 500);
+        c.renkoBox = std::max(0.0, req.value("renkoBox", c.renkoBox));
+        return ok();
+    }
+    if (op == "indicatorDefs") {
+        json arr = json::array();
+        for (const auto& d : ind::registry()) {
+            json ps = json::array();
+            for (const auto& p : d.params)
+                ps.push_back({{"name", p.name}, {"def", p.def}, {"min", p.min}, {"max", p.max}, {"integer", p.integer}});
+            arr.push_back({{"id", d.id}, {"name", d.name}, {"description", d.description},
+                           {"pane", d.pane == ind::Pane::Overlay ? 0 : 1}, {"params", ps}});
+        }
+        return {{"defs", arr}};
+    }
+    if (op == "addIndicator") {
+        const ind::IndicatorDef* d = ind::find(req.value("id", ""));
+        if (!d) return {{"error", "unknown indicator"}};
+        static const uint32_t palette[] = {ind::rgba(255, 183, 77), ind::rgba(100, 181, 246), ind::rgba(186, 104, 200),
+                                           ind::rgba(77, 208, 225), ind::rgba(255, 138, 101), ind::rgba(174, 213, 129)};
+        const int uid = cfg_.chart.nextUid++;
+        auto inst = ind::makeInstance(*d, uid, palette[uid % 6]);
+        if (req.contains("params") && req["params"].is_array() && req["params"].size() == inst.params.size())
+            inst.params = req["params"].get<std::vector<double>>();
+        cfg_.chart.indicators.push_back(inst);
+        return {{"ok", true}, {"uid", inst.uid}};
+    }
+    if (op == "updateIndicator" || op == "removeIndicator") {
+        int uid = req.value("uid", -1);
+        auto& v = cfg_.chart.indicators;
+        for (auto it = v.begin(); it != v.end(); ++it) {
+            if (it->uid != uid) continue;
+            if (op == "removeIndicator") {
+                v.erase(it);
+                return ok();
+            }
+            if (req.contains("params") && req["params"].is_array() && req["params"].size() == it->params.size()) {
+                const ind::IndicatorDef* d = ind::find(it->id);
+                auto p = req["params"].get<std::vector<double>>();
+                for (size_t i = 0; d && i < p.size() && i < d->params.size(); ++i) {
+                    p[i] = std::clamp(p[i], d->params[i].min, d->params[i].max);
+                    if (d->params[i].integer) p[i] = std::round(p[i]);
+                }
+                it->params = p;
+            }
+            it->visible = req.value("visible", it->visible);
+            return ok();
+        }
+        return {{"error", "no such indicator"}};
+    }
+    if (op == "markets") return markets(static_cast<Category>(std::clamp(req.value("cat", 1), 0, 2)));
+    if (op == "watch") {
+        std::string s = toUpper(req.value("symbol", ""));
+        auto& w = cfg_.watchlist;
+        auto it = std::find(w.begin(), w.end(), s);
+        if (req.value("on", true)) {
+            if (it == w.end() && !s.empty()) w.push_back(s);
+        } else if (it != w.end()) {
+            w.erase(it);
+        }
+        return ok();
+    }
+    if (op == "book") return book();
+    if (op == "order") return placeOrder(req);
+    if (op == "close") {
+        std::string symbol = req.value("symbol", "");
+        const Instrument* ins = tradeInstrument(symbol);
+        Instrument insCopy = ins ? *ins : Instrument{};
+        insCopy.symbol = symbol;
+        auto b = broker_;
+        exec_->post([this, b, symbol, insCopy] {
+            ActionResult r = b->closePosition(symbol, insCopy);
+            b->refresh();
+            postToMain([this, r, symbol] { notice(r.ok ? symbol + " closed" : "Close failed: " + r.message, r.ok); });
+        });
+        return ok();
+    }
+    if (op == "cancel") {
+        std::string symbol = req.value("symbol", ""), id = req.value("id", "");
+        auto b = broker_;
+        exec_->post([this, b, symbol, id] {
+            ActionResult r = b->cancelOrder(symbol, id);
+            b->refresh();
+            if (!r.ok) postToMain([this, r] { notice("Cancel failed: " + r.message, false); });
+        });
+        return ok();
+    }
+    if (op == "stops") {
+        std::string symbol = req.value("symbol", "");
+        const Instrument* ins = tradeInstrument(symbol);
+        if (!ins) return {{"error", "instrument data not loaded yet"}};
+        Instrument insCopy = *ins;
+        double sl = req.value("sl", 0.0), tp = req.value("tp", 0.0);
+        auto b = broker_;
+        exec_->post([this, b, symbol, sl, tp, insCopy] {
+            ActionResult r = b->setStops(symbol, sl, tp, insCopy);
+            b->refresh();
+            postToMain([this, r] { notice(r.ok ? "Stops updated" : "Stops failed: " + r.message, r.ok); });
+        });
+        return ok();
+    }
+    if (op == "stopAll") {
+        stopAll();
+        return ok();
+    }
+    if (op == "env") {
+        int e = std::clamp(req.value("env", 0), 0, 3);
+        switchEnv(static_cast<TradeEnv>(e));
+        return ok();
+    }
+    if (op == "setKeys") {
+        TradeEnv e = static_cast<TradeEnv>(std::clamp(req.value("env", 2), 1, 3));
+        std::string k = trim(req.value("key", "")), s = trim(req.value("secret", ""));
+        if (req.value("forget", false)) {
+            keys_.keys[e] = {};
+        } else {
+            if (k.empty() || s.empty()) return {{"error", "paste both the API key and the secret"}};
+            keys_.keys[e] = {k, s};
+        }
+        keys_.fromEnvironment[e] = false;
+        rememberKeys_[e] = req.value("remember", true);
+        saveKeys(keys_, rememberKeys_);
+        if (cfg_.env == e) switchEnv(e);
+        return ok();
+    }
+    if (op == "testKeys") {
+        TradeEnv e = static_cast<TradeEnv>(std::clamp(req.value("env", 2), 1, 3));
+        auto k = keys_.keys[e];
+        auto out = keyTest_;
+        *out = "Testing...";
+        exec_->post([e, k, out] {
+            BybitBroker b(e, k);
+            b.refresh();
+            Account a = b.account();
+            std::string msg = a.error.empty() && a.valid ? "OK - equity " + fmt(a.equity, 2) + " USD"
+                                                         : "Failed: " + (a.error.empty() ? std::string("no account data") : a.error);
+            postToMain([out, msg] { *out = msg; });
+        });
+        return ok();
+    }
+    if (op == "paperReset") {
+        double bal = std::clamp(req.value("balance", 10000.0), 10.0, 1e9);
+        if (broker_->env() == TradeEnv::Paper) {
+            runner_.stop("paper account reset");
+            stopAuto("paper account reset");
+        }
+        paper_->reset(bal);
+        cfg_.paperStartBalance = bal;
+        notice("Paper account reset to " + fmt(bal, 2) + " USDT");
+        return ok();
+    }
+    if (op == "settings") return settingsJson();
+    if (op == "setSettings") {
+        applySettings(req);
+        return settingsJson();
+    }
+    if (op == "setAiKey") {
+        keys_.aiKey = trim(req.value("key", ""));
+        keys_.aiKeyFromEnvironment = false;
+        keys_.rememberAiKey = req.value("remember", true);
+        cfg_.aiApiKey = keys_.aiKey;
+        saveKeys(keys_, rememberKeys_);
+        return ok();
+    }
+    if (op == "testAi") {
+        if (aiTester_.busy()) return ok();
+        ClaudeRequest r = aiRequest(cfg_);
+        r.systemPrompt = "You check that the connection works.";
+        r.prompt = "Reply with the JSON object {\"ok\": true}.";
+        r.jsonSchema = R"({"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false})";
+        r.timeoutSec = 90;
+        *aiTest_ = "Testing...";
+        aiTester_.start(r);
+        return ok();
+    }
+    if (op == "setTelegram") {
+        keys_.telegramToken = trim(req.value("token", keys_.telegramToken));
+        keys_.telegramFromEnvironment = false;
+        cfg_.telegramToken = keys_.telegramToken;
+        cfg_.alerts.telegramChatId = trim(req.value("chatId", cfg_.alerts.telegramChatId));
+        saveKeys(keys_, rememberKeys_);
+        return ok();
+    }
+    if (op == "testTelegram") {
+        auto out = alertTest_;
+        *out = "Sending...";
+        std::string token = cfg_.telegramToken, chat = cfg_.alerts.telegramChatId;
+        exec_->post([out, token, chat] {
+            Notifier n(token, chat);
+            std::string err = n.enabled() ? n.sendNow("Candlewick: test alert from your phone") : "set the bot token and chat id first";
+            postToMain([out, err] { *out = err.empty() ? "Sent - check Telegram" : "Failed: " + err; });
+        });
+        return ok();
+    }
+    if (op == "aiAsk") return startAi(req);
+    if (op == "aiCancel") {
+        analyst_.cancel();
+        return ok();
+    }
+    if (op == "analyses") return analysesJson();
+    if (op == "aiShow") {
+        aiShown_ = req.value("index", -1);
+        return ok();
+    }
+    if (op == "aiDelete") {
+        int i = req.value("index", -1);
+        if (i >= 0 && i < static_cast<int>(analyses_.size())) {
+            analyses_.erase(analyses_.begin() + i);
+            if (aiShown_ == i) aiShown_ = -1;
+            else if (aiShown_ > i) --aiShown_;
+            saveAiHistory();
+        }
+        return ok();
+    }
+    if (op == "aiAddIndicators") {
+        int i = req.value("index", -1);
+        if (i < 0 || i >= static_cast<int>(analyses_.size()) || !analyses_[static_cast<size_t>(i)].strategy) return ok();
+        int added = 0;
+        for (const auto& s : analyses_[static_cast<size_t>(i)].strategy->indicators) {
+            const ind::IndicatorDef* d = ind::find(s.id);
+            if (!d) continue;
+            auto inst = ind::makeInstance(*d, cfg_.chart.nextUid++, ind::rgba(255, 213, 79));
+            if (s.params.size() == inst.params.size()) inst.params = s.params;
+            cfg_.chart.indicators.push_back(inst);
+            ++added;
+        }
+        notice(std::to_string(added) + " indicators added to the chart");
+        return ok();
+    }
+    if (op == "labStart") return startLab(req);
+    if (op == "labCancel") {
+        lab_.cancel();
+        return ok();
+    }
+    if (op == "lab") return labJson();
+    if (op == "labDetail") return labDetail(req.value("index", labSelected_));
+    if (op == "labSelect") {
+        labSelected_ = req.value("index", 0);
+        return ok();
+    }
+    if (op == "runnerStart") return startRunner(req);
+    if (op == "runnerStop") {
+        runner_.stop("stopped by you");
+        return ok();
+    }
+    if (op == "autoStart") {
+        stopAuto("");
+        runner_.stop("the Auto Trader took over");
+        auto_ = std::make_unique<AutoTrader>(broker_, bybit::endpointsFor(cfg_.env).marketRest, cfg_);
+        auto_->start();
+        autoLast_.reset();
+        logInfo(std::string("Auto Trader started on ") + envLabel(cfg_.env));
+        return ok();
+    }
+    if (op == "autoStop") {
+        stopAuto("stopped by you");
+        return ok();
+    }
+    if (op == "autoStatus") return autoJson();
+    if (op == "autoScan") {
+        if (!scanner_.busy()) {
+            scanResult_.reset();
+            scanner_.start(bybit::endpointsFor(cfg_.env).marketRest, scanSettingsFrom(cfg_), aiRequest(cfg_), aiName(cfg_));
+        }
+        return ok();
+    }
+    if (op == "autoScanCancel") {
+        scanner_.cancel();
+        return ok();
+    }
+    if (op == "autoRescan") {
+        if (auto_) auto_->requestRescan();
+        return ok();
+    }
+    if (op == "autoResume") {
+        if (auto_) auto_->resumePair(req.value("symbol", "*"));
+        return ok();
+    }
+    if (op == "autoResetHwm") {
+        if (auto_) auto_->resetHighWater();
+        return ok();
+    }
+    if (op == "log") {
+        json arr = json::array();
+        auto entries = Log::get().snapshot();
+        size_t from = entries.size() > 150 ? entries.size() - 150 : 0;
+        for (size_t i = from; i < entries.size(); ++i)
+            arr.push_back({{"t", entries[i].time}, {"level", static_cast<int>(entries[i].level)}, {"text", entries[i].text}});
+        return {{"log", arr}};
+    }
+    return {{"error", "unknown op " + op}};
+}
+
+json Engine::state() {
+    const Instrument* ins = md_->currentInstrument();
+    // The live stream fills the ticker; until it does (or if it cannot connect), use the polled list.
+    Ticker t = md_->ticker();
+    if (t.change24hPct == 0 && t.turnover24h == 0)
+        if (const Ticker* polled = md_->tickerFor(md_->category(), md_->symbol())) t = *polled;
+    const Instrument* lin = tradeInstrument(md_->symbol());
+    double px = md_->lastPrice();
+    Account a = broker_->account();
+    json positions = json::array();
+    for (const auto& p : broker_->positions()) {
+        const Instrument* pi = tradeInstrument(p.symbol);
+        positions.push_back({{"symbol", p.symbol}, {"size", p.size}, {"entry", p.entry}, {"mark", p.mark},
+                             {"lev", p.leverage}, {"upnl", p.upnl}, {"liq", p.liqPrice}, {"sl", p.stopLoss},
+                             {"tp", p.takeProfit}, {"margin", p.margin}, {"pd", priceDecimals(pi, p.entry)}});
+    }
+    json orders = json::array();
+    for (const auto& o : broker_->openOrders()) {
+        const Instrument* oi = tradeInstrument(o.symbol);
+        orders.push_back({{"id", o.id}, {"symbol", o.symbol}, {"buy", o.side == Side::Buy}, {"limit", o.type == OrderType::Limit},
+                          {"price", o.price}, {"qty", o.qty}, {"filled", o.filled}, {"reduceOnly", o.reduceOnly},
+                          {"sl", o.stopLoss}, {"tp", o.takeProfit}, {"time", o.created}, {"pd", priceDecimals(oi, o.price)}});
+    }
+    json fills = json::array();
+    auto fl = broker_->fills();
+    for (size_t i = fl.size(); i-- > 0 && fills.size() < 40;) {
+        const auto& f = fl[i];
+        fills.push_back({{"time", f.time}, {"symbol", f.symbol}, {"buy", f.side == Side::Buy}, {"price", f.price},
+                         {"qty", f.qty}, {"fee", f.fee}, {"pnl", f.realizedPnl}, {"note", f.note}});
+    }
+    json s = {
+        {"env", static_cast<int>(cfg_.env)},
+        {"symbol", md_->symbol()},
+        {"cat", static_cast<int>(md_->category())},
+        {"tf", md_->tfIndex()},
+        {"pd", priceDecimals(ins, px)},
+        {"last", px},
+        {"chg", t.change24hPct},
+        {"high", t.high24h},
+        {"low", t.low24h},
+        {"turnover", t.turnover24h},
+        {"funding", t.fundingRate},
+        {"mark", t.mark},
+        {"tradable", lin != nullptr},
+        {"qtyStep", lin ? lin->qtyStep : 0.0},
+        {"qtyDecimals", lin ? decimalsOf(lin->qtyStepStr) : 3},
+        {"minQty", lin ? lin->minOrderQty : 0.0},
+        {"minNotional", lin ? lin->minNotional : 0.0},
+        {"maxLev", lin ? lin->maxLeverage : 1.0},
+        {"base", ins ? ins->base : std::string()},
+        {"quote", ins ? ins->quote : std::string("USDT")},
+        {"ws", md_->wsConnected()},
+        {"wsStatus", md_->wsStatus()},
+        {"loading", md_->loading()},
+        {"marketError", md_->error()},  // not "error": that key means the command failed
+        {"account", {{"valid", a.valid}, {"equity", a.equity}, {"available", a.available}, {"wallet", a.wallet},
+                     {"upnl", a.upnl}, {"error", a.error}}},
+        {"positions", positions},
+        {"orders", orders},
+        {"fills", fills},
+        {"runner", {{"running", runner_.running()}, {"status", runner_.status()}, {"symbol", runner_.symbol()},
+                    {"name", runner_.spec().name}, {"bars", runner_.source().shortLabel()}}},
+        {"auto", {{"running", auto_ && auto_->running()}}},
+        {"ai", {{"busy", analyst_.busy()}, {"elapsed", analyst_.elapsed()}, {"name", aiName(cfg_)},
+                {"count", analyses_.size()}, {"hasKey", !cfg_.aiApiKey.empty()}}},
+        {"lab", {{"busy", lab_.busy()}, {"progress", lab_.progress()}, {"status", lab_.status()},
+                 {"has", labResult_.has_value()}, {"bars", chartBarSource().label()}}},
+        {"scan", {{"busy", scanner_.busy()}, {"progress", scanner_.progress()}, {"status", scanner_.status()}}},
+        {"keyTest", *keyTest_},
+        {"aiTest", *aiTest_},
+        {"alertTest", *alertTest_},
+        {"notice", notice_},
+        {"noticeOk", noticeOk_},
+        {"noticeId", noticeId_},
+        {"confirmReal", cfg_.confirmRealOrders},
+        {"paperBalance", paper_->startingBalance()},
+        {"keys", {{"demo", keys_.keys[TradeEnv::Demo].valid()},
+                  {"testnet", keys_.keys[TradeEnv::Testnet].valid()},
+                  {"live", keys_.keys[TradeEnv::Live].valid()}}},
+    };
+    if (auto_ && auto_->running()) {
+        AutoStatus st = auto_->status();
+        s["auto"] = {{"running", true}, {"phase", st.phase}, {"pairs", st.slots.size()},
+                     {"equity", st.account.equity}, {"tradesToday", st.tradesToday}};
+    }
+    return s;
+}
+
+json Engine::markets(Category cat) {
+    json arr = json::array();
+    for (const auto& t : md_->tickers(cat)) {
+        if (cat == Category::Spot && t.symbol.size() > 4 && t.symbol.substr(t.symbol.size() - 4) != "USDT" &&
+            t.symbol.substr(t.symbol.size() - 4) != "USDC")
+            continue;
+        arr.push_back(tickerJson(t));
+    }
+    if (arr.empty() && cat != md_->category() && cat != Category::Linear) {
+        // MarketData only polls the chart's category: load this one once in the background.
+        static std::map<Category, double> asked;
+        if (monoSeconds() - asked[cat] > 20) {
+            asked[cat] = monoSeconds();
+            // Switching the series would move the chart; instead ask for the list through
+            // a short-lived REST client and keep it until the next look.
+            auto rest = std::make_shared<bybit::Rest>(bybit::endpointsFor(cfg_.env).marketRest);
+            exec_->post([this, rest, cat] {
+                std::string err;
+                auto list = rest->tickers(cat, &err);
+                postToMain([this, list = std::move(list), cat] {
+                    json a2 = json::array();
+                    for (const auto& t : list) a2.push_back(tickerJson(t));
+                    otherTickers_[static_cast<int>(cat)] = a2;
+                });
+            });
+        }
+        auto it = otherTickers_.find(static_cast<int>(cat));
+        if (it != otherTickers_.end()) arr = it->second;
+    }
+    return {{"tickers", arr}, {"watchlist", cfg_.watchlist}};
+}
+
+json Engine::book() {
+    json bids = json::array(), asks = json::array(), trades = json::array();
+    for (const auto& l : md_->bids(20)) bids.push_back({l.price, l.size});
+    for (const auto& l : md_->asks(20)) asks.push_back({l.price, l.size});
+    size_t n = 0;
+    for (const auto& t : md_->trades()) {
+        if (n++ >= 40) break;
+        trades.push_back({t.time, t.price, t.size, t.buy});
+    }
+    return {{"bids", bids}, {"asks", asks}, {"trades", trades}};
+}
+
+json Engine::placeOrder(const json& j) {
+    std::string symbol = toUpper(j.value("symbol", md_->symbol()));
+    const Instrument* ins = tradeInstrument(symbol);
+    if (!ins) return {{"error", "Trading is for USDT perpetuals; " + symbol + " is not one (or not loaded yet)."}};
+    OrderRequest req;
+    req.symbol = symbol;
+    req.side = j.value("side", "buy") == "sell" ? Side::Sell : Side::Buy;
+    req.type = j.value("type", "market") == "limit" ? OrderType::Limit : OrderType::Market;
+    req.price = j.value("price", 0.0);
+    double px = req.type == OrderType::Limit && req.price > 0 ? req.price : md_->lastPrice();
+    if (symbol != md_->symbol()) {
+        if (const Ticker* t = md_->tickerFor(Category::Linear, symbol)) px = req.type == OrderType::Limit && req.price > 0 ? req.price : t->last;
+    }
+    if (!(px > 0)) return {{"error", "no price yet"}};
+    double qty = j.value("qty", 0.0);
+    if (j.contains("usdt")) qty = j.value("usdt", 0.0) / px;
+    qty = floorToStep(qty, ins->qtyStep);
+    if (qty < ins->minOrderQty) return {{"error", "size is below the minimum of " + fmt(ins->minOrderQty, decimalsOf(ins->qtyStepStr)) + " " + ins->base}};
+    req.qty = qty;
+    req.stopLoss = j.value("sl", 0.0);
+    req.takeProfit = j.value("tp", 0.0);
+    req.reduceOnly = j.value("reduceOnly", false);
+    req.leverage = std::clamp(j.value("leverage", 0), 0, static_cast<int>(std::max(1.0, ins->maxLeverage)));
+    req.tag = "manual";
+    auto b = broker_;
+    Instrument insCopy = *ins;
+    exec_->post([this, b, req, insCopy] {
+        ActionResult r = b->placeOrder(req, insCopy);
+        b->refresh();
+        postToMain([this, r] { notice(r.message.empty() ? (r.ok ? "Order sent" : "Order failed") : r.message, r.ok); });
+    });
+    return {{"ok", true}, {"qty", qty}};
+}
+
+json Engine::settingsJson() const {
+    const auto& a = cfg_.autoTrade;
+    const auto& l = cfg_.autopilot.limits;
+    json tfs = json::array();
+    for (const auto& t : kTimeframes) tfs.push_back(t.label);
+    return {
+        {"ai", {{"name", cfg_.api.name}, {"baseUrl", cfg_.api.baseUrl}, {"model", cfg_.api.model}, {"jsonMode", cfg_.api.jsonMode},
+                {"effort", cfg_.claude.effort}, {"extraBody", cfg_.api.extraBody}, {"hasKey", !cfg_.aiApiKey.empty()},
+                {"keyHint", cfg_.aiApiKey.size() > 8 ? cfg_.aiApiKey.substr(0, 6) + "..." + cfg_.aiApiKey.substr(cfg_.aiApiKey.size() - 3) : std::string()},
+                {"candles", cfg_.claude.candlesInPrompt}, {"timeout", cfg_.claude.timeoutSec}, {"isClaude", isAnthropicApi(cfg_.api.baseUrl)}}},
+        {"limits", {{"maxPositionUsdt", l.maxPositionUsdt}, {"maxLeverage", l.maxLeverage}, {"maxRiskPerTradePct", l.maxRiskPerTradePct},
+                    {"requireStopLoss", l.requireStopLoss}, {"maxTradesPerDay", l.maxTradesPerDay}, {"maxDailyLossPct", l.maxDailyLossPct},
+                    {"minRewardRisk", l.minRewardRisk}, {"allowShorts", l.allowShorts}}},
+        {"auto", {{"mode", modeKey(a.mode)}, {"tf", a.tfIndex}, {"bars", a.bars}, {"universe", a.universe},
+                  {"minTurnover", a.minTurnoverMillions}, {"symbols", a.symbols}, {"pairs", a.pairs}, {"aiInScan", a.aiInScan},
+                  {"useNews", a.useNews}, {"cryptoOnly", a.cryptoOnly}, {"rescanHours", a.rescanHours}, {"sizing", a.sizing},
+                  {"maxTotalRiskPct", a.maxTotalRiskPct}, {"maxSameSideRiskPct", a.maxSameSideRiskPct},
+                  {"maxPositionPctEquity", a.maxPositionPctEquity}, {"ddHalf", a.ddHalfPct}, {"ddQuarter", a.ddQuarterPct},
+                  {"ddStop", a.ddStopPct}, {"watchdog", a.watchdog}, {"allTimeframes", a.allTimeframes},
+                  {"tailorPairs", a.tailorPairs}, {"fillUniverse", a.fillUniverse}, {"heikinAshi", a.searchHeikinAshi},
+                  {"renko", a.searchRenko}, {"volume", a.searchVolume}}},
+        {"chart", {{"type", static_cast<int>(cfg_.chart.type)}, {"showVolume", cfg_.chart.showVolume},
+                   {"showPositions", cfg_.chart.showPositions}, {"showBacktestTrades", cfg_.chart.showBacktestTrades},
+                   {"showAiTrades", cfg_.chart.showAiTrades}, {"showAiLevels", cfg_.chart.showAiLevels}, {"showFills", cfg_.chart.showFills},
+                   {"volumeEqual", cfg_.chart.volumeEqual}, {"volumeUseAverage", cfg_.chart.volumeUseAverage},
+                   {"volumePerCandle", cfg_.chart.volumePerCandle}, {"volumeInUse", barVolume_},
+                   {"renkoUseAtr", cfg_.chart.renkoUseAtr}, {"renkoAtrLength", cfg_.chart.renkoAtrLength},
+                   {"renkoBox", cfg_.chart.renkoBox}, {"boxInUse", renkoBox_}, {"indicators", [&] {
+                       json arr = json::array();
+                       for (const auto& i : cfg_.chart.indicators)
+                           arr.push_back({{"uid", i.uid}, {"id", i.id}, {"label", ind::label(i)}, {"params", i.params},
+                                          {"visible", i.visible}, {"color", argb(i.color)}});
+                       return arr;
+                   }()}}},
+        {"alerts", {{"chatId", cfg_.alerts.telegramChatId}, {"hasToken", !cfg_.telegramToken.empty()},
+                    {"trades", cfg_.alerts.trades}, {"problems", cfg_.alerts.problems}, {"daily", cfg_.alerts.daily}}},
+        {"confirmReal", cfg_.confirmRealOrders},
+        {"watchlist", cfg_.watchlist},
+        {"timeframes", tfs},
+    };
+}
+
+void Engine::applySettings(const json& j) {
+    if (j.contains("ai")) {
+        const auto& a = j["ai"];
+        cfg_.api.name = a.value("name", cfg_.api.name);
+        cfg_.api.baseUrl = trim(a.value("baseUrl", cfg_.api.baseUrl));
+        cfg_.api.model = trim(a.value("model", cfg_.api.model));
+        cfg_.api.jsonMode = std::clamp(a.value("jsonMode", cfg_.api.jsonMode), 0, 2);
+        cfg_.api.extraBody = a.value("extraBody", cfg_.api.extraBody);
+        cfg_.claude.effort = a.value("effort", cfg_.claude.effort);
+        cfg_.claude.candlesInPrompt = std::clamp(a.value("candles", cfg_.claude.candlesInPrompt), 30, 500);
+        cfg_.claude.timeoutSec = std::clamp(a.value("timeout", cfg_.claude.timeoutSec), 30, 900);
+        cfg_.useApi = true;
+    }
+    if (j.contains("limits")) {
+        const auto& l = j["limits"];
+        auto& L = cfg_.autopilot.limits;
+        L.maxPositionUsdt = std::max(1.0, l.value("maxPositionUsdt", L.maxPositionUsdt));
+        L.maxLeverage = std::clamp(l.value("maxLeverage", L.maxLeverage), 1, 100);
+        L.maxRiskPerTradePct = std::clamp(l.value("maxRiskPerTradePct", L.maxRiskPerTradePct), 0.05, 10.0);
+        L.requireStopLoss = l.value("requireStopLoss", L.requireStopLoss);
+        L.maxTradesPerDay = std::clamp(l.value("maxTradesPerDay", L.maxTradesPerDay), 1, 200);
+        L.maxDailyLossPct = std::clamp(l.value("maxDailyLossPct", L.maxDailyLossPct), 0.1, 50.0);
+        L.minRewardRisk = std::clamp(l.value("minRewardRisk", L.minRewardRisk), 0.0, 10.0);
+        L.allowShorts = l.value("allowShorts", L.allowShorts);
+    }
+    if (j.contains("auto")) {
+        const auto& a = j["auto"];
+        auto& A = cfg_.autoTrade;
+        std::string m = a.value("mode", std::string(modeKey(A.mode)));
+        A.mode = m == "ai" ? AutoMode::AiDecides : m == "ai-check" ? AutoMode::RulesAiCheck : AutoMode::Rules;
+        A.tfIndex = std::clamp(a.value("tf", A.tfIndex), 3, 10);
+        A.bars = std::clamp(a.value("bars", A.bars), 1000, 20000);
+        A.universe = std::clamp(a.value("universe", A.universe), 1, 100);
+        A.minTurnoverMillions = std::max(0.0, a.value("minTurnover", A.minTurnoverMillions));
+        A.symbols = a.value("symbols", A.symbols);
+        A.pairs = std::clamp(a.value("pairs", A.pairs), 1, 20);
+        A.aiInScan = a.value("aiInScan", A.aiInScan);
+        A.useNews = a.value("useNews", A.useNews);
+        A.cryptoOnly = a.value("cryptoOnly", A.cryptoOnly);
+        A.rescanHours = std::clamp(a.value("rescanHours", A.rescanHours), 1.0, 720.0);
+        A.sizing = std::clamp(a.value("sizing", A.sizing), 0, 2);
+        A.maxTotalRiskPct = std::clamp(a.value("maxTotalRiskPct", A.maxTotalRiskPct), 0.1, 50.0);
+        A.maxSameSideRiskPct = std::clamp(a.value("maxSameSideRiskPct", A.maxSameSideRiskPct), 0.1, 50.0);
+        A.maxPositionPctEquity = std::clamp(a.value("maxPositionPctEquity", A.maxPositionPctEquity), 1.0, 2000.0);
+        A.ddHalfPct = std::clamp(a.value("ddHalf", A.ddHalfPct), 0.5, 90.0);
+        A.ddQuarterPct = std::clamp(a.value("ddQuarter", A.ddQuarterPct), A.ddHalfPct, 95.0);
+        A.ddStopPct = std::clamp(a.value("ddStop", A.ddStopPct), A.ddQuarterPct, 99.0);
+        A.watchdog = a.value("watchdog", A.watchdog);
+        A.allTimeframes = a.value("allTimeframes", A.allTimeframes);
+        A.tailorPairs = std::clamp(a.value("tailorPairs", A.tailorPairs), 0, 20);
+        A.fillUniverse = a.value("fillUniverse", A.fillUniverse);
+        A.searchHeikinAshi = a.value("heikinAshi", A.searchHeikinAshi);
+        A.searchRenko = a.value("renko", A.searchRenko);
+        A.searchVolume = a.value("volume", A.searchVolume);
+    }
+    if (j.contains("alerts")) {
+        const auto& a = j["alerts"];
+        cfg_.alerts.trades = a.value("trades", cfg_.alerts.trades);
+        cfg_.alerts.problems = a.value("problems", cfg_.alerts.problems);
+        cfg_.alerts.daily = a.value("daily", cfg_.alerts.daily);
+    }
+    if (j.contains("confirmReal")) cfg_.confirmRealOrders = j["confirmReal"].get<bool>();
+}
+
+json Engine::startAi(const json& j) {
+    if (analyst_.busy()) return {{"error", "the AI is still answering the last question"}};
+    if (cfg_.aiApiKey.empty()) return {{"error", "Add your " + aiName(cfg_) + " API key in Settings > AI first."}};
+    bool strategy = j.value("strategy", false);
+    if (md_->candles().size() < (strategy ? 100u : 30u)) return {{"error", "wait until the chart has loaded"}};
+    std::string question = trim(j.value("question", ""));
+    MarketSnapshot m = marketSnapshot();
+    bool withAcct = j.value("includeAccount", true) && md_->category() == Category::Linear;
+    AccountSnapshot a = accountSnapshot();
+    ClaudeRequest req = aiRequest(cfg_);
+    if (strategy) {
+        std::vector<std::string> ids;
+        for (const auto& d : ind::registry()) ids.push_back(d.id);
+        req.timeoutSec = std::max(cfg_.claude.timeoutSec, 300);
+        req.systemPrompt = strategySystemPrompt();
+        req.jsonSchema = strategySchema(ids);
+        req.prompt = buildStrategyPrompt(m, withAcct ? &a : nullptr, std::max(cfg_.claude.candlesInPrompt, 300), question);
+        pendingCandles_ = m.candles;
+        pendingTfSeconds_ = m.tf.seconds;
+    } else {
+        req.systemPrompt = analysisSystemPrompt();
+        req.prompt = buildAnalysisPrompt(m, withAcct ? &a : nullptr, cfg_.claude.candlesInPrompt, question);
+    }
+    pendingQuestion_ = question;
+    pendingSymbol_ = m.symbol;
+    pendingTf_ = m.tf.label;
+    pendingStrategy_ = strategy;
+    analyst_.start(std::move(req));
+    logAI("asking " + aiName(cfg_) + (strategy ? " for a strategy on " : " to analyze ") + m.symbol + " " + m.tf.label);
+    return {{"ok", true}};
+}
+
+json Engine::analysesJson() const {
+    json arr = json::array();
+    for (size_t i = analyses_.size(); i-- > 0;) {
+        const auto& a = analyses_[i];
+        json o = {{"index", i},       {"time", a.time},         {"symbol", a.symbol},   {"tf", a.timeframe},
+                  {"question", a.question}, {"text", a.text}, {"error", a.error},   {"seconds", a.seconds},
+                  {"tokens", a.tokens}, {"isStrategy", a.isStrategy}, {"shown", static_cast<int>(i) == aiShown_}};
+        if (a.strategy) {
+            const Strategy& s = *a.strategy;
+            json ex = json::array();
+            for (const auto& e : s.examples)
+                ex.push_back({{"long", e.isLong}, {"entryTime", e.entryTime}, {"entry", e.entry}, {"sl", e.stopLoss},
+                              {"tp", e.takeProfit}, {"claimed", e.claimedOutcome}, {"note", e.note}, {"result", e.result},
+                              {"r", e.rMultiple}, {"check", e.check}, {"matches", e.matchesClaim}});
+            json lv = json::array();
+            for (const auto& l : s.levels) lv.push_back({{"price", l.price}, {"label", l.label}});
+            json inds = json::array();
+            for (const auto& d : s.indicators) inds.push_back(d.id);
+            ExampleStats st = exampleStats(s);
+            o["strategy"] = {{"name", s.name}, {"summary", s.summary}, {"marketRead", s.marketRead}, {"rules", s.rules},
+                             {"risks", s.risks}, {"examples", ex}, {"levels", lv}, {"indicators", inds},
+                             {"setup", {{"bias", s.setup.bias}, {"trigger", s.setup.trigger}, {"entry", s.setup.entry},
+                                        {"sl", s.setup.stopLoss}, {"tp", s.setup.takeProfit}}},
+                             {"wins", st.wins}, {"losses", st.losses}, {"open", st.open}, {"invalid", st.invalid}, {"totalR", st.totalR}};
+        }
+        arr.push_back(o);
+    }
+    return {{"analyses", arr}, {"busy", analyst_.busy()}, {"elapsed", analyst_.elapsed()}, {"name", aiName(cfg_)}};
+}
+
+json Engine::startLab(const json& j) {
+    if (lab_.busy()) return {{"ok", true}};
+    bt::LabRequest req;
+    req.source = chartBarSource();
+    if (!req.source.complete())
+        return {{"error", "The chart has no " + std::string(req.source.kind == bt::BarSource::Kind::Renko ? "Renko box" : "volume per candle") +
+                              " yet: wait until it shows its bars."}};
+    int bars = std::clamp(j.value("bars", 3000), 500, 20000);
+    int rounds = std::clamp(j.value("rounds", 0), 0, 2);
+    if (rounds > 0 && cfg_.aiApiKey.empty()) return {{"error", "AI rounds need your AI API key (Settings > AI)."}};
+    req.marketRest = bybit::endpointsFor(cfg_.env).marketRest;
+    req.category = md_->category();
+    req.symbol = md_->symbol();
+    req.tf = md_->timeframe();
+    req.bars = bars;
+    const auto& c = md_->candles();
+    if (c.size() > static_cast<size_t>(bars)) req.candles.assign(c.end() - bars - 1, c.end() - 1);
+    req.aiRounds = rounds;
+    req.ai = aiRequest(cfg_);
+    req.aiName = aiName(cfg_);
+    req.snapshot = marketSnapshot();
+    req.idea = trim(j.value("idea", ""));
+    lab_.start(std::move(req));
+    labResult_.reset();
+    logInfo("Strategy Lab started for " + md_->symbol() + " " + md_->timeframe().label);
+    return {{"ok", true}};
+}
+
+json Engine::labJson() const {
+    json o = {{"busy", lab_.busy()}, {"progress", lab_.progress()}, {"status", lab_.status()},
+              {"bars", chartBarSource().label()}, {"symbol", md_->symbol()}, {"tf", md_->timeframe().label},
+              {"has", labResult_.has_value()}, {"selected", labSelected_}, {"matchesChart", labMatchesChart()},
+              {"runner", {{"running", runner_.running()}, {"status", runner_.status()}, {"name", runner_.spec().name},
+                          {"symbol", runner_.symbol()}, {"log", runner_.log()}}}};
+    if (!labResult_) return o;
+    const auto& R = *labResult_;
+    json entries = json::array();
+    for (size_t i = 0; i < R.entries.size() && i < 60; ++i) {
+        const auto& e = R.entries[i];
+        entries.push_back({{"name", e.spec.name}, {"source", e.round > 0 ? e.spec.source : "built-in"},
+                           {"validated", e.result.validated}, {"passesDev", e.result.passesDev},
+                           {"beatsLuck", e.result.beatsLuck}, {"all", statsJson(e.result.all)},
+                           {"train", statsJson(e.result.train)}, {"test", statsJson(e.result.test)}});
+    }
+    o["result"] = {{"symbol", R.symbol}, {"tf", R.timeframe}, {"error", R.error}, {"warnings", R.warnings},
+                   {"aiNotes", R.aiNotes}, {"luck", R.luckThreshold}, {"funding", R.fundingIncluded},
+                   {"bars", R.source.label()}, {"signalBars", R.signalBars}, {"candles", R.candles.size()},
+                   {"from", R.candles.empty() ? 0.0 : R.candles.front().t}, {"to", R.candles.empty() ? 0.0 : R.candles.back().t},
+                   {"buyHold", R.buyHoldPct}, {"buyHoldTest", R.buyHoldTestPct}, {"library", R.libraryCount},
+                   {"aiCount", R.aiCount}, {"aiTokens", R.aiTokens}, {"entries", entries}};
+    return o;
+}
+
+json Engine::labDetail(int index) const {
+    if (!labResult_ || index < 0 || index >= static_cast<int>(labResult_->entries.size())) return {{"error", "no such result"}};
+    const auto& R = *labResult_;
+    const auto& e = R.entries[static_cast<size_t>(index)];
+    const auto& r = e.result;
+    json trades = json::array();
+    for (size_t i = r.trades.size(); i-- > 0 && trades.size() < 80;) {
+        const auto& t = r.trades[i];
+        trades.push_back({{"long", t.isLong}, {"entryTime", t.entryTime}, {"exitTime", t.exitTime}, {"entry", t.entry},
+                          {"exit", t.exit}, {"r", t.r}, {"pnl", t.pnl}, {"reason", t.reason}});
+    }
+    // Buy and hold on the same equity scale, for the chart.
+    std::vector<double> hold;
+    if (!R.candles.empty() && !r.equity.empty()) {
+        double start = r.equity.front(), p0 = R.candles.front().c;
+        for (size_t i = 0; i < R.candles.size() && i < r.equity.size(); ++i) hold.push_back(start * R.candles[i].c / p0);
+    }
+    int sig = 0;
+    if (labMatchesChart()) sig = bt::Runner::signalNow(e.spec, *md_, R.source);
+    return {{"index", index},
+            {"name", e.spec.name},
+            {"source", e.round > 0 ? e.spec.source : "built-in"},
+            {"rules", bt::describe(e.spec)},
+            {"verdict", r.verdict},
+            {"validated", r.validated},
+            {"passesDev", r.passesDev},
+            {"holdoutOk", r.holdoutOk},
+            {"beatsLuck", r.beatsLuck},
+            {"robust", r.robust},
+            {"robustShare", r.robustShare},
+            {"foldNet", r.foldNet},
+            {"foldsPositive", r.foldsPositive},
+            {"luck", r.luckThreshold},
+            {"train", statsJson(r.train)},
+            {"test", statsJson(r.test)},
+            {"all", statsJson(r.all)},
+            {"split", r.equity.empty() ? 0.0 : static_cast<double>(r.splitBar) / static_cast<double>(r.equity.size())},
+            {"equity", downsample(r.equity, 300)},
+            {"hold", downsample(hold, 300)},
+            {"trades", trades},
+            {"signalNow", sig},
+            {"matchesChart", labMatchesChart()},
+            {"bars", R.source.label()}};
+}
+
+json Engine::startRunner(const json& j) {
+    if (!labMatchesChart()) return {{"error", "Open the chart this backtest was made on first."}};
+    if (labSelected_ < 0 || labSelected_ >= static_cast<int>(labResult_->entries.size())) return {{"error", "pick a strategy"}};
+    const auto& e = labResult_->entries[static_cast<size_t>(labSelected_)];
+    stopAuto("a Strategy Lab strategy is now trading");
+    runner_.start(e.spec, *md_, broker_->account().equity, j.value("enterNow", false), labResult_->source);
+    labNotice_ = "Running \"" + e.spec.name + "\" on " + envLabel(cfg_.env) + ".";
+    notice(labNotice_);
+    return {{"ok", true}};
+}
+
+json Engine::autoJson() const {
+    std::optional<AutoStatus> st;
+    if (auto_) st = auto_->status();
+    else if (autoLast_) st = autoLast_;
+    json o = {{"running", auto_ && auto_->running()}, {"env", static_cast<int>(cfg_.env)}};
+    if (st) {
+        json slots = json::array();
+        for (const auto& s : st->slots) {
+            slots.push_back({{"symbol", s.symbol},
+                             {"tf", kTimeframes[static_cast<size_t>(std::clamp(s.tfIndex, 0, 12))].label},
+                             {"bars", s.source.shortLabel()},
+                             {"barsLong", s.source.label()},
+                             {"strategy", s.spec.name},
+                             {"rules", bt::describe(s.spec)},
+                             {"state", s.state},
+                             {"riskPct", s.riskPct},
+                             {"retiring", s.retiring},
+                             {"paused", s.paused},
+                             {"pauseReason", s.pauseReason},
+                             {"trades", s.live.trades},
+                             {"liveR", s.live.sumR},
+                             {"open", s.open.active},
+                             {"long", s.open.isLong},
+                             {"train", statsJson(s.train)},
+                             {"test", statsJson(s.test)},
+                             {"verdict", s.verdict}});
+        }
+        json log = json::array();
+        for (size_t i = st->log.size(); i-- > 0 && log.size() < 120;) log.push_back(st->log[i]);
+        o["status"] = {{"phase", st->phase},
+                       {"equity", st->account.equity},
+                       {"available", st->account.available},
+                       {"accountError", st->account.error},
+                       {"dayStartEquity", st->dayStartEquity},
+                       {"tradesToday", st->tradesToday},
+                       {"haltedToday", st->haltedToday},
+                       {"highWater", st->highWater},
+                       {"drawdownPct", st->drawdownPct},
+                       {"riskScale", st->riskScale},
+                       {"drawdownStop", st->drawdownStop},
+                       {"nextScanAt", st->nextScanAt},
+                       {"restored", st->restored},
+                       {"aiTokens", st->aiTokens},
+                       {"aiValue", {{"signals", st->aiValue.signals}, {"rulesR", st->aiValue.rulesR}, {"withAiR", st->aiValue.withAiR},
+                                    {"skipped", st->aiValue.skipped}, {"aiTrades", st->aiValue.aiTrades}, {"aiTradesR", st->aiValue.aiTradesR}}},
+                       {"slots", slots},
+                       {"log", log}};
+        if (st->scan) o["status"]["scanNotes"] = st->scan->aiNotes;
+    }
+    const std::optional<bt::ScanResult>& scan = scanResult_ ? scanResult_ : (st && st->scan ? st->scan : std::optional<bt::ScanResult>{});
+    if (scan) {
+        json pairs = json::array();
+        for (const auto& p : scan->pairs) {
+            pairs.push_back({{"symbol", p.symbol},
+                             {"tf", kTimeframes[static_cast<size_t>(std::clamp(p.tfIndex, 0, 12))].label},
+                             {"bars", p.source.shortLabel()},
+                             {"strategy", p.best.spec.name},
+                             {"validated", p.best.result.validated},
+                             {"picked", p.picked},
+                             {"skip", p.skipReason},
+                             {"aiKeep", p.aiKeep},
+                             {"aiReason", p.aiReason},
+                             {"riskPct", p.riskPct},
+                             {"train", statsJson(p.best.result.train)},
+                             {"test", statsJson(p.best.result.test)},
+                             {"series", p.seriesTested},
+                             {"verdict", p.best.result.verdict}});
+        }
+        o["scan"] = {{"timeframe", scan->timeframe}, {"pairs", pairs}, {"picks", scan->picks}, {"warnings", scan->warnings},
+                     {"error", scan->error}, {"aiNotes", scan->aiNotes}, {"finishedAt", scan->finishedAt}};
+    }
+    o["scanBusy"] = scanner_.busy();
+    o["scanProgress"] = scanner_.progress();
+    o["scanStatus"] = scanner_.status();
+    return o;
+}
+
+// ---------------------------------------------------------------------------
+// Chart data
+// ---------------------------------------------------------------------------
+
+std::string Engine::chartKey() const {
+    const auto& s = cfg_.chart;
+    std::string key = std::to_string(md_->version()) + "|" + std::to_string(md_->seriesId()) + "|" +
+                      std::to_string(static_cast<int>(s.type)) + "|" + std::to_string(s.showVolume) +
+                      std::to_string(s.showPositions) + std::to_string(s.showBacktestTrades) + std::to_string(s.showAiTrades) +
+                      std::to_string(s.showAiLevels) + std::to_string(s.showFills) + "|" + std::to_string(s.volumeEqual) +
+                      std::to_string(s.volumeUseAverage) + std::to_string(s.volumePerCandle) + "|" + std::to_string(s.renkoUseAtr) +
+                      std::to_string(s.renkoAtrLength) + std::to_string(s.renkoBox) + "|";
+    for (const auto& in : s.indicators) {
+        key += in.id + ":" + std::to_string(in.uid) + (in.visible ? "v" : "h");
+        for (double p : in.params) key += "," + std::to_string(p);
+        key += ";";
+    }
+    key += "|lab" + std::to_string(labResult_ ? labResult_->finishedAt : 0) + ":" + std::to_string(labSelected_);
+    key += "|ai" + std::to_string(aiShown_) + ":" + std::to_string(analyses_.size());
+    key += "|ov" + std::to_string(overlayHash_);
+    return key;
+}
+
+void Engine::rebuildChart() {
+    // Positions, orders and fills change the drawing too: hash them once a second.
+    double now = monoSeconds();
+    if (now - lastOverlayCheck_ > 1.0) {
+        lastOverlayCheck_ = now;
+        uint64_t h = 1469598103934665603ull;
+        auto mix = [&](double v) {
+            uint64_t x;
+            std::memcpy(&x, &v, sizeof(x));
+            h = (h ^ x) * 1099511628211ull;
+        };
+        for (const auto& p : broker_->positionsFor(md_->symbol())) {
+            mix(p.size); mix(p.entry); mix(p.stopLoss); mix(p.takeProfit); mix(p.liqPrice);
+        }
+        for (const auto& o : broker_->openOrders())
+            if (o.symbol == md_->symbol()) { mix(o.price); mix(o.qty); }
+        auto fl = broker_->fills();
+        mix(static_cast<double>(fl.size()));
+        overlayHash_ = h;
+    }
+    std::string key = chartKey();
+    if (key == frameKey_) return;
+
+    const auto& s = cfg_.chart;
+    const auto& c = md_->candles();
+    const Instrument* ins = md_->currentInstrument();
+    ChartFrame f;
+    std::vector<Candle> disp;
+    bool indexMode = false;
+    std::string msg;
+    const bool volumeMode = s.type == ChartType::VolumeCandles && s.volumeEqual;
+    if (volumeMode) {
+        indexMode = true;
+        std::string vs = std::to_string(s.volumeUseAverage) + "/" + std::to_string(s.volumePerCandle);
+        std::string vk = std::to_string(md_->seriesId()) + "|" + vs;
+        if (vk != volumeKey_ || barVolume_ <= 0) {
+            double vol = 0;
+            if (!s.volumeUseAverage && s.volumePerCandle > 0) vol = s.volumePerCandle;
+            else if (c.size() > 20) vol = ind::averageCandleVolume(std::vector<Candle>(c.begin(), c.end() - 1));
+            barVolume_ = vol > 0 ? vol : 0;
+            if (barVolume_ > 0) volumeKey_ = vk;
+        }
+        if (barVolume_ > 0) disp = ind::volumeCandles(c, barVolume_, nullptr, true);
+        else if (c.size() > 20) msg = "No volume reported for this market, so there are no volume candles";
+    } else if (s.type == ChartType::Renko) {
+        indexMode = true;
+        std::string rs = std::to_string(s.renkoUseAtr) + "/" + std::to_string(s.renkoAtrLength) + "/" + std::to_string(s.renkoBox);
+        std::string rk = std::to_string(md_->seriesId()) + "|" + rs;
+        if (rk != renkoKey_ || renkoBox_ <= 0) {
+            double box = 0;
+            if (!s.renkoUseAtr && s.renkoBox > 0) box = s.renkoBox;
+            else if (c.size() > static_cast<size_t>(s.renkoAtrLength) + 2)
+                box = ind::renkoAtrBox(std::vector<Candle>(c.begin(), c.end() - 1), s.renkoAtrLength);
+            if (box > 0) {
+                if (ins && ins->tickSize > 0) box = std::max(ins->tickSize, roundToStep(box, ins->tickSize));
+                box = std::max(box, c.back().c * 0.0002);
+                renkoBox_ = box;
+                renkoKey_ = rk;
+            } else {
+                renkoBox_ = 0;
+            }
+        }
+        if (renkoBox_ > 0) disp = ind::renko(c, renkoBox_);
+        if (disp.empty() && c.size() > 20) msg = "No Renko bricks yet: price has not moved one box";
+    } else {
+        disp = s.type == ChartType::HeikinAshi ? ind::heikinAshi(c) : c;
+    }
+    const size_t n = disp.size();
+    // Indicators follow what is drawn for Renko and equal-volume candles, the real candles otherwise.
+    const std::vector<Candle>& src = indexMode ? disp : c;
+
+    f.data.reserve(n * 8);
+    auto push = [&](auto get) {
+        size_t off = f.data.size();
+        for (const auto& k : disp) f.data.push_back(get(k));
+        return off;
+    };
+    push([](const Candle& k) { return k.t; });
+    push([](const Candle& k) { return k.o; });
+    push([](const Candle& k) { return k.h; });
+    push([](const Candle& k) { return k.l; });
+    push([](const Candle& k) { return k.c; });
+    push([](const Candle& k) { return k.v; });
+
+    json lines = json::array(), bands = json::array(), panes = json::array();
+    for (const auto& in : s.indicators) {
+        if (!in.visible || n == 0) continue;
+        const ind::IndicatorDef* def = ind::find(in.id);
+        if (!def) continue;
+        ind::Output out = def->compute(src, in.params, in.color);
+        json idx = json::array();
+        int first = static_cast<int>(lines.size());
+        for (const auto& l : out.lines) {
+            if (l.hidden || l.v.size() != src.size()) {
+                idx.push_back(-1);
+                continue;
+            }
+            size_t off = f.data.size();
+            for (double v : l.v) f.data.push_back(std::isfinite(v) ? v : NAN);
+            long signOff = -1;
+            if (!l.sign.empty() && l.sign.size() == l.v.size()) {
+                signOff = static_cast<long>(f.data.size());
+                for (int8_t sg : l.sign) f.data.push_back(sg);
+            }
+            idx.push_back(static_cast<int>(lines.size()));
+            lines.push_back({{"uid", in.uid}, {"name", l.name}, {"label", ind::label(in)}, {"color", argb(l.color)}, {"draw", static_cast<int>(l.draw)},
+                             {"width", l.width}, {"shift", l.shift}, {"off", off}, {"signOff", signOff}});
+        }
+        for (const auto& b : out.bands) {
+            if (b.a < 0 || b.b < 0 || b.a >= static_cast<int>(idx.size()) || b.b >= static_cast<int>(idx.size())) continue;
+            if (idx[static_cast<size_t>(b.a)] < 0 || idx[static_cast<size_t>(b.b)] < 0) continue;
+            bands.push_back({{"a", idx[static_cast<size_t>(b.a)]}, {"b", idx[static_cast<size_t>(b.b)]},
+                             {"above", argb(b.colorAbove)}, {"below", argb(b.colorBelow)}, {"pane", def->pane == ind::Pane::Overlay ? 0 : in.uid}});
+        }
+        if (def->pane == ind::Pane::Separate) {
+            json li = json::array();
+            for (int k = first; k < static_cast<int>(lines.size()); ++k) li.push_back(k);
+            panes.push_back({{"uid", in.uid}, {"name", ind::label(in)}, {"levels", out.levels}, {"min", out.fixedMin},
+                             {"max", out.fixedMax}, {"lines", li}});
+        } else {
+            for (int k = first; k < static_cast<int>(lines.size()); ++k) lines[static_cast<size_t>(k)]["overlay"] = true;
+        }
+    }
+
+    // Overlays: your position, stops, orders, fills, backtest trades and the AI's drawings.
+    json priceLines = json::array(), markers = json::array(), trades = json::array();
+    const int pd = priceDecimals(ins, c.empty() ? 0 : c.back().c);
+    if (s.showPositions) {
+        for (const auto& p : broker_->positionsFor(md_->symbol())) {
+            bool L = p.size > 0;
+            priceLines.push_back({{"price", p.entry}, {"label", std::string(L ? "LONG " : "SHORT ") + fmt(std::fabs(p.size), 4)},
+                                  {"kind", L ? "long" : "short"}});
+            if (p.stopLoss > 0) priceLines.push_back({{"price", p.stopLoss}, {"label", "SL"}, {"kind", "sl"}});
+            if (p.takeProfit > 0) priceLines.push_back({{"price", p.takeProfit}, {"label", "TP"}, {"kind", "tp"}});
+            if (p.liqPrice > 0) priceLines.push_back({{"price", p.liqPrice}, {"label", "LIQ"}, {"kind", "liq"}});
+        }
+        for (const auto& o : broker_->openOrders())
+            if (o.symbol == md_->symbol() && o.price > 0)
+                priceLines.push_back({{"price", o.price}, {"label", std::string(o.side == Side::Buy ? "BUY " : "SELL ") + fmt(o.qty, 4)},
+                                      {"kind", "order"}});
+    }
+    if (s.showFills) {
+        size_t k = 0;
+        auto fl = broker_->fills();
+        for (size_t i = fl.size(); i-- > 0 && k < 60;)
+            if (fl[i].symbol == md_->symbol()) {
+                markers.push_back({{"t", fl[i].time}, {"price", fl[i].price}, {"buy", fl[i].side == Side::Buy}});
+                ++k;
+            }
+    }
+    if (s.showBacktestTrades && labMatchesChart() && labSelected_ >= 0 &&
+        labSelected_ < static_cast<int>(labResult_->entries.size())) {
+        const auto& tr = labResult_->entries[static_cast<size_t>(labSelected_)].result.trades;
+        for (size_t i = 0; i < tr.size(); ++i) {
+            const auto& t = tr[i];
+            trades.push_back({{"et", t.entryTime}, {"ep", t.entry}, {"xt", t.exitTime}, {"xp", t.exit}, {"sl", t.initialStop},
+                              {"tp", t.target}, {"long", t.isLong}, {"win", t.pnl > 0},
+                              {"label", "#" + std::to_string(i + 1) + " " + (t.isLong ? "L " : "S ") + fmt(t.r, 1) + "R"}});
+        }
+    }
+    if (aiShown_ >= 0 && aiShown_ < static_cast<int>(analyses_.size())) {
+        const auto& a = analyses_[static_cast<size_t>(aiShown_)];
+        if (a.strategy && a.symbol == md_->symbol() && a.timeframe == md_->timeframe().label) {
+            if (s.showAiLevels)
+                for (const auto& l : a.strategy->levels) priceLines.push_back({{"price", l.price}, {"label", l.label}, {"kind", "ai"}});
+            if (s.showAiTrades)
+                for (size_t i = 0; i < a.strategy->examples.size(); ++i) {
+                    const auto& e = a.strategy->examples[i];
+                    if (e.entryTime <= 0) continue;
+                    trades.push_back({{"et", e.entryTime}, {"ep", e.entry},
+                                      {"xt", e.resultTime > 0 ? e.resultTime : e.entryTime + md_->timeframe().seconds * 10.0},
+                                      {"xp", e.resultPrice > 0 ? e.resultPrice : e.entry}, {"sl", e.stopLoss}, {"tp", e.takeProfit},
+                                      {"long", e.isLong}, {"win", e.result > 0}, {"ai", true},
+                                      {"label", "AI #" + std::to_string(i + 1) + (e.result > 0 ? " won" : e.result < 0 ? " lost" : "")}});
+                }
+        }
+    }
+    (void)pd;
+
+    json header = {{"symbol", md_->symbol()},
+                   {"tf", md_->timeframe().label},
+                   {"tfSec", md_->timeframe().seconds},
+                   {"series", md_->seriesId()},
+                   {"type", static_cast<int>(s.type)},
+                   {"indexMode", indexMode},
+                   {"volumeMode", volumeMode},
+                   {"n", n},
+                   {"real", c.size()},
+                   {"pd", priceDecimals(ins, c.empty() ? 0 : c.back().c)},
+                   {"box", renkoBox_},
+                   {"barVolume", barVolume_},
+                   {"showVolume", s.showVolume},
+                   {"msg", msg.empty() ? (md_->error().empty() ? (md_->loading() ? "Loading " + md_->symbol() + "..." : std::string())
+                                                                : md_->error())
+                                       : msg},
+                   {"loading", md_->loading()},
+                   {"exhausted", md_->historyExhausted()},
+                   {"lines", lines},
+                   {"bands", bands},
+                   {"panes", panes},
+                   {"priceLines", priceLines},
+                   {"markers", markers},
+                   {"trades", trades},
+                   {"last", md_->lastPrice()}};
+    f.header = header.dump(-1, ' ', false, json::error_handler_t::replace);
+    {
+        std::lock_guard lock(chartMu_);
+        frame_ = std::move(f);
+        frameKey_ = key;
+    }
+    ++chartVersion_;
+}
+
+}  // namespace cw

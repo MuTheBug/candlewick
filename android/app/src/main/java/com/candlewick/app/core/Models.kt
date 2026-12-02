@@ -1,0 +1,347 @@
+package com.candlewick.app.core
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+// Plain data for the UI, parsed from the engine's JSON.
+
+enum class TradeEnv(val label: String, val short: String) {
+    Paper("Paper", "PAPER"), Demo("Bybit Demo", "DEMO"), Testnet("Testnet", "TESTNET"), Live("Live", "LIVE");
+
+    companion object {
+        fun of(i: Int) = entries.getOrElse(i) { Paper }
+    }
+}
+
+enum class ChartType(val id: Int, val label: String, val hint: String) {
+    Candles(0, "Candles", "Classic open-high-low-close candles"),
+    Hollow(1, "Hollow", "Hollow when the close is above the previous close"),
+    HeikinAshi(2, "Heikin Ashi", "Smoothed candles that show trends calmly"),
+    Bars(3, "OHLC bars", "Open and close ticks on a high-low line"),
+    Line(4, "Line", "Closing prices joined by a line"),
+    Step(5, "Step line", "Closing prices as steps"),
+    Area(6, "Area", "A line with a filled area below"),
+    Baseline(7, "Baseline", "Green above, red below the middle of the range"),
+    Volume(8, "Volume candles", "Width follows volume, or equal-volume candles"),
+    Renko(9, "Renko", "Bricks of a fixed price size; time is ignored");
+
+    companion object {
+        fun of(i: Int) = entries.firstOrNull { it.id == i } ?: Candles
+        val menu = listOf(Candles, Hollow, Volume, HeikinAshi, Renko, Bars, Line, Step, Area, Baseline)
+    }
+}
+
+val TIMEFRAMES = listOf("1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "12h", "1D", "1W", "1M")
+
+data class Account(val valid: Boolean = false, val equity: Double = 0.0, val available: Double = 0.0,
+                   val wallet: Double = 0.0, val upnl: Double = 0.0, val error: String = "")
+
+data class Position(val symbol: String, val size: Double, val entry: Double, val mark: Double, val leverage: Double,
+                    val upnl: Double, val liq: Double, val sl: Double, val tp: Double, val margin: Double, val pd: Int) {
+    val isLong get() = size > 0
+    val pnlPct get() = if (margin > 0) upnl / margin * 100 else 0.0
+}
+
+data class Order(val id: String, val symbol: String, val buy: Boolean, val limit: Boolean, val price: Double, val qty: Double,
+                 val filled: Double, val reduceOnly: Boolean, val sl: Double, val tp: Double, val time: Double, val pd: Int)
+
+data class Fill(val time: Double, val symbol: String, val buy: Boolean, val price: Double, val qty: Double,
+                val fee: Double, val pnl: Double, val note: String)
+
+data class AppState(
+    val ready: Boolean = false,
+    val env: TradeEnv = TradeEnv.Paper,
+    val symbol: String = "BTCUSDT",
+    val category: Int = 1,
+    val tf: Int = 5,
+    val pd: Int = 2,
+    val last: Double = 0.0,
+    val chg: Double = 0.0,
+    val high: Double = 0.0,
+    val low: Double = 0.0,
+    val turnover: Double = 0.0,
+    val funding: Double = 0.0,
+    val tradable: Boolean = false,
+    val qtyStep: Double = 0.001,
+    val qtyDecimals: Int = 3,
+    val minQty: Double = 0.0,
+    val maxLev: Double = 1.0,
+    val base: String = "",
+    val ws: Boolean = false,
+    val wsStatus: String = "",
+    val loading: Boolean = false,
+    val error: String = "",
+    val account: Account = Account(),
+    val positions: List<Position> = emptyList(),
+    val orders: List<Order> = emptyList(),
+    val fills: List<Fill> = emptyList(),
+    val runnerRunning: Boolean = false,
+    val runnerStatus: String = "",
+    val runnerName: String = "",
+    val runnerSymbol: String = "",
+    val autoRunning: Boolean = false,
+    val autoPhase: String = "",
+    val autoPairs: Int = 0,
+    val autoEquity: Double = 0.0,
+    val aiBusy: Boolean = false,
+    val aiElapsed: Double = 0.0,
+    val aiName: String = "Claude",
+    val aiCount: Int = 0,
+    val aiHasKey: Boolean = false,
+    val labBusy: Boolean = false,
+    val labProgress: Float = 0f,
+    val labStatus: String = "",
+    val labBars: String = "candles",
+    val scanBusy: Boolean = false,
+    val scanProgress: Float = 0f,
+    val scanStatus: String = "",
+    val keyTest: String = "",
+    val aiTest: String = "",
+    val alertTest: String = "",
+    val notice: String = "",
+    val noticeOk: Boolean = true,
+    val noticeId: Long = 0,
+    val confirmReal: Boolean = true,
+    val paperBalance: Double = 10000.0,
+    val keysDemo: Boolean = false,
+    val keysTestnet: Boolean = false,
+    val keysLive: Boolean = false,
+) {
+    val positionHere get() = positions.firstOrNull { it.symbol == symbol }
+    fun hasKeys(e: TradeEnv) = when (e) {
+        TradeEnv.Paper -> true
+        TradeEnv.Demo -> keysDemo
+        TradeEnv.Testnet -> keysTestnet
+        TradeEnv.Live -> keysLive
+    }
+
+    companion object {
+        fun parse(j: JSONObject): AppState {
+            val a = j.optJSONObject("account") ?: JSONObject()
+            val runner = j.optJSONObject("runner") ?: JSONObject()
+            val auto = j.optJSONObject("auto") ?: JSONObject()
+            val ai = j.optJSONObject("ai") ?: JSONObject()
+            val lab = j.optJSONObject("lab") ?: JSONObject()
+            val scan = j.optJSONObject("scan") ?: JSONObject()
+            val keys = j.optJSONObject("keys") ?: JSONObject()
+            return AppState(
+                ready = true,
+                env = TradeEnv.of(j.optInt("env")),
+                symbol = j.optString("symbol"),
+                category = j.optInt("cat", 1),
+                tf = j.optInt("tf", 5),
+                pd = j.optInt("pd", 2),
+                last = j.optDouble("last", 0.0),
+                chg = j.optDouble("chg", 0.0),
+                high = j.optDouble("high", 0.0),
+                low = j.optDouble("low", 0.0),
+                turnover = j.optDouble("turnover", 0.0),
+                funding = j.optDouble("funding", 0.0),
+                tradable = j.optBoolean("tradable"),
+                qtyStep = j.optDouble("qtyStep", 0.001),
+                qtyDecimals = j.optInt("qtyDecimals", 3),
+                minQty = j.optDouble("minQty", 0.0),
+                maxLev = j.optDouble("maxLev", 1.0),
+                base = j.optString("base"),
+                ws = j.optBoolean("ws"),
+                wsStatus = j.optString("wsStatus"),
+                loading = j.optBoolean("loading"),
+                error = j.optString("marketError"),
+                account = Account(a.optBoolean("valid"), a.optDouble("equity", 0.0), a.optDouble("available", 0.0),
+                    a.optDouble("wallet", 0.0), a.optDouble("upnl", 0.0), a.optString("error")),
+                positions = j.optJSONArray("positions").objects().map {
+                    Position(it.optString("symbol"), it.optDouble("size", 0.0), it.optDouble("entry", 0.0),
+                        it.optDouble("mark", 0.0), it.optDouble("lev", 1.0), it.optDouble("upnl", 0.0),
+                        it.optDouble("liq", 0.0), it.optDouble("sl", 0.0), it.optDouble("tp", 0.0),
+                        it.optDouble("margin", 0.0), it.optInt("pd", 2))
+                },
+                orders = j.optJSONArray("orders").objects().map {
+                    Order(it.optString("id"), it.optString("symbol"), it.optBoolean("buy"), it.optBoolean("limit"),
+                        it.optDouble("price", 0.0), it.optDouble("qty", 0.0), it.optDouble("filled", 0.0),
+                        it.optBoolean("reduceOnly"), it.optDouble("sl", 0.0), it.optDouble("tp", 0.0),
+                        it.optDouble("time", 0.0), it.optInt("pd", 2))
+                },
+                fills = j.optJSONArray("fills").objects().map {
+                    Fill(it.optDouble("time", 0.0), it.optString("symbol"), it.optBoolean("buy"), it.optDouble("price", 0.0),
+                        it.optDouble("qty", 0.0), it.optDouble("fee", 0.0), it.optDouble("pnl", 0.0), it.optString("note"))
+                },
+                runnerRunning = runner.optBoolean("running"),
+                runnerStatus = runner.optString("status"),
+                runnerName = runner.optString("name"),
+                runnerSymbol = runner.optString("symbol"),
+                autoRunning = auto.optBoolean("running"),
+                autoPhase = auto.optString("phase"),
+                autoPairs = auto.optInt("pairs"),
+                autoEquity = auto.optDouble("equity", 0.0),
+                aiBusy = ai.optBoolean("busy"),
+                aiElapsed = ai.optDouble("elapsed", 0.0),
+                aiName = ai.optString("name", "AI"),
+                aiCount = ai.optInt("count"),
+                aiHasKey = ai.optBoolean("hasKey"),
+                labBusy = lab.optBoolean("busy"),
+                labProgress = lab.optDouble("progress", 0.0).toFloat(),
+                labStatus = lab.optString("status"),
+                labBars = lab.optString("bars", "candles"),
+                scanBusy = scan.optBoolean("busy"),
+                scanProgress = scan.optDouble("progress", 0.0).toFloat(),
+                scanStatus = scan.optString("status"),
+                keyTest = j.optString("keyTest"),
+                aiTest = j.optString("aiTest"),
+                alertTest = j.optString("alertTest"),
+                notice = j.optString("notice"),
+                noticeOk = j.optBoolean("noticeOk", true),
+                noticeId = j.optLong("noticeId"),
+                confirmReal = j.optBoolean("confirmReal", true),
+                paperBalance = j.optDouble("paperBalance", 10000.0),
+                keysDemo = keys.optBoolean("demo"),
+                keysTestnet = keys.optBoolean("testnet"),
+                keysLive = keys.optBoolean("live"),
+            )
+        }
+    }
+}
+
+data class Ticker(val symbol: String, val last: Double, val chg: Double, val turnover: Double, val funding: Double)
+
+// ---- Chart ------------------------------------------------------------------------
+
+data class IndLine(val uid: Int, val name: String, val label: String, val color: Int, val draw: Int, val width: Float, val shift: Int,
+                   val off: Int, val signOff: Int, val overlay: Boolean)
+
+data class IndBand(val a: Int, val b: Int, val above: Int, val below: Int)
+data class IndPane(val uid: Int, val name: String, val levels: List<Double>, val min: Double, val max: Double, val lines: List<Int>)
+data class PriceLine(val price: Double, val label: String, val kind: String)
+data class FillMarker(val t: Double, val price: Double, val buy: Boolean)
+data class TradeMark(val et: Double, val ep: Double, val xt: Double, val xp: Double, val sl: Double, val tp: Double,
+                     val long: Boolean, val win: Boolean, val ai: Boolean, val label: String)
+
+class ChartFrame(
+    val symbol: String,
+    val tf: String,
+    val tfSec: Int,
+    val series: Long,
+    val type: ChartType,
+    val indexMode: Boolean,
+    val volumeMode: Boolean,
+    val n: Int,
+    val pd: Int,
+    val box: Double,
+    val barVolume: Double,
+    val showVolume: Boolean,
+    val msg: String,
+    val loading: Boolean,
+    val exhausted: Boolean,
+    val last: Double,
+    val data: DoubleArray,
+    val lines: List<IndLine>,
+    val bands: List<IndBand>,
+    val panes: List<IndPane>,
+    val priceLines: List<PriceLine>,
+    val markers: List<FillMarker>,
+    val trades: List<TradeMark>,
+) {
+    fun t(i: Int) = data[i]
+    fun o(i: Int) = data[n + i]
+    fun h(i: Int) = data[2 * n + i]
+    fun l(i: Int) = data[3 * n + i]
+    fun c(i: Int) = data[4 * n + i]
+    fun v(i: Int) = data[5 * n + i]
+    fun line(li: IndLine, i: Int) = data[li.off + i]
+    fun sign(li: IndLine, i: Int) = if (li.signOff >= 0) data[li.signOff + i] else 0.0
+
+    /** Bar index for a time (the bar that contains it). */
+    fun indexOfTime(time: Double): Int {
+        var lo = 0
+        var hi = n - 1
+        if (n == 0) return 0
+        if (time < t(0)) return 0
+        while (lo < hi) {
+            val mid = (lo + hi + 1) / 2
+            if (t(mid) <= time) lo = mid else hi = mid - 1
+        }
+        return lo
+    }
+
+    companion object {
+        fun parse(header: String, data: DoubleArray): ChartFrame {
+            val j = JSONObject(header)
+            return ChartFrame(
+                symbol = j.optString("symbol"),
+                tf = j.optString("tf"),
+                tfSec = j.optInt("tfSec", 3600),
+                series = j.optLong("series"),
+                type = ChartType.of(j.optInt("type")),
+                indexMode = j.optBoolean("indexMode"),
+                volumeMode = j.optBoolean("volumeMode"),
+                n = j.optInt("n"),
+                pd = j.optInt("pd", 2),
+                box = j.optDouble("box", 0.0),
+                barVolume = j.optDouble("barVolume", 0.0),
+                showVolume = j.optBoolean("showVolume", true),
+                msg = j.optString("msg"),
+                loading = j.optBoolean("loading"),
+                exhausted = j.optBoolean("exhausted"),
+                last = j.optDouble("last", 0.0),
+                data = data,
+                lines = j.optJSONArray("lines").objects().map {
+                    IndLine(it.optInt("uid"), it.optString("name"), it.optString("label", it.optString("name")), it.optLong("color").toInt(), it.optInt("draw"),
+                        it.optDouble("width", 1.5).toFloat(), it.optInt("shift"), it.optInt("off"), it.optInt("signOff", -1),
+                        it.optBoolean("overlay"))
+                },
+                bands = j.optJSONArray("bands").objects().map {
+                    IndBand(it.optInt("a"), it.optInt("b"), it.optLong("above").toInt(), it.optLong("below").toInt())
+                },
+                panes = j.optJSONArray("panes").objects().map {
+                    IndPane(it.optInt("uid"), it.optString("name"), it.optJSONArray("levels").doubles(),
+                        it.optDouble("min", 0.0), it.optDouble("max", 0.0), it.optJSONArray("lines").ints())
+                },
+                priceLines = j.optJSONArray("priceLines").objects().map {
+                    PriceLine(it.optDouble("price", 0.0), it.optString("label"), it.optString("kind"))
+                },
+                markers = j.optJSONArray("markers").objects().map {
+                    FillMarker(it.optDouble("t", 0.0), it.optDouble("price", 0.0), it.optBoolean("buy"))
+                },
+                trades = j.optJSONArray("trades").objects().map {
+                    TradeMark(it.optDouble("et", 0.0), it.optDouble("ep", 0.0), it.optDouble("xt", 0.0), it.optDouble("xp", 0.0),
+                        it.optDouble("sl", 0.0), it.optDouble("tp", 0.0), it.optBoolean("long"), it.optBoolean("win"),
+                        it.optBoolean("ai"), it.optString("label"))
+                },
+            )
+        }
+    }
+}
+
+// ---- JSON helpers ---------------------------------------------------------------------
+
+fun JSONArray?.objects(): List<JSONObject> {
+    if (this == null) return emptyList()
+    return (0 until length()).mapNotNull { optJSONObject(it) }
+}
+
+fun JSONArray?.strings(): List<String> {
+    if (this == null) return emptyList()
+    return (0 until length()).map { optString(it) }
+}
+
+fun JSONArray?.doubles(): List<Double> {
+    if (this == null) return emptyList()
+    return (0 until length()).map { optDouble(it, 0.0) }
+}
+
+fun JSONArray?.ints(): List<Int> {
+    if (this == null) return emptyList()
+    return (0 until length()).map { optInt(it) }
+}
+
+fun json(vararg pairs: Pair<String, Any?>): JSONObject {
+    val o = JSONObject()
+    for ((k, v) in pairs) {
+        when (v) {
+            null -> o.put(k, JSONObject.NULL)
+            is List<*> -> o.put(k, JSONArray(v))
+            is Map<*, *> -> o.put(k, JSONObject(v))
+            else -> o.put(k, v)
+        }
+    }
+    return o
+}

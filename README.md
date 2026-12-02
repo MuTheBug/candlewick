@@ -4,7 +4,8 @@ A native desktop charting and trading terminal for **Bybit**, written in C++20,
 with an AI of your choice built in: **Claude** (through the Claude Code CLI) or any
 **OpenAI-compatible API** such as Qwen on Alibaba Cloud Model Studio. It includes a
 **Strategy Lab** that backtests strategies, lets the AI propose better ones and trades the
-best one, plus an optional, risk-limited AI **autopilot**.
+best one, plus an optional, risk-limited AI **autopilot**. There is also an **Android app** with the
+same engine and a touch interface: see [android/README.md](android/README.md).
 
 > **Read this first.** Candlewick can place real orders with real money. Crypto
 > futures are leveraged and volatile, and an AI model cannot predict markets
@@ -206,6 +207,14 @@ and stops if you change the chart's symbol or timeframe. On a Live account you m
 symbol to arm it, and the app always starts in Paper mode. Every decision, risk verdict and
 execution result is written to `journal.jsonl`.
 
+## Android
+
+The `android/` folder holds Candlewick for Android: charts (all ten chart types, including volume
+and equal-volume candles), Paper / Demo / Testnet / Live trading, the Strategy Lab and the Auto
+Trader running in the background, built on the same C++ engine as this app with a Kotlin + Jetpack
+Compose interface. Claude is used through the Anthropic API with your key, since the Claude Code CLI
+does not run on phones. Build and install steps are in [android/README.md](android/README.md).
+
 ## Building
 
 Requirements: a C++20 compiler (GCC 11+ or Clang 14+), `pkg-config`, **SDL3**, **libcurl ≥ 8.11**
@@ -287,6 +296,9 @@ places an order.
 
 Open **Settings → AI** and pick one:
 
+- **Claude through the API**: Settings > AI > Your own AI, preset *Claude - Anthropic API*, and an
+  API key from platform.claude.com, then pick the model and effort there. Requests go to the
+  Messages API, with structured outputs for JSON replies.
 - **Claude**: install [Claude Code](https://claude.com/claude-code) and log in once (`claude` in a
   terminal). Candlewick finds the `claude` binary on your `PATH` (or in `~/.local/bin`). Each
   request is one `claude -p` call billed to your Claude account like any other Claude Code use.
@@ -324,6 +336,10 @@ export CANDLEWICK_DEMO_API_KEY=...    CANDLEWICK_DEMO_API_SECRET=...
 
 Your Bybit account must be a Unified Trading Account using one-way position mode (the default).
 
+Where `api.bybit.com` is blocked, market data (charts, tickers, history) can come from Bybit's
+alternative domain: `export CANDLEWICK_BYBIT_REST=https://api.bytick.com` and
+`CANDLEWICK_BYBIT_WS=wss://stream.bytick.com/v5/public/`. Orders always go to `api.bybit.com`.
+
 ## Files
 
 | Path | Contents |
@@ -355,8 +371,9 @@ src/
   notify/      optional Telegram alerts
   news/        RSS and Bybit announcement news for the AI
   app/         UI: chart renderer, panels, settings, theme
-tests/         unit tests (indicators, signing, parsing, paper broker, risk, CLI runner, backtest
-               validation, watchdog, state)
+tests/         unit tests (indicators, signing, parsing, paper broker, risk, CLI runner, Claude API
+               client, backtest validation, watchdog, state)
+android/       the Android app: the same core compiled with the NDK, a JNI engine and a Compose UI
 third_party/   Dear ImGui 1.93.0, ImPlot 1.1, nlohmann/json 3.12.0 (MIT)
 ```
 

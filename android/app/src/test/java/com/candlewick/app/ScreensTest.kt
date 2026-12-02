@@ -1,0 +1,161 @@
+package com.candlewick.app
+
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.candlewick.app.core.Repo
+import com.candlewick.app.ui.AppRoot
+import com.candlewick.app.ui.Tab
+import com.candlewick.app.ui.ai.AiSheet
+import com.candlewick.app.ui.chart.ChartTypeSheet
+import com.candlewick.app.ui.theme.CandlewickTheme
+import com.candlewick.app.ui.trade.OrderSheet
+import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
+import com.github.takahirom.roborazzi.captureRoboImage
+import com.github.takahirom.roborazzi.captureScreenRoboImage
+import kotlinx.coroutines.runBlocking
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.FixMethodOrder
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.junit.runners.MethodSorters
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * Renders the real screens with the real engine (a desktop build of
+ * libcandlewick.so, see build.gradle.kts) reading a market data server.
+ * Skipped when that library is not on java.library.path.
+ */
+@RunWith(AndroidJUnit4::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w411dp-h900dp-xhdpi")
+@FixMethodOrder(MethodSorters.NAME_ASCENDING)
+@OptIn(ExperimentalRoborazziApi::class)
+class ScreensTest {
+    @get:Rule val compose = createComposeRule()
+
+    private fun waitFor(ms: Long = 30_000, cond: () -> Boolean): Boolean {
+        val end = System.currentTimeMillis() + ms
+        while (!cond()) {
+            if (System.currentTimeMillis() > end) return false
+            Thread.sleep(100)
+        }
+        return true
+    }
+
+    private fun call(op: String, vararg args: Pair<String, Any?>) = runBlocking { Repo.call(op, *args) }
+
+    private fun settle(ms: Long = 1500) {
+        val end = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < end) {
+            compose.mainClock.advanceTimeBy(100)
+            Thread.sleep(50)
+        }
+        compose.waitForIdle()
+    }
+
+    @Before
+    fun ready() {
+        assumeTrue("native engine not available", Repo.available)
+        val ok = waitFor { Repo.state.value.last > 0 && !Repo.state.value.loading }
+        if (!ok) {
+            val s = Repo.state.value
+            println("engine state: ready=${s.ready} last=${s.last} loading=${s.loading} error='${s.error}' ws='${s.wsStatus}'")
+            println(call("log").toString().take(3000))
+        }
+        assumeTrue("no market data from the engine", ok)
+        runBlocking { Repo.loadSettings() }
+    }
+
+    private fun show(tab: Tab) = compose.setContent { CandlewickTheme { AppRoot(initialTab = tab) } }
+
+    @Test
+    fun a01_chart_candles() {
+        show(Tab.Chart)
+        compose.waitUntil(30_000) { (Repo.chart.value?.n ?: 0) > 0 }
+        settle()
+        compose.onRoot().captureRoboImage("screens/01_chart.png")
+    }
+
+    @Test
+    fun a02_chart_volume_candles_with_position() {
+        val last = Repo.state.value.last
+        if (Repo.state.value.positions.isEmpty())
+            call("order", "side" to "buy", "type" to "market", "usdt" to 2000.0, "leverage" to 5, "sl" to last * 0.985, "tp" to last * 1.03)
+        call("setChart", "type" to 8, "volumeEqual" to true)
+        runBlocking { Repo.loadSettings(); Repo.refreshState() }
+        show(Tab.Chart)
+        compose.waitUntil(30_000) { Repo.chart.value?.volumeMode == true && Repo.state.value.positions.isNotEmpty() }
+        settle(2500)
+        compose.onRoot().captureRoboImage("screens/02_chart_volume_candles.png")
+    }
+
+    @Test
+    fun a03_chart_type_sheet() {
+        compose.setContent { CandlewickTheme { ChartTypeSheet(Repo.settings.value?.optJSONObject("chart")) {} } }
+        settle(2000)
+        captureScreenRoboImage("screens/03_chart_types.png")
+    }
+
+    @Test
+    fun a04_order_sheet() {
+        compose.setContent { CandlewickTheme { OrderSheet(Repo.state.value, initialBuy = true) {} } }
+        settle(2000)
+        captureScreenRoboImage("screens/04_order.png")
+    }
+
+    @Test
+    fun a05_markets() {
+        show(Tab.Markets)
+        settle(3000)
+        compose.onAllNodesWithText("USDT Perps").onFirst().performClick()
+        settle(5000)
+        compose.onRoot().captureRoboImage("screens/05_markets.png")
+    }
+
+    @Test
+    fun a06_trade() {
+        show(Tab.Trade)
+        settle(2500)
+        compose.onRoot().captureRoboImage("screens/06_trade.png")
+    }
+
+    @Test
+    fun a07_lab() {
+        call("labStart", "bars" to 3000, "rounds" to 0)
+        waitFor(300_000) { call("lab").let { !it.optBoolean("busy") && it.optBoolean("has") } }
+        show(Tab.Lab)
+        settle(4000)
+        compose.onRoot().captureRoboImage("screens/07_lab.png")
+        compose.onAllNodesWithText("1").onFirst().performClick()
+        settle(4000)
+        captureScreenRoboImage("screens/08_lab_detail.png")
+    }
+
+    @Test
+    fun a09_auto() {
+        call("setSettings", "auto" to mapOf("allTimeframes" to false, "tf" to 5, "universe" to 6, "aiInScan" to false,
+            "tailorPairs" to 0, "useNews" to false, "minTurnover" to 0.0, "bars" to 2500))
+        call("autoScan")
+        waitFor(600_000) { call("autoStatus").let { !it.optBoolean("scanBusy") && it.has("scan") } }
+        runBlocking { Repo.loadSettings() }
+        show(Tab.Auto)
+        settle(3000)
+        compose.onAllNodesWithText("How it trades").onFirst().performClick()
+        settle(2500)
+        compose.onRoot().captureRoboImage("screens/09_auto.png")
+    }
+
+    @Test
+    fun a10_ai_and_settings() {
+        compose.setContent { CandlewickTheme { AiSheet(Repo.state.value, onOpenSettings = {}) {} } }
+        settle(2500)
+        captureScreenRoboImage("screens/10_ai.png")
+    }
+}
