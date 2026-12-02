@@ -22,7 +22,7 @@ INCLUDES := -Isrc -Ithird_party -Ithird_party/imgui -Ithird_party/imgui/backends
 
 CORE_SRC := \
 	src/core/util.cpp src/core/log.cpp \
-	src/net/http.cpp src/net/crypto.cpp src/net/ws_client.cpp \
+	src/net/http.cpp src/net/crypto.cpp src/net/crypto_portable.cpp src/net/ws_client.cpp \
 	src/bybit/parse.cpp src/bybit/rest.cpp \
 	src/indicators/indicators.cpp \
 	src/trading/paper_broker.cpp src/trading/bybit_broker.cpp src/trading/risk.cpp \

@@ -34,7 +34,7 @@ target_link_libraries(imgui_implot PUBLIC PkgConfig::SDL3 OpenGL::GL)
 # ---- Core (no GUI): market data, trading, indicators, Claude ------------------
 add_library(candlewick_core STATIC
   src/core/util.cpp src/core/log.cpp
-  src/net/http.cpp src/net/crypto.cpp src/net/ws_client.cpp
+  src/net/http.cpp src/net/crypto.cpp src/net/crypto_portable.cpp src/net/ws_client.cpp
   src/bybit/parse.cpp src/bybit/rest.cpp
   src/indicators/indicators.cpp
   src/trading/paper_broker.cpp src/trading/bybit_broker.cpp src/trading/risk.cpp

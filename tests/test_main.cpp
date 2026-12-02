@@ -32,9 +32,11 @@
 #include "backtest/scanner.hpp"
 #include "news/news.hpp"
 #include "bybit/parse.hpp"
+#include "bybit/rest.hpp"
 #include "core/util.hpp"
 #include "indicators/indicators.hpp"
 #include "net/crypto.hpp"
+#include "net/crypto_portable.hpp"
 #include "trading/paper_broker.hpp"
 #include "trading/risk.hpp"
 
@@ -133,6 +135,36 @@ TEST(hmac_rfc4231) {
     // RFC 4231 test case 2.
     CHECK(hmacSha256Hex("Jefe", "what do ya want for nothing?") ==
           "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+}
+
+TEST(hmac_portable_matches_openssl) {
+    // The Android build signs with the portable implementation.
+    CHECK(hmacSha256HexPortable("Jefe", "what do ya want for nothing?") ==
+          "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+    CHECK(sha256HexPortable("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    CHECK(sha256HexPortable("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    // RFC 4231 test case 6: a key longer than the block is hashed first.
+    CHECK(hmacSha256HexPortable(std::string(131, '\xaa'), "Test Using Larger Than Block-Size Key - Hash Key First") ==
+          "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
+    std::mt19937 rng(3);
+    for (int i = 0; i < 200; ++i) {
+        std::string k(rng() % 150, ' '), m(rng() % 300, ' ');
+        for (auto& ch : k) ch = static_cast<char>(rng());
+        for (auto& ch : m) ch = static_cast<char>(rng());
+        CHECK(hmacSha256HexPortable(k, m) == hmacSha256Hex(k, m));
+    }
+}
+
+TEST(market_endpoint_override) {
+    CHECK(bybit::endpointsFor(TradeEnv::Paper).marketRest == "https://api.bybit.com");
+    setenv("CANDLEWICK_BYBIT_REST", "https://api.bytick.com", 1);
+    setenv("CANDLEWICK_BYBIT_WS", "wss://stream.bytick.com/v5/public/", 1);
+    CHECK(bybit::endpointsFor(TradeEnv::Paper).marketRest == "https://api.bytick.com");
+    CHECK(bybit::endpointsFor(TradeEnv::Live).marketWs == "wss://stream.bytick.com/v5/public/");
+    CHECK(bybit::endpointsFor(TradeEnv::Live).tradeRest == "https://api.bybit.com");  // orders never move
+    CHECK(bybit::endpointsFor(TradeEnv::Testnet).marketRest == "https://api-testnet.bybit.com");
+    unsetenv("CANDLEWICK_BYBIT_REST");
+    unsetenv("CANDLEWICK_BYBIT_WS");
 }
 
 TEST(bybit_sign_payload) {

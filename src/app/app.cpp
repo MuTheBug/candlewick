@@ -943,8 +943,17 @@ void App::drawSettingsWindow() {
                 ImGui::InputText("Base URL", &cfg_.api.baseUrl);
                 ImGui::SetNextItemWidth(380);
                 ImGui::InputText("Model", &cfg_.api.model);
+                if (isAnthropicApi(cfg_.api.baseUrl)) {
+                    static const char* apiEfforts[] = {"low", "medium", "high", "xhigh", "max"};
+                    ImGui::SetNextItemWidth(380);
+                    if (ImGui::BeginCombo("Effort##api", cfg_.claude.effort.empty() ? "high" : cfg_.claude.effort.c_str())) {
+                        for (const char* e : apiEfforts)
+                            if (ImGui::Selectable(e, cfg_.claude.effort == e)) cfg_.claude.effort = e;
+                        ImGui::EndCombo();
+                    }
+                }
                 ImGui::TextDisabled(
-                    "Claude API: an API key from platform.claude.com; the effort is the one set under Claude.\n"
+                    "Claude API: an API key from platform.claude.com (models claude-opus-5-5, claude-sonnet-5-5...).\n"
                     "Qwen Token Plan: keys start with sk-sp- and only work with the token-plan base URL.\n"
                     "Copy the exact base URL and model name from Model Studio > My Subscriptions.");
 
