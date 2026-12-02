@@ -76,6 +76,7 @@ ClaudeRequest aiRequest(const Config& cfg) {
         r.model = trim(cfg.api.model);
         r.jsonMode = cfg.api.jsonMode;
         r.extraBody = cfg.api.extraBody;
+        r.effort = cfg.claude.effort;  // used by the Claude API
     } else {
         r.cliPath = cfg.claude.cliPath;
         r.model = cfg.claude.model;

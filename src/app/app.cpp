@@ -917,6 +917,7 @@ void App::drawSettingsWindow() {
                     const char* model;
                 };
                 static const Preset presets[] = {
+                    {"Claude - Anthropic API (API key)", "Claude", "https://api.anthropic.com/v1", "claude-opus-5-5"},
                     {"Qwen - Model Studio Token Plan, Singapore", "Qwen",
                      "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1", "qwen4-max"},
                     {"Qwen - Model Studio pay-as-you-go, Singapore", "Qwen",
@@ -943,6 +944,7 @@ void App::drawSettingsWindow() {
                 ImGui::SetNextItemWidth(380);
                 ImGui::InputText("Model", &cfg_.api.model);
                 ImGui::TextDisabled(
+                    "Claude API: an API key from platform.claude.com; the effort is the one set under Claude.\n"
                     "Qwen Token Plan: keys start with sk-sp- and only work with the token-plan base URL.\n"
                     "Copy the exact base URL and model name from Model Studio > My Subscriptions.");
 

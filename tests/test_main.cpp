@@ -1,6 +1,9 @@
 // Unit tests for the non-GUI core: formatting, signing, parsing, indicators,
 // the paper simulator, the risk manager and the Claude CLI runner.
 // No network access is needed. Run with `make test`.
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -13,6 +16,7 @@
 #include <filesystem>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "ai/claude_cli.hpp"
@@ -1604,6 +1608,131 @@ TEST(auto_bar_types_shadows_and_state) {
     cfg.autoTrade.searchVolume = false;
     kinds = scanSettingsFrom(cfg).barKinds;
     CHECK(std::find(kinds.begin(), kinds.end(), bt::BarSource::Kind::Volume) == kinds.end());
+}
+
+
+// ---- Claude through the Anthropic Messages API (local fake server) -----------------------
+
+namespace {
+// Answers each connection with the next canned reply and keeps the requests it saw.
+struct FakeHttp {
+    int fd = -1, port = 0;
+    std::vector<std::pair<int, std::string>> replies;  // status, body
+    std::vector<std::string> requests;
+    std::thread th;
+    void start() {
+        fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        int one = 1;
+        ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        a.sin_port = 0;
+        ::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof(a));
+        socklen_t len = sizeof(a);
+        ::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &len);
+        port = ntohs(a.sin_port);
+        ::listen(fd, 4);
+        th = std::thread([this] {
+            for (auto& [status, body] : replies) {
+                int c = ::accept(fd, nullptr, nullptr);
+                if (c < 0) return;
+                std::string req;
+                char buf[8192];
+                size_t want = std::string::npos;
+                while (req.size() < want) {
+                    ssize_t n = ::recv(c, buf, sizeof(buf), 0);
+                    if (n <= 0) break;
+                    req.append(buf, static_cast<size_t>(n));
+                    size_t h = req.find("\r\n\r\n");
+                    if (h != std::string::npos && want == std::string::npos) {
+                        size_t cl = req.find("Content-Length: ");
+                        if (cl == std::string::npos) cl = req.find("content-length: ");
+                        want = h + 4 + (cl != std::string::npos ? std::stoul(req.substr(cl + 16)) : 0);
+                    }
+                }
+                requests.push_back(req);
+                std::string out = "HTTP/1.1 " + std::to_string(status) + " X\r\nContent-Type: application/json\r\nContent-Length: " +
+                                  std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+                ::send(c, out.data(), out.size(), 0);
+                ::close(c);
+            }
+        });
+    }
+    ~FakeHttp() {
+        if (th.joinable()) th.join();
+        if (fd >= 0) ::close(fd);
+    }
+    static json body(const std::string& req) { return json::parse(req.substr(req.find("\r\n\r\n") + 4)); }
+};
+}  // namespace
+
+TEST(claude_api_messages) {
+    CHECK(isAnthropicApi("https://api.anthropic.com/v1"));
+    CHECK(!isAnthropicApi("https://api.deepseek.com/v1"));
+    ClaudeRequest req;
+    req.useApi = true;
+    req.apiName = "Claude";
+    req.model = "claude-opus-5-5";
+    req.effort = "high";
+    req.systemPrompt = "You are a careful analyst.";
+    req.prompt = "Decide.";
+    req.jsonSchema = json{{"type", "object"},
+                          {"properties", {{"n", {{"type", "integer"}, {"minimum", 0}}}, {"why", {{"type", "string"}}}}},
+                          {"required", {"n", "why"}}}
+                         .dump();
+    req.timeoutSec = 20;
+    CHECK(!runAnthropic(req).ok);  // no key
+    req.apiKey = "sk-ant-test";
+
+    FakeHttp srv;
+    json ok = {{"id", "msg_1"}, {"type", "message"}, {"role", "assistant"}, {"model", "claude-opus-5-5"},
+               {"content", {{{"type", "thinking"}, {"thinking", ""}}, {{"type", "text"}, {"text", "{\"n\": 3, \"why\": \"trend\"}"}}}},
+               {"stop_reason", "end_turn"}, {"usage", {{"input_tokens", 120}, {"output_tokens", 30}}}};
+    json refusal = {{"type", "message"}, {"content", json::array()}, {"stop_reason", "refusal"},
+                    {"stop_details", {{"type", "refusal"}, {"category", "cyber"}, {"explanation", "not allowed"}}}};
+    json badSchema = {{"type", "error"}, {"error", {{"type", "invalid_request_error"}, {"message", "schema not supported"}}}};
+    srv.replies = {{200, ok.dump()}, {200, refusal.dump()}, {400, badSchema.dump()}, {200, ok.dump()}};
+    srv.start();
+    req.apiBaseUrl = "http://127.0.0.1:" + std::to_string(srv.port) + "/v1";
+
+    auto r = runAnthropic(req);
+    CHECK(r.ok);
+    CHECK(r.structured.value("n", 0) == 3);
+    CHECK(r.inputTokens == 120 && r.outputTokens == 30);
+    auto r2 = runAnthropic(req);
+    CHECK(!r2.ok);
+    CHECK(r2.error.find("declined") != std::string::npos);
+    auto r3 = runAnthropic(req);  // schema rejected once, then asked for in the prompt
+    CHECK(r3.ok);
+
+    CHECK(srv.requests.size() == 4);
+    if (srv.requests.size() == 4) {
+        const std::string& h = srv.requests[0];
+        CHECK(h.rfind("POST /v1/messages ", 0) == 0);
+        CHECK(h.find("x-api-key: sk-ant-test") != std::string::npos);
+        CHECK(h.find("anthropic-version: 2026-10-21") != std::string::npos);
+        CHECK(h.find("anthropic-beta: server-side-fallback-2026-07-01") != std::string::npos);
+        json b = FakeHttp::body(h);
+        CHECK(b["model"] == "claude-opus-5-5");
+        CHECK(b["system"] == "You are a careful analyst.");
+        CHECK(b["fallbacks"] == "default");
+        CHECK(!b.contains("thinking"));  // always on for this model
+        CHECK(b["output_config"]["effort"] == "high");
+        const json& sch = b["output_config"]["format"]["schema"];
+        CHECK(b["output_config"]["format"]["type"] == "json_schema");
+        CHECK(sch["additionalProperties"] == false);           // added
+        CHECK(!sch["properties"]["n"].contains("minimum"));    // unsupported limit dropped
+        CHECK(b["messages"][0]["content"] == "Decide.");
+        json retry = FakeHttp::body(srv.requests[3]);
+        CHECK(!retry["output_config"].contains("format"));
+        CHECK(retry["messages"][0]["content"].get<std::string>().find("JSON Schema") != std::string::npos);
+    }
+    ClaudeRequest haiku = req;
+    haiku.model = "claude-haiku-5-5";
+    haiku.apiBaseUrl = "http://127.0.0.1:9";
+    haiku.timeoutSec = 6;
+    CHECK(!runAnthropic(haiku).ok);  // nothing listens there: a clean error, no crash
 }
 
 int main() {
