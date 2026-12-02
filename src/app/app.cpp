@@ -463,7 +463,9 @@ void App::drawToolbar() {
         for (ChartType t : chartTypeMenu()) {
             if (ImGui::Selectable(chartTypeName(t), static_cast<int>(t) == type)) cfg_.chart.type = t;
             if (ImGui::IsItemHovered()) {
-                if (t == ChartType::VolumeCandles) ImGui::SetTooltip("Candle width follows the bar's volume");
+                if (t == ChartType::VolumeCandles)
+                    ImGui::SetTooltip("Candle width follows the bar's volume; with Volume... > Equal volume,\n"
+                                      "each candle closes after the same volume has traded");
                 if (t == ChartType::Renko) ImGui::SetTooltip("Fixed-size bricks that ignore time; set the box with Box...");
             }
         }
@@ -489,6 +491,33 @@ void App::drawToolbar() {
             int pd = md_.currentInstrument() ? decimalsOf(md_.currentInstrument()->tickSizeStr) : 2;
             ImGui::TextDisabled("Box in use: %s", fmt(chart_.renkoBox(), pd).c_str());
             ImGui::TextDisabled("A brick forms when the close moves one box;\na reversal needs two boxes.");
+            ImGui::EndPopup();
+        }
+    }
+    if (cfg_.chart.type == ChartType::VolumeCandles) {
+        flow(buttonW("Volume..."), st.ItemSpacing.x);
+        if (ImGui::Button("Volume...")) ImGui::OpenPopup("##volcandles");
+        if (ImGui::BeginPopup("##volcandles")) {
+            auto& c = cfg_.chart;
+            ImGui::TextDisabled("Each volume candle is");
+            if (ImGui::RadioButton("One time period (width = volume)", !c.volumeEqual)) c.volumeEqual = false;
+            if (ImGui::RadioButton("Equal volume (closes after a fixed volume)", c.volumeEqual)) c.volumeEqual = true;
+            if (c.volumeEqual) {
+                ImGui::Indent();
+                if (ImGui::RadioButton("Average candle volume", c.volumeUseAverage)) c.volumeUseAverage = true;
+                if (ImGui::RadioButton("Fixed", !c.volumeUseAverage)) {
+                    c.volumeUseAverage = false;
+                    if (c.volumePerCandle <= 0) c.volumePerCandle = chart_.barVolume();
+                }
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(150);
+                if (ImGui::InputDouble("USDT", &c.volumePerCandle, 0, 0, "%.6g")) c.volumePerCandle = std::max(0.0, c.volumePerCandle);
+                ImGui::TextDisabled("Volume in use: %s", fmtCompact(chart_.barVolume()).c_str());
+                ImGui::Unindent();
+                ImGui::TextDisabled("Quiet hours merge into one candle; a busy candle stands\n"
+                                    "alone. The Strategy Lab backtests on these candles and the\n"
+                                    "Auto Trader can trade on them.");
+            }
             ImGui::EndPopup();
         }
     }

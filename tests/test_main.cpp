@@ -4,6 +4,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -264,6 +265,64 @@ TEST(renko_bricks) {
     CHECK(ind::renko(c, 0).empty());
     CHECK(ind::renko(c, 0.001, 50).size() == 50);  // capped
     CHECK(ind::renkoAtrBox(randomCandles(100), 14) > 0);
+}
+
+TEST(volume_candles) {
+    // Turnover per real candle: quiet ones merge, a busy one stands alone.
+    std::vector<Candle> c;
+    double turn[] = {30, 40, 50, 250, 20, 90, 10};
+    double px[] = {100, 101, 99, 104, 103, 106, 105};
+    for (int i = 0; i < 7; ++i) {
+        Candle k{i * 60.0, px[i] - 0.5, px[i] + 1, px[i] - 1, px[i], 1, turn[i]};
+        c.push_back(k);
+    }
+    std::vector<size_t> at;
+    auto v = ind::volumeCandles(c, 100, &at);
+    // 30+40+50 = 120 closes at candle 2; 250 alone at 3; 20+90 = 110 at 5; 10 is still filling.
+    CHECK(v.size() == 3);
+    CHECK(at.size() == v.size());
+    if (v.size() == 3) {
+        CHECK(at[0] == 2 && at[1] == 3 && at[2] == 5);
+        CHECK_NEAR(v[0].t, 0, 1e-12);            // open time of its first real candle
+        CHECK_NEAR(v[0].o, 99.5, 1e-12);         // first open
+        CHECK_NEAR(v[0].c, 99, 1e-12);           // last close
+        CHECK_NEAR(v[0].h, 102, 1e-12);          // highest high of candles 0-2
+        CHECK_NEAR(v[0].l, 98, 1e-12);
+        CHECK_NEAR(v[0].turnover, 120, 1e-12);
+        CHECK_NEAR(v[0].v, 3, 1e-12);
+        CHECK_NEAR(v[1].t, 180, 1e-12);
+        CHECK_NEAR(v[2].t, 240, 1e-12);
+    }
+    auto withForming = ind::volumeCandles(c, 100, &at, true);
+    CHECK(withForming.size() == 4);              // charts also show the candle still filling
+    if (withForming.size() == 4) CHECK_NEAR(withForming[3].turnover, 10, 1e-12);
+    CHECK(ind::volumeCandles(c, 0).empty());
+    CHECK(ind::volumeCandles(c, 1, nullptr, false, 2).size() == 2);  // capped
+    CHECK_NEAR(ind::averageCandleVolume(c), 490.0 / 7, 1e-9);
+    // Without turnover the base volume is used.
+    std::vector<Candle> base = {{0, 1, 1, 1, 1, 5, 0}, {60, 1, 1, 1, 1, 7, 0}};
+    CHECK(ind::volumeCandles(base, 12).size() == 1);
+    CHECK_NEAR(ind::averageCandleVolume(base), 6, 1e-12);
+
+    // Dropping old history does not move the recent boundaries: a candle at least as big
+    // as the threshold always closes one, so both builds line up after it.
+    auto r = randomCandles(600, 21);
+    std::mt19937 rng(5);
+    std::lognormal_distribution<double> vol(0.0, 0.8);
+    for (auto& k : r) k.turnover = 1e6 * vol(rng);
+    double per = ind::averageCandleVolume(r);
+    std::vector<size_t> fullAt, cutAt;
+    auto full = ind::volumeCandles(r, per, &fullAt);
+    std::vector<Candle> cut(r.begin() + 137, r.end());
+    auto trimmed = ind::volumeCandles(cut, per, &cutAt);
+    CHECK(full.size() > 200 && full.size() < 600);  // quiet candles merged
+    size_t same = 0;
+    for (size_t k = 1; k <= 100 && k <= trimmed.size(); ++k) {
+        const Candle& a = full[full.size() - k];
+        const Candle& b = trimmed[trimmed.size() - k];
+        if (a.t == b.t && a.c == b.c && fullAt[fullAt.size() - k] == cutAt[cutAt.size() - k] + 137) ++same;
+    }
+    CHECK(same == 100);
 }
 
 TEST(supertrend_direction) {
@@ -1418,6 +1477,58 @@ TEST(heikin_ashi_signals_fill_at_real_prices) {
     CHECK(src.label() == "Heikin-Ashi candles");
 }
 
+TEST(volume_candle_signals_fill_at_real_prices) {
+    // 40 busy candles (one volume candle each), then 4 quiet ones that only fill one
+    // volume candle together, then busy candles again.
+    std::vector<Candle> c;
+    for (int i = 0; i < 40; ++i) c.push_back({i * 3600.0, 100, 100.3, 99.7, 100, 1, 100});
+    double q[] = {101, 102, 103, 106};
+    for (int i = 0; i < 4; ++i) c.push_back({(40 + i) * 3600.0, q[i] - 1, q[i] + 0.2, q[i] - 1.2, q[i], 1, 25});
+    c.push_back({44 * 3600.0, 106.5, 107, 106, 106.8, 1, 100});
+    c.push_back({45 * 3600.0, 106.8, 107.2, 106.4, 107, 1, 100});
+    bt::BarSource src;
+    src.kind = bt::BarSource::Kind::Volume;
+    src.barVolume = 100;
+    CHECK(src.complete());
+    auto sig = bt::makeSignalSeries(c, src);
+    CHECK(sig.bars.size() == 43);  // 40 + one for the four quiet candles + 2
+    if (sig.bars.size() == 43) {
+        CHECK(sig.realIndex[40] == 43);            // completed by the fourth quiet candle
+        CHECK_NEAR(sig.bars[40].o, 100, 1e-12);    // opened with the first quiet candle
+        CHECK_NEAR(sig.bars[40].c, 106, 1e-12);
+        CHECK(sig.realIndex[42] == 45);
+    }
+    bt::Spec spec;
+    spec.name = "volume candle above 105";
+    spec.allowShort = false;
+    spec.entryLong.conditions.push_back({btPrice("close"), bt::Op::Gt, btValue(105)});
+    spec.stop = {bt::StopRule::Type::Percent, 2.0, 14};
+    spec.target = {bt::TargetRule::Type::None, 0, 14};
+    bt::Config cfg;
+    cfg.slippagePct = 0;
+    cfg.volSlippage = 0;
+    bt::Evaluator ev(sig.bars, c, sig.realIndex);
+    auto r = bt::run(spec, ev, cfg);
+    CHECK(r.trades.size() == 1);
+    if (!r.trades.empty()) {
+        CHECK(r.trades[0].entryBar == 44);            // the real candle after the volume candle closed
+        CHECK_NEAR(r.trades[0].entry, 106.5, 1e-12);  // at its real open
+        CHECK(r.trades[0].entrySignalBar == 40);
+    }
+    auto [first, end] = bt::barsCompletedAt(ev, 43);
+    CHECK(first == 40 && end == 41);
+    auto none = bt::barsCompletedAt(ev, 41);
+    CHECK(none.first == none.second);  // a quiet candle completes nothing
+    double luck = bt::luckThreshold(c, {spec}, cfg, 2, 5, src);
+    CHECK(luck >= 0);
+    CHECK(src.label() == "volume candles of 100");
+    CHECK(src.barWord() == "volume candle");
+    bt::BarSource missing;
+    missing.kind = bt::BarSource::Kind::Volume;
+    CHECK(!missing.complete());
+    CHECK(bt::makeSignalSeries(c, missing).bars.empty());
+}
+
 TEST(auto_bar_types_shadows_and_state) {
     // A shadow trade on Renko bricks fills and stops on real prices.
     std::vector<Candle> c;
@@ -1472,6 +1583,27 @@ TEST(auto_bar_types_shadows_and_state) {
     tiny.kind = bt::BarSource::Kind::Renko;
     tiny.renkoBox = 0.0000123;
     CHECK(tiny.shortLabel() == "Renko 0.0000123");
+
+    // Equal-volume candles survive a restart with their volume, and are searched by default.
+    slot.source = {};
+    slot.source.kind = bt::BarSource::Kind::Volume;
+    slot.source.barVolume = 12500000;
+    at.testSetSlots({slot});
+    at.testSave();
+    AutoTrader third(paper, "http://127.0.0.1:9", cfg);
+    third.testLoad();
+    auto st3 = third.status();
+    CHECK(st3.slots.size() == 1);
+    if (!st3.slots.empty()) {
+        CHECK(st3.slots[0].source.kind == bt::BarSource::Kind::Volume);
+        CHECK_NEAR(st3.slots[0].source.barVolume, 12500000, 1e-6);
+        CHECK(st3.slots[0].source.shortLabel() == "Volume 12.50M");
+    }
+    auto kinds = scanSettingsFrom(cfg).barKinds;
+    CHECK(std::find(kinds.begin(), kinds.end(), bt::BarSource::Kind::Volume) != kinds.end());
+    cfg.autoTrade.searchVolume = false;
+    kinds = scanSettingsFrom(cfg).barKinds;
+    CHECK(std::find(kinds.begin(), kinds.end(), bt::BarSource::Kind::Volume) == kinds.end());
 }
 
 int main() {

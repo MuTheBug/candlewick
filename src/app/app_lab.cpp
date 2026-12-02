@@ -23,6 +23,9 @@ bt::BarSource App::chartBarSource() const {
     } else if (cfg_.chart.type == ChartType::Renko) {
         s.kind = bt::BarSource::Kind::Renko;
         s.renkoBox = chart_.renkoBox();
+    } else if (cfg_.chart.type == ChartType::VolumeCandles && cfg_.chart.volumeEqual) {
+        s.kind = bt::BarSource::Kind::Volume;
+        s.barVolume = chart_.barVolume();
     }
     return s;
 }
@@ -33,6 +36,10 @@ void App::startLab() {
     req.source = chartBarSource();
     if (req.source.kind == bt::BarSource::Kind::Renko && req.source.renkoBox <= 0) {
         labNotice_ = "The Renko chart has no box size yet: wait until it shows bricks.";
+        return;
+    }
+    if (req.source.kind == bt::BarSource::Kind::Volume && req.source.barVolume <= 0) {
+        labNotice_ = "The volume candles chart has no volume per candle yet: wait until it shows candles.";
         return;
     }
     req.marketRest = bybit::endpointsFor(cfg_.env).marketRest;
@@ -118,7 +125,9 @@ void App::drawLabWindow() {
     {
         bt::BarSource src = chartBarSource();
         ImGui::Text("Backtest bars: %s", src.kind == bt::BarSource::Kind::Renko && src.renkoBox <= 0 ? "Renko (waiting for the chart's box)"
-                                                                                                   : src.label().c_str());
+                                         : src.kind == bt::BarSource::Kind::Volume && src.barVolume <= 0
+                                             ? "volume candles (waiting for the chart's volume)"
+                                             : src.label().c_str());
         ImGui::SameLine();
         ImGui::TextDisabled("(%s chart%s)", chartTypeName(cfg_.chart.type),
                             src.plain() && cfg_.chart.type != ChartType::Candles ? ": it draws these same candles" : "");

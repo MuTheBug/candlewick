@@ -18,9 +18,14 @@ best one, plus an optional, risk-limited AI **autopilot**.
 **Charts**
 - Every Bybit market: Spot, USDT perpetuals and inverse contracts, with symbol search.
 - All 13 Bybit timeframes: 1m, 3m, 5m, 15m, 30m, 1h, 2h, 4h, 6h, 12h, 1D, 1W, 1M.
-- Ten chart types: candles, hollow candles, volume candles (body width follows volume), Heikin Ashi,
+- Ten chart types: candles, hollow candles, volume candles, Heikin Ashi,
   Renko (ATR or fixed box size, set with **Box...**), OHLC bars, line, step line, area, baseline.
   In Renko mode the time axis is replaced by one slot per brick, and indicators are computed on the bricks.
+- Volume candles come in two forms (set with **Volume...**): time candles whose body width follows
+  volume, or **equal-volume candles**, where each candle closes once the same volume (USDT) has
+  traded since the previous one: the average candle volume of the loaded history, or a fixed amount.
+  Quiet hours merge into one candle, and a busy candle stands on its own (a real candle is never
+  split). Like Renko, the time axis then has one slot per candle and indicators use these candles.
 - Live updates over Bybit's WebSocket; older history loads automatically as you scroll left.
 - Navigation like TradingView: drag to pan, wheel or touchpad scroll to zoom around the cursor,
   horizontal swipe or Shift+wheel to pan, drag or scroll the price axis to scale prices
@@ -58,13 +63,15 @@ best one, plus an optional, risk-limited AI **autopilot**.
 - Conditions can use the bar's UTC `hour` (0-23) and `weekday` (0 Monday .. 6 Sunday), for session
   and weekend effects.
 - **Backtests on the bars the chart shows.** On a Renko chart the Lab reads signals on the same
-  Renko bricks (same box size); on a Heikin-Ashi chart on Heikin-Ashi candles. Indicators, `shift`
-  and `max_bars` then count bricks or Heikin-Ashi candles. Those prices are not real trades (a
-  Heikin-Ashi close is an average, and several bricks can form inside one candle), so every order
-  fills at a real price: the open of the real candle after the one that completed the signal bar,
-  with stops and targets checked on real highs and lows. The luck bar is measured on the same kind
-  of bars, and **Trade it** reads its signals on them too. Line, area, OHLC-bar, hollow and volume
-  candles are other drawings of the same candles, so they backtest on the candles.
+  Renko bricks (same box size); on a Heikin-Ashi chart on Heikin-Ashi candles; on an equal-volume
+  candles chart on the same volume candles (same volume per candle). Indicators, `shift` and
+  `max_bars` then count bricks or those candles. Those prices are not real trades (a Heikin-Ashi
+  close is an average, several bricks can form inside one candle, and a volume candle closes at an
+  irregular time), so every order fills at a real price: the open of the real candle after the one
+  that completed the signal bar, with stops and targets checked on real highs and lows. The luck bar
+  is measured on the same kind of bars, and **Trade it** reads its signals on them too. Line, area,
+  OHLC-bar, hollow and width-by-volume candles are other drawings of the same candles, so they
+  backtest on the candles.
 - Stops can trail: `"trail": {"type": "atr", "value": 3, "period": 14}` pulls the stop to 3 x ATR
   behind each close, `"type": "breakeven"` moves it to the entry after `value` R of profit. Running
   strategies move the stop on the exchange the same way.
@@ -97,12 +104,14 @@ best one, plus an optional, risk-limited AI **autopilot**.
   built-in strategy on each pair with that pair's funding history and the checks above, and picks
   the validated ones. Pairs are backtested in parallel on all CPU cores.
 - **Searches hard, honestly.** By default every pair is tested on 30m, 1h, 2h, 4h, 6h and 12h, and
-  on each of them with three kinds of bars: ordinary candles, Heikin-Ashi candles and Renko bricks
-  (box = ATR 14 of the history, the chart's default). The pair trades on the timeframe and bars
-  where its best strategy is; a Renko box stays fixed while it is traded. The luck bar is the best
+  on each of them with four kinds of bars: ordinary candles, Heikin-Ashi candles, Renko bricks
+  (box = ATR 14 of the history, the chart's default) and equal-volume candles (each holds the
+  history's average candle volume in USDT, the chart's default). The pair trades on the timeframe
+  and bars where its best strategy is; a Renko box or a volume per candle stays fixed while it is
+  traded. Every bar type can be switched off in the window (**Bars:**) or in the terminal. The luck bar is the best
   result the same search reaches on shuffled prices, so searching more does not let more luck
   through: on 150 random-price coins, 6.7% got a "validated" pick with candles alone and 8.0% with
-  all three bar types. That also means about 1 pair in 13 can pass by luck, which is what the
+  candles, Heikin-Ashi and Renko together. That also means about 1 pair in 13 can pass by luck, which is what the
   watchdog is for. If fewer pairs trade your minimum turnover than you asked to scan, the minimum
   is lowered (down to 5M USDT a day) to reach the count.
 - **Strategies tailored by the AI.** For the pairs closest to passing that do not pass yet (6 by
@@ -117,7 +126,8 @@ best one, plus an optional, risk-limited AI **autopilot**.
   of pairs to trade (**Scan now** shows it without trading).
 - Trades the best pairs at once and rescans every N hours, rotating pairs. A rescan runs beside
   trading, so open positions are still managed while it works (a full scan with the AI takes about
-  10 minutes). Each pair trades on its own timeframe and bars (signals on its candles, Heikin-Ashi candles or Renko bricks; orders at market prices). Three modes:
+  10 minutes). Each pair trades on its own timeframe and bars (signals on its candles, Heikin-Ashi
+  candles, Renko bricks or equal-volume candles; orders at market prices). Three modes:
   - **Rules**: each pair's backtested rules decide every trade. No AI while trading.
   - **Rules + AI check**: the rules find the trades; the AI looks at each signal with the chart and
     the news first and may skip or shrink it.
@@ -230,7 +240,8 @@ Command-line helpers (no window):
 ```sh
 ./build/candlewick --check                     # test the Bybit connection and find the Claude CLI
 ./build/candlewick --backtest BTCUSDT 1h 4000  # Strategy Lab leaderboard (add 1 for an AI round;
-                                               # --renko [BOX] or --heikin-ashi for those bars)
+                                               # --renko [BOX], --heikin-ashi or
+                                               # --volume-candles [USDT] for those bars)
 ./build/candlewick --decide ETHUSDT 4h         # dry run: what would the autopilot do right now?
 ./build/candlewick --scan --tf 1h --pairs 3    # suggest the best pairs to trade (no trading)
 ./build/candlewick --auto --env paper --mode rules --tf 1h --pairs 3   # trade until Ctrl+C
@@ -241,7 +252,7 @@ options (`candlewick --help`) default to the Auto Trader settings saved by the a
 `--env paper|demo|testnet|live`, `--mode rules|ai-check|ai`, `--tf 15m..1D` (one timeframe), `--pairs`,
 `--universe`, `--min-turnover`, `--symbols BTCUSDT,ETHUSDT`, `--no-news`, `--no-ai-scan`,
 `--include-tradfi`, `--rescan HOURS`, `--sizing conservative|balanced|aggressive`, `--risk`,
-`--all-timeframes`, `--tailor N`, `--no-fill`, `--candles-only`, `--no-renko`, `--no-heikin-ashi`,
+`--all-timeframes`, `--tailor N`, `--no-fill`, `--candles-only`, `--no-renko`, `--no-heikin-ashi`, `--no-volume-candles`,
 `--leverage`, `--daily-loss`, `--total-risk`, `--side-risk`, `--drawdown-stop`, `--no-watchdog`,
 `--resume-paused`, `--reset-high-water`, `--telegram-chat ID`, `--test-alert`, `--balance` (paper).
 The Telegram bot token comes from the app's Alerts settings or `CANDLEWICK_TELEGRAM_TOKEN`. Paper trading from the terminal

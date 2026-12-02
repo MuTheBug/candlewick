@@ -375,12 +375,22 @@ void Lab::runJob(LabRequest req) {
     out.buyHoldTestPct = buyAndHoldPct(candles, split, candles.size() - 1);
 
     // 2) Built-in library, reading signals on the chart's bars (candles,
-    //    Heikin-Ashi or Renko) and filling orders on the real candles.
+    //    Heikin-Ashi, Renko or volume candles) and filling orders on the real candles.
     if (req.source.kind == BarSource::Kind::Renko && req.source.renkoBox <= 0) {
         // No box given (terminal): the chart's default, ATR(14) of the history on the tick grid.
         double box = ind::renkoAtrBox(candles, 14);
         if (req.snapshot.ins.tickSize > 0) box = std::max(req.snapshot.ins.tickSize, roundToStep(box, req.snapshot.ins.tickSize));
         req.source.renkoBox = std::max(box, candles.back().c * 0.0002);
+    }
+    if (req.source.kind == BarSource::Kind::Volume && req.source.barVolume <= 0) {
+        // No volume given (terminal): the chart's default, the average candle volume of the history.
+        req.source.barVolume = ind::averageCandleVolume(candles);
+        if (!(req.source.barVolume > 0)) {
+            out.error = "This market reports no volume, so there are no volume candles to backtest.";
+            std::lock_guard lock(mu_);
+            result_ = std::move(out);
+            return;
+        }
     }
     SignalSeries sig = req.source.plain() ? SignalSeries{} : makeSignalSeries(candles, req.source);
     Evaluator ev = req.source.plain() ? Evaluator(candles) : Evaluator(sig.bars, candles, sig.realIndex);
@@ -389,7 +399,8 @@ void Lab::runJob(LabRequest req) {
     if (!req.source.plain() && out.signalBars < 120) {
         out.error = "Only " + std::to_string(out.signalBars) + " " + req.source.label() + " formed in " +
                     std::to_string(candles.size()) + " " + req.tf.label +
-                    " bars: too few to judge a strategy. Load more history, or use a smaller Renko box.";
+                    " bars: too few to judge a strategy. Load more history, or use a smaller " +
+                    (req.source.kind == BarSource::Kind::Volume ? "volume per candle." : "Renko box.");
         std::lock_guard lock(mu_);
         result_ = std::move(out);
         return;

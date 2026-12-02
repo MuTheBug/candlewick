@@ -72,6 +72,8 @@ public:
         focusT1_ = t1;
     }
     double renkoBox() const { return renkoBox_; }
+    // Volume in one equal-volume candle (0 unless the chart shows them).
+    double barVolume() const { return barVolume_; }
     std::pair<double, double> viewRange() const { return {xMin_, xMax_}; }
 
 private:
@@ -108,10 +110,13 @@ private:
     std::vector<double> times_;  // real time of each drawn element (bar open / brick completion)
     std::vector<Ind> inds_;
     std::vector<double> shiftBuf_;
-    bool indexMode_ = false;      // Renko: x is the brick number, not time
+    bool indexMode_ = false;      // Renko, equal-volume candles: x is the bar number, not time
+    bool volumeMode_ = false;     // equal-volume candles
     bool dateOnlyLabels_ = false; // Renko axis: dates only when zoomed out
     double renkoBox_ = 0;
     std::string renkoKey_;        // series + Renko settings the box was computed for
+    double barVolume_ = 0;        // equal-volume candles: volume in one candle
+    std::string volumeKey_;       // series + volume settings it was computed for
     double cacheFirstRawT_ = 0;
 
     // View state shared by all panes.

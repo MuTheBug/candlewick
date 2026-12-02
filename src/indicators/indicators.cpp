@@ -552,6 +552,48 @@ double renkoAtrBox(const std::vector<Candle>& c, int atrLength) {
     return 0;
 }
 
+std::vector<Candle> volumeCandles(const std::vector<Candle>& c, double perCandle, std::vector<size_t>* completedAt,
+                                  bool includeForming, size_t maxCandles) {
+    std::vector<Candle> out;
+    if (completedAt) completedAt->clear();
+    if (c.empty() || !(perCandle > 0)) return out;
+    Candle cur;
+    bool open = false;
+    double acc = 0;
+    for (size_t i = 0; i < c.size() && out.size() < maxCandles; ++i) {
+        const Candle& k = c[i];
+        if (!open) {
+            cur = k;
+            open = true;
+        } else {
+            cur.h = std::max(cur.h, k.h);
+            cur.l = std::min(cur.l, k.l);
+            cur.c = k.c;
+            cur.v += k.v;
+            cur.turnover += k.turnover;
+        }
+        acc += candleVolume(k);
+        if (acc >= perCandle) {
+            out.push_back(cur);
+            if (completedAt) completedAt->push_back(i);
+            open = false;
+            acc = 0;
+        }
+    }
+    if (open && includeForming && out.size() < maxCandles) {
+        out.push_back(cur);
+        if (completedAt) completedAt->push_back(c.size() - 1);
+    }
+    return out;
+}
+
+double averageCandleVolume(const std::vector<Candle>& c) {
+    if (c.empty()) return 0;
+    double sum = 0;
+    for (const auto& k : c) sum += candleVolume(k);
+    return sum / static_cast<double>(c.size());
+}
+
 // ---- Registry ------------------------------------------------------------------
 
 namespace {

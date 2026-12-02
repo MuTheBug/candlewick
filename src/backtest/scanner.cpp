@@ -232,10 +232,14 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
                         const auto& ins = insMap[sym];
                         if (ins.tickSize > 0) box = std::max(ins.tickSize, roundToStep(box, ins.tickSize));
                         ser->src.renkoBox = std::max(box, real->back().c * 0.0002);
+                    } else if (kind == BarSource::Kind::Volume) {
+                        // The chart's default: each volume candle holds an average candle's volume.
+                        ser->src.barVolume = ind::averageCandleVolume(*real);
+                        if (!(ser->src.barVolume > 0)) continue;  // no volume reported
                     }
                     if (!ser->src.plain()) {
                         ser->sig = makeSignalSeries(*real, ser->src);
-                        if (ser->sig.bars.size() < 150) continue;  // too few bricks to judge
+                        if (ser->sig.bars.size() < 150) continue;  // too few bricks / volume candles to judge
                     }
                     w.series.push_back(std::move(ser));
                 }

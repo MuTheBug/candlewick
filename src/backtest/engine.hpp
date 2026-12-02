@@ -94,7 +94,7 @@ struct Result {
 };
 
 // Computes and caches indicator lines for the bars a strategy reads. For
-// Heikin-Ashi or Renko it also knows the real candles behind those bars,
+// Heikin-Ashi, Renko or volume candles it also knows the real candles behind those bars,
 // which is where orders fill.
 class Evaluator {
 public:
@@ -136,7 +136,8 @@ double trailStop(const Spec& s, Evaluator& ev, size_t bar, bool isLong, double e
 Result run(const Spec& s, Evaluator& ev, const Config& cfg);
 
 // Signal bars completed by the close of real candle `realBar`, as [first, end):
-// one for ordinary or Heikin-Ashi candles, none or several Renko bricks.
+// one for ordinary or Heikin-Ashi candles, none or several Renko bricks, none or
+// one volume candle.
 std::pair<size_t, size_t> barsCompletedAt(const Evaluator& ev, size_t realBar);
 
 // ---- Validation -------------------------------------------------------------------

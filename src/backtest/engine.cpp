@@ -315,7 +315,8 @@ Result run(const Spec& s, Evaluator& ev, const Config& cfg) {
         }
 
         // 3) On this candle's close: the signal bars it completed (one for
-        //    ordinary or Heikin-Ashi candles; none or several Renko bricks).
+        //    ordinary or Heikin-Ashi candles; none or several Renko bricks; none
+        //    or one volume candle).
         const size_t firstNew = sp;
         while (sp < nSig && ev.realIndex(sp) <= i) ++sp;
         if (sp > firstNew) {
@@ -430,7 +431,7 @@ double luckThreshold(const std::vector<Candle>& c, const std::vector<Spec>& lib,
     double worstCase = 0;
     for (int k = 0; k < shuffles; ++k) {
         auto fake = shuffledBars(c, seed + static_cast<unsigned>(k) * 7919u);
-        // The same kind of bars (Heikin-Ashi, Renko) built from the shuffled prices.
+        // The same kind of bars (Heikin-Ashi, Renko, volume) built from the shuffled prices.
         SignalSeries sig = src.plain() ? SignalSeries{} : makeSignalSeries(fake, src);
         Evaluator ev = src.plain() ? Evaluator(fake) : Evaluator(sig.bars, fake, sig.realIndex);
         double best = 0;

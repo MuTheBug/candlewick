@@ -43,6 +43,12 @@ struct ChartSettings {
     bool renkoUseAtr = true;
     int renkoAtrLength = 14;
     double renkoBox = 0;
+    // Volume candles: drawn as time candles whose width follows volume
+    // (default), or as equal-volume candles, each closing after the same
+    // volume has traded: the average candle volume, or a fixed amount.
+    bool volumeEqual = false;
+    bool volumeUseAverage = true;
+    double volumePerCandle = 0;  // quote currency (USDT)
     std::vector<ind::Instance> indicators;
     int nextUid = 1;
 };
@@ -100,6 +106,7 @@ struct AutoSettings {
     bool fillUniverse = true;         // lower the turnover minimum (down to 5M) to reach "pairs to scan"
     bool searchHeikinAshi = true;     // also read signals on Heikin-Ashi candles
     bool searchRenko = true;          // also read signals on Renko bricks (box = ATR 14)
+    bool searchVolume = true;         // also read signals on equal-volume candles (average candle volume)
 };
 
 // Optional Telegram alerts. The bot token is a secret and lives with the

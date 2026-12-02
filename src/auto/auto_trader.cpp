@@ -95,6 +95,7 @@ bt::ScanSettings scanSettingsFrom(const Config& cfg) {
     s.barKinds = {bt::BarSource::Kind::Candles};
     if (a.searchHeikinAshi) s.barKinds.push_back(bt::BarSource::Kind::HeikinAshi);
     if (a.searchRenko) s.barKinds.push_back(bt::BarSource::Kind::Renko);
+    if (a.searchVolume) s.barKinds.push_back(bt::BarSource::Kind::Volume);
     s.bars = a.bars;
     s.universe = a.universe;
     s.minTurnoverMillions = a.minTurnoverMillions;
@@ -557,7 +558,7 @@ void AutoTrader::advanceShadows(AutoSlot& slot, bt::Evaluator& ev) {
 }
 
 void AutoTrader::handleBar(AutoSlot& slot, const std::vector<Candle>& closed) {
-    // Signals on the pair's bars (candles, Heikin-Ashi or Renko); orders at market prices.
+    // Signals on the pair's bars (candles, Heikin-Ashi, Renko or volume candles); orders at market prices.
     bt::SignalSeries sig = slot.source.plain() ? bt::SignalSeries{} : bt::makeSignalSeries(closed, slot.source);
     bt::Evaluator ev = slot.source.plain() ? bt::Evaluator(closed) : bt::Evaluator(sig.bars, closed, sig.realIndex);
     const size_t i = closed.size() - 1;
@@ -608,7 +609,7 @@ void AutoTrader::handleBar(AutoSlot& slot, const std::vector<Candle>& closed) {
     }
     bool sittingOut = cfg_.autoTrade.mode == AutoMode::RulesAiCheck && hasOpenShadow(slot);
     if (firstNew == endNew) {
-        slot.state = "no new brick on the last candle";
+        slot.state = "no new " + slot.source.barWord() + " on the last candle";
         return;
     }
     size_t at = endNew - 1;
@@ -684,7 +685,7 @@ std::vector<Candle> AutoTrader::closedHistory(const std::string& symbol, int tfI
     std::vector<Candle>& h = history_[symbol + "|" + tf.label];
     std::string err;
     if (h.size() < 300) {
-        // First time: as much history as the scan used, so indicators and Renko bricks match the backtest.
+        // First time: as much history as the scan used, so indicators, Renko bricks and volume candles match the backtest.
         double& retryAt = historyRetryAt_[symbol + "|" + tf.label];
         if (monoSeconds() < retryAt) return {};
         h = bt::fetchHistory(marketRest_, Category::Linear, symbol, tf, std::max(1000, cfg_.autoTrade.bars), &stop_, &err);
@@ -1016,7 +1017,7 @@ void AutoTrader::saveState() {
             slots.push_back(
                 {{"symbol", s.symbol},
                  {"tfIndex", s.tfIndex},
-                 {"bars", {{"kind", static_cast<int>(s.source.kind)}, {"box", s.source.renkoBox}}},
+                 {"bars", {{"kind", static_cast<int>(s.source.kind)}, {"box", s.source.renkoBox}, {"volume", s.source.barVolume}}},
                  {"ins", insJson(s.ins)},
                  {"spec", bt::toJson(s.spec)},
                  {"source", s.spec.source},
@@ -1075,9 +1076,10 @@ void AutoTrader::loadState() {
             s.symbol = sj.value("symbol", std::string());
             s.tfIndex = std::clamp(sj.value("tfIndex", savedTf), 0, static_cast<int>(kTimeframes.size()) - 1);
             json bars = sj.value("bars", json::object());
-            s.source.kind = static_cast<bt::BarSource::Kind>(std::clamp(bars.value("kind", 0), 0, 2));
+            s.source.kind = static_cast<bt::BarSource::Kind>(std::clamp(bars.value("kind", 0), 0, 3));
             s.source.renkoBox = bars.value("box", 0.0);
-            if (s.source.kind == bt::BarSource::Kind::Renko && !(s.source.renkoBox > 0)) s.source = {};
+            s.source.barVolume = bars.value("volume", 0.0);
+            if (!s.source.complete()) s.source = {};
             std::string perr;
             json specJson = sj.value("spec", json::object());
             auto spec = bt::parseSpec(specJson, &perr);

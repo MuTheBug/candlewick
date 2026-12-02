@@ -137,6 +137,9 @@ Config loadConfig() {
             c.chart.renkoUseAtr = ch.value("renkoUseAtr", true);
             c.chart.renkoAtrLength = std::clamp(ch.value("renkoAtrLength", 14), 1, 500);
             c.chart.renkoBox = std::max(0.0, ch.value("renkoBox", 0.0));
+            c.chart.volumeEqual = ch.value("volumeEqual", false);
+            c.chart.volumeUseAverage = ch.value("volumeUseAverage", true);
+            c.chart.volumePerCandle = std::max(0.0, ch.value("volumePerCandle", 0.0));
             c.chart.nextUid = ch.value("nextUid", 1);
             if (ch.contains("indicators")) {
                 c.chart.indicators.clear();
@@ -198,6 +201,7 @@ Config loadConfig() {
             t.fillUniverse = a.value("fillUniverse", true);
             t.searchHeikinAshi = a.value("searchHeikinAshi", true);
             t.searchRenko = a.value("searchRenko", true);
+            t.searchVolume = a.value("searchVolume", true);
         }
         if (j.contains("alerts")) {
             const auto& al = j["alerts"];
@@ -259,6 +263,9 @@ std::string serializeConfig(const Config& c) {
                   {"renkoUseAtr", c.chart.renkoUseAtr},
                   {"renkoAtrLength", c.chart.renkoAtrLength},
                   {"renkoBox", c.chart.renkoBox},
+                  {"volumeEqual", c.chart.volumeEqual},
+                  {"volumeUseAverage", c.chart.volumeUseAverage},
+                  {"volumePerCandle", c.chart.volumePerCandle},
                   {"nextUid", c.chart.nextUid},
                   {"indicators", inds}};
     j["useApi"] = c.useApi;
@@ -298,7 +305,8 @@ std::string serializeConfig(const Config& c) {
                       {"tailorPairs", t.tailorPairs},
                       {"fillUniverse", t.fillUniverse},
                       {"searchHeikinAshi", t.searchHeikinAshi},
-                      {"searchRenko", t.searchRenko}};
+                      {"searchRenko", t.searchRenko},
+                      {"searchVolume", t.searchVolume}};
     j["alerts"] = {{"telegramChatId", c.alerts.telegramChatId},
                    {"trades", c.alerts.trades},
                    {"problems", c.alerts.problems},

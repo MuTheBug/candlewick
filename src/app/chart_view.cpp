@@ -118,7 +118,9 @@ int ChartView::indexTimeFormatter(double value, char* buf, int size, void* self)
 void ChartView::rebuild(const MarketData& md, const ChartSettings& s) {
     std::string renkoSettings = std::to_string(s.renkoUseAtr) + "/" + std::to_string(s.renkoAtrLength) + "/" +
                                 std::to_string(s.renkoBox);
-    std::string key = renkoSettings + "|";
+    std::string volumeSettings = std::to_string(s.volumeEqual) + "/" + std::to_string(s.volumeUseAverage) + "/" +
+                                 std::to_string(s.volumePerCandle);
+    std::string key = renkoSettings + "|" + volumeSettings + "|";
     for (const auto& in : s.indicators) {
         key += in.id + ":" + std::to_string(in.color) + (in.visible ? "v" : "h");
         for (double p : in.params) key += "," + std::to_string(p);
@@ -138,8 +140,29 @@ void ChartView::rebuild(const MarketData& md, const ChartSettings& s) {
     cacheKey_ = key;
     cacheFirstRawT_ = c.empty() ? 0 : c.front().t;
 
-    indexMode_ = s.type == ChartType::Renko;
-    if (indexMode_) {
+    volumeMode_ = s.type == ChartType::VolumeCandles && s.volumeEqual;
+    indexMode_ = s.type == ChartType::Renko || volumeMode_;
+    if (volumeMode_) {
+        // Like the Renko box, the volume per candle is fixed per symbol,
+        // timeframe and settings, so the candles do not shift on every tick.
+        std::string vk = std::to_string(md.seriesId()) + "|" + volumeSettings;
+        if (vk != volumeKey_ || barVolume_ <= 0) {
+            double vol = 0;
+            if (!s.volumeUseAverage && s.volumePerCandle > 0) {
+                vol = s.volumePerCandle;
+            } else if (c.size() > 20) {
+                std::vector<Candle> closed(c.begin(), c.end() - 1);  // skip the forming bar
+                vol = ind::averageCandleVolume(closed);
+            }
+            barVolume_ = vol > 0 ? vol : 0;
+            if (barVolume_ > 0) {
+                volumeKey_ = vk;
+                needsInitialView_ = true;
+            }
+        }
+        // The last one is still filling up, like a forming candle.
+        disp_ = barVolume_ > 0 ? ind::volumeCandles(c, barVolume_, nullptr, true) : std::vector<Candle>{};
+    } else if (indexMode_) {
         // The box is fixed per symbol, timeframe and settings. Recomputing it
         // from the live ATR on every tick would rebuild all the bricks and
         // make the chart jump around.
@@ -185,7 +208,7 @@ void ChartView::rebuild(const MarketData& md, const ChartSettings& s) {
         xMax_ += d;
         lastBarX_ += d;
     }
-    // Indicators follow what is drawn for Renko (bricks), the real candles otherwise.
+    // Indicators follow what is drawn for Renko (bricks) and equal-volume candles, the real candles otherwise.
     const std::vector<Candle>& src = indexMode_ ? disp_ : c;
     inds_.clear();
     for (const auto& in : s.indicators) {
@@ -340,7 +363,9 @@ void ChartView::draw(MarketData& md, ChartSettings& s, const std::vector<PriceLi
     if (disp_.empty()) {
         std::string msg = md.error().empty() ? (md.loading() ? "Loading " + md.symbol() + " ..." : "No data yet")
                                              : md.error();
-        if (indexMode_ && md.candles().size() > 20)
+        if (volumeMode_ && md.candles().size() > 20)
+            msg = "No volume reported for this market, so there are no volume candles";
+        else if (indexMode_ && md.candles().size() > 20)
             msg = "No Renko bricks yet: price has not moved one box (" + fmt(renkoBox_, priceDecimals_) + ")";
         ImVec2 ts = ImGui::CalcTextSize(msg.c_str());
         ImGui::SetCursorPos(ImVec2(ImGui::GetCursorPosX() + (avail.x - ts.x) / 2,
@@ -691,7 +716,7 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
     if (s.showVolume) {
         float base = ImPlot::PlotToPixels(0, 0, ImAxis_X1, ImAxis_Y2).y;
         for (size_t i = i0; i < i1; ++i) {
-            const Candle& c = indexMode_ ? disp_[i] : md.candles()[i];  // real candle colors unless Renko
+            const Candle& c = indexMode_ ? disp_[i] : md.candles()[i];  // real candle colors unless Renko / volume
             float x = X(xs_[i]);
             float y = ImPlot::PlotToPixels(0, c.v, ImAxis_X1, ImAxis_Y2).y;
             dl->AddRectFilled(ImVec2(x - halfW, y), ImVec2(x + halfW, base),
@@ -850,7 +875,8 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
     TextRun r{dl, ImVec2(plotPos.x + 8, plotPos.y + 6)};
     r.put(md.symbol(), theme::kText);
     r.put("  " + std::string(md.timeframe().label) + "  " + categoryLabel(md.category()), theme::kTextDim);
-    if (indexMode_) r.put("  Renko box " + fmt(renkoBox_, priceDecimals_), theme::kTextDim);
+    if (volumeMode_) r.put("  Volume candles of " + fmtCompact(barVolume_), theme::kTextDim);
+    else if (indexMode_) r.put("  Renko box " + fmt(renkoBox_, priceDecimals_), theme::kTextDim);
     r.gap(14);
     const int pd = priceDecimals_;
     r.put("O ", theme::kTextDim);

@@ -172,6 +172,13 @@ void App::drawAutoWindow() {
             ImGui::SetTooltip("Also read signals on Renko bricks (box = ATR 14 of the history, like the chart's\n"
                               "default; it stays fixed while the pair is traded) and Heikin-Ashi candles.\n"
                               "Orders always fill at real prices. The luck bar includes these searches.");
+        ImGui::SameLine();
+        ImGui::Checkbox("Volume candles", &a.searchVolume);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Also read signals on equal-volume candles: each closes once an average candle's\n"
+                              "volume (USDT) has traded, so quiet hours merge and busy hours stand alone, like the\n"
+                              "chart's Volume candles with 'Equal volume'. The volume stays fixed while the pair\n"
+                              "is traded. Orders always fill at real prices. The luck bar includes this search.");
         if (!a.allTimeframes) {
             ImGui::SameLine(0, 24);
             ImGui::SetNextItemWidth(w);

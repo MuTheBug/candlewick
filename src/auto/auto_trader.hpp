@@ -70,7 +70,8 @@ struct OpenTrade {
 struct AutoSlot {
     std::string symbol;
     int tfIndex = 5;          // the timeframe this pair trades on (its best in the scan)
-    bt::BarSource source;     // the bars its signals are read on (candles, Heikin-Ashi, Renko box fixed at the scan)
+    bt::BarSource source;     // the bars its signals are read on (candles, Heikin-Ashi, Renko or volume candles;
+                              // the Renko box and the volume per candle stay fixed at the scan's value)
     Instrument ins;
     bt::Spec spec;
     bt::Stats train, test;    // development and holdout results
@@ -168,8 +169,8 @@ private:
     void manageOpen(AutoSlot& slot, const Position& pos, bt::Evaluator& ev, const std::vector<Candle>& closed);
     void advanceShadows(AutoSlot& slot, bt::Evaluator& ev);
     void ruleEntry(AutoSlot& slot, bt::Evaluator& ev, const std::vector<Candle>& closed, int signal, size_t signalBar);
-    // Closed candles of a pair with enough history for its indicators and
-    // Renko bricks: downloaded once, then topped up with the latest bars.
+    // Closed candles of a pair with enough history for its indicators, Renko
+    // bricks and volume candles: downloaded once, then topped up with the latest bars.
     std::vector<Candle> closedHistory(const std::string& symbol, int tfIndex);
     void aiDecide(AutoSlot& slot, const std::vector<Candle>& closed);
     bool aiCheck(AutoSlot& slot, const std::vector<Candle>& closed, bool isLong, double price, double stop, double target,
