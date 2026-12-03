@@ -78,7 +78,7 @@ import org.json.JSONObject
 private val HISTORY = listOf(1000, 2000, 3000, 5000, 10000)
 
 @Composable
-fun LabScreen(state: AppState, onShowChart: () -> Unit) {
+fun LabScreen(state: AppState, onShowChart: () -> Unit, beforeTrading: (() -> Unit) -> Unit = { it() }, onOpenAuto: () -> Unit = {}) {
     var lab by remember { mutableStateOf<JSONObject?>(null) }
     var bars by remember { mutableIntStateOf(3000) }
     var rounds by remember { mutableIntStateOf(0) }
@@ -222,16 +222,16 @@ fun LabScreen(state: AppState, onShowChart: () -> Unit) {
             }
         }
     }
-    detail?.let { LabDetailSheet(it, state, onShowChart) { detail = null } }
+    detail?.let { LabDetailSheet(it, state, onShowChart, beforeTrading, onOpenAuto) { detail = null } }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LabDetailSheet(index: Int, state: AppState, onShowChart: () -> Unit, onClose: () -> Unit) {
+private fun LabDetailSheet(index: Int, state: AppState, onShowChart: () -> Unit, beforeTrading: (() -> Unit) -> Unit,
+                           onOpenAuto: () -> Unit, onClose: () -> Unit) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var d by remember { mutableStateOf<JSONObject?>(null) }
     var confirm by remember { mutableStateOf(false) }
-    var enterNow by remember { mutableStateOf(false) }
     LaunchedEffect(index) {
         Repo.call("labSelect", "index" to index)
         d = Repo.call("labDetail", "index" to index)
@@ -285,7 +285,8 @@ private fun LabDetailSheet(index: Int, state: AppState, onShowChart: () -> Unit,
                 BigButton("Trade it", { confirm = true }, Modifier.weight(1f), enabled = matches,
                     color = if (x.optBoolean("validated")) Palette.Up else Palette.Warn)
             }
-            Text("Orders follow these rules on every closed bar of ${state.symbol}, through your risk limits (Settings).",
+            Text("The Auto Trader follows these rules on every closed bar of ${state.symbol} in the background, through your risk " +
+                "limits, until you stop it in the Auto tab.",
                 color = Palette.Faint, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp, bottom = 24.dp))
         }
     }
@@ -293,16 +294,16 @@ private fun LabDetailSheet(index: Int, state: AppState, onShowChart: () -> Unit,
         val live = state.env == TradeEnv.Live
         ConfirmDialog(
             "Trade \"${d?.optString("name")}\"?",
-            "Runs on ${state.symbol} with your ${state.env.label} account" + (if (d?.optBoolean("validated") != true) ". It did NOT pass every check." else ".") +
-                " Keep the app's notification on so it can run in the background.",
-            "Start", { Repo.send("runnerStart", "enterNow" to enterNow) }, { confirm = false },
+            "Trades ${state.symbol} with your ${state.env.label} account" + (if (d?.optBoolean("validated") != true) ". It did NOT pass every check." else ".") +
+                " It runs in the background, also after the app closes or the phone restarts, until you stop it in the Auto tab.",
+            "Start", { beforeTrading { Repo.send("labPin") { onClose(); onOpenAuto() } } }, { confirm = false },
             color = if (live) Palette.Down else Palette.Up, typeToConfirm = if (live) state.symbol else null,
         )
     }
 }
 
 @Composable
-private fun Check(text: String, ok: Boolean) {
+internal fun Check(text: String, ok: Boolean) {
     Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(if (ok) Icons.Rounded.CheckCircle else Icons.Rounded.Cancel, null, tint = if (ok) Palette.Up else Palette.Down, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
@@ -311,7 +312,7 @@ private fun Check(text: String, ok: Boolean) {
 }
 
 @Composable
-private fun StatsTable(dev: JSONObject, hold: JSONObject) {
+internal fun StatsTable(dev: JSONObject, hold: JSONObject) {
     @Composable
     fun row(name: String, a: String, b: String, ca: Color = Palette.Text, cb: Color = Palette.Text) {
         Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {

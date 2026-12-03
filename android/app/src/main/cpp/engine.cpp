@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -117,6 +118,7 @@ void Engine::init(const std::string& filesDir) {
     changeSeries(cfg_.category, cfg_.symbol, cfg_.tfIndex);
     loadAiHistory();
     logInfo("Candlewick for Android started");
+    resumeIfWanted();
     th_ = std::thread([this] { loop(); });
 }
 
@@ -242,6 +244,12 @@ void Engine::requestRefresh() {
 
 void Engine::periodic() {
     double now = monoSeconds();
+    // The user never stopped trading, but the Auto Trader stopped (an error): start it again.
+    if (keepRunning_ && (!auto_ || !auto_->running()) && now - lastAutoRestart_ > 60.0) {
+        lastAutoRestart_ = now;
+        logWarn("the Auto Trader had stopped; restarting it (trading stays on until you stop it)");
+        startAuto(autoScanPairs_);
+    }
     if (broker_->env() != TradeEnv::Paper && now - lastRefresh_ > 3.0) requestRefresh();
     if (now - lastSave_ > 5.0) {
         lastSave_ = now;
@@ -261,9 +269,254 @@ void Engine::stopAuto(const std::string& reason) {
     auto_.reset();
 }
 
+namespace {
+std::string keepRunningPath() { return dataDir() + "/keep_running.json"; }
+}  // namespace
+
+void Engine::startAuto(bool scanPairs) {
+    stopAuto("");
+    runner_.stop("the Auto Trader took over");
+    Config c = cfg_;
+    c.autoTrade.scanPairs = scanPairs;
+    auto_ = std::make_unique<AutoTrader>(broker_, bybit::endpointsFor(cfg_.env).marketRest, c);
+    auto_->start();
+    autoLast_.reset();
+    autoScanPairs_ = scanPairs;
+    // Survives the app being closed, killed or the phone restarting, until the user stops it.
+    writeFile(keepRunningPath(), json{{"env", static_cast<int>(cfg_.env)}, {"scanPairs", scanPairs}, {"since", nowSeconds()}}.dump());
+    keepRunning_ = true;
+    logInfo(std::string("Auto Trader started on ") + envLabel(cfg_.env) +
+            (scanPairs ? "" : " (your strategies only, no scanning)"));
+}
+
+void Engine::forgetKeepRunning() {
+    std::remove(keepRunningPath().c_str());
+    keepRunning_ = false;
+    resumed_ = false;
+}
+
+void Engine::resumeIfWanted() {
+    auto text = readFile(keepRunningPath());
+    if (!text) return;
+    json j;
+    try {
+        j = json::parse(*text);
+    } catch (...) {
+        forgetKeepRunning();
+        return;
+    }
+    TradeEnv env = static_cast<TradeEnv>(std::clamp(j.value("env", 0), 0, 3));
+    bool scanPairs = j.value("scanPairs", true);
+    // The user started trading on this account and never stopped it: carry on, Live included.
+    if (env != cfg_.env) switchEnv(env);
+    if (env != TradeEnv::Paper && !keys_.keys[env].valid())
+        logWarn(std::string(envLabel(env)) + ": no API keys on this phone any more; the Auto Trader cannot trade until you add them");
+    startAuto(scanPairs);
+    resumed_ = true;
+    resumedAt_ = nowSeconds();
+    logWarn(std::string("trading resumed after the app restarted (") + envLabel(env) + ")");
+    notice(std::string("Trading resumed on ") + envLabel(env) + " after the app restarted");
+}
+
+double Engine::defaultRiskPct(const bt::Result& r) const {
+    double cap = cfg_.autopilot.limits.maxRiskPerTradePct;
+    double kelly = bt::kellyRiskPct(r, kellyFractionFor(cfg_.autoTrade.sizing), cap);
+    return kelly > 0 ? kelly : std::min(0.5, cap);
+}
+
+json Engine::pinStrategy(AutoSlot slot) {
+    const std::string sym = slot.symbol, name = slot.spec.name;
+    // Not trading yet: trade just this strategy (no scanning) until the user says otherwise.
+    if (!auto_ || !auto_->running()) startAuto(false);
+    auto_->pin(std::move(slot));
+    notice("\"" + name + "\" now trades " + sym + " in the background on " + envLabel(cfg_.env) + ". Stop it in the Auto tab.");
+    return {{"ok", true}};
+}
+
+json Engine::aiTradePrepare(int index) {
+    if (aiTrade_.busy) return {{"ok", true}};
+    if (index < 0 || index >= static_cast<int>(analyses_.size()) || !analyses_[static_cast<size_t>(index)].strategy)
+        return {{"error", "that answer has no strategy"}};
+    const Analysis& a = analyses_[static_cast<size_t>(index)];
+    int tf = -1;
+    for (size_t i = 0; i < kTimeframes.size(); ++i)
+        if (a.timeframe == kTimeframes[i].label) tf = static_cast<int>(i);
+    if (tf < 0) return {{"error", "unknown timeframe " + a.timeframe}};
+    if (!tradeInstrument(a.symbol))
+        return {{"error", "Auto-trading works on USDT perpetuals; " + a.symbol + " on this market is not one."}};
+    if (cfg_.aiApiKey.empty()) return {{"error", "Add your " + aiName(cfg_) + " API key in Settings > AI first."}};
+    // The strategy in words, as the AI wrote it.
+    const Strategy& s = *a.strategy;
+    std::string idea = "Name: " + s.name + "\nSummary: " + s.summary + "\n";
+    if (!s.marketRead.empty()) idea += "Market read: " + s.marketRead + "\n";
+    idea += "Rules:\n";
+    for (const auto& r : s.rules) idea += "- " + r + "\n";
+    if (!s.setup.bias.empty() && s.setup.bias != "none")
+        idea += "Setup now: " + s.setup.bias + ", " + s.setup.trigger + "\n";
+    if (!s.indicators.empty()) {
+        idea += "Indicators it uses:";
+        for (const auto& d : s.indicators) {
+            idea += " " + d.id + "(";
+            for (size_t k = 0; k < d.params.size(); ++k) idea += (k ? "," : "") + fmt(d.params[k], 0);
+            idea += ")";
+        }
+        idea += "\n";
+    }
+    if (!s.risks.empty()) {
+        idea += "Risks it names:\n";
+        for (const auto& r : s.risks) idea += "- " + r + "\n";
+    }
+    std::vector<std::string> ids;
+    for (const auto& d : ind::registry()) ids.push_back(d.id);
+    ClaudeRequest req = aiRequest(cfg_);
+    req.systemPrompt = bt::ideaToRulesSystemPrompt();
+    req.prompt = bt::ideaToRulesPrompt(idea, a.symbol, kTimeframes[static_cast<size_t>(tf)]);
+    req.jsonSchema = bt::proposalSchema(ids);
+    req.timeoutSec = std::max(cfg_.claude.timeoutSec, 300);
+    const std::string marketRest = bybit::endpointsFor(cfg_.env).marketRest;
+    const std::string name = aiName(cfg_);
+    if (aiTrade_.th.joinable()) aiTrade_.th.join();
+    {
+        std::lock_guard lock(aiTrade_.mu);
+        aiTrade_.analysis = index;
+        aiTrade_.symbol = a.symbol;
+        aiTrade_.tfIndex = tf;
+        aiTrade_.status = "asking " + name + " to turn the strategy into rules the engine can run...";
+        aiTrade_.error.clear();
+        aiTrade_.notes.clear();
+        aiTrade_.test.reset();
+        aiTrade_.started = false;
+    }
+    aiTrade_.cancel = false;
+    aiTrade_.busy = true;
+    aiTrade_.th = std::thread([this, req, marketRest, name, sym = a.symbol, tf] {
+        auto finish = [this](std::string err) {
+            std::lock_guard lock(aiTrade_.mu);
+            aiTrade_.error = std::move(err);
+            aiTrade_.status = aiTrade_.error.empty() ? "done" : "stopped";
+            aiTrade_.busy = false;
+        };
+        ClaudeResult res = runAi(req, &aiTrade_.cancel);
+        if (aiTrade_.cancel) return finish("cancelled");
+        if (!res.ok) return finish(name + ": " + res.error);
+        std::string notes = res.structured.value("notes", std::string());
+        json list = res.structured.value("strategies", json::array());
+        if (!list.is_array() || list.empty()) return finish(name + " did not write the rules (no strategy in its reply)");
+        std::string perr;
+        auto spec = bt::parseSpec(list[0], &perr);
+        if (!spec) return finish("The rules could not be read: " + perr);
+        if (!perr.empty()) notes += (notes.empty() ? "" : "\n") + perr;
+        spec->source = name;
+        {
+            std::lock_guard lock(aiTrade_.mu);
+            aiTrade_.notes = notes;
+        }
+        bt::StrategyTest t = bt::testStrategy(marketRest, sym, kTimeframes[static_cast<size_t>(tf)], 3000, *spec, bt::Config{},
+                                              &aiTrade_.cancel, [this](const std::string& st) {
+                                                  std::lock_guard lock(aiTrade_.mu);
+                                                  aiTrade_.status = st;
+                                              });
+        std::string err = t.error;
+        {
+            std::lock_guard lock(aiTrade_.mu);
+            if (err.empty()) aiTrade_.test = std::move(t);
+        }
+        finish(err);
+    });
+    return {{"ok", true}};
+}
+
+json Engine::aiTradeJson() {
+    std::lock_guard lock(aiTrade_.mu);
+    json o = {{"busy", aiTrade_.busy.load()}, {"status", aiTrade_.status}, {"error", aiTrade_.error}, {"analysis", aiTrade_.analysis},
+              {"symbol", aiTrade_.symbol}, {"tf", kTimeframes[static_cast<size_t>(std::clamp(aiTrade_.tfIndex, 0, 12))].label},
+              {"notes", aiTrade_.notes}, {"started", aiTrade_.started}, {"env", static_cast<int>(cfg_.env)},
+              {"maxRisk", cfg_.autopilot.limits.maxRiskPerTradePct}};
+    if (!aiTrade_.test) return o;
+    const auto& t = *aiTrade_.test;
+    const auto& r = t.entry.result;
+    std::vector<double> hold;
+    if (!t.candles.empty() && !r.equity.empty()) {
+        double start = r.equity.front(), p0 = t.candles.front().c;
+        for (size_t i = 0; i < t.candles.size() && i < r.equity.size(); ++i) hold.push_back(start * t.candles[i].c / p0);
+    }
+    o["result"] = {{"name", t.entry.spec.name},
+                   {"rules", bt::describe(t.entry.spec, false)},  // the risk is chosen in the sheet
+                   {"verdict", r.verdict},
+                   {"validated", r.validated},
+                   {"passesDev", r.passesDev},
+                   {"holdoutOk", r.holdoutOk},
+                   {"beatsLuck", r.beatsLuck},
+                   {"robust", r.robust},
+                   {"robustShare", r.robustShare},
+                   {"foldsPositive", r.foldsPositive},
+                   {"luck", t.luckThreshold},
+                   {"train", statsJson(r.train)},
+                   {"test", statsJson(r.test)},
+                   {"all", statsJson(r.all)},
+                   {"split", r.equity.empty() ? 0.0 : static_cast<double>(r.splitBar) / static_cast<double>(r.equity.size())},
+                   {"equity", downsample(r.equity, 300)},
+                   {"hold", downsample(hold, 300)},
+                   {"bars", t.candles.size()},
+                   {"from", t.candles.empty() ? 0.0 : t.candles.front().t},
+                   {"to", t.candles.empty() ? 0.0 : t.candles.back().t},
+                   {"warnings", t.warnings},
+                   {"risk", defaultRiskPct(r)}};
+    return o;
+}
+
+json Engine::aiTradeStart(const json& j) {
+    AutoSlot s;
+    {
+        std::lock_guard lock(aiTrade_.mu);
+        if (aiTrade_.busy || !aiTrade_.test) return {{"error", "the strategy's backtest is not ready"}};
+        const auto& t = *aiTrade_.test;
+        const auto& r = t.entry.result;
+        s.symbol = aiTrade_.symbol;
+        s.tfIndex = aiTrade_.tfIndex;
+        s.ins = t.ins;
+        s.spec = t.entry.spec;
+        s.train = r.train;
+        s.test = r.test;
+        s.verdict = r.verdict;
+        s.expect = {r.train.avgR, r.maxLossStreak, r.maxDrawdownR};
+        s.riskPct = std::clamp(j.value("riskPct", defaultRiskPct(r)), 0.05, cfg_.autopilot.limits.maxRiskPerTradePct);
+        aiTrade_.started = true;
+    }
+    double tfs = kTimeframes[static_cast<size_t>(s.tfIndex)].seconds;
+    s.lastBar = std::floor(nowSeconds() / tfs) * tfs - tfs;  // act from the next bar close, like the backtest
+    s.state = "waiting for the next bar close";
+    return pinStrategy(std::move(s));
+}
+
+json Engine::labPin(const json& j) {
+    if (!labMatchesChart()) return {{"error", "Open the chart this backtest was made on first."}};
+    if (labSelected_ < 0 || labSelected_ >= static_cast<int>(labResult_->entries.size())) return {{"error", "pick a strategy"}};
+    const Instrument* ins = tradeInstrument(md_->symbol());
+    if (md_->category() != Category::Linear || !ins) return {{"error", "Auto-trading works on USDT perpetuals."}};
+    const auto& e = labResult_->entries[static_cast<size_t>(labSelected_)];
+    const auto& r = e.result;
+    AutoSlot s;
+    s.symbol = md_->symbol();
+    s.tfIndex = md_->tfIndex();
+    s.source = labResult_->source;
+    s.ins = *ins;
+    s.spec = e.spec;
+    s.train = r.train;
+    s.test = r.test;
+    s.verdict = r.verdict;
+    s.expect = {r.train.avgR, r.maxLossStreak, r.maxDrawdownR};
+    s.riskPct = std::clamp(j.value("riskPct", defaultRiskPct(r)), 0.05, cfg_.autopilot.limits.maxRiskPerTradePct);
+    double tfs = kTimeframes[static_cast<size_t>(s.tfIndex)].seconds;
+    s.lastBar = std::floor(nowSeconds() / tfs) * tfs - tfs;
+    s.state = "waiting for the next bar close";
+    return pinStrategy(std::move(s));
+}
+
 void Engine::stopAll() {
     runner_.stop("stop-all pressed");
     stopAuto("stop-all pressed");
+    forgetKeepRunning();
     auto b = broker_;
     std::vector<std::pair<std::string, Instrument>> syms;
     for (const auto& p : b->positions()) {
@@ -569,6 +822,7 @@ json Engine::handle(const json& req) {
     }
     if (op == "env") {
         int e = std::clamp(req.value("env", 0), 0, 3);
+        if (static_cast<TradeEnv>(e) != cfg_.env && auto_ && auto_->running()) forgetKeepRunning();
         switchEnv(static_cast<TradeEnv>(e));
         return ok();
     }
@@ -606,6 +860,7 @@ json Engine::handle(const json& req) {
         double bal = std::clamp(req.value("balance", 10000.0), 10.0, 1e9);
         if (broker_->env() == TradeEnv::Paper) {
             runner_.stop("paper account reset");
+            if (auto_ && auto_->running()) forgetKeepRunning();
             stopAuto("paper account reset");
         }
         paper_->reset(bal);
@@ -708,16 +963,27 @@ json Engine::handle(const json& req) {
         return ok();
     }
     if (op == "autoStart") {
-        stopAuto("");
-        runner_.stop("the Auto Trader took over");
-        auto_ = std::make_unique<AutoTrader>(broker_, bybit::endpointsFor(cfg_.env).marketRest, cfg_);
-        auto_->start();
-        autoLast_.reset();
-        logInfo(std::string("Auto Trader started on ") + envLabel(cfg_.env));
+        startAuto(cfg_.autoTrade.scanPairs);
         return ok();
     }
     if (op == "autoStop") {
         stopAuto("stopped by you");
+        forgetKeepRunning();
+        return ok();
+    }
+    if (op == "aiTradePrepare") return aiTradePrepare(req.value("index", -1));
+    if (op == "aiTradeCancel") {
+        aiTrade_.cancel = true;
+        return ok();
+    }
+    if (op == "aiTrade") return aiTradeJson();
+    if (op == "aiTradeStart") return aiTradeStart(req);
+    if (op == "labPin") return labPin(req);
+    if (op == "unpin") {
+        std::string sym = req.value("symbol", "");
+        if (auto_ && auto_->running()) auto_->unpin(sym);
+        else if (!AutoTrader::unpinSaved(cfg_.env, sym)) return {{"error", "no strategy of yours trades " + sym}};
+        notice("Your strategy on " + sym + " stopped; an open position keeps its stop and is managed until it closes");
         return ok();
     }
     if (op == "autoStatus") return autoJson();
@@ -818,6 +1084,9 @@ json Engine::state() {
         {"runner", {{"running", runner_.running()}, {"status", runner_.status()}, {"symbol", runner_.symbol()},
                     {"name", runner_.spec().name}, {"bars", runner_.source().shortLabel()}}},
         {"auto", {{"running", auto_ && auto_->running()}}},
+        {"keepRunning", keepRunning_},
+        {"resumed", resumed_},
+        {"aiTradeBusy", aiTrade_.busy.load()},
         {"ai", {{"busy", analyst_.busy()}, {"elapsed", analyst_.elapsed()}, {"name", aiName(cfg_)},
                 {"count", analyses_.size()}, {"hasKey", !cfg_.aiApiKey.empty()}}},
         {"lab", {{"busy", lab_.busy()}, {"progress", lab_.progress()}, {"status", lab_.status()},
@@ -837,7 +1106,9 @@ json Engine::state() {
     };
     if (auto_ && auto_->running()) {
         AutoStatus st = auto_->status();
-        s["auto"] = {{"running", true}, {"phase", st.phase}, {"pairs", st.slots.size()},
+        int pinned = 0;
+        for (const auto& x : st.slots) pinned += x.pinned;
+        s["auto"] = {{"running", true}, {"phase", st.phase}, {"pairs", st.slots.size()}, {"pinned", pinned},
                      {"equity", st.account.equity}, {"tradesToday", st.tradesToday}};
     }
     return s;
@@ -941,7 +1212,8 @@ json Engine::settingsJson() const {
                   {"maxPositionPctEquity", a.maxPositionPctEquity}, {"ddHalf", a.ddHalfPct}, {"ddQuarter", a.ddQuarterPct},
                   {"ddStop", a.ddStopPct}, {"watchdog", a.watchdog}, {"allTimeframes", a.allTimeframes},
                   {"tailorPairs", a.tailorPairs}, {"fillUniverse", a.fillUniverse}, {"heikinAshi", a.searchHeikinAshi},
-                  {"renko", a.searchRenko}, {"volume", a.searchVolume}}},
+                  {"renko", a.searchRenko}, {"volume", a.searchVolume},
+                  {"scanPairs", auto_ && auto_->running() ? autoScanPairs_ : a.scanPairs}}},
         {"chart", {{"type", static_cast<int>(cfg_.chart.type)}, {"showVolume", cfg_.chart.showVolume},
                    {"showPositions", cfg_.chart.showPositions}, {"showBacktestTrades", cfg_.chart.showBacktestTrades},
                    {"showAiTrades", cfg_.chart.showAiTrades}, {"showAiLevels", cfg_.chart.showAiLevels}, {"showFills", cfg_.chart.showFills},
@@ -1017,6 +1289,10 @@ void Engine::applySettings(const json& j) {
         A.searchHeikinAshi = a.value("heikinAshi", A.searchHeikinAshi);
         A.searchRenko = a.value("renko", A.searchRenko);
         A.searchVolume = a.value("volume", A.searchVolume);
+        const bool running = auto_ && auto_->running();
+        bool scan = a.value("scanPairs", running ? autoScanPairs_ : A.scanPairs);
+        A.scanPairs = scan;
+        if (running && scan != autoScanPairs_) startAuto(scan);  // restart; pairs and positions carry over
     }
     if (j.contains("alerts")) {
         const auto& a = j["alerts"];
@@ -1191,6 +1467,7 @@ json Engine::startRunner(const json& j) {
     if (!labMatchesChart()) return {{"error", "Open the chart this backtest was made on first."}};
     if (labSelected_ < 0 || labSelected_ >= static_cast<int>(labResult_->entries.size())) return {{"error", "pick a strategy"}};
     const auto& e = labResult_->entries[static_cast<size_t>(labSelected_)];
+    if (auto_ && auto_->running()) forgetKeepRunning();
     stopAuto("a Strategy Lab strategy is now trading");
     runner_.start(e.spec, *md_, broker_->account().equity, j.value("enterNow", false), labResult_->source);
     labNotice_ = "Running \"" + e.spec.name + "\" on " + envLabel(cfg_.env) + ".";
@@ -1202,7 +1479,8 @@ json Engine::autoJson() const {
     std::optional<AutoStatus> st;
     if (auto_) st = auto_->status();
     else if (autoLast_) st = autoLast_;
-    json o = {{"running", auto_ && auto_->running()}, {"env", static_cast<int>(cfg_.env)}};
+    json o = {{"running", auto_ && auto_->running()}, {"env", static_cast<int>(cfg_.env)},
+              {"scanning", auto_ && auto_->running() ? autoScanPairs_ : cfg_.autoTrade.scanPairs}, {"keepRunning", keepRunning_}};
     if (st) {
         json slots = json::array();
         for (const auto& s : st->slots) {
@@ -1215,6 +1493,7 @@ json Engine::autoJson() const {
                              {"state", s.state},
                              {"riskPct", s.riskPct},
                              {"retiring", s.retiring},
+                             {"pinned", s.pinned},
                              {"paused", s.paused},
                              {"pauseReason", s.pauseReason},
                              {"trades", s.live.trades},

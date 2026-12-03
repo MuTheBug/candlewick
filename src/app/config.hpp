@@ -107,6 +107,7 @@ struct AutoSettings {
     bool searchHeikinAshi = true;     // also read signals on Heikin-Ashi candles
     bool searchRenko = true;          // also read signals on Renko bricks (box = ATR 14)
     bool searchVolume = true;         // also read signals on equal-volume candles (average candle volume)
+    bool scanPairs = true;            // find pairs by scanning; off = trade only the strategies you pinned
 };
 
 // Optional Telegram alerts. The bot token is a secret and lives with the

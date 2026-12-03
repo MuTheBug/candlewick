@@ -310,7 +310,8 @@ void App::drawAutoWindow() {
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
                 ImGui::Text("%s %s%s%s", s.symbol.c_str(), kTimeframes[static_cast<size_t>(s.tfIndex)].label,
-                            s.source.plain() ? "" : (" " + s.source.shortLabel()).c_str(), s.retiring ? " (leaving)" : "");
+                            s.source.plain() ? "" : (" " + s.source.shortLabel()).c_str(),
+                            s.pinned ? " (yours)" : s.retiring ? " (leaving)" : "");
                 if (s.paused) {
                     ImGui::TextColored(theme::v4(theme::kDown), "PAUSED");
                     if (running && ImGui::SmallButton("Resume")) auto_->resumePair(s.symbol);

@@ -79,6 +79,7 @@ struct AutoSlot {
     autotrade::Expectation expect;
     double riskPct = 0;       // risk per trade, % of equity
     bool retiring = false;    // dropped by the last scan; manage until flat
+    bool pinned = false;      // a strategy you chose (AI suggestion, Strategy Lab): scans never replace it
     double lastBar = 0;       // open time of the last closed bar handled
     double entryBarTime = 0;
     int trades = 0;
@@ -140,6 +141,13 @@ public:
     void requestRescan() { rescan_ = true; }
     // "*" resumes every paused pair. Applied by the trading thread.
     void resumePair(const std::string& symbol);
+    // Trades a strategy you chose on its symbol until you unpin it; it replaces
+    // whatever traded that symbol before (an open position stays managed).
+    void pin(AutoSlot slot);
+    // Stops opening trades with a pinned strategy; its position stays managed until flat.
+    void unpin(const std::string& symbol);
+    // The same on a stopped trader's saved state. Returns false when nothing changed.
+    static bool unpinSaved(TradeEnv env, const std::string& symbol);
     void resetHighWater() { resetHwm_ = true; }
     void setLogSink(LogSink sink) { sink_ = std::move(sink); }
     AutoStatus status() const;
@@ -153,6 +161,8 @@ public:
     void testSetSlots(std::vector<AutoSlot> slots);
     void testSave() { saveState(); }
     void testLoad() { loadState(); }
+    void testApplyRequests() { applyRequests(); }
+    void testApplyScan(bt::ScanResult r) { applyScan(std::move(r)); }
 
 private:
     void loop();
@@ -197,6 +207,8 @@ private:
     mutable std::mutex mu_;
     AutoStatus st_;
     std::set<std::string> resumeRequests_;  // guarded by mu_
+    std::vector<AutoSlot> pinRequests_;     // guarded by mu_
+    std::set<std::string> unpinRequests_;   // guarded by mu_
     std::future<bt::ScanResult> scanFuture_;
     std::string scanStatus_;                // guarded by mu_
     std::map<std::string, Ticker> tickers_;

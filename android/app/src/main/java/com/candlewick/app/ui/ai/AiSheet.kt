@@ -19,6 +19,7 @@ import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -62,7 +63,7 @@ import org.json.JSONObject
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AiSheet(state: AppState, onOpenSettings: () -> Unit, onClose: () -> Unit) {
+fun AiSheet(state: AppState, onOpenSettings: () -> Unit, onAutoTrade: (Int) -> Unit = {}, onClose: () -> Unit) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var question by remember { mutableStateOf("") }
     var withAccount by remember { mutableStateOf(true) }
@@ -118,14 +119,14 @@ fun AiSheet(state: AppState, onOpenSettings: () -> Unit, onClose: () -> Unit) {
                 if (error.isNotEmpty()) Text(error, color = Palette.Warn, style = MaterialTheme.typography.bodySmall)
             }
             if (list.isNotEmpty()) item { SectionTitle("Answers") }
-            items(list, key = { "a" + it.optInt("index") + it.optDouble("time") }) { a -> AnswerCard(a) }
+            items(list, key = { "a" + it.optInt("index") + it.optDouble("time") }) { a -> AnswerCard(a, onAutoTrade) }
             item { Spacer(Modifier.height(24.dp)) }
         }
     }
 }
 
 @Composable
-private fun AnswerCard(a: JSONObject) {
+private fun AnswerCard(a: JSONObject, onAutoTrade: (Int) -> Unit) {
     val idx = a.optInt("index")
     Panel(padding = 14.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -142,14 +143,14 @@ private fun AnswerCard(a: JSONObject) {
         Spacer(Modifier.height(6.dp))
         when {
             a.optString("error").isNotEmpty() -> Text(a.optString("error"), color = Palette.Down)
-            a.has("strategy") -> StrategyView(a.getJSONObject("strategy"), idx, a.optBoolean("shown"))
+            a.has("strategy") -> StrategyView(a.getJSONObject("strategy"), idx, a.optBoolean("shown")) { onAutoTrade(idx) }
             else -> Markdown(a.optString("text"))
         }
     }
 }
 
 @Composable
-private fun StrategyView(s: JSONObject, idx: Int, shown: Boolean) {
+private fun StrategyView(s: JSONObject, idx: Int, shown: Boolean, onAutoTrade: () -> Unit) {
     Text(s.optString("name"), style = MaterialTheme.typography.titleMedium)
     Text(s.optString("summary"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 4.dp))
     if (s.optString("marketRead").isNotEmpty()) Text(s.optString("marketRead"), color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
@@ -193,6 +194,11 @@ private fun StrategyView(s: JSONObject, idx: Int, shown: Boolean) {
         if (s.optJSONArray("indicators")?.length() ?: 0 > 0) GhostButton("Add its indicators", { Repo.send("aiAddIndicators", "index" to idx, reloadSettings = true) },
             Modifier.weight(1f))
     }
+    Spacer(Modifier.height(8.dp))
+    BigButton("Auto-trade this strategy", onAutoTrade, Modifier.fillMaxWidth(), color = Palette.Up,
+        icon = androidx.compose.material.icons.Icons.Rounded.SmartToy)
+    Text("Turns it into rules, backtests them with the Lab's checks, then trades them in the background until you stop it.",
+        color = Palette.Faint, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
 }
 
 /** Headings, bullets and **bold** from the AI's markdown. */

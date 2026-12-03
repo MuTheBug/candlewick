@@ -83,6 +83,8 @@ fun AutoScreen(state: AppState, onStart: () -> Unit) {
     val settings by Repo.settings.collectAsState()
     var showSettings by remember { mutableStateOf(false) }
     var confirmStart by remember { mutableStateOf(false) }
+    var confirmStop by remember { mutableStateOf(false) }
+    var unpin by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
         while (true) {
             auto = Repo.call("autoStatus")
@@ -113,6 +115,13 @@ fun AutoScreen(state: AppState, onStart: () -> Unit) {
                     Spacer(Modifier.weight(1f))
                     Text(MODE_LABEL[a.optString("mode", "rules")] ?: "", color = Palette.Dim, style = MaterialTheme.typography.labelLarge)
                 }
+                if (running) {
+                    Text(if (auto?.optBoolean("scanning") == true) "Finds pairs by scanning and trades your strategies"
+                        else "Trades your strategies (no scanning)", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
+                    Text("Keeps running in the background, after the app closes or the phone restarts, until you press Stop." +
+                        if (state.resumed) " Resumed after the app restarted." else "", color = Palette.Faint,
+                        style = MaterialTheme.typography.bodySmall)
+                }
                 if (st != null) {
                     Text(st.optString("phase"), color = Palette.Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp),
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -132,9 +141,11 @@ fun AutoScreen(state: AppState, onStart: () -> Unit) {
                 }
                 Spacer(Modifier.height(14.dp))
                 if (running) {
-                    BigButton("Stop the Auto Trader", { Repo.send("autoStop") }, Modifier.fillMaxWidth(), color = Palette.Down, icon = Icons.Rounded.Stop)
-                    Spacer(Modifier.height(8.dp))
-                    GhostButton("Rescan now", { Repo.send("autoRescan") }, Modifier.fillMaxWidth())
+                    BigButton("Stop trading", { confirmStop = true }, Modifier.fillMaxWidth(), color = Palette.Down, icon = Icons.Rounded.Stop)
+                    if (auto?.optBoolean("scanning") == true) {
+                        Spacer(Modifier.height(8.dp))
+                        GhostButton("Rescan now", { Repo.send("autoRescan") }, Modifier.fillMaxWidth())
+                    }
                 } else {
                     BigButton("Start trading", { confirmStart = true }, Modifier.fillMaxWidth(), color = Palette.Up, icon = Icons.Rounded.PlayArrow)
                     Spacer(Modifier.height(8.dp))
@@ -160,8 +171,9 @@ fun AutoScreen(state: AppState, onStart: () -> Unit) {
                         Text("How it trades", style = MaterialTheme.typography.titleMedium)
                         val bars = listOfNotNull("candles", "Heikin-Ashi".takeIf { a.optBoolean("heikinAshi", true) },
                             "Renko".takeIf { a.optBoolean("renko", true) }, "volume candles".takeIf { a.optBoolean("volume", true) })
-                        Text("${a.optInt("pairs", 3)} pairs · ${if (a.optBoolean("allTimeframes", true)) "30m–12h" else TIMEFRAMES.getOrElse(a.optInt("tf", 5)) { "1h" }} · " +
-                            bars.joinToString(", "), color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
+                        Text(if (!a.optBoolean("scanPairs", true)) "Your strategies only (no scanning)"
+                            else "${a.optInt("pairs", 3)} pairs · ${if (a.optBoolean("allTimeframes", true)) "30m–12h" else TIMEFRAMES.getOrElse(a.optInt("tf", 5)) { "1h" }} · " +
+                                bars.joinToString(", "), color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
                     }
                     Icon(if (showSettings) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = Palette.Dim)
                 }
@@ -169,6 +181,8 @@ fun AutoScreen(state: AppState, onStart: () -> Unit) {
                     Column {
                         if (running) Text("Changes apply the next time you start it.", color = Palette.Warn, style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(top = 8.dp))
+                        SwitchRow("Find pairs by scanning", a.optBoolean("scanPairs", true), { setAuto("scanPairs", it) },
+                            subtitle = "Off: trade only the strategies you started from the AI or the Lab")
                         SectionTitle("Mode")
                         val mode = a.optString("mode", "rules")
                         Segmented(MODES, mode, { MODE_LABEL[it] ?: it }, { setAuto("mode", it) }, Modifier.fillMaxWidth(),
@@ -228,12 +242,20 @@ fun AutoScreen(state: AppState, onStart: () -> Unit) {
 
         // ---- traded pairs
         val slots = st?.optJSONArray("slots").objects()
-        item { SectionTitle("Pairs") }
-        if (slots.isEmpty()) item {
-            EmptyState(Icons.Rounded.SmartToy, "No pairs yet", "Start it (or scan) to find the pairs worth trading. " +
-                "A scan takes a few minutes; with the AI, about ten.")
+        val mine = slots.filter { it.optBoolean("pinned") }
+        val scanned = slots.filter { !it.optBoolean("pinned") }
+        if (mine.isNotEmpty()) {
+            item { SectionTitle("Your strategies") }
+            items(mine, key = { "m" + it.optString("symbol") }) { s -> SlotCard(s, onStop = { unpin = s.optString("symbol") }) }
         }
-        items(slots, key = { "s" + it.optString("symbol") }) { s -> SlotCard(s) }
+        val scanning = if (running) auto?.optBoolean("scanning") == true else a.optBoolean("scanPairs", true)
+        if (mine.isEmpty() || scanned.isNotEmpty() || scanning) item { SectionTitle(if (mine.isEmpty()) "Pairs" else "Pairs from the scan") }
+        if (scanned.isEmpty() && (mine.isEmpty() || scanning)) item {
+            EmptyState(Icons.Rounded.SmartToy, if (mine.isEmpty()) "No pairs yet" else "No scanned pairs",
+                "Start it (or scan) to find the pairs worth trading, or auto-trade a strategy from Ask AI or the Strategy Lab. " +
+                    "A scan takes a few minutes; with the AI, about ten.")
+        }
+        items(scanned, key = { "s" + it.optString("symbol") }) { s -> SlotCard(s) }
 
         // ---- last scan
         if (scan != null) {
@@ -277,12 +299,22 @@ fun AutoScreen(state: AppState, onStart: () -> Unit) {
         }
     }
 
+    if (confirmStop) {
+        ConfirmDialog("Stop trading?", "The Auto Trader stops opening trades and stops running in the background (it will not come " +
+            "back on its own). Open positions keep their stop-loss and take-profit on the exchange.", "Stop",
+            { Repo.send("autoStop") }, { confirmStop = false }, color = Palette.Down)
+    }
+    unpin?.let { sym ->
+        ConfirmDialog("Stop your strategy on $sym?", "No new trades with it. If it has a position open, the Auto Trader keeps managing " +
+            "it until it closes.", "Stop it", { Repo.send("unpin", "symbol" to sym) }, { unpin = null }, color = Palette.Down)
+    }
     if (confirmStart) {
         val live = state.env == TradeEnv.Live
         ConfirmDialog(
             "Start the Auto Trader?",
-            "It trades ${a.optInt("pairs", 3)} pairs on your ${state.env.label} account until you stop it, and keeps a notification " +
-                "on so Android lets it run in the background." + if (live) " This is REAL money." else "",
+            (if (a.optBoolean("scanPairs", true)) "It finds and trades up to ${a.optInt("pairs", 3)} pairs" else "It trades your strategies") +
+                " on your ${state.env.label} account in the background, also after the app closes or the phone restarts, until you " +
+                "press Stop." + if (live) " This is REAL money." else "",
             "Start", onStart, { confirmStart = false }, color = if (live) Palette.Down else Palette.Up,
             typeToConfirm = if (live) "LIVE" else null,
         )
@@ -290,7 +322,7 @@ fun AutoScreen(state: AppState, onStart: () -> Unit) {
 }
 
 @Composable
-private fun SlotCard(s: JSONObject) {
+private fun SlotCard(s: JSONObject, onStop: (() -> Unit)? = null) {
     val paused = s.optBoolean("paused")
     Panel(padding = 14.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -298,6 +330,7 @@ private fun SlotCard(s: JSONObject) {
             Spacer(Modifier.width(6.dp))
             Text(s.optString("tf"), color = Palette.Dim, style = MaterialTheme.typography.labelLarge)
             if (s.optString("bars").isNotEmpty()) { Spacer(Modifier.width(6.dp)); Pill(s.optString("bars"), Palette.Accent) }
+            if (s.optBoolean("pinned")) { Spacer(Modifier.width(6.dp)); Pill("YOURS", Palette.Violet) }
             Spacer(Modifier.weight(1f))
             when {
                 paused -> Pill("PAUSED", Palette.Warn)
@@ -318,6 +351,10 @@ private fun SlotCard(s: JSONObject) {
         if (paused) {
             Spacer(Modifier.height(8.dp))
             GhostButton("Resume this pair", { Repo.send("autoResume", "symbol" to s.optString("symbol")) }, Modifier.fillMaxWidth())
+        }
+        if (onStop != null) {
+            Spacer(Modifier.height(8.dp))
+            GhostButton("Stop this strategy", onStop, Modifier.fillMaxWidth(), color = Palette.Down)
         }
     }
 }

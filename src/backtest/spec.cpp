@@ -147,12 +147,21 @@ std::string operandText(const Operand& o) {
     return base;
 }
 
+// The operator in plain words, for describe().
+static const char* opWords(Op op) {
+    switch (op) {
+        case Op::CrossAbove: return "crosses above";
+        case Op::CrossBelow: return "crosses below";
+        default: return opText(op);
+    }
+}
+
 std::string groupText(const Group& g) {
     std::string s;
     for (size_t i = 0; i < g.conditions.size(); ++i) {
         const auto& c = g.conditions[i];
         if (i) s += g.any ? ", or " : ", and ";
-        s += operandText(c.left) + " " + opText(c.op) + " " + operandText(c.right);
+        s += operandText(c.left) + " " + opWords(c.op) + " " + operandText(c.right);
     }
     return s;
 }
@@ -246,7 +255,7 @@ json toJson(const Spec& s) {
             {"risk_pct", s.riskPct}};
 }
 
-std::string describe(const Spec& s) {
+std::string describe(const Spec& s, bool withRisk) {
     std::string out;
     if (s.allowLong && !s.entryLong.empty()) out += "Buy (long) when " + groupText(s.entryLong) + ".\n";
     if (s.allowShort && !s.entryShort.empty()) out += "Sell short when " + groupText(s.entryShort) + ".\n";
@@ -275,8 +284,8 @@ std::string describe(const Spec& s) {
     if (s.trail.type == TrailRule::Type::Breakeven)
         out += "Move the stop to the entry price once the trade is " + num(s.trail.value) + "R in profit.\n";
     if (s.maxBars > 0) out += "Close any trade after " + std::to_string(s.maxBars) + " bars.\n";
-    out += "Risk " + num(s.riskPct) + "% of the account per trade (size = risk / stop distance). "
-           "Signals are read on closed bars; orders go in at the next bar's open.";
+    if (withRisk) out += "Risk " + num(s.riskPct) + "% of the account per trade (size = risk / stop distance). ";
+    out += "Signals are read on closed bars; orders go in at the next bar's open.";
     return out;
 }
 

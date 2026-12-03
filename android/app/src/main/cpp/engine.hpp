@@ -81,6 +81,18 @@ private:
     void pollLab();
     void pollAi();
     void stopAuto(const std::string& reason);
+    // Starts (or restarts) the Auto Trader and remembers to keep it running
+    // across app restarts until the user stops it.
+    void startAuto(bool scanPairs);
+    void forgetKeepRunning();  // the user stopped trading
+    void resumeIfWanted();     // at start: carry on trading if it was running
+    nlohmann::json pinStrategy(AutoSlot slot);
+    // AI strategy -> rules -> backtest -> pinned in the Auto Trader.
+    nlohmann::json aiTradePrepare(int index);
+    nlohmann::json aiTradeJson();
+    nlohmann::json aiTradeStart(const nlohmann::json& j);
+    nlohmann::json labPin(const nlohmann::json& j);
+    double defaultRiskPct(const bt::Result& r) const;
     void stopAll();
     MarketSnapshot marketSnapshot() const;
     AccountSnapshot accountSnapshot() const;
@@ -149,6 +161,24 @@ private:
     std::optional<AutoStatus> autoLast_;
     bt::Scanner scanner_;
     std::optional<bt::ScanResult> scanResult_;
+    bool keepRunning_ = false;   // keep_running.json exists
+    bool autoScanPairs_ = true;  // the running Auto Trader also finds pairs by scanning
+    bool resumed_ = false;       // trading was resumed after the app restarted
+    double resumedAt_ = 0;
+    double lastAutoRestart_ = 0;
+
+    // Auto-trading an AI-suggested strategy: its rules and their backtest.
+    struct AiTradeJob {
+        std::thread th;
+        std::atomic<bool> busy{false}, cancel{false};
+        std::mutex mu;
+        std::string status, error, notes;
+        int analysis = -1;
+        std::string symbol;
+        int tfIndex = 5;
+        std::optional<bt::StrategyTest> test;
+        bool started = false;
+    } aiTrade_;
 
     // Chart cache.
     mutable std::mutex chartMu_;

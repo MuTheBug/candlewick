@@ -10,6 +10,11 @@ import com.candlewick.app.core.Repo
 import com.candlewick.app.ui.AppRoot
 import com.candlewick.app.ui.Tab
 import com.candlewick.app.ui.ai.AiSheet
+import com.candlewick.app.ui.ai.AiTradeSheet
+import com.candlewick.app.ui.settings.SettingsScreen
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performScrollToNode
 import com.candlewick.app.ui.chart.ChartTypeSheet
 import com.candlewick.app.ui.theme.CandlewickTheme
 import com.candlewick.app.ui.trade.OrderSheet
@@ -153,9 +158,47 @@ class ScreensTest {
     }
 
     @Test
-    fun a10_ai_and_settings() {
+    fun a10_ai_strategy() {
+        // The test server also answers as a simulated OpenAI-compatible AI.
+        val market = System.getenv("CANDLEWICK_BYBIT_REST") ?: "http://127.0.0.1:8099"
+        call("setSettings", "ai" to mapOf("name" to "Claude", "baseUrl" to "$market/v1", "model" to "simulated"))
+        call("setAiKey", "key" to "test")
+        call("aiAsk", "strategy" to true, "question" to "")
+        waitFor(60_000) { call("analyses").let { !it.optBoolean("busy") && (it.optJSONArray("analyses")?.length() ?: 0) > 0 } }
+        runBlocking { Repo.refreshState(); Repo.loadSettings() }
         compose.setContent { CandlewickTheme { AiSheet(Repo.state.value, onOpenSettings = {}) {} } }
+        settle(3000)
+        captureScreenRoboImage("screens/10_ai_strategy.png")
+    }
+
+    @Test
+    fun a11_ai_auto_trade() {
+        val index = call("analyses").optJSONArray("analyses")?.optJSONObject(0)?.optInt("index") ?: 0
+        compose.setContent { CandlewickTheme { AiTradeSheet(index, Repo.state.value, beforeTrading = { it() }, onOpenAuto = {}) {} } }
+        settle(1000)
+        waitFor(120_000) { call("aiTrade").let { !it.optBoolean("busy") && it.has("result") } }
+        settle(3000)
+        captureScreenRoboImage("screens/11_ai_auto_trade.png")
+        call("aiTradeStart", "riskPct" to 0.5)
+        waitFor(30_000) { Repo.state.value.autoRunning && Repo.state.value.keepRunning }
+    }
+
+    @Test
+    fun a12_auto_with_your_strategy() {
+        waitFor(30_000) { call("autoStatus").optJSONObject("status")?.optJSONArray("slots")?.length() ?: 0 > 0 }
+        runBlocking { Repo.refreshState(); Repo.loadSettings() }
+        show(Tab.Auto)
+        settle(3000)
+        compose.onRoot().captureRoboImage("screens/12_auto_your_strategy.png")
+    }
+
+    @Test
+    fun a13_settings_background() {
+        compose.setContent { CandlewickTheme { SettingsScreen(Repo.state.value) {} } }
         settle(2500)
-        captureScreenRoboImage("screens/10_ai.png")
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("Background trading"))
+        settle(1500)
+        compose.onRoot().captureRoboImage("screens/13_settings_background.png")
+        call("autoStop")  // leave nothing running
     }
 }

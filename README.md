@@ -213,7 +213,10 @@ The `android/` folder holds Candlewick for Android: charts (all ten chart types,
 and equal-volume candles), Paper / Demo / Testnet / Live trading, the Strategy Lab and the Auto
 Trader running in the background, built on the same C++ engine as this app with a Kotlin + Jetpack
 Compose interface. Claude is used through the Anthropic API with your key, since the Claude Code CLI
-does not run on phones. Build and install steps are in [android/README.md](android/README.md).
+does not run on phones. A strategy the AI suggests can be auto-traded: it is turned into rules,
+backtested with the Lab's checks, then pinned in the Auto Trader, which keeps trading in the
+background (also after a restart) until you stop it. Build and install steps are in
+[android/README.md](android/README.md).
 
 ## Building
 

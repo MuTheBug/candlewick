@@ -84,6 +84,8 @@ fun SettingsScreen(state: AppState, onClose: () -> Unit) {
     var tgChat by remember(alerts.optString("chatId")) { mutableStateOf(alerts.optString("chatId")) }
     val isClaude = ai.optBoolean("isClaude")
 
+    // Drawn above the app's scaffold, so it brings its own background and text color.
+    androidx.compose.material3.Surface(Modifier.fillMaxSize(), color = Palette.Bg, contentColor = Palette.Text) {
     Column(Modifier.fillMaxSize().background(Palette.Bg)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "back") }
@@ -221,6 +223,38 @@ fun SettingsScreen(state: AppState, onClose: () -> Unit) {
                         modifier = Modifier.padding(top = 8.dp))
                 }
             }
+            // ---- background
+            item {
+                val context = androidx.compose.ui.platform.LocalContext.current
+                var unrestricted by remember { mutableStateOf(com.candlewick.app.core.Background.ignoringBatteryOptimizations(context)) }
+                val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
+                androidx.compose.runtime.DisposableEffect(lifecycle) {
+                    // Re-check when coming back from Android's settings.
+                    val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+                        if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME)
+                            unrestricted = com.candlewick.app.core.Background.ignoringBatteryOptimizations(context)
+                    }
+                    lifecycle.lifecycle.addObserver(obs)
+                    onDispose { lifecycle.lifecycle.removeObserver(obs) }
+                }
+                Panel {
+                    Text("Background trading", style = MaterialTheme.typography.titleMedium)
+                    Text("Trading keeps running when you close the app, and starts again by itself after the phone restarts or " +
+                        "Android stops the app, until you press Stop.", color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(10.dp))
+                    Text(if (unrestricted) "Battery restrictions: off" else "Battery restrictions: on (Android may pause trading)",
+                        color = if (unrestricted) Palette.Up else Palette.Warn, style = MaterialTheme.typography.bodyMedium)
+                    if (!unrestricted) {
+                        Spacer(Modifier.height(8.dp))
+                        BigButton("Allow running in the background", {
+                            (context as? android.app.Activity)?.let { com.candlewick.app.core.Background.askToIgnoreBatteryOptimizations(it) }
+                        }, Modifier.fillMaxWidth())
+                    }
+                    Text("Some phones (Xiaomi, Huawei, Oppo, Vivo, Samsung with battery saver) also need Candlewick allowed to " +
+                        "\"Autostart\" or set to \"Unrestricted\" in their own battery settings.", color = Palette.Faint,
+                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+                }
+            }
             // ---- about
             item {
                 Panel {
@@ -234,5 +268,6 @@ fun SettingsScreen(state: AppState, onClose: () -> Unit) {
                 }
             }
         }
+    }
     }
 }

@@ -203,6 +203,7 @@ Config loadConfig() {
             t.searchHeikinAshi = a.value("searchHeikinAshi", true);
             t.searchRenko = a.value("searchRenko", true);
             t.searchVolume = a.value("searchVolume", true);
+            t.scanPairs = a.value("scanPairs", true);
         }
         if (j.contains("alerts")) {
             const auto& al = j["alerts"];
@@ -307,7 +308,8 @@ std::string serializeConfig(const Config& c) {
                       {"fillUniverse", t.fillUniverse},
                       {"searchHeikinAshi", t.searchHeikinAshi},
                       {"searchRenko", t.searchRenko},
-                      {"searchVolume", t.searchVolume}};
+                      {"searchVolume", t.searchVolume},
+                      {"scanPairs", t.scanPairs}};
     j["alerts"] = {{"telegramChatId", c.alerts.telegramChatId},
                    {"trades", c.alerts.trades},
                    {"problems", c.alerts.problems},

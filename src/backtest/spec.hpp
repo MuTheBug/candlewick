@@ -95,7 +95,8 @@ std::optional<Spec> parseSpec(const nlohmann::json& j, std::string* err);
 nlohmann::json toJson(const Spec& s);
 
 // Plain-language rules, e.g. "Buy when EMA 20 crosses above EMA 50 ...".
-std::string describe(const Spec& s);
+// `withRisk` adds the backtest's risk per trade.
+std::string describe(const Spec& s, bool withRisk = true);
 
 // JSON Schema for one strategy (and for a {"strategies": [...]} reply).
 nlohmann::json specSchema(const std::vector<std::string>& indicatorIds);

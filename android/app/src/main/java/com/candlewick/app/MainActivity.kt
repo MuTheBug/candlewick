@@ -16,15 +16,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
-import com.candlewick.app.core.Repo
+import com.candlewick.app.core.Background
 import com.candlewick.app.ui.AppRoot
 import com.candlewick.app.ui.theme.CandlewickTheme
 import com.candlewick.app.ui.theme.Palette
 
 class MainActivity : ComponentActivity() {
+    private var afterPermission: (() -> Unit)? = null
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         // Trading starts either way; without the permission the status notification is hidden.
-        Repo.send("autoStart")
+        afterPermission?.invoke()
+        afterPermission = null
+        Background.askToIgnoreBatteryOptimizations(this)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -41,19 +44,26 @@ class MainActivity : ComponentActivity() {
         setContent {
             CandlewickTheme {
                 Box(Modifier.fillMaxSize().background(Palette.Bg).safeDrawingPadding()) {
-                    AppRoot(onStartAuto = ::startAuto)
+                    AppRoot(beforeTrading = ::prepareBackground)
                 }
             }
         }
     }
 
-    private fun startAuto() {
+    /**
+     * Before anything starts trading: the notification that keeps it alive must
+     * be allowed (Android 13+), and Android should not restrict the app's battery
+     * use, or it may stop trading in the background.
+     */
+    private fun prepareBackground(start: () -> Unit) {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
+            afterPermission = start
             askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
-            Repo.send("autoStart")
+            start()
+            Background.askToIgnoreBatteryOptimizations(this)
         }
     }
 }

@@ -157,6 +157,39 @@ void AutoTrader::resumePair(const std::string& symbol) {
     resumeRequests_.insert(symbol);
 }
 
+void AutoTrader::pin(AutoSlot slot) {
+    slot.pinned = true;
+    std::lock_guard lock(mu_);
+    unpinRequests_.erase(slot.symbol);
+    pinRequests_.push_back(std::move(slot));
+}
+
+void AutoTrader::unpin(const std::string& symbol) {
+    std::lock_guard lock(mu_);
+    unpinRequests_.insert(symbol);
+}
+
+bool AutoTrader::unpinSaved(TradeEnv env, const std::string& symbol) {
+    auto text = readFile(statePath(env));
+    if (!text) return false;
+    json j;
+    try {
+        j = json::parse(*text);
+    } catch (...) {
+        return false;
+    }
+    bool changed = false;
+    if (j.contains("slots") && j["slots"].is_array())
+        for (auto& sj : j["slots"])
+            if (sj.value("symbol", std::string()) == symbol && sj.value("pinned", false)) {
+                sj["pinned"] = false;
+                sj["retiring"] = true;  // dropped once flat
+                changed = true;
+            }
+    if (changed) writeFile(statePath(env), j.dump(1));
+    return changed;
+}
+
 AutoStatus AutoTrader::status() const {
     std::lock_guard lock(mu_);
     AutoStatus s = st_;
@@ -365,12 +398,17 @@ void AutoTrader::applyScan(bt::ScanResult r) {
             st_.scan = std::move(r);
         } else {
             // Rotate: keep slots that are still picked, retire the others, add new picks.
+            // Strategies you pinned stay as they are.
             for (auto& slot : st_.slots)
-                slot.retiring = std::find(r.picks.begin(), r.picks.end(), slot.symbol) == r.picks.end();
+                if (!slot.pinned) slot.retiring = std::find(r.picks.begin(), r.picks.end(), slot.symbol) == r.picks.end();
             for (const auto& sym : r.picks) {
                 const bt::PairResult* pr = r.find(sym);
                 if (!pr) continue;
                 auto it = std::find_if(st_.slots.begin(), st_.slots.end(), [&](const AutoSlot& s2) { return s2.symbol == sym; });
+                if (it != st_.slots.end() && it->pinned) {
+                    notes.push_back(sym + ": picked by the scan, but you pinned your own strategy there; keeping yours");
+                    continue;
+                }
                 AutoSlot* slot = nullptr;
                 if (it == st_.slots.end()) {
                     st_.slots.push_back(AutoSlot{});
@@ -435,10 +473,42 @@ void AutoTrader::applyScan(bt::ScanResult r) {
 
 void AutoTrader::applyRequests() {
     std::set<std::string> req;
+    std::vector<AutoSlot> pins;
+    std::set<std::string> unpins;
     {
         std::lock_guard lock(mu_);
         req.swap(resumeRequests_);
+        pins.swap(pinRequests_);
+        unpins.swap(unpinRequests_);
     }
+    std::vector<std::string> pinNotes;
+    if (!pins.empty() || !unpins.empty()) {
+        std::lock_guard lock(mu_);
+        for (auto& p : pins) {
+            auto it = std::find_if(st_.slots.begin(), st_.slots.end(), [&](const AutoSlot& s) { return s.symbol == p.symbol; });
+            if (it != st_.slots.end()) {
+                // A position opened by the old strategy stays managed (and scored) by the new one.
+                p.open = it->open;
+                p.entryBarTime = it->entryBarTime;
+                *it = std::move(p);
+                pinNotes.push_back(it->symbol + ": now trading your strategy \"" + it->spec.name + "\" (replaces the scan's)");
+            } else {
+                st_.slots.push_back(std::move(p));
+                pinNotes.push_back(st_.slots.back().symbol + ": now trading your strategy \"" + st_.slots.back().spec.name + "\" on " +
+                                   kTimeframes[static_cast<size_t>(st_.slots.back().tfIndex)].label +
+                                   (st_.slots.back().source.plain() ? "" : " " + st_.slots.back().source.shortLabel()));
+            }
+        }
+        for (auto& s : st_.slots)
+            if (s.pinned && unpins.count(s.symbol)) {
+                s.pinned = false;
+                s.retiring = true;  // managed until flat, then dropped
+                s.state = "stopped by you; any open position is managed until it closes";
+                pinNotes.push_back(s.symbol + ": your strategy stopped (an open position keeps its stop and is managed until flat)");
+            }
+    }
+    for (const auto& n : pinNotes) log(n);
+    if (!pinNotes.empty()) saveState();
     if (req.empty()) return;
     std::vector<std::string> resumed;
     {
@@ -1028,6 +1098,7 @@ void AutoTrader::saveState() {
                   {{"avgR", s.expect.avgR}, {"maxLossStreak", s.expect.maxLossStreak}, {"maxDrawdownR", s.expect.maxDrawdownR}}},
                  {"riskPct", s.riskPct},
                  {"retiring", s.retiring},
+                 {"pinned", s.pinned},
                  {"lastBar", s.lastBar},
                  {"entryBarTime", s.entryBarTime},
                  {"trades", s.trades},
@@ -1101,6 +1172,7 @@ void AutoTrader::loadState() {
             s.expect = {e.value("avgR", 0.0), e.value("maxLossStreak", 0), e.value("maxDrawdownR", 0.0)};
             s.riskPct = sj.value("riskPct", 0.0);
             s.retiring = sj.value("retiring", false);
+            s.pinned = sj.value("pinned", false);
             s.lastBar = sj.value("lastBar", 0.0);
             s.entryBarTime = sj.value("entryBarTime", 0.0);
             s.trades = sj.value("trades", 0);
@@ -1130,6 +1202,18 @@ void AutoTrader::loadState() {
             st_.dayStartEquity = j.value("dayStartEquity", 0.0);
             st_.tradesToday = j.value("tradesToday", 0);
             st_.haltedToday = j.value("haltedToday", false);
+        }
+        if (!cfg_.autoTrade.scanPairs) {
+            // Without scans nothing would ever rotate the scan's pairs: let them wind down.
+            int winding = 0;
+            for (auto& s : slots)
+                if (!s.pinned && !s.retiring) {
+                    s.retiring = true;
+                    ++winding;
+                }
+            if (winding > 0)
+                notes.push_back(std::to_string(winding) + " pair(s) from an earlier scan wind down (scanning is off): no new "
+                                "trades, open positions managed until they close");
         }
         if (!slots.empty()) {
             st_.slots = std::move(slots);
@@ -1188,10 +1272,16 @@ void AutoTrader::loop() {
     std::string tfText = a.allTimeframes ? "each pair on its best timeframe (30m-12h)"
                                          : std::string(kTimeframes[static_cast<size_t>(a.tfIndex)].label);
     startedAt_ = nowSeconds();
-    log(std::string("started on ") + envLabel(broker_->env()) + ": " + autoModeName(a.mode) + ", " + tfText + ", up to " +
-        std::to_string(a.pairs) + " pairs, AI: " + aiName(cfg_) + (notify_->enabled() ? ", Telegram alerts on" : ""));
-    alert(1, std::string("Auto Trader started: ") + autoModeName(a.mode) + ", " + tfText + ", up to " +
-                 std::to_string(a.pairs) + " pairs");
+    if (a.scanPairs) {
+        log(std::string("started on ") + envLabel(broker_->env()) + ": " + autoModeName(a.mode) + ", " + tfText + ", up to " +
+            std::to_string(a.pairs) + " pairs, AI: " + aiName(cfg_) + (notify_->enabled() ? ", Telegram alerts on" : ""));
+        alert(1, std::string("Auto Trader started: ") + autoModeName(a.mode) + ", " + tfText + ", up to " +
+                     std::to_string(a.pairs) + " pairs");
+    } else {
+        log(std::string("started on ") + envLabel(broker_->env()) + ": trading the strategies you pinned (no scanning), " +
+            autoModeName(a.mode) + (notify_->enabled() ? ", Telegram alerts on" : ""));
+        alert(1, "Auto Trader started: trading your pinned strategies");
+    }
     setPhase("reading the saved state and the account");
     loadState();
     refreshAccount(true);
@@ -1214,7 +1304,7 @@ void AutoTrader::loop() {
         bool needScan;
         {
             std::lock_guard lock(mu_);
-            needScan = !scanning && ((!st_.scan && !st_.restored) || rescan_ || nowSeconds() >= st_.nextScanAt);
+            needScan = a.scanPairs && !scanning && ((!st_.scan && !st_.restored) || rescan_ || nowSeconds() >= st_.nextScanAt);
         }
         if (needScan) {
             startScan();
@@ -1306,7 +1396,9 @@ void AutoTrader::loop() {
             if (st_.phase.rfind("asking", 0) != 0) {
                 std::string scan = scanning ? "scanning (" + scanStatus_ + ")" : "";
                 if (st_.slots.empty())
-                    st_.phase = scanning ? scan : "waiting: no pair to trade until the next scan";
+                    st_.phase = scanning ? scan
+                                         : a.scanPairs ? "waiting: no pair to trade until the next scan"
+                                                       : "waiting: no strategy to trade (pin one from the AI or the Strategy Lab)";
                 else
                     st_.phase = (scanning ? scan + "; meanwhile " : std::string()) + "trading - next bar closes (" + nextLabel +
                                 ") in " + fmt(std::max(0.0, nextClose - nowSeconds()) / 60.0, 0) + " min";

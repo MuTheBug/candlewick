@@ -4,7 +4,7 @@ The Candlewick terminal on your phone: charts, trading, the Strategy Lab and the
 the same C++ trading engine as the desktop app (backtester, luck checks, risk manager, paper and
 Bybit brokers, watchdog) and a native Kotlin + Jetpack Compose interface designed for touch.
 
-![Equal-volume candles chart with a position, order ticket, Strategy Lab result, Auto Trader and markets](docs/screenshots.png)
+![Equal-volume candles chart, an AI strategy, auto-trading it after its backtest, the Auto tab with your strategy, a Strategy Lab result](docs/screenshots.png)
 
 <sub>Rendered by the screenshot test with simulated market data.</sub>
 
@@ -45,7 +45,8 @@ Five tabs at the bottom, settings behind the gear on the chart:
   limits, the watchdog and the three modes (Rules, Rules + AI check, AI decides). It keeps running
   with the screen off: a notification shows what it is doing and has a **Stop** button.
 - **Ask AI** (on the chart): an analysis of the chart, or a strategy with past example trades that
-  are checked against the real candles and can be drawn on the chart.
+  are checked against the real candles and can be drawn on the chart. A suggested strategy has an
+  **Auto-trade this strategy** button (see below).
 
 ## AI
 
@@ -54,6 +55,26 @@ with your own API key (create one at platform.claude.com, then Settings > AI > C
 and press Test). Choose the model (Opus 5.5 by default, Sonnet 5.5 or Haiku 5.5) and the effort.
 Any OpenAI-compatible provider also works (Qwen on Model Studio, DeepSeek, OpenRouter...). The AI
 only ever returns text or JSON; every order goes through the risk manager.
+
+## Auto-trading a strategy from the AI or the Lab
+
+**Auto-trade this strategy** (under a strategy from Ask AI) works in three steps you can watch:
+
+1. The AI rewrites its strategy as rules the engine can run (the same JSON rule format the Strategy
+   Lab uses) and says what it had to approximate, such as a judgement call that has no exact rule.
+2. Those rules are backtested on 3,000 bars of the chart's market and timeframe with fees, slippage,
+   real funding and the Lab's four checks: steady across development periods, above the luck bar from
+   shuffled prices, robust to nudged settings, and profitable on the untouched holdout.
+3. You see the result (rules, checks, equity curve against buy and hold), pick the risk per trade and
+   press **Auto-trade**. A strategy that failed the checks can still be traded, with a warning.
+
+The strategy is then **pinned** in the Auto Trader: it trades that market on every closed bar, in
+the background, with the Auto Trader's sizing, portfolio limits, drawdown guard and watchdog. Scans
+never replace a pinned strategy. If the Auto Trader was not running, it starts with scanning off and
+trades only your strategies (switch **Find pairs by scanning** on in the Auto tab to add scanned
+pairs). The Strategy Lab's **Trade it** pins its strategy the same way. The Auto tab lists them under
+**Your strategies**, each with **Stop this strategy**; an open position then keeps its stop and is
+managed until it closes.
 
 ## Install
 
@@ -71,12 +92,27 @@ The release APK is signed with the debug key so it installs directly
 (`adb install app/build/outputs/apk/release/app-release.apk`, or copy it to the phone). Use your own
 signing key before publishing it anywhere.
 
-## Running in the background
+## Running in the background until you stop it
 
-While the Auto Trader or a Lab strategy is trading, the app keeps a foreground service with a
-notification and a partial wake lock, so Android lets it run with the screen off. Allow notifications
-when asked. Some phones still stop background apps to save battery: in Android's settings, set
-Candlewick's battery use to **Unrestricted**. On Bybit accounts (Demo, Testnet, Live) every position's
+Once trading starts it keeps going until **you** stop it: **Stop trading** in the Auto tab, **Stop
+trading** in its notification, or **Stop everything** in the Trade tab. Switching account (Paper,
+Demo...) or resetting the Paper account also stops it. Until then:
+
+- A foreground service with a notification and a partial wake lock keeps it running with the screen
+  off and after you swipe the app away.
+- The app remembers that trading is on. If Android stops the app (low memory, battery saver), the
+  service is restarted by Android, and a keep-alive alarm checks every 15 minutes; after a **phone
+  restart** or an **app update** it starts again by itself. The Auto Trader restores its pairs, your
+  pinned strategies and its open trades from its saved state, on the same account (Live included,
+  since you started it there), and tells you in the app and the log that it resumed.
+- If the Auto Trader stops because of an error, it is started again a minute later.
+- When you start trading, the app asks for the notification permission and for Android's battery
+  exemption ("Allow running in the background", also in Settings > Background trading). Allow both.
+  Some phones (Xiaomi, Huawei, Oppo, Vivo, Samsung with battery saver) also need Candlewick allowed
+  to "Autostart" or set to "Unrestricted" in their own battery settings.
+
+Nothing can survive **Force stop** in Android's app settings or uninstalling the app; open the app
+again to resume. On Bybit accounts (Demo, Testnet, Live) every position's
 stop-loss and take-profit sit on the exchange, so they still work if the phone is off; the Paper
 account is simulated inside the app, so its stops only trigger while the app runs.
 

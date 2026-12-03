@@ -1643,6 +1643,99 @@ TEST(auto_bar_types_shadows_and_state) {
 }
 
 
+TEST(auto_pinned_strategies) {
+    auto paper = std::make_shared<PaperBroker>("", 10000);
+    Config cfg;
+    AutoTrader at(paper, "http://127.0.0.1:9", cfg);
+    auto slotFor = [](const std::string& sym, const std::string& name) {
+        AutoSlot s;
+        s.symbol = sym;
+        s.ins = btcInstrument();
+        s.ins.symbol = sym;
+        s.spec = btLongAbove105();
+        s.spec.name = name;
+        s.tfIndex = 5;
+        s.riskPct = 0.5;
+        return s;
+    };
+    AutoSlot scanned = slotFor("BTCUSDT", "from the scan");
+    scanned.open = {true, true, 100, 98, 1, 0, false};  // an open position the new strategy keeps managing
+    at.testSetSlots({scanned});
+    at.pin(slotFor("ETHUSDT", "AI idea"));
+    at.pin(slotFor("BTCUSDT", "my BTC idea"));
+    at.testApplyRequests();
+    auto st = at.status();
+    CHECK(st.slots.size() == 2);
+    for (const auto& s : st.slots) {
+        CHECK(s.pinned);
+        if (s.symbol == "BTCUSDT") {
+            CHECK(s.spec.name == "my BTC idea");
+            CHECK(s.open.active && s.open.entry == 100);
+        }
+    }
+    // A scan neither retires pinned strategies nor replaces them.
+    bt::ScanResult r;
+    r.picks = {"BTCUSDT", "SOLUSDT"};
+    for (const char* sym : {"BTCUSDT", "SOLUSDT"}) {
+        bt::PairResult pr;
+        pr.symbol = sym;
+        pr.ins = btcInstrument();
+        pr.ins.symbol = sym;
+        pr.best.spec = btLongAbove105();
+        pr.best.spec.name = std::string("scan pick ") + sym;
+        pr.tfIndex = 7;
+        pr.riskPct = 0.3;
+        r.pairs.push_back(pr);
+    }
+    at.testApplyScan(r);
+    st = at.status();
+    CHECK(st.slots.size() == 3);
+    for (const auto& s : st.slots) {
+        if (s.symbol == "BTCUSDT") CHECK(s.pinned && s.spec.name == "my BTC idea" && !s.retiring);
+        if (s.symbol == "ETHUSDT") CHECK(s.pinned && !s.retiring);
+        if (s.symbol == "SOLUSDT") CHECK(!s.pinned && s.spec.name == "scan pick SOLUSDT");
+    }
+    // Pins survive a restart.
+    at.testSave();
+    AutoTrader again(paper, "http://127.0.0.1:9", cfg);
+    again.testLoad();
+    int pinned = 0;
+    for (const auto& s : again.status().slots) pinned += s.pinned;
+    CHECK(pinned == 2);
+    // Unpinning stops new trades; the slot is managed until flat.
+    again.unpin("ETHUSDT");
+    again.testApplyRequests();
+    for (const auto& s : again.status().slots)
+        if (s.symbol == "ETHUSDT") CHECK(!s.pinned && s.retiring);
+    // The same on the saved state of a stopped trader.
+    CHECK(AutoTrader::unpinSaved(TradeEnv::Paper, "BTCUSDT"));
+    CHECK(!AutoTrader::unpinSaved(TradeEnv::Paper, "BTCUSDT"));  // already unpinned
+    AutoTrader third(paper, "http://127.0.0.1:9", cfg);
+    third.testLoad();
+    for (const auto& s : third.status().slots)
+        if (s.symbol == "BTCUSDT") CHECK(!s.pinned && s.retiring);
+    // Scanning can be switched off (trade only your pinned strategies), and the setting is kept.
+    CHECK(cfg.autoTrade.scanPairs);
+    cfg.autoTrade.scanPairs = false;
+    AutoTrader pinnedOnly(paper, "http://127.0.0.1:9", cfg);
+    pinnedOnly.testLoad();
+    for (const auto& s : pinnedOnly.status().slots)
+        if (s.symbol == "SOLUSDT") CHECK(s.retiring);  // the scan's pair winds down without scans
+    auto back = json::parse(serializeConfig(cfg));
+    CHECK(back["autoTrade"]["scanPairs"] == false);
+}
+
+TEST(idea_to_rules_prompt) {
+    std::string p = bt::ideaToRulesPrompt("Buy pullbacks to the EMA 50 in an uptrend; stop below the swing low.", "SOLUSDT",
+                                          kTimeframes[7]);
+    CHECK(p.find("SOLUSDT") != std::string::npos);
+    CHECK(p.find("4h") != std::string::npos);
+    CHECK(p.find("EMA 50") != std::string::npos);
+    CHECK(p.find("Strategy JSON format") != std::string::npos);  // the engine's format
+    CHECK(p.find("exactly ONE strategy") != std::string::npos);
+    CHECK(!bt::ideaToRulesSystemPrompt().empty());
+}
+
 // ---- Claude through the Anthropic Messages API (local fake server) -----------------------
 
 namespace {

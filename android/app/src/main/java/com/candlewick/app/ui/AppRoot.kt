@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import com.candlewick.app.core.Repo
 import com.candlewick.app.ui.ai.AiSheet
+import com.candlewick.app.ui.ai.AiTradeSheet
 import com.candlewick.app.ui.auto.AutoScreen
 import com.candlewick.app.ui.chart.ChartScreen
 import com.candlewick.app.ui.lab.LabScreen
@@ -54,12 +55,13 @@ enum class Tab(val label: String) { Markets("Markets"), Chart("Chart"), Trade("T
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AppRoot(initialTab: Tab = Tab.Chart, onStartAuto: () -> Unit = { Repo.send("autoStart") }) {
+fun AppRoot(initialTab: Tab = Tab.Chart, beforeTrading: (start: () -> Unit) -> Unit = { it() }) {
     val state by Repo.state.collectAsState()
     var tab by rememberSaveable { mutableStateOf(initialTab) }
     var settings by remember { mutableStateOf(false) }
     var order by remember { mutableStateOf<Boolean?>(null) }
     var ai by remember { mutableStateOf(false) }
+    var aiTrade by remember { mutableStateOf<Int?>(null) }  // an AI strategy being turned into auto trading
     var symbolPicker by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     var lastNotice by remember { mutableStateOf(state.noticeId) }
@@ -115,8 +117,9 @@ fun AppRoot(initialTab: Tab = Tab.Chart, onStartAuto: () -> Unit = { Repo.send("
                     Tab.Chart -> ChartScreen(state, onPickSymbol = { symbolPicker = true }, onOpenSettings = { settings = true },
                         onTrade = { order = it }, onOpenAi = { ai = true }, onOpenPosition = { tab = Tab.Trade })
                     Tab.Trade -> TradeScreen(state, onOpenSettings = { settings = true })
-                    Tab.Lab -> LabScreen(state, onShowChart = { tab = Tab.Chart })
-                    Tab.Auto -> AutoScreen(state, onStart = onStartAuto)
+                    Tab.Lab -> LabScreen(state, onShowChart = { tab = Tab.Chart }, beforeTrading = beforeTrading,
+                        onOpenAuto = { tab = Tab.Auto })
+                    Tab.Auto -> AutoScreen(state, onStart = { beforeTrading { Repo.send("autoStart") } })
                 }
             }
         }
@@ -126,7 +129,10 @@ fun AppRoot(initialTab: Tab = Tab.Chart, onStartAuto: () -> Unit = { Repo.send("
     }
 
     order?.let { buy -> OrderSheet(state, buy) { order = null } }
-    if (ai) AiSheet(state, onOpenSettings = { settings = true }) { ai = false }
+    if (ai) AiSheet(state, onOpenSettings = { settings = true }, onAutoTrade = { aiTrade = it; ai = false }) { ai = false }
+    aiTrade?.let { index ->
+        AiTradeSheet(index, state, beforeTrading = beforeTrading, onOpenAuto = { aiTrade = null; tab = Tab.Auto }) { aiTrade = null }
+    }
     if (symbolPicker) {
         val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(onDismissRequest = { symbolPicker = false }, sheetState = sheet, containerColor = Palette.Bg,
