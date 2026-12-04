@@ -295,7 +295,8 @@ private fun LabDetailSheet(index: Int, state: AppState, onShowChart: () -> Unit,
         ConfirmDialog(
             "Trade \"${d?.optString("name")}\"?",
             "Trades ${state.symbol} with your ${state.env.label} account" + (if (d?.optBoolean("validated") != true) ". It did NOT pass every check." else ".") +
-                " It runs in the background, also after the app closes or the phone restarts, until you stop it in the Auto tab.",
+                " It runs " + (if (Repo.remote) "on your VPS, whatever this phone does," else
+                    "in the background, also after the app closes or the phone restarts,") + " until you stop it in the Auto tab.",
             if (live) "Start with real money" else "Start", { beforeTrading { Repo.send("labPin") { onClose(); onOpenAuto() } } }, { confirm = false },
             color = if (live) Palette.Down else Palette.Up,
         )

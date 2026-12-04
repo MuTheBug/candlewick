@@ -172,8 +172,9 @@ fun AiTradeSheet(index: Int, state: AppState, beforeTrading: (() -> Unit) -> Uni
                 if (started) {
                     Panel(padding = 14.dp) {
                         Text("Trading in the background", style = MaterialTheme.typography.titleMedium, color = Palette.Up)
-                        Text("It keeps running when you close the app or restart the phone, until you stop it in the Auto tab or the " +
-                            "notification.", color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
+                        Text((if (Repo.remote) "It runs on your VPS, whatever this phone does," else
+                            "It keeps running when you close the app or restart the phone,") +
+                            " until you stop it in the Auto tab or the notification.", color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
                         Spacer(Modifier.height(8.dp))
                         GhostButton("Open the Auto tab", onOpenAuto, Modifier.fillMaxWidth())
                     }
@@ -191,8 +192,9 @@ fun AiTradeSheet(index: Int, state: AppState, beforeTrading: (() -> Unit) -> Uni
         ConfirmDialog(
             "Auto-trade \"${result.optString("name")}\"?",
             "Trades ${j?.optString("symbol")} ${j?.optString("tf")} with these rules on every closed bar, risking ${risk}% per trade, on your " +
-                "${state.env.label} account" + (if (live) " (REAL money)" else "") + ". It runs in the background, also after the app " +
-                "closes or the phone restarts, until you stop it." + if (!result.optBoolean("validated")) " It did NOT pass every check." else "",
+                "${state.env.label} account" + (if (live) " (REAL money)" else "") + ". It runs " +
+                (if (Repo.remote) "on your VPS, whatever this phone does," else "in the background, also after the app closes or the phone restarts,") +
+                " until you stop it." + if (!result.optBoolean("validated")) " It did NOT pass every check." else "",
             if (live) "Start with real money" else "Start", {
                 beforeTrading { Repo.send("aiTradeStart", "riskPct" to risk) }
             }, { confirm = false }, color = if (live) Palette.Down else Palette.Up,

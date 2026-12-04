@@ -32,7 +32,23 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- The pairing code of the user's VPS, e.g. from its QR code: the app asks before connecting. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="candlewick" android:host="pair" />
+            </intent-filter>
         </activity>
+
+        <!-- Opens the app again in a fresh process after switching between this phone and the VPS. -->
+        <activity
+            android:name=".RestartActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:process=":restart"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <service
             android:name=".service.TradingService"
@@ -41,7 +57,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Automated trading: places and manages the user's exchange orders on every closed price bar until the user stops it." />
+                android:value="Automated trading: places and manages the user's exchange orders on every closed price bar until the user stops it; or, when the user runs the app's engine on their own server, keeps the connection that brings that server's trade alerts." />
         </service>
 
         <receiver

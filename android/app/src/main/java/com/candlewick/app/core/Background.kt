@@ -25,8 +25,11 @@ import java.io.File
 object Background {
     private const val KEEPALIVE_MS = 15 * 60 * 1000L
 
-    /** True while the user wants trading to continue (written by the engine). */
-    fun wanted(context: Context) = File(context.filesDir, "data/candlewick/keep_running.json").exists()
+    /**
+     * True while the service must run: trading here that the user has not stopped (the engine
+     * writes keep_running.json), or a VPS this phone listens to for updates and alerts.
+     */
+    fun wanted(context: Context) = Vps.active(context) || File(context.filesDir, "data/candlewick/keep_running.json").exists()
 
     fun ignoringBatteryOptimizations(context: Context): Boolean =
         (context.getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(context.packageName)

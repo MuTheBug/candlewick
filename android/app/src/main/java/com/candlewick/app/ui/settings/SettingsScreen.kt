@@ -92,6 +92,8 @@ fun SettingsScreen(state: AppState, onClose: () -> Unit) {
             Text("Settings", style = MaterialTheme.typography.titleLarge)
         }
         LazyColumn(Modifier.fillMaxSize().imePadding(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            // ---- The user's own server
+            item { VpsPanel(state) }
             // ---- Bybit
             item {
                 Panel {
@@ -106,7 +108,9 @@ fun SettingsScreen(state: AppState, onClose: () -> Unit) {
                     Field("API key", apiKey, { apiKey = it })
                     Spacer(Modifier.height(8.dp))
                     Field("API secret", apiSecret, { apiSecret = it }, secret = true)
-                    SwitchRow("Remember on this phone", keepKeys, { keepKeys = it },
+                    if (Repo.remote) SwitchRow("Remember on the server", keepKeys, { keepKeys = it },
+                        subtitle = "Kept in the server's data folder, readable only by its service")
+                    else SwitchRow("Remember on this phone", keepKeys, { keepKeys = it },
                         subtitle = "Kept in the app's private storage, excluded from backups")
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         BigButton("Save", {
@@ -238,11 +242,18 @@ fun SettingsScreen(state: AppState, onClose: () -> Unit) {
                     onDispose { lifecycle.lifecycle.removeObserver(obs) }
                 }
                 Panel {
-                    Text("Background trading", style = MaterialTheme.typography.titleMedium)
-                    Text("Trading keeps running when you close the app, and starts again by itself after the phone restarts or " +
-                        "Android stops the app, until you press Stop.", color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
+                    if (Repo.remote) {
+                        Text("Alerts from your VPS", style = MaterialTheme.typography.titleMedium)
+                        Text("Trading runs on your server. This phone keeps one light connection to it and shows its trades and " +
+                            "problems as notifications, also when the app is closed.", color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        Text("Background trading", style = MaterialTheme.typography.titleMedium)
+                        Text("Trading keeps running when you close the app, and starts again by itself after the phone restarts or " +
+                            "Android stops the app, until you press Stop.", color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
+                    }
                     Spacer(Modifier.height(10.dp))
-                    Text(if (unrestricted) "Battery restrictions: off" else "Battery restrictions: on (Android may pause trading)",
+                    Text(if (unrestricted) "Battery restrictions: off" else if (Repo.remote) "Battery restrictions: on (alerts may arrive late)"
+                        else "Battery restrictions: on (Android may pause trading)",
                         color = if (unrestricted) Palette.Up else Palette.Warn, style = MaterialTheme.typography.bodyMedium)
                     if (!unrestricted) {
                         Spacer(Modifier.height(8.dp))

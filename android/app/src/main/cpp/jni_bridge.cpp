@@ -21,6 +21,9 @@ JNIEXPORT void JNICALL Java_com_candlewick_app_core_Native_init(JNIEnv* env, jcl
     cw::Engine::get().init(cw::jni::str(env, filesDir));
 }
 
+// Saves everything and stops the engine (before the app restarts to run on a VPS).
+JNIEXPORT void JNICALL Java_com_candlewick_app_core_Native_shutdown(JNIEnv*, jclass) { cw::Engine::get().shutdown(); }
+
 JNIEXPORT jstring JNICALL Java_com_candlewick_app_core_Native_call(JNIEnv* env, jclass, jstring request) {
     std::string req = cw::jni::str(env, request);
     return cw::jni::jstr(env, cw::Engine::get().call(req));

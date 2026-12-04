@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import com.candlewick.app.core.Background
+import com.candlewick.app.core.Repo
+import com.candlewick.app.ui.settings.PairRequest
 import com.candlewick.app.ui.AppRoot
 import com.candlewick.app.ui.theme.CandlewickTheme
 import com.candlewick.app.ui.theme.Palette
@@ -37,6 +39,13 @@ class MainActivity : ComponentActivity() {
         if (BuildConfig.DEBUG) intent?.getStringExtra("market")?.let {
             getSharedPreferences("dev", MODE_PRIVATE).edit().putString("market", it.ifBlank { null }).apply()
         }
+        takePairingCode(intent)
+        // Just paired with a VPS: its alerts arrive as notifications, so ask for them once.
+        val prefs = getSharedPreferences("vps_ui", MODE_PRIVATE)
+        if (Repo.remote && !prefs.getBoolean("askedBackground", false)) {
+            prefs.edit().putBoolean("askedBackground", true).apply()
+            prepareBackground {}
+        }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -48,6 +57,27 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        takePairingCode(intent)
+    }
+
+    /** candlewick://pair?... (the VPS's QR code): Settings shows the server and asks before connecting. */
+    private fun takePairingCode(intent: android.content.Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme == "candlewick" && data.host == "pair") PairRequest.code.value = data.toString()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        Repo.foreground = true
+    }
+
+    override fun onStop() {
+        Repo.foreground = false
+        super.onStop()
     }
 
     /**

@@ -118,8 +118,10 @@ fun AutoScreen(state: AppState, onStart: () -> Unit) {
                 if (running) {
                     Text(if (auto?.optBoolean("scanning") == true) "Finds pairs by scanning and trades your strategies"
                         else "Trades your strategies (no scanning)", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
-                    Text("Keeps running in the background, after the app closes or the phone restarts, until you press Stop." +
-                        if (state.resumed) " Resumed after the app restarted." else "", color = Palette.Faint,
+                    Text((if (Repo.remote) "Keeps running on your VPS, whatever this phone does, until you press Stop."
+                        else "Keeps running in the background, after the app closes or the phone restarts, until you press Stop.") +
+                        (if (state.resumed) (if (Repo.remote) " Resumed after the server restarted." else " Resumed after the app restarted.") else ""),
+                        color = Palette.Faint,
                         style = MaterialTheme.typography.bodySmall)
                 }
                 if (st != null) {
@@ -316,8 +318,9 @@ fun AutoScreen(state: AppState, onStart: () -> Unit) {
         ConfirmDialog(
             "Start the Auto Trader?",
             (if (a.optBoolean("scanPairs", true)) "It finds and trades up to ${a.optInt("pairs", 3)} pairs" else "It trades your strategies") +
-                " on your ${state.env.label} account in the background, also after the app closes or the phone restarts, until you " +
-                "press Stop." + if (live) " This is REAL money." else "",
+                " on your ${state.env.label} account " + (if (Repo.remote) "on your VPS, whatever this phone does," else
+                    "in the background, also after the app closes or the phone restarts,") + " until you press Stop." +
+                if (live) " This is REAL money." else "",
             if (live) "Start with real money" else "Start", onStart, { confirmStart = false }, color = if (live) Palette.Down else Palette.Up,
         )
     }

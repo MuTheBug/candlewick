@@ -16,6 +16,9 @@ object Native {
     /** Points the engine at the app's private storage and starts it. */
     @JvmStatic external fun init(filesDir: String)
 
+    /** Saves everything and stops the engine; trading pauses (the app restarts right after). */
+    @JvmStatic external fun shutdown()
+
     /** One JSON command, answered with JSON (runs on the engine thread). */
     @JvmStatic external fun call(request: String): String
 

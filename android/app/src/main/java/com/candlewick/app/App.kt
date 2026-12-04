@@ -12,9 +12,16 @@ import kotlinx.coroutines.flow.map
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
+        // The restart helper's own process only reopens the app: no engine there.
+        if (getProcessName().endsWith(RestartActivity.PROCESS_SUFFIX)) return
         com.candlewick.app.core.Session.init(this)
         val override = if (BuildConfig.DEBUG) getSharedPreferences("dev", MODE_PRIVATE).getString("market", null) else null
         Repo.start(this, override)
+        if (Repo.remote) {
+            // Everything runs on the user's VPS: a light service keeps waiting for its updates and alerts.
+            Background.startService(this)
+            return
+        }
         // Trading was on when the app last ran: the engine resumes it, the service keeps it alive.
         if (Background.wanted(this)) Background.startService(this)
         // Keep a foreground service while something trades, so Android does not stop it in the background.

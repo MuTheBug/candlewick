@@ -63,6 +63,8 @@ android {
                     test.environment("CANDLEWICK_BYBIT_REST", providers.gradleProperty("market").getOrElse("http://127.0.0.1:8099"))
                     test.environment("CANDLEWICK_BYBIT_WS", "ws://127.0.0.1:1/")
                 }
+                // The VPS test: -PcwServer=<path to candlewick-server> (make server).
+                providers.gradleProperty("cwServer").orNull?.let { test.systemProperty("cwServer", it) }
                 test.systemProperty("roborazzi.test.record", "true")
                 test.maxHeapSize = "3g"
             }

@@ -1,12 +1,20 @@
 package com.candlewick.app
 
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.candlewick.app.core.PinnedTrust
+import com.candlewick.app.core.RemoteClient
+import com.candlewick.app.core.RemoteLink
 import com.candlewick.app.core.Repo
+import com.candlewick.app.core.ServerSummary
+import com.candlewick.app.core.SyncCodec
+import com.candlewick.app.core.VpsConfig
+import com.candlewick.app.core.VpsSetup
 import com.candlewick.app.ui.AppRoot
 import com.candlewick.app.ui.Tab
 import com.candlewick.app.ui.ai.AiSheet
@@ -22,6 +30,9 @@ import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.github.takahirom.roborazzi.captureScreenRoboImage
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.FixMethodOrder
@@ -298,5 +309,110 @@ class ScreensTest {
         settle(1500)
         compose.onRoot().captureRoboImage("screens/13_settings_background.png")
         call("autoStop")  // leave nothing running
+    }
+
+    /**
+     * VPS mode against the real server (-PcwServer=<path to candlewick-server>): the pairing code,
+     * the key pin, the token, the chart as changes, alerts, and the app's screens drawn from the
+     * server's engine instead of its own.
+     */
+    @Test
+    fun a21_vps_mode() {
+        val bin = System.getProperty("cwServer").orEmpty()
+        assumeTrue("no candlewick-server to test with (-PcwServer=...)", bin.isNotEmpty() && java.io.File(bin).canExecute())
+        val data = java.nio.file.Files.createTempDirectory("cw_server").toFile()
+        val port = java.net.ServerSocket(0).use { it.localPort }
+        val market = System.getenv("CANDLEWICK_BYBIT_REST") ?: "http://127.0.0.1:8099"
+        fun server(vararg args: String) = ProcessBuilder(bin, *args).apply {
+            environment()["CANDLEWICK_BYBIT_REST"] = market
+            environment()["CANDLEWICK_BYBIT_WS"] = market.replaceFirst("http", "ws") + "/v5/public/"
+            redirectErrorStream(true)
+        }
+        val proc = server("run", "--data", data.path, "--port", "$port").redirectOutput(java.io.File(data, "server.out")).start()
+        try {
+            assertTrue("server did not start", waitFor(20_000) { java.io.File(data, "server.json").length() > 0 })
+            val pair = server("pair", "--data", data.path, "--address", "127.0.0.1", "--port", "$port").start()
+            val printed = pair.inputStream.bufferedReader().readText()
+            pair.waitFor()
+            val cfg = VpsConfig.parse(printed)
+            assertNotNull("no pairing code in: $printed", cfg)
+            cfg!!
+            assertEquals("127.0.0.1", cfg.host)
+
+            // Only the paired key and token get in.
+            val (good, err) = runBlocking { VpsSetup.check(cfg) }
+            assertNotNull(err, good)
+            assertEquals("0.5.0", good!!.version)
+            val wrongPin = runBlocking { VpsSetup.check(cfg.copy(pin = "A".repeat(43))) }
+            assertEquals(PinnedTrust.MISMATCH, wrongPin.second)
+            val wrongToken = runBlocking { VpsSetup.check(cfg.copy(token = "B".repeat(43))) }
+            assertTrue(wrongToken.second, wrongToken.second.contains("access token"))
+
+            // The chart as changes rebuilds the server's frames exactly.
+            val c = RemoteClient(cfg)
+            assertTrue(waitFor(30_000) {
+                SyncCodec.parse(c.get("/v1/sync?s=&c=0&chart=1&e=-1&wait=0").body).count > 1000
+            })
+            var r = SyncCodec.parse(c.get("/v1/sync?s=&c=0&chart=1&e=-1&wait=0").body)
+            var frame = SyncCodec.chart(r, null)!!
+            var version = r.meta.getLong("chartVersion")
+            var deltas = 0
+            var compared = 0
+            val until = System.currentTimeMillis() + 60_000
+            while ((deltas < 4 || compared < 2) && System.currentTimeMillis() < until) {
+                r = SyncCodec.parse(c.get("/v1/sync?s=x&c=$version&chart=1&e=-1&wait=10").body)
+                if (r.kind == 0) continue
+                if (r.kind == 2) {
+                    assertEquals(version, r.base)
+                    deltas++
+                }
+                frame = SyncCodec.chart(r, frame)!!
+                version = r.meta.getLong("chartVersion")
+                val whole = SyncCodec.parse(c.get("/v1/sync?s=x&c=0&chart=1&e=-1&wait=0").body)
+                if (whole.meta.getLong("chartVersion") == version) {
+                    val w = SyncCodec.chart(whole, null)!!
+                    assertEquals(w.size, frame.size)
+                    for (i in w.indices) assertEquals("value $i", w[i].toRawBits(), frame[i].toRawBits())
+                    compared++
+                }
+            }
+            println("vps: $deltas chart changes, $compared compared with whole frames")
+            assertTrue("no chart changes came (deltas=$deltas, compared=$compared)", deltas >= 4 && compared >= 2)
+
+            // Alerts: starting the Auto Trader on the server shows up in the alert feed.
+            val seq0 = org.json.JSONObject(String(c.get("/v1/events?since=-1&wait=0").body)).getLong("seq")
+            assertTrue(c.post("/v1/call", """{"op":"autoStart"}""", "test-start-1").ok)
+            val ev = org.json.JSONObject(String(c.get("/v1/events?since=$seq0&wait=15").body))
+            val items = RemoteLink.items(ev)
+            assertTrue("no alert in $ev", items.any { it.text.contains("Auto Trader started") })
+            assertTrue(ServerSummary.parse(ev.optJSONObject("summary")).autoRunning)
+            // The same request id runs once: a retry gets the first answer back.
+            val stop1 = c.post("/v1/call", """{"op":"autoStop"}""", "test-stop-1").json()
+            val stop2 = c.post("/v1/call", """{"op":"autoStop"}""", "test-stop-1").json()
+            assertEquals(stop1.toString(), stop2.toString())
+
+            // The app itself, drawn from the server.
+            Repo.useServerForTest(cfg)
+            Repo.foreground = true
+            val page = androidx.compose.runtime.mutableIntStateOf(0)
+            compose.setContent {
+                CandlewickTheme {
+                    if (page.intValue == 0) AppRoot(initialTab = Tab.Chart)
+                    else SettingsScreen(Repo.state.collectAsState().value) {}
+                }
+            }
+            compose.waitUntil(60_000) { RemoteLink.status.value.connected && (Repo.chart.value?.n ?: 0) > 0 && Repo.state.value.last > 0 }
+            settle(3000)
+            compose.onRoot().captureRoboImage("screens/21_vps_chart.png")
+            page.intValue = 1
+            settle(3000)
+            compose.onRoot().captureRoboImage("screens/22_vps_settings.png")
+        } finally {
+            Repo.useServerForTest(null)
+            Repo.foreground = false
+            proc.destroy()
+            proc.waitFor()
+            data.deleteRecursively()
+        }
     }
 }
