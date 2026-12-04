@@ -357,6 +357,53 @@ class ScreensTest {
         call("setChart", "type" to 0)  // back to ordinary candles for the next run
     }
 
+    /** Full screen in landscape: no tabs, the chart edge to edge with a slim bar; Back leaves it. */
+    @Test
+    @Config(sdk = [35], qualifiers = "w900dp-h411dp-land-xhdpi")
+    fun a24_full_screen_landscape() {
+        com.candlewick.app.core.Session.put("chart.full", true)
+        com.candlewick.app.core.Session.put("chart.fullLandscape", true)
+        call("setChart", "type" to 12)
+        runBlocking { Repo.loadSettings() }
+        var activity: androidx.activity.ComponentActivity? = null
+        try {
+            compose.setContent {
+                activity = androidx.compose.ui.platform.LocalContext.current as? androidx.activity.ComponentActivity
+                CandlewickTheme { AppRoot(initialTab = Tab.Chart) }
+            }
+            compose.waitUntil(90_000) { Repo.chart.value?.let { it.tide != null && it.n >= 2500 } == true }
+            settle(3000)
+            assertTrue("tabs are hidden in full screen", compose.onAllNodesWithText("Markets").fetchSemanticsNodes().isEmpty())
+            assertEquals(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, activity!!.requestedOrientation)
+            compose.onRoot().captureRoboImage("screens/26_full_screen_landscape.png")
+            compose.runOnUiThread { activity!!.onBackPressedDispatcher.onBackPressed() }
+            settle(1500)
+            assertTrue("Back leaves full screen", compose.onAllNodesWithText("Markets").fetchSemanticsNodes().isNotEmpty())
+            assertEquals(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, activity!!.requestedOrientation)
+            assertEquals(false, com.candlewick.app.core.Session.get("chart.full", true))
+        } finally {
+            com.candlewick.app.core.Session.put("chart.full", false)
+        }
+    }
+
+    /** Full screen kept upright: the bar folds into two rows. */
+    @Test
+    fun a25_full_screen_portrait() {
+        com.candlewick.app.core.Session.put("chart.full", true)
+        com.candlewick.app.core.Session.put("chart.fullLandscape", false)
+        try {
+            compose.setContent { CandlewickTheme { AppRoot(initialTab = Tab.Chart) } }
+            compose.waitUntil(90_000) { Repo.chart.value?.let { it.tide != null && it.n >= 2500 } == true }
+            settle(3000)
+            compose.onAllNodesWithText("Buy").onFirst().assertExists()
+            compose.onRoot().captureRoboImage("screens/27_full_screen_portrait.png")
+        } finally {
+            com.candlewick.app.core.Session.put("chart.full", false)
+            com.candlewick.app.core.Session.put("chart.fullLandscape", true)
+            call("setChart", "type" to 0)  // back to ordinary candles for the next run
+        }
+    }
+
     /**
      * VPS mode against the real server (-PcwServer=<path to candlewick-server>): the pairing code,
      * the key pin, the token, the chart as changes, alerts, and the app's screens drawn from the

@@ -150,6 +150,8 @@ private:
     void badge(const char* text, ImU32 bg, ImU32 fg = IM_COL32(12, 14, 18, 255));
     ImU32 envColor(TradeEnv e) const;
     static void keepWindowOnScreen();
+    // The chart alone (only the toolbar above it), with the window in full screen.
+    void setChartFull(bool on);
 
     SDL_Window* window_;
     theme::Fonts fonts_;
@@ -204,6 +206,7 @@ private:
     float bottomHeight_ = -1;  // set from the window height on the first frame
     bool showSettings_ = false;
     bool showIndicators_ = false;
+    bool chartFull_ = false;  // the chart alone, filling the screen (F11)
     bool openSymbolSearch_ = false;
     std::string symbolQuery_;
     std::string newWatch_;

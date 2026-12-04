@@ -28,6 +28,9 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CandlestickChart
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Functions
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Visibility
@@ -98,6 +101,9 @@ fun ChartScreen(
     onOpenPosition: () -> Unit,
     // The Proof signal or Tide turn whose card is open, by its bar's time and side (so it survives new frames).
     pick: androidx.compose.runtime.MutableState<Pair<Double, Boolean>?> = remember { mutableStateOf(null) },
+    // Full screen: just the chart and a slim bar, no system bars, landscape unless turned back.
+    full: Boolean = false,
+    onFull: (Boolean) -> Unit = {},
 ) {
     val frame by Repo.chart.collectAsState()
     val settings by Repo.settings.collectAsState()
@@ -124,7 +130,55 @@ fun ChartScreen(
         f.tide?.signals?.firstOrNull { it.bar < f.n && f.t(it.bar) == t && it.up == up }
     } else null
 
-    Column(Modifier.fillMaxSize().background(Palette.Bg)) {
+    // ---- the chart, and the card of a tapped signal or turn
+    val chartArea: @Composable (Modifier) -> Unit = { mod ->
+        Box(mod) {
+            CandleChart(frame, Modifier.fillMaxSize(), onNeedOlder = { Repo.send("loadOlder") }, selected = picked ?: pickedTurn,
+                onSignal = { g ->
+                    pickedKey = when {
+                        f == null -> null
+                        g is ProofSignal && g.bar < f.n -> f.t(g.bar) to g.long
+                        g is TideSignal && g.bar < f.n -> f.t(g.bar) to g.up
+                        else -> null
+                    }
+                })
+            if (picked != null && f != null) {
+                SignalCard(picked, f, Modifier.align(Alignment.BottomCenter).padding(10.dp),
+                    onTrade = {
+                        val entry = if (state.last > 0) state.last else picked.entry
+                        val sl = kotlin.math.abs(picked.entry - picked.stop) / entry * 100
+                        val tp = kotlin.math.abs(picked.target - picked.entry) / entry * 100
+                        onTrade(OrderPreset(picked.long, sl, tp,
+                            "From the Proof chart: ${if (picked.long) "long" else "short"} ${picked.setup}, stop 1.5 ATR, target 2R " +
+                                "(it won ${(picked.winRate * 100).toInt()}% of ${picked.samples} times before)."))
+                        pickedKey = null
+                    },
+                    onClose = { pickedKey = null })
+            }
+            if (pickedTurn != null && f?.tide != null) {
+                TurnCard(pickedTurn, f, f.tide, Modifier.align(Alignment.BottomCenter).padding(10.dp),
+                    onTrade = {
+                        val g = pickedTurn
+                        onTrade(OrderPreset(g.up, tideStopPct(f, f.tide.hold), null,
+                            "From the Tide chart: the tide turned ${if (g.up) "up" else "down"} on ${f.tf}. Its record counts each " +
+                                "turn over the next ${f.tide.hold} bars; the stop is about two typical ${f.tide.hold}-bar moves."))
+                        pickedKey = null
+                    },
+                    onClose = { pickedKey = null })
+            }
+        }
+    }
+
+    if (full) {
+        var landscape by com.candlewick.app.core.rememberSaved("chart.fullLandscape", true)
+        FullScreenWindow(landscape)
+        androidx.activity.compose.BackHandler { onFull(false) }
+        Column(Modifier.fillMaxSize().background(Palette.ChartBg)) {
+            FullScreenBar(state, type, landscape, onRotate = { landscape = !landscape }, onType = { sheet = "type" },
+                onPickSymbol = onPickSymbol, onTrade = onTrade, onExit = { onFull(false) })
+            chartArea(Modifier.weight(1f).fillMaxWidth())
+        }
+    } else Column(Modifier.fillMaxSize().background(Palette.Bg)) {
         // ---- header: symbol, price, environment
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onPickSymbol).padding(vertical = 4.dp, horizontal = 2.dp),
@@ -136,6 +190,7 @@ fun ChartScreen(
             Pill(when (state.category) { 0 -> "Spot"; 2 -> "Inverse"; else -> "Perp" }, Palette.Dim)
             Spacer(Modifier.weight(1f))
             EnvBadge(state.env)
+            IconButton(onClick = { onFull(true) }) { Icon(Icons.Rounded.Fullscreen, "full screen chart", tint = Palette.Dim) }
             IconButton(onClick = onOpenSettings) { Icon(Icons.Rounded.Settings, "settings", tint = Palette.Dim) }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.Bottom) {
@@ -174,41 +229,7 @@ fun ChartScreen(
         // ---- Tide chart: the tide now, and what its turns did on this market
         if (type == ChartType.Tide) TideStrip(frame) { sheet = "tide" }
         // ---- the chart
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            CandleChart(frame, Modifier.fillMaxSize(), onNeedOlder = { Repo.send("loadOlder") }, selected = picked ?: pickedTurn,
-                onSignal = { g ->
-                    pickedKey = when {
-                        f == null -> null
-                        g is ProofSignal && g.bar < f.n -> f.t(g.bar) to g.long
-                        g is TideSignal && g.bar < f.n -> f.t(g.bar) to g.up
-                        else -> null
-                    }
-                })
-            if (picked != null && f != null) {
-                SignalCard(picked, f, Modifier.align(Alignment.BottomCenter).padding(10.dp),
-                    onTrade = {
-                        val entry = if (state.last > 0) state.last else picked.entry
-                        val sl = kotlin.math.abs(picked.entry - picked.stop) / entry * 100
-                        val tp = kotlin.math.abs(picked.target - picked.entry) / entry * 100
-                        onTrade(OrderPreset(picked.long, sl, tp,
-                            "From the Proof chart: ${if (picked.long) "long" else "short"} ${picked.setup}, stop 1.5 ATR, target 2R " +
-                                "(it won ${(picked.winRate * 100).toInt()}% of ${picked.samples} times before)."))
-                        pickedKey = null
-                    },
-                    onClose = { pickedKey = null })
-            }
-            if (pickedTurn != null && f?.tide != null) {
-                TurnCard(pickedTurn, f, f.tide, Modifier.align(Alignment.BottomCenter).padding(10.dp),
-                    onTrade = {
-                        val g = pickedTurn
-                        onTrade(OrderPreset(g.up, tideStopPct(f, f.tide.hold), null,
-                            "From the Tide chart: the tide turned ${if (g.up) "up" else "down"} on ${f.tf}. Its record counts each " +
-                                "turn over the next ${f.tide.hold} bars; the stop is about two typical ${f.tide.hold}-bar moves."))
-                        pickedKey = null
-                    },
-                    onClose = { pickedKey = null })
-            }
-        }
+        chartArea(Modifier.weight(1f).fillMaxWidth())
         // ---- your position here
         state.positionHere?.let { p ->
             Row(Modifier.fillMaxWidth().background(Palette.Surface).clickable(onClick = onOpenPosition)
@@ -235,6 +256,113 @@ fun ChartScreen(
         "proof" -> ProofSheet(frame) { sheet = null }
         "pulse" -> PulseSheet(frame) { sheet = null }
         "tide" -> TideSheet(frame) { sheet = null }
+    }
+}
+
+// ---- full screen ------------------------------------------------------------------------
+
+private fun android.content.Context.findActivity(): android.app.Activity? {
+    var c: android.content.Context? = this
+    while (c is android.content.ContextWrapper) {
+        if (c is android.app.Activity) return c
+        c = c.baseContext
+    }
+    return null
+}
+
+/** While shown: system bars hidden (a swipe brings them back for a moment), the screen kept on, and the
+ *  orientation held in landscape or portrait. Leaving restores all three. */
+@Composable
+private fun FullScreenWindow(landscape: Boolean) {
+    val view = androidx.compose.ui.platform.LocalView.current
+    val activity = androidx.compose.ui.platform.LocalContext.current.findActivity()
+    DisposableEffect(activity) {
+        val controller = activity?.window?.let { androidx.core.view.WindowCompat.getInsetsController(it, view) }
+        controller?.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller?.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        view.keepScreenOn = true
+        onDispose {
+            controller?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            view.keepScreenOn = false
+            activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+    LaunchedEffect(activity, landscape) {
+        activity?.requestedOrientation = if (landscape) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+    }
+}
+
+/** The slim bar of the full-screen chart: leave, market and price, timeframes, chart type, rotate, buy and sell. */
+@Composable
+private fun FullScreenBar(state: AppState, type: ChartType, landscape: Boolean, onRotate: () -> Unit, onType: () -> Unit,
+                          onPickSymbol: () -> Unit, onTrade: (OrderPreset) -> Unit, onExit: () -> Unit) {
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().background(Palette.Bg)) {
+        val wide = maxWidth >= 600.dp
+        val market: @Composable () -> Unit = {
+            IconButton(onClick = onExit, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.Rounded.FullscreenExit, "leave full screen", tint = Palette.Text)
+            }
+            Row(Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onPickSymbol).padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(state.symbol, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                Icon(Icons.Rounded.ExpandMore, "change symbol", tint = Palette.Dim, modifier = Modifier.size(18.dp))
+            }
+            Spacer(Modifier.width(6.dp))
+            Text(if (state.last > 0) state.last.price(state.pd) else "—", color = Palette.change(state.chg),
+                style = MaterialTheme.typography.titleMedium.merge(Numbers), maxLines = 1)
+            Spacer(Modifier.width(6.dp))
+            Text(state.chg.pct(2), color = Palette.change(state.chg), style = MaterialTheme.typography.labelMedium.merge(Numbers),
+                maxLines = 1)
+            if (Repo.remote) {
+                Spacer(Modifier.width(8.dp))
+                val st by com.candlewick.app.core.RemoteLink.status.collectAsState()
+                Pill("VPS", if (st.connected) Palette.Up else Palette.Warn)
+            }
+        }
+        val timeframes: @Composable (Modifier) -> Unit = { mod ->
+            Row(mod.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                for (i in (QUICK_TF + state.tf).distinct().sorted()) Chip(TIMEFRAMES[i], i == state.tf, { Repo.send("setSeries", "tf" to i) })
+            }
+        }
+        val tools: @Composable () -> Unit = {
+            IconButton(onClick = onType, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.Rounded.CandlestickChart, "chart type: ${type.label}", tint = Palette.Text)
+            }
+            IconButton(onClick = onRotate, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.Rounded.ScreenRotation, if (landscape) "turn to portrait" else "turn to landscape", tint = Palette.Text)
+            }
+        }
+        val trade: @Composable () -> Unit = {
+            for ((label, buy) in listOf("Buy" to true, "Sell" to false)) {
+                Box(Modifier.padding(start = 6.dp).clip(RoundedCornerShape(10.dp)).background(if (buy) Palette.Up else Palette.Down)
+                    .clickable { onTrade(OrderPreset(buy)) }.padding(horizontal = 14.dp, vertical = 7.dp)) {
+                    Text(label, color = Color(0xFF07090D), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+        if (wide) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                market()
+                Spacer(Modifier.width(12.dp))
+                timeframes(Modifier.weight(1f))
+                tools()
+                trade()
+            }
+        } else {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 3.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    market()
+                    Spacer(Modifier.weight(1f))
+                    tools()
+                }
+                Row(Modifier.padding(start = 6.dp, bottom = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                    timeframes(Modifier.weight(1f))
+                    trade()
+                }
+            }
+        }
     }
 }
 

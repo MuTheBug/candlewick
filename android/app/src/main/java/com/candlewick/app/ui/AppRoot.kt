@@ -75,6 +75,9 @@ fun AppRoot(initialTab: Tab? = null, beforeTrading: (start: () -> Unit) -> Unit 
     var ai by rememberSaved("open.ai", false)
     var aiTrade by rememberSavedIndex("open.aiTrade")  // an AI strategy being turned into auto trading
     var symbolPicker by rememberSaved("open.symbols", false)
+    // The chart in full screen (no tabs, no system bars); landscape unless you turn the phone back.
+    var fullChart by rememberSaved("chart.full", false)
+    val full = fullChart && tab == Tab.Chart && !settings
     val snackbar = remember { SnackbarHostState() }
     // A pairing code from the server's QR code or a link: open Settings, which asks before connecting.
     val pairCode by com.candlewick.app.ui.settings.PairRequest.code.collectAsState()
@@ -92,9 +95,9 @@ fun AppRoot(initialTab: Tab? = null, beforeTrading: (start: () -> Unit) -> Unit 
             containerColor = Palette.Bg,
             contentWindowInsets = WindowInsets(0),
             snackbarHost = { SnackbarHost(snackbar) },
-            topBar = { if (Repo.remote) com.candlewick.app.ui.settings.VpsStrip(onClick = { settings = true }) },
+            topBar = { if (Repo.remote && !full) com.candlewick.app.ui.settings.VpsStrip(onClick = { settings = true }) },
             bottomBar = {
-                NavigationBar(containerColor = Palette.Surface, tonalElevation = androidx.compose.ui.unit.Dp(0f)) {
+                if (!full) NavigationBar(containerColor = Palette.Surface, tonalElevation = androidx.compose.ui.unit.Dp(0f)) {
                     for (t in Tab.entries) {
                         NavigationBarItem(
                             selected = t == tab,
@@ -131,7 +134,8 @@ fun AppRoot(initialTab: Tab? = null, beforeTrading: (start: () -> Unit) -> Unit 
                         tab = Tab.Chart
                     })
                     Tab.Chart -> ChartScreen(state, onPickSymbol = { symbolPicker = true }, onOpenSettings = { settings = true },
-                        onTrade = { order = it }, onOpenAi = { ai = true }, onOpenPosition = { tab = Tab.Trade })
+                        onTrade = { order = it }, onOpenAi = { ai = true }, onOpenPosition = { tab = Tab.Trade },
+                        full = full, onFull = { fullChart = it })
                     Tab.Trade -> TradeScreen(state, onOpenSettings = { settings = true })
                     Tab.Lab -> LabScreen(state, onShowChart = { tab = Tab.Chart }, beforeTrading = beforeTrading,
                         onOpenAuto = { tab = Tab.Auto })

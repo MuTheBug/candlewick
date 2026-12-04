@@ -77,6 +77,11 @@ void App::keepWindowOnScreen() {
     if (np.x != pos.x || np.y != pos.y) ImGui::SetWindowPos(np);
 }
 
+void App::setChartFull(bool on) {
+    chartFull_ = on;
+    if (window_) SDL_SetWindowFullscreen(window_, on);
+}
+
 ImU32 App::envColor(TradeEnv e) const {
     switch (e) {
         case TradeEnv::Paper: return IM_COL32(86, 156, 255, 255);
@@ -215,8 +220,40 @@ void App::frame() {
                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::PopStyleVar(2);
 
-    drawTopBar();
+    // F11: the chart alone, full screen; Esc leaves it (unless a popup or a text field has the key).
+    if (ImGui::IsKeyPressed(ImGuiKey_F11, false)) setChartFull(!chartFull_);
+    else if (chartFull_ && ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::GetIO().WantTextInput &&
+             !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
+        setChartFull(false);
+
+    if (!chartFull_) drawTopBar();
     drawToolbar();
+
+    auto drawChart = [&](ImVec2 size) {
+        ImGui::BeginChild("##chartArea", size, ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        std::vector<PriceLine> lines;
+        std::vector<ChartMarker> markers;
+        collectChartAnnotations(lines, markers);
+        ensureVerified();
+        StrategyOverlay overlay;
+        bool hasOverlay = buildOverlay(overlay);
+        size_t aiTrades = overlay.trades.size();
+        appendLabOverlay(overlay);
+        hasOverlay = hasOverlay || overlay.trades.size() > aiTrades;
+        chart_.draw(md_, cfg_.chart, lines, markers, hasOverlay ? &overlay : nullptr);
+        ImGui::EndChild();
+    };
+    if (chartFull_) {
+        drawChart(ImGui::GetContentRegionAvail());
+        drawSymbolSearch();
+        ImGui::End();
+        drawIndicatorWindow();
+        drawLabWindow();
+        drawAutoWindow();
+        drawSettingsWindow();
+        drawModals();
+        return;
+    }
 
     ImVec2 avail = ImGui::GetContentRegionAvail();
     if (bottomHeight_ < 0) bottomHeight_ = std::clamp(avail.y * 0.22f, 120.0f, 260.0f);
@@ -225,19 +262,7 @@ void App::frame() {
     bottomHeight_ = std::clamp(bottomHeight_, 110.0f, std::max(110.0f, avail.y * 0.6f));
     float mainH = avail.y - bottomHeight_ - 6;
 
-    ImGui::BeginChild("##chartArea", ImVec2(avail.x - sideWidth_ - 6, mainH), ImGuiChildFlags_None,
-                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    std::vector<PriceLine> lines;
-    std::vector<ChartMarker> markers;
-    collectChartAnnotations(lines, markers);
-    ensureVerified();
-    StrategyOverlay overlay;
-    bool hasOverlay = buildOverlay(overlay);
-    size_t aiTrades = overlay.trades.size();
-    appendLabOverlay(overlay);
-    hasOverlay = hasOverlay || overlay.trades.size() > aiTrades;
-    chart_.draw(md_, cfg_.chart, lines, markers, hasOverlay ? &overlay : nullptr);
-    ImGui::EndChild();
+    drawChart(ImVec2(avail.x - sideWidth_ - 6, mainH));
     ImGui::SameLine(0, 0);
     ImGui::BeginGroup();
     {
@@ -472,6 +497,10 @@ void App::drawToolbar() {
                     ImGui::SetTooltip("Candles on the market's own clock: each one closes once the price has\n"
                                       "moved a fixed amount, so every candle carries the same weight. Quiet hours\n"
                                       "merge into one candle and a burst of news unfolds over several");
+                if (t == ChartType::Tide)
+                    ImGui::SetTooltip("No candles: the trend at every time scale at once. The price is a line\n"
+                                      "colored by the tide, and under it one row per time scale shows whether\n"
+                                      "the move over that span was bigger than noise (gray: it was not)");
                 if (t == ChartType::Proof)
                     ImGui::SetTooltip("Real candles read by evidence: fair value, a noise band, the trend state,\n"
                                       "candles faded by how little they say, signals graded by their own\n"
@@ -561,6 +590,11 @@ void App::drawToolbar() {
     flow(buttonW("Reset view"), st.ItemSpacing.x);
     if (ImGui::Button("Reset view")) chart_.resetView();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Or double-click the chart");
+    const char* fullLabel = chartFull_ ? "Leave full screen" : "Full screen";
+    flow(buttonW(fullLabel), st.ItemSpacing.x);
+    if (ImGui::Button(fullLabel)) setChartFull(!chartFull_);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip(chartFull_ ? "Back to the panels (F11 or Esc)" : "The chart alone, filling the screen (F11; Esc leaves)");
     std::string askText = analyst_.busy() ? aiName(cfg_) + " is working..." : "Ask " + aiName(cfg_);
     const char* askLabel = askText.c_str();
     flow(buttonW(askLabel), 14);

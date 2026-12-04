@@ -304,8 +304,9 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
     val mainTop = 0f
     // Tide: no candles; the price line on top, its spectrum (one row per time scale) under it.
     val tide = if (f.type == ChartType.Tide) f.tide?.takeIf { it.rowOffs.size == it.scales.size && it.rowOffs.isNotEmpty() } else null
-    val specH = if (tide == null) 0f else
-        ((size.height - timeH - paneH * panes.size) * 0.40f).coerceIn(110.dp.toPx(), 280.dp.toPx())
+    val specH = if (tide == null) 0f else  // a little less of a wide, short screen (landscape)
+        ((size.height - timeH - paneH * panes.size) * (if (size.width > size.height * 1.3f) 0.34f else 0.40f))
+            .coerceIn(96.dp.toPx(), 280.dp.toPx())
     val mainH = size.height - timeH - paneH * panes.size - specH
     val showVol = f.showVolume && tide == null
     val barW = plotW / view.count
