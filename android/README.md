@@ -2,9 +2,10 @@
 
 The Candlewick terminal on your phone: charts, trading, the Strategy Lab and the Auto Trader, with
 the same C++ trading engine as the desktop app (backtester, luck checks, risk manager, paper and
-Bybit brokers, watchdog) and a native Kotlin + Jetpack Compose interface designed for touch.
+Bybit brokers, watchdog) and a native Kotlin + Jetpack Compose interface designed for touch. It can
+also run everything on your own VPS, with the phone as its screen and remote control (below).
 
-![The Pulse chart, how pulse candles work, the Proof chart, a strong signal's record, the Strategy Lab on pulse candles, auto-trading an AI strategy after its backtest](docs/screenshots.png)
+![The Tide chart, how Tide works, a turn of the tide and its record, Settings > Run on my VPS, the chart while everything runs on the VPS, the Pulse chart](docs/screenshots.png)
 
 <sub>Rendered by the screenshot test with simulated market data.</sub>
 
@@ -17,11 +18,12 @@ Bybit brokers, watchdog) and a native Kotlin + Jetpack Compose interface designe
 
 Five tabs at the bottom, settings behind the gear on the chart:
 
-- **Chart**: every Bybit market, all 13 timeframes and the twelve chart types of the desktop app:
-  **pulse candles** and the **Proof chart** (both below), candles, hollow candles, **volume candles**,
-  Heikin Ashi, Renko, OHLC bars, line, step line, area and baseline. Volume candles are either time candles whose width follows volume, or
+- **Chart**: every Bybit market, all 13 timeframes and the thirteen chart types of the desktop app:
+  the **Tide chart**, **pulse candles** and the **Proof chart** (all below), candles, hollow candles,
+  **volume candles**, Heikin Ashi, Renko, OHLC bars, line, step line, area and baseline. The
+  full-screen button turns any of them into a landscape chart (below). Volume candles are either time candles whose width follows volume, or
   **equal-volume candles** that close each time the same USDT volume has traded (the average candle
-  volume, or an amount you set). All 22 indicators, your position with its stop, target and
+  volume, or an amount you set). All 24 indicators, your position with its stop, target and
   liquidation price drawn on the chart, backtest trades from the Lab and the AI's example trades.
   Drag to scroll (with fling), pinch to zoom, drag the price axis to stretch it, press and hold for a
   crosshair with the bar's prices, double-tap to go back to the latest bar. Older history loads as you
@@ -34,7 +36,7 @@ Five tabs at the bottom, settings behind the gear on the chart:
   open orders, your fills and the live order book. Switching to Live, and starting trading with
   real money, is one tap on a clear red button in a confirmation (no typing); Live orders ask for
   confirmation too. **Stop everything** cancels all orders and closes all positions.
-- **Lab** (Strategy Lab): backtests about 90 strategies on the chart's market and on the bars the
+- **Lab** (Strategy Lab): backtests about 100 strategies on the chart's market and on the bars the
   chart shows (candles, Heikin-Ashi, Renko bricks, equal-volume or pulse candles), with fees, slippage and
   Bybit's real funding, and the same checks against luck as the desktop app: development periods,
   the luck bar from shuffled prices, nudged settings and the untouched holdout. Optional AI rounds
@@ -49,10 +51,58 @@ Five tabs at the bottom, settings behind the gear on the chart:
   are checked against the real candles and can be drawn on the chart. A suggested strategy has an
   **Auto-trade this strategy** button (see below).
 
+## The Tide chart
+
+A chart with no candles. Pick **Tide** in the chart-type menu (it is first).
+
+A candle chart gives every wiggle the same weight, and a moving average or a trend line looks at one
+time scale chosen in advance. Tide asks one question for every bar and every time scale from 2 to
+256 bars at once: was the move over that span bigger than noise? What is left is where the market
+is really heading, at which time scales, and how sure that is.
+
+- **The line** is the closing price, colored by the tide: green while the trend is up at most time
+  scales, red while it is down, gray while the moves are no bigger than noise.
+- **The spectrum** under it has one row per time scale (15 of them, about half an octave apart):
+  the last 2 bars at the top, the last 256 at the bottom. The labels on the right say how long each
+  one is; on 1h that is 2 hours to 11 days. Each cell is the move over that span, measured in noise
+  units. Dark cells are noise. Faint color is leaning (1 to 2 units: noise alone does that about a
+  third of the time). Solid is clear (2 to 3 units: about 1 time in 22). Bright is very clear (3 or
+  more: about 1 time in 370).
+- **The top row** is the tide's strength, from -1 to +1: how much the scales from 4 to 128 bars agree.
+- **A ring on the line is a turn.** The tide turns up when nearly all of those scales agree the
+  trend is up (strength +0.6), and down at -0.6. A solid ring is strong: earlier turns the same way
+  had already done clearly well on this chart.
+- **Tap a ring** for that turn's card: how the turns before it did and what this one did over the
+  next 10 bars. A turn from the last few bars has **Trade this turn**, which opens the order ticket
+  with a stop of about two typical 10-bar moves.
+- **Press and hold** to read any bar: its close and the tide's strength, and, with your finger on a
+  row of the spectrum, the move over that span and how often noise alone does that.
+- **The strip above the chart** says in plain words which way the tide runs now, where the move is
+  beyond noise and when the last turn was, with the turns' record on this market.
+- **How it works** has the full record: every turn is traded on paper the same way (in at the next
+  bar's open, out 10 bars later, 0.15% costs charged), for all turns, up, down and strong ones, next
+  to the **luck check**: the same chart on the same bars in a random order, where no trend is real.
+
+Each bar's move is measured against the volatility known before it, so a calm week and a wild one
+read alike, and nothing on the chart uses a later bar. The bar that is still forming is drawn but
+never makes a turn.
+
+**How good are the turns?** Tide was measured before it was built, on real histories (EURUSD hourly;
+Google, the S&P 500 and the Nasdaq daily). Turns came about as often on real prices as on shuffled
+ones (12 to 16 per 1,000 bars, against 15 to 17). After 10 bars they had gone the right way 54% of
+the time on EURUSD, 57% on Google, 48% on the S&P 500 and 44% on the Nasdaq: none of these is
+further from a coin flip than chance explains, and no turn earned the strong mark on any of them.
+Other detectors tried on the way (change-point detection, time-series momentum, moving-average
+crossings and a vote of all of them) did no better after costs. So read Tide as a clear picture of
+which way a market leans, at which time scales and how sure that is. It does not make the next turn
+win, and the record in **How it works** tells you how its turns have done on your market. The
+Strategy Lab and the Auto Trader can test and trade the turns (**Tide turns** strategies, followed,
+faded or strong only), with the same luck checks as every other strategy.
+
 ## Pulse candles
 
-A new kind of candle: candles on the market's own clock. Pick **Pulse** in the chart-type menu (it
-is first).
+A new kind of candle: candles on the market's own clock. Pick **Pulse** in the chart-type menu
+(second, after Tide).
 
 An ordinary candle lasts a fixed time, so a quiet night gives a row of meaningless dashes and a burst
 of news is crammed into one giant candle. A pulse candle lasts a fixed amount of **price movement**
@@ -85,7 +135,7 @@ candle; on their own they did not predict the next one in those tests.
 ## The Proof chart
 
 A chart type that shows how much evidence there is behind what you see, so strong signals stand
-out from noise. Pick **Proof** in the chart-type menu (second, after Pulse). Prices are never changed:
+out from noise. Pick **Proof** in the chart-type menu (third, after Pulse). Prices are never changed:
 
 - **Candles** are the real ones, faded when they said little (small, quiet, inside the noise) and
   bold when they moved more than usual.
@@ -116,6 +166,20 @@ The chart loads about 3,000 bars of history for its evidence. The Strategy Lab a
 can trade its strong signals too (**Proof chart strong signals** strategies, at three evidence
 levels), with the same luck checks as every other strategy. Nothing predicts markets: a strong
 signal is evidence from the past, not a promise.
+
+## Full screen and landscape
+
+![The Tide chart in full screen, in landscape](docs/fullscreen.png)
+
+Tap the full-screen button in the chart's header (next to the gear). The chart fills the whole
+screen: the tabs and Android's status and navigation bars go away (swipe from an edge to see them
+for a moment), the phone turns to landscape, and the screen stays on while you watch. Every chart
+type works this way, with your indicators and the same gestures.
+
+A slim bar on top keeps what you need: the market (tap to change it) and its price, the
+timeframes, the chart type, **Buy** and **Sell** (they open the order ticket), and a button that
+turns the chart back to portrait if you prefer it upright, full screen still. Back, or the button at
+the top left, leaves full screen. Close the app in full screen and it opens in full screen again.
 
 ## It remembers where you were
 
@@ -177,6 +241,39 @@ The release APK is signed with the debug key so it installs directly
 (`adb install app/build/outputs/apk/release/app-release.apk`, or copy it to the phone). Use your own
 signing key before publishing it anywhere.
 
+## Run everything on your VPS
+
+With slow or patchy mobile internet, or a phone that cannot stay on, let your own Linux server do
+the work. It runs the same engine all the time: market data, the Auto Trader, the Lab and the AI.
+The phone becomes its screen and remote control. Closing the app, a dead battery or a phone with no
+signal interrupts nothing; the app catches up when it is back.
+
+1. Set up the server with one script: see [server/README.md](../server/README.md). A 1 GB VPS is
+   enough. It prints a pairing code and a QR code.
+2. In the app, open **Settings > Run on my VPS**, paste the code (or tap **Paste**) and tap
+   **Connect**. Or scan the QR code with the phone's camera and open the link.
+3. The app shows the server, its version and whether Bybit can be reached from it, and offers to
+   move this phone's setup there (settings, API keys, strategies and Lab results). If the phone is
+   trading, the trading moves too: the phone stops at the moment it hands over, so your account is
+   never traded from two places. The app then restarts on the server.
+
+From then on, a line at the top of the screen (and a **VPS** chip) says whether the server is
+online. Every screen works as before, and every command runs on the server. It is built for slow
+connections: the chart travels as small changes (a price tick is a few hundred bytes), the app
+holds one quiet connection that the server answers only when something changes, and a command sent
+again after a dropped connection runs only once. **Settings > Run on my VPS** shows the data used.
+
+While paired, a small notification keeps one light connection to the server, so its trades,
+problems and daily summaries reach you as notifications even with the app closed. While the server
+trades, that notification has a **Stop trading on the VPS** button. If the phone is off, the server
+keeps trading and the alerts wait for it (the last 200). For alerts that reach you anywhere, also
+set up Telegram alerts: the server then sends them itself.
+
+**Change address** (in the same place) is for a server whose address changed. **Run on this
+phone** goes back, and can bring the server's setup and trading with it. The pairing code holds the
+access token that controls your trading: keep it private, and see server/README.md for how to make
+a new one. The connection is encrypted, and the app accepts only your server's own key.
+
 ## Running in the background until you stop it
 
 Once trading starts it keeps going until **you** stop it: **Stop trading** in the Auto tab, **Stop
@@ -209,20 +306,26 @@ account, the Auto Trader's state (`auto_state_<env>.json`), the AI history and w
 remembers about where you were (`lab_result.json`, `scan_last.json`, `ai_trade.json`,
 `engine_session.json` and the screens' state) live there too. Uninstalling the app deletes them.
 
+When everything runs on your VPS, the setup you moved there (API keys included) lives in the
+server's data folder, readable only by its service. The phone keeps its own copy, which it uses again
+if you go back to running on the phone. The pairing (address, access token and the server's key) is
+kept in the app's private storage, also excluded from backups.
+
 ## How it is built
 
 ```
 android/app/src/main/
   cpp/           the Android side of the C++ engine
-    engine.*        what the desktop App does, without drawing: settings, market data, brokers,
-                    Strategy Lab, strategy runner, Auto Trader, AI; one thread, JSON commands
-    jni_bridge.cpp  the Kotlin entry points
+    jni_bridge.cpp  the Kotlin entry points into the engine (../src/engine: what the desktop App
+                    does, without drawing: settings, market data, brokers, Strategy Lab, strategy
+                    runner, Auto Trader, AI; one thread, JSON commands; the VPS server runs it too)
     http_android.cpp, ws_android.cpp   net/http.hpp and net/ws_client.hpp through OkHttp
     claude_cli_android.cpp             no Claude Code CLI on Android
   java/com/candlewick/app/
-    core/          Native (JNI), NativeHttp, NativeWs, Repo (state and commands), models
+    core/          Native (JNI), NativeHttp, NativeWs, Repo (state and commands), models,
+                   Remote and Vps (the VPS client: pinned HTTPS, chart changes, retried commands)
     ui/            Compose screens: chart (a custom canvas), markets, trade, lab, auto, AI, settings
-    service/       the foreground service that keeps trading alive
+    service/       the foreground service that keeps trading alive (or listens to your VPS)
 ```
 
 The shared core in `../src` is compiled with the NDK (`cpp/CMakeLists.txt`); only the transports
@@ -239,4 +342,6 @@ tools/build-host-engine.sh
 ./gradlew testDebugUnitTest -PhostNative=$PWD/build/host-engine   # images in app/screens/
 ```
 
-Without `-PhostNative` the test is skipped.
+Without `-PhostNative` the test is skipped. The VPS test pairs with a real `candlewick-server`:
+run `make server` in the repository's root and add `-PcwServer=$PWD/../build/candlewick-server`
+(without it, that test is skipped).

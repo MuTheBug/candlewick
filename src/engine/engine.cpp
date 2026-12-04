@@ -2010,11 +2010,13 @@ void Engine::rebuildChart() {
             tideLuck_ = tide::luckBaseline(disp, ts);
             tideLuckKey_ = lk;
         }
-        // Rounded, so a tick or older history arriving changes only the values that really moved.
+        // The spectrum to one decimal, toward zero: all a screen shows, and a cell's level (it changes
+        // at whole noise units) stays exact. A tick then changes only the values that really moved,
+        // and the first frame over a slow connection is smaller (these rows compress to about 60%).
         json rows = json::array(), scales = json::array();
         for (int k = 0; k < tide::kScales; ++k) {
             rows.push_back(f.data.size());
-            for (float v : td.z[k]) f.data.push_back(std::isfinite(v) ? std::round(v * 100.0) / 100.0 : NAN);
+            for (float v : td.z[k]) f.data.push_back(std::isfinite(v) ? std::trunc(v * 10.0) / 10.0 : NAN);
             scales.push_back({{"bars", tide::kScaleBars[k]}, {"label", tide::scaleText(tide::kScaleBars[k], barSec)}});
         }
         size_t strOff = f.data.size();

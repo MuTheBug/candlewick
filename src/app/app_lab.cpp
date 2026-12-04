@@ -200,7 +200,7 @@ void App::drawLabWindow() {
         if (!lab_.busy()) {
             ImGui::Spacing();
             ImGui::TextWrapped(
-                "The lab backtests about 90 built-in strategy variants on this market's history, then (optionally) "
+                "The lab backtests about 100 built-in strategy variants on this market's history, then (optionally) "
                 "asks %s to design better ones, and backtests those too.\n\n"
                 "How results are judged: strategies are ranked on the development part of the history (the first "
                 "80%%) only. To count as 'validated' a strategy must (1) make money with at least 20 trades and in at "

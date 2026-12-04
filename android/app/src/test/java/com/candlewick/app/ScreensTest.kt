@@ -268,7 +268,9 @@ class ScreensTest {
         val merged = (0 until f.n).sumOf { f.merged(it) }
         println("pulse: ${f.n} candles from $merged real ones, ${"%.2f".format(p.pct)}% each; ${p.characterText} ${p.qualityText}")
         org.junit.Assert.assertTrue((0 until f.n - 1).all { f.fill(it) >= 1.0 })
-        org.junit.Assert.assertTrue(f.fill(f.n - 1) < 1.0 || f.n == 1)
+        // The last one holds the forming real candle: usually still filling, and already full when
+        // that candle has moved it a whole unit (it then closes when the real candle closes).
+        org.junit.Assert.assertTrue(f.fill(f.n - 1) > 0.0)
         org.junit.Assert.assertTrue(f.indexMode)
         compose.onRoot().captureRoboImage("screens/18_pulse_chart.png")
         compose.onAllNodesWithText("How it works").onFirst().performClick()

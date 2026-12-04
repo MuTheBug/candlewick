@@ -100,7 +100,7 @@ fun LabScreen(state: AppState, onShowChart: () -> Unit, beforeTrading: (() -> Un
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Text("Strategy Lab", style = MaterialTheme.typography.titleLarge)
-            Text("Backtests about 90 strategies on this chart, with real costs, and keeps only what beats luck.",
+            Text("Backtests about 100 strategies on this chart, with real costs, and keeps only what beats luck.",
                 color = Palette.Dim, style = MaterialTheme.typography.bodyMedium)
         }
         item {

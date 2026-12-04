@@ -19,8 +19,31 @@ same engine and a touch interface: see [android/README.md](android/README.md).
 **Charts**
 - Every Bybit market: Spot, USDT perpetuals and inverse contracts, with symbol search.
 - All 13 Bybit timeframes: 1m, 3m, 5m, 15m, 30m, 1h, 2h, 4h, 6h, 12h, 1D, 1W, 1M.
-- Twelve chart types: **Pulse** and **Proof** (below), candles, hollow candles, volume candles, Heikin Ashi,
-  Renko (ATR or fixed box size, set with **Box...**), OHLC bars, line, step line, area, baseline.
+- Thirteen chart types: **Tide**, **Pulse** and **Proof** (below), candles, hollow candles, volume candles,
+  Heikin Ashi, Renko (ATR or fixed box size, set with **Box...**), OHLC bars, line, step line, area,
+  baseline.
+- **Full screen** (toolbar button or F11): the chart alone, with the window in full screen. Esc
+  leaves.
+- The **Tide chart** has no candles: it shows the trend at every time scale at once, with moves no
+  bigger than noise grayed out. Each bar's move is divided by the volatility known before it, and
+  for 15 time scales from 2 to 256 bars (about half an octave apart) the sum of those moves over
+  the span, divided by the square root of its length, is a z-score that is about standard normal on
+  pure noise. The price is a line colored by the tide (green when the trend is up at most scales,
+  red when down, gray when no move is bigger than noise). Under it a spectrum has one row per time
+  scale: gray is noise, faint is leaning (1 to 2: noise does that about a third of the time), solid
+  is clear (2 to 3: about 1 time in 22), bright is very clear (3 or more: about 1 time in 370). The
+  tide's strength (-1 to +1) is how much the scales from 4 to 128 bars agree, and the tide turns
+  when it reaches +-0.6 (another turn the same way waits until it has fallen back inside +-0.3).
+  Every turn is paper-traded the same way (next bar's open, out 10 bars later, 0.15% costs) and,
+  like the Proof chart, a turn is **strong** only when the earlier turns that had finished before
+  it had a clearly positive record. The chart keeps that record next to a luck check (the same
+  chart on shuffled bars), hovering a cell reads it, and a plain-words summary says where the tide
+  runs. Measured before it was built on EURUSD hourly and Google, S&P 500 and Nasdaq daily: turns
+  came about as often on real prices as on shuffled ones (12 to 16 per 1,000 bars, against 15 to
+  17), and went the right way over 10 bars 54%, 57%, 48% and 44% of the time; none of that is
+  further from a coin flip than chance explains, and no turn earned the strong mark. Read it as a
+  clear picture of where a market leans, at which time scales and how sure that is, not as a signal
+  that wins.
 - **Pulse candles**, a new kind of candle: candles on the market's own clock. An ordinary candle
   lasts a fixed time, so a quiet night gives a row of meaningless dashes and a burst of news is
   crammed into one giant candle. A pulse candle lasts a fixed amount of **price movement** instead:
@@ -71,15 +94,19 @@ same engine and a touch interface: see [android/README.md](android/README.md).
   price, each indicator, positions, fills, AI drawings and backtest trades, or **Clean chart** in
   one click.
 
+![The Tide chart on the desktop: the price as a line colored by the tide, turn markers, the plain-words summary with the turns' record against the luck check, and the spectrum of 15 time scales from 2h to 11 days](docs/tide-chart.png)
+
+<sub>The desktop Tide chart, rendered from its draw lists with simulated market data.</sub>
+
 ![The Pulse chart on the desktop: solid and faint pulse candles, the forming candle 51% full, and the crosshair showing a pulse candle made of four 1h candles](docs/pulse-chart.png)
 
 <sub>The desktop Pulse chart, rendered from its draw lists with simulated market data.</sub>
 
-**22 indicators** (all parameters editable, any number of copies)
+**24 indicators** (all parameters editable, any number of copies)
 - On the price chart: SMA, EMA, WMA, Hull MA, VWAP (daily), Bollinger Bands, Keltner Channels,
-  Donchian Channels, Supertrend, Parabolic SAR, Ichimoku Cloud.
-- In their own pane: Volume, RSI, MACD, Stochastic, Stochastic RSI, ATR, ADX/DMI, CCI, OBV,
-  Money Flow Index, Williams %R.
+  Donchian Channels, Supertrend, Parabolic SAR, the Proof chart's fair value and noise band, Ichimoku Cloud.
+- In their own pane: Volume, Tide strength, RSI, MACD, Stochastic, Stochastic RSI, ATR, ADX/DMI, CCI,
+  OBV, Money Flow Index, Williams %R.
 
 **Trading** (USDT perpetuals, one-way position mode)
 - **Paper**: a local simulator with a starting balance you choose. Market and limit orders,
@@ -91,9 +118,10 @@ same engine and a touch interface: see [android/README.md](android/README.md).
 - "Stop all" button: stops the autopilot, cancels orders and closes every position.
 
 **Strategy Lab** (toolbar button)
-- Backtests about 90 built-in strategy variants (moving-average crosses, trend pullbacks,
-  Supertrend, Donchian breakouts, RSI and Bollinger reversals, MACD, failed breakouts, the Proof
-  chart's strong signals, trailing-stop and break-even versions...) on up to 10,000 bars of the chart's symbol and timeframe.
+- Backtests 100 built-in strategy variants (moving-average crosses, trend pullbacks, Supertrend,
+  Donchian breakouts, RSI and Bollinger reversals, MACD, failed breakouts, the Proof chart's strong
+  signals, Tide turns (followed, faded, or strong ones only), trailing-stop and break-even
+  versions...) on up to 10,000 bars of the chart's symbol and timeframe.
 - Costs are charged like the exchange would: 0.055% taker fee per side, 0.02% slippage on every
   market fill (0.05% on pairs trading under 100M a day), extra slippage on stop-loss fills in
   proportion to volatility, and Bybit's **real funding history** for the period.
@@ -116,7 +144,7 @@ same engine and a touch interface: see [android/README.md](android/README.md).
 - Optionally asks your AI, in 1 or 2 rounds, to design strategies that beat the best results. The
   AI writes them in a JSON rule format the engine runs, so its ideas are backtested exactly like
   the built-in ones. In round 2 it sees how its first ideas did and refines them.
-- Checks that resist luck. Testing ~90 strategies on one history always finds some that look good
+- Checks that resist luck. Testing ~100 strategies on one history always finds some that look good
   by chance (on random prices the old 70/30 check passed 1 in 7 strategies). Now:
   1. Strategies are ranked on the **development** part (first 80%) only.
   2. They need 20+ trades, a profit overall and in at least **3 of 4 periods** of that part.
@@ -133,7 +161,7 @@ same engine and a touch interface: see [android/README.md](android/README.md).
   holdout statistics, equity curve against buy and hold, and every backtest trade drawn on the chart.
 - **Trade it**: runs the chosen strategy on the chart's symbol on Paper, Demo, Testnet or Live. The
   same rules are checked on every closed bar (no AI call per bar), and every entry goes through the
-  risk manager below. Live needs a typed confirmation.
+  risk manager below. On Live it asks for one confirmation first.
 - The backtester reads signals on closed bars and fills at the next bar's open, so it never uses
   future data. When one bar touches both the stop and the target, it counts the stop.
 
@@ -249,15 +277,16 @@ execution result is written to `journal.jsonl`.
 
 ## Android
 
-The `android/` folder holds Candlewick for Android: charts (all twelve chart types, including
-pulse candles, the Proof chart and equal-volume candles), Paper / Demo / Testnet / Live trading, the Strategy Lab and
+The `android/` folder holds Candlewick for Android: charts (all thirteen chart types, including
+the Tide chart, pulse candles, the Proof chart and equal-volume candles, in full screen and
+landscape if you like), Paper / Demo / Testnet / Live trading, the Strategy Lab and
 the Auto Trader running in the background, built on the same C++ engine as this app with a Kotlin +
 Jetpack Compose interface. It opens where you left off: the screen, your forms, each chart's
 position, the Lab's results and a Lab run that was interrupted. Claude is used through the Anthropic API with your key, since the Claude Code CLI
 does not run on phones. A strategy the AI suggests can be auto-traded: it is turned into rules,
 backtested with the Lab's checks, then pinned in the Auto Trader, which keeps trading in the
-background (also after a restart) until you stop it. Build and install steps are in
-[android/README.md](android/README.md).
+background (also after a restart) until you stop it. Or everything runs on your own VPS, with the
+phone as its screen (below). Build and install steps are in [android/README.md](android/README.md).
 
 ## Run it on your VPS
 
