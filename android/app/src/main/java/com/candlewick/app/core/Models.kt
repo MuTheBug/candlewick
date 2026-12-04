@@ -27,19 +27,25 @@ enum class ChartType(val id: Int, val label: String, val hint: String) {
     Proof(10, "Proof", "Signals graded by their own track record, noise faded, a price cone"),
     Pulse(11, "Pulse", "Candles on the market's own clock: each one closes once the price has moved a fixed amount, " +
         "so every candle carries the same weight"),
-    Tide(12, "Tide", "No candles: the trend at every time scale at once, from minutes to months, with moves no bigger " +
-        "than noise greyed out");
+    Tide(12, "Tide", "Tide bars instead of candles: grey unless the bar's own move beat noise. Under them, the trend at " +
+        "every time scale at once, from minutes to months"),
+    Compass(13, "Compass", "LONG, SHORT or NEUTRAL and what its calls made: a pearl at every close in the color of the " +
+        "call. A side only calls while its own past calls on this market paid");
+
+    /** Compass, Tide, Pulse and Proof have a summary box above the chart. */
+    val hasSummary get() = this == Proof || this == Pulse || this == Tide || this == Compass
 
     companion object {
         fun of(i: Int) = entries.firstOrNull { it.id == i } ?: Candles
-        val menu = listOf(Tide, Pulse, Proof, Candles, Hollow, Volume, HeikinAshi, Renko, Bars, Line, Step, Area, Baseline)
+        val menu = listOf(Compass, Tide, Pulse, Proof, Candles, Hollow, Volume, HeikinAshi, Renko, Bars, Line, Step, Area, Baseline)
     }
 }
 
 val TIMEFRAMES = listOf("1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "12h", "1D", "1W", "1M")
 
+/** [funding]: USDT in the Bybit Funding wallet, which cannot trade (-1 when not checked). */
 data class Account(val valid: Boolean = false, val equity: Double = 0.0, val available: Double = 0.0,
-                   val wallet: Double = 0.0, val upnl: Double = 0.0, val error: String = "")
+                   val wallet: Double = 0.0, val upnl: Double = 0.0, val error: String = "", val funding: Double = -1.0)
 
 data class Position(val symbol: String, val size: Double, val entry: Double, val mark: Double, val leverage: Double,
                     val upnl: Double, val liq: Double, val sl: Double, val tp: Double, val margin: Double, val pd: Int) {
@@ -157,7 +163,7 @@ data class AppState(
                 loading = j.optBoolean("loading"),
                 error = j.optString("marketError"),
                 account = Account(a.optBoolean("valid"), a.optDouble("equity", 0.0), a.optDouble("available", 0.0),
-                    a.optDouble("wallet", 0.0), a.optDouble("upnl", 0.0), a.optString("error")),
+                    a.optDouble("wallet", 0.0), a.optDouble("upnl", 0.0), a.optString("error"), a.optDouble("funding", -1.0)),
                 positions = j.optJSONArray("positions").objects().map {
                     Position(it.optString("symbol"), it.optDouble("size", 0.0), it.optDouble("entry", 0.0),
                         it.optDouble("mark", 0.0), it.optDouble("lev", 1.0), it.optDouble("upnl", 0.0),
@@ -348,6 +354,7 @@ data class TideScale(val bars: Int, val label: String)
 /** The Tide chart: where its rows are in the frame (one per time scale, then strength), and what it says. */
 class TideData(
     val rowOffs: List<Int>, val strOff: Int,
+    val barOff: Int,                         // each bar's own move in noise units (-1: a server without Tide bars)
     val scales: List<TideScale>,
     val bandFirst: Int, val bandLast: Int,   // the scales strength is made of
     val signals: List<TideSignal>,
@@ -366,7 +373,7 @@ class TideData(
             val k = j.optJSONObject("luck") ?: JSONObject()
             val band = j.optJSONArray("band").ints()
             return TideData(
-                j.optJSONArray("rows").ints(), j.optInt("str"),
+                j.optJSONArray("rows").ints(), j.optInt("str"), j.optInt("bar", -1),
                 j.optJSONArray("scales").objects().map { TideScale(it.optInt("bars"), it.optString("label")) },
                 band.getOrElse(0) { 2 }, band.getOrElse(1) { 12 },
                 j.optJSONArray("signals").objects().map {
@@ -380,6 +387,60 @@ class TideData(
                     k.optDouble("avg", 0.0), k.optDouble("strongPer1000", 0.0)),
                 j.optString("verdict"), j.optBoolean("forming"), j.optInt("hold", 10), j.optDouble("turnAt", 0.6),
                 j.optDouble("strongT", 2.0), j.optInt("minSamples", 12), j.optDouble("cost", 0.15),
+            )
+        }
+    }
+}
+
+/** A Compass side's finished calls: how many, how many made money, the average after costs, evidence (mean / SE). */
+data class CompassRecord(val calls: Int = 0, val wins: Int = 0, val avg: Double = 0.0, val t: Double = 0.0, val sum: Double = 0.0) {
+    val rate get() = if (calls > 0) wins.toDouble() / calls else 0.0
+}
+
+/** One call on the chart: made at the close of [start], ended at the close of [end] (the last bar while [open]). */
+data class CompassCall(val side: Int, val start: Int, val end: Int, val entry: Double, val exit: Double, val pct: Double,
+                       val open: Boolean)
+
+/** The same rules on the same moves in a random order, where no trend is real. */
+data class CompassLuck(val runs: Int = 0, val calls: Int = 0, val wins: Int = 0, val avg: Double = 0.0, val follow: Double = 0.0)
+
+/** The Compass chart: LONG, SHORT or NEUTRAL from the trend over 4 to 30 days, and what its calls made. */
+class CompassData(
+    val readingOff: Int,
+    val calls: List<CompassCall>,            // the chart's calls, in bar order
+    val record: CompassRecord,               // the chart's finished calls
+    val longs: CompassRecord, val shorts: CompassRecord,  // every candidate call per side, on paper
+    val longOn: Boolean, val shortOn: Boolean,
+    val now: Int, val nowPct: Double, val nowBars: Int,
+    val follow: Double, val hold: Double,    // % gained following the calls / holding, compounded, after costs
+    val followDrop: Double, val holdDrop: Double,
+    val verdict: String, val reason: String,
+    val warm: Int, val spans: List<Int>,
+    val enterAt: Double, val fee: Double, val funding: Double, val minCalls: Int, val proveT: Double,
+    val luck: CompassLuck,
+    val forming: Boolean,
+) {
+    companion object {
+        fun parse(j: JSONObject?): CompassData? {
+            if (j == null) return null
+            fun rec(o: JSONObject?) = if (o == null) CompassRecord() else
+                CompassRecord(o.optInt("calls"), o.optInt("wins"), o.optDouble("avg", 0.0), o.optDouble("t", 0.0), o.optDouble("sum", 0.0))
+            val k = j.optJSONObject("luck") ?: JSONObject()
+            return CompassData(
+                j.optInt("reading", -1),
+                j.optJSONArray("calls").objects().map {
+                    CompassCall(it.optInt("side"), it.optInt("start"), it.optInt("end"), it.optDouble("entry", 0.0),
+                        it.optDouble("exit", 0.0), it.optDouble("pct", 0.0), it.optBoolean("open"))
+                },
+                rec(j.optJSONObject("record")), rec(j.optJSONObject("longs")), rec(j.optJSONObject("shorts")),
+                j.optBoolean("longOn", true), j.optBoolean("shortOn"),
+                j.optInt("now"), j.optDouble("nowPct", 0.0), j.optInt("nowBars"),
+                j.optDouble("follow", 0.0), j.optDouble("hold", 0.0), j.optDouble("followDrop", 0.0), j.optDouble("holdDrop", 0.0),
+                j.optString("verdict"), j.optString("reason"), j.optInt("warm"), j.optJSONArray("spans").ints(),
+                j.optDouble("enterAt", 0.5), j.optDouble("fee", 0.06), j.optDouble("funding", 0.01), j.optInt("minCalls", 5),
+                j.optDouble("proveT", 1.0),
+                CompassLuck(k.optInt("runs"), k.optInt("calls"), k.optInt("wins"), k.optDouble("avg", 0.0), k.optDouble("follow", 0.0)),
+                j.optBoolean("forming"),
             )
         }
     }
@@ -412,11 +473,25 @@ class ChartFrame(
     val proof: ProofData? = null,
     val pulse: PulseData? = null,
     val tide: TideData? = null,
+    val compass: CompassData? = null,
 ) {
     fun t(i: Int) = data[i]
+    /** Compass: the trend over 4 to 30 days in noise units (NaN while warming up). */
+    fun compassReading(i: Int) = compass?.takeIf { it.readingOff >= 0 }?.let { data[it.readingOff + i] } ?: Double.NaN
+    /** Compass: the call held after each bar's close, +1 LONG, -1 SHORT, 0 NEUTRAL. */
+    val compassCall: IntArray by lazy {
+        val a = IntArray(n)
+        compass?.calls?.forEach { k ->
+            val to = if (k.open) n else minOf(n, k.end)
+            for (i in k.start.coerceAtLeast(0) until to) a[i] = k.side
+        }
+        a
+    }
     /** Tide: the trend over the scale [k] at bar [i] in noise units (NaN while warming up), and strength (-1..+1). */
     fun tideZ(k: Int, i: Int) = tide?.let { data[it.rowOffs[k] + i] } ?: Double.NaN
     fun tideStrength(i: Int) = tide?.let { data[it.strOff + i] } ?: Double.NaN
+    /** Tide bars: the bar's own move since the previous close, in noise units (NaN while warming up). */
+    fun tideBar(i: Int) = tide?.takeIf { it.barOff >= 0 }?.let { data[it.barOff + i] } ?: Double.NaN
     /** Pulse candles: conviction (how one-way the movement inside was), effort (volume per movement, 1 = usual),
      *  how full the candle is (1 = closed), and how many real candles and seconds it took. */
     fun conviction(i: Int) = pulse?.let { data[it.zOff + i] } ?: 0.0
@@ -498,6 +573,7 @@ class ChartFrame(
                 proof = ProofData.parse(j.optJSONObject("proof")),
                 pulse = PulseData.parse(j.optJSONObject("pulse")),
                 tide = TideData.parse(j.optJSONObject("tide")),
+                compass = CompassData.parse(j.optJSONObject("compass")),
             )
         }
     }

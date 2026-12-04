@@ -246,7 +246,34 @@ std::vector<Spec> libraryStrategies() {
         s.entryShort = all({C(sig, Op::Lt, V(-0.5))});
         out.push_back(s);
     }
+    // 17. Compass calls: LONG while the trend over 4 to 30 days is clearly up, out
+    // once it fades; SHORT the mirror way, only where SHORT calls have paid on
+    // these bars. A wide stop guards against a crash between two bars.
+    {
+        Spec s = base("Compass calls (LONG, SHORT or out)", 8.0, 0);
+        Operand call = I("compass", {}, 1);
+        s.entryLong = all({C(call, Op::Gt, V(0.5))});
+        s.exitLong = all({C(call, Op::Lt, V(0.5))});
+        s.entryShort = all({C(call, Op::Lt, V(-0.5))});
+        s.exitShort = all({C(call, Op::Gt, V(-0.5))});
+        out.push_back(s);
+    }
     return out;
+}
+
+std::optional<Spec> libraryStrategy(const std::string& name) {
+    for (auto& s : libraryStrategies())
+        if (s.name == name) return s;
+    return std::nullopt;
+}
+
+std::string chartSignalOf(const Spec& s) {
+    for (const Group* g : {&s.entryLong, &s.entryShort, &s.exitLong, &s.exitShort})
+        for (const Condition& c : g->conditions)
+            for (const Operand* o : {&c.left, &c.right})
+                if (o->kind == Operand::Kind::Indicator && (o->id == "compass" || o->id == "tide" || o->id == "proof"))
+                    return o->id;
+    return "";
 }
 
 }  // namespace cw::bt

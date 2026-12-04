@@ -6,6 +6,8 @@
 #include <cmath>
 
 #include "app/app.hpp"
+
+#include "trading/bybit_broker.hpp"
 #include "core/log.hpp"
 #include "core/util.hpp"
 
@@ -139,6 +141,37 @@ void App::drawTradeTab() {
         ImGui::EndTable();
     }
     if (!acct.error.empty()) ImGui::TextColored(theme::v4(theme::kWarn), "%s", acct.error.c_str());
+    // No money to trade with: why, and the fix where there is one.
+    if (acct.valid && acct.available < 1 && acct.equity < 1) {
+        auto bb = std::dynamic_pointer_cast<BybitBroker>(broker_);
+        auto act = [this, bb](bool demo) {
+            exec_.post([bb, demo] {
+                ActionResult r = demo ? bb->addDemoFunds(100000) : bb->moveFundingToTrading();
+                (r.ok ? logInfo(r.message) : logError(r.message));
+                bb->refresh();
+            });
+        };
+        if (cfg_.env == TradeEnv::Paper) {
+            ImGui::TextColored(theme::v4(theme::kWarn), "Your paper account is empty.");
+            if (ImGui::Button("Reset paper account...")) resetPaperOpen_ = true;
+        } else if (cfg_.env == TradeEnv::Demo && bb) {
+            ImGui::TextColored(theme::v4(theme::kWarn), "Your Bybit Demo account has no USDT. Demo money is free.");
+            if (ImGui::Button("Add 100,000 demo USDT")) act(true);
+        } else if (cfg_.env == TradeEnv::Testnet) {
+            ImGui::TextWrapped("Your Bybit Testnet account has no USDT. Request free test coins on testnet.bybit.com (Assets).");
+        } else if (bb && acct.funding >= 0.01) {
+            ImGui::TextWrapped("Your %s USDT is in the Funding wallet; only the Unified Trading account can trade.",
+                               fmt(acct.funding, 2).c_str());
+            if (ImGui::Button(("Move " + fmt(acct.funding, 2) + " USDT to trading").c_str())) act(false);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Needs the API key's Account Transfer permission; or use the Bybit app: Assets, Transfer.");
+        } else {
+            ImGui::TextWrapped("Your Bybit trading account has no USDT. Deposit USDT, or move it to the Unified Trading "
+                               "account (Bybit app: Assets, Transfer).");
+        }
+    } else if (acct.valid && acct.available < 1) {
+        ImGui::TextDisabled("All margin is in use by open positions and orders.");
+    }
     ImGui::Separator();
 
     if (md_.category() != Category::Linear) {

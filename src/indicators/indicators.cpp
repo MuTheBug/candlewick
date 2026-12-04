@@ -7,6 +7,7 @@
 #include "core/util.hpp"
 #include "indicators/proof.hpp"
 #include "indicators/tide.hpp"
+#include "indicators/compass.hpp"
 
 namespace cw::ind {
 
@@ -795,6 +796,25 @@ std::vector<IndicatorDef> buildRegistry() {
                      o.fixedMax = 1;
                      return o;
                  }});
+    r.push_back({"compass", "Compass reading",
+                 "The trend over the last 4, 7, 14 and 30 days in noise units, averaged. A LONG call starts above "
+                 "+0.5 and ends below 0, a SHORT call the mirror way, and a side only calls while its own paper record "
+                 "on these bars pays (LONG on and SHORT off until 5 finished calls say otherwise). Call is +1 while "
+                 "LONG, -1 while SHORT, 0 while NEUTRAL.",
+                 Pane::Separate, {},
+                 [](const auto& c, const auto&, uint32_t col) {
+                     compass::Output co = compass::compute(c);
+                     Output o;
+                     Series reading(co.reading.begin(), co.reading.end());
+                     o.lines.push_back(line("Reading", reading, col, 1.6f));
+                     auto hidden = line("Call", compass::callSeries(co), kGray);
+                     hidden.hidden = true;
+                     o.lines.push_back(std::move(hidden));
+                     o.levels = {-0.5, 0, 0.5};
+                     o.fixedMin = -2.5;
+                     o.fixedMax = 2.5;
+                     return o;
+                 }});
     r.push_back({"rsi", "Relative Strength Index", "Momentum oscillator 0-100; >70 overbought, <30 oversold.",
                  Pane::Separate, {{"Length", 14, 2, 500, true}},
                  [](const auto& c, const auto& p, uint32_t col) {
@@ -930,7 +950,7 @@ std::string label(const Instance& inst) {
         {"dc", "DC"}, {"rsi", "RSI"}, {"stoch", "Stoch"}, {"stochrsi", "StochRSI"}, {"atr", "ATR"},
         {"adx", "ADX"}, {"cci", "CCI"}, {"obv", "OBV"}, {"mfi", "MFI"}, {"willr", "%R"},
         {"psar", "SAR"}, {"vwap", "VWAP"}, {"ichimoku", "Ichimoku"}, {"supertrend", "Supertrend"},
-        {"macd", "MACD"}, {"volume", "Vol"}, {"proof", "Proof"}, {"tide", "Tide"},
+        {"macd", "MACD"}, {"volume", "Vol"}, {"proof", "Proof"}, {"tide", "Tide"}, {"compass", "Compass"},
     };
     for (const auto& [id, name] : shortNames)
         if (inst.id == id) s = name;

@@ -27,6 +27,7 @@ const char* chartTypeName(ChartType t) {
         case ChartType::Proof: return "Proof";
         case ChartType::Pulse: return "Pulse";
         case ChartType::Tide: return "Tide";
+        case ChartType::Compass: return "Compass";
         case ChartType::Count: break;
     }
     return "?";
@@ -34,7 +35,7 @@ const char* chartTypeName(ChartType t) {
 
 const std::vector<ChartType>& chartTypeMenu() {
     static const std::vector<ChartType> order = {
-        ChartType::Tide,   ChartType::Pulse,  ChartType::Proof,  ChartType::Candles,  ChartType::HollowCandles, ChartType::VolumeCandles,
+        ChartType::Compass, ChartType::Tide, ChartType::Pulse, ChartType::Proof,  ChartType::Candles,  ChartType::HollowCandles, ChartType::VolumeCandles,
         ChartType::HeikinAshi, ChartType::Renko, ChartType::Bars,         ChartType::Line,
         ChartType::StepLine, ChartType::Area,   ChartType::Baseline,
     };
@@ -130,6 +131,7 @@ Config loadConfig() {
             c.chart.localTime = ch.value("localTime", true);
             c.chart.showPositions = ch.value("showPositions", true);
             c.chart.showLegend = ch.value("showLegend", true);
+            c.chart.showSummary = ch.value("showSummary", true);
             c.chart.showGrid = ch.value("showGrid", true);
             c.chart.showCrosshair = ch.value("showCrosshair", true);
             c.chart.showLastPrice = ch.value("showLastPrice", true);
@@ -208,6 +210,9 @@ Config loadConfig() {
             t.searchRenko = a.value("searchRenko", true);
             t.searchVolume = a.value("searchVolume", true);
             t.searchPulse = a.value("searchPulse", true);
+            t.searchCompass = a.value("searchCompass", true);
+            t.searchTide = a.value("searchTide", true);
+            t.searchProof = a.value("searchProof", true);
             t.scanPairs = a.value("scanPairs", true);
         }
         if (j.contains("alerts")) {
@@ -259,6 +264,7 @@ std::string serializeConfig(const Config& c) {
                   {"localTime", c.chart.localTime},
                   {"showPositions", c.chart.showPositions},
                   {"showLegend", c.chart.showLegend},
+                  {"showSummary", c.chart.showSummary},
                   {"showGrid", c.chart.showGrid},
                   {"showCrosshair", c.chart.showCrosshair},
                   {"showLastPrice", c.chart.showLastPrice},
@@ -316,6 +322,9 @@ std::string serializeConfig(const Config& c) {
                       {"searchRenko", t.searchRenko},
                       {"searchVolume", t.searchVolume},
                       {"searchPulse", t.searchPulse},
+                      {"searchCompass", t.searchCompass},
+                      {"searchTide", t.searchTide},
+                      {"searchProof", t.searchProof},
                       {"scanPairs", t.scanPairs}};
     j["alerts"] = {{"telegramChatId", c.alerts.telegramChatId},
                    {"trades", c.alerts.trades},

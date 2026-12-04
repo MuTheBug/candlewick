@@ -28,8 +28,17 @@ public:
     ActionResult setStops(const std::string& symbol, double stopLoss, double takeProfit,
                           const Instrument& ins) override;
 
+    // Bybit Demo trading only: asks Bybit for free demo USDT (at most 100,000 a time).
+    ActionResult addDemoFunds(double usdt);
+    // Moves the USDT in the Funding wallet (where Bybit puts deposits) to the
+    // Unified Trading account, which is the one that trades. Needs the key's
+    // Account Transfer permission.
+    ActionResult moveFundingToTrading();
+
 private:
     bool ensureLeverage(const std::string& symbol, int leverage, std::string* err);
+    // USDT that can move out of the Funding wallet (-1 if Bybit did not say).
+    double queryFunding(std::string* amount, std::string* err);
 
     TradeEnv env_;
     bybit::Rest rest_;
@@ -41,6 +50,16 @@ private:
     std::vector<Order> orders_;
     std::vector<Fill> fills_;
     std::map<std::string, int> leverageSet_;
+    double funding_ = -1;            // last Funding wallet check (USDT), -1 not checked
+    std::string fundingAmount_;      // the same, as Bybit wrote it
+    double lastFundingCheck_ = -1e9; // monotonic seconds
 };
+
+// /v5/account/wallet-balance result -> the account. In isolated margin mode
+// Bybit leaves the account-wide totals empty: then they come from the USDT coin.
+Account parseWalletBalance(const bybit::json& result);
+// /v5/asset/transfer/query-account-coins-balance result -> the USDT that can
+// move out of that wallet (`amount` gets Bybit's own text); -1 if it is not listed.
+double parseFundingUsdt(const bybit::json& result, std::string* amount = nullptr);
 
 }  // namespace cw

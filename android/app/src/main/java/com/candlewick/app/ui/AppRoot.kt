@@ -74,6 +74,7 @@ fun AppRoot(initialTab: Tab? = null, beforeTrading: (start: () -> Unit) -> Unit 
     LaunchedEffect(order) { orderSaved.value = when (order?.buy) { true -> "buy"; false -> "sell"; null -> "" } }
     var ai by rememberSaved("open.ai", false)
     var aiTrade by rememberSavedIndex("open.aiTrade")  // an AI strategy being turned into auto trading
+    var chartTrade by rememberSaved("open.chartTrade", false)  // the open chart's own calls being turned into auto trading
     var symbolPicker by rememberSaved("open.symbols", false)
     // The chart in full screen (no tabs, no system bars); landscape unless you turn the phone back.
     var fullChart by rememberSaved("chart.full", false)
@@ -135,7 +136,7 @@ fun AppRoot(initialTab: Tab? = null, beforeTrading: (start: () -> Unit) -> Unit 
                     })
                     Tab.Chart -> ChartScreen(state, onPickSymbol = { symbolPicker = true }, onOpenSettings = { settings = true },
                         onTrade = { order = it }, onOpenAi = { ai = true }, onOpenPosition = { tab = Tab.Trade },
-                        full = full, onFull = { fullChart = it })
+                        onAutoTrade = { chartTrade = true }, full = full, onFull = { fullChart = it })
                     Tab.Trade -> TradeScreen(state, onOpenSettings = { settings = true })
                     Tab.Lab -> LabScreen(state, onShowChart = { tab = Tab.Chart }, beforeTrading = beforeTrading,
                         onOpenAuto = { tab = Tab.Auto })
@@ -148,10 +149,13 @@ fun AppRoot(initialTab: Tab? = null, beforeTrading: (start: () -> Unit) -> Unit 
         }
     }
 
-    order?.let { preset -> OrderSheet(state, preset) { order = null } }
+    order?.let { preset -> OrderSheet(state, preset, onOpenSettings = { order = null; settings = true }) { order = null } }
     if (ai) AiSheet(state, onOpenSettings = { settings = true }, onAutoTrade = { aiTrade = it; ai = false }) { ai = false }
     aiTrade?.let { index ->
         AiTradeSheet(index, state, beforeTrading = beforeTrading, onOpenAuto = { aiTrade = null; tab = Tab.Auto }) { aiTrade = null }
+    }
+    if (chartTrade) AiTradeSheet(-1, state, beforeTrading = beforeTrading, onOpenAuto = { chartTrade = false; tab = Tab.Auto }) {
+        chartTrade = false
     }
     if (symbolPicker) {
         val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)

@@ -19,6 +19,7 @@ import com.candlewick.app.ui.AppRoot
 import com.candlewick.app.ui.Tab
 import com.candlewick.app.ui.ai.AiSheet
 import com.candlewick.app.ui.ai.AiTradeSheet
+import com.candlewick.app.ui.trade.OrderPreset
 import com.candlewick.app.ui.settings.SettingsScreen
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
@@ -359,6 +360,86 @@ class ScreensTest {
         call("setChart", "type" to 0)  // back to ordinary candles for the next run
     }
 
+    @Test
+    fun a26_compass_chart() {
+        call("setChart", "type" to 13)
+        runBlocking { Repo.loadSettings() }
+        show(Tab.Chart)
+        // Compass reads 30 days and judges itself on up to a year of its calls: it loads that much history.
+        compose.waitUntil(120_000) { Repo.chart.value?.let { it.compass != null && it.n >= 8000 && !it.loading } == true }
+        settle(3000)
+        val f = Repo.chart.value!!
+        val c = f.compass!!
+        assertTrue("warm-up ${c.warm} bars", c.warm in 300 until f.n)
+        assertTrue(f.compassReading(f.n - 1).isFinite())
+        assertTrue((0 until c.warm).all { f.compassReading(it).isNaN() })
+        // Calls take turns, never overlap, and only the last can still be on.
+        assertTrue(c.calls.all { it.side == 1 || it.side == -1 })
+        assertTrue(c.calls.zipWithNext().all { (a, b) -> a.end <= b.start })
+        assertTrue(c.calls.dropLast(1).none { it.open })
+        assertEquals(c.now, c.calls.lastOrNull()?.takeIf { it.open }?.side ?: 0)
+        assertEquals(c.now, f.compassCall[f.n - 1])
+        assertTrue(c.verdict.isNotEmpty())
+        println("compass: ${c.calls.size} calls, record ${c.record}, longs ${c.longs} on=${c.longOn}, shorts ${c.shorts} " +
+            "on=${c.shortOn}, follow ${c.follow}% hold ${c.hold}%, luck ${c.luck}; ${c.verdict} ${c.reason}")
+        compose.onRoot().captureRoboImage("screens/28_compass_chart.png")
+        compose.onAllNodesWithText("How it works").onFirst().performClick()
+        settle(2500)
+        captureScreenRoboImage("screens/29_compass_explained.png")
+    }
+
+    @Test
+    fun a27_compass_call() {
+        val f = Repo.chart.value
+        val c = f?.compass
+        assumeTrue("no Compass chart", f != null && c != null)
+        // The latest finished call, with its card open.
+        val g = c!!.calls.lastOrNull { !it.open } ?: c.calls.lastOrNull()
+        assumeTrue("no call on the Compass chart", g != null)
+        val pick = androidx.compose.runtime.mutableStateOf<Pair<Double, Boolean>?>(f!!.t(g!!.start) to (g.side > 0))
+        compose.setContent {
+            CandlewickTheme {
+                androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides
+                    com.candlewick.app.ui.theme.Palette.Text) {
+                    com.candlewick.app.ui.chart.ChartScreen(Repo.state.value, {}, {}, {}, {}, {}, pick = pick)
+                }
+            }
+        }
+        settle(3000)
+        compose.onAllNodesWithText("Made", substring = true).onFirst().assertExists()
+        compose.onRoot().captureRoboImage("screens/30_compass_call.png")
+    }
+
+    @Test
+    fun a28_compass_auto_trade() {
+        assumeTrue("no Compass chart", Repo.chart.value?.compass != null)
+        // Auto-trade this chart: its calls backtested on this market with the Lab's checks, no AI involved.
+        compose.setContent { CandlewickTheme { AiTradeSheet(-1, Repo.state.value, beforeTrading = { it() }, onOpenAuto = {}) {} } }
+        settle(1000)
+        assertTrue(waitFor(300_000) { call("aiTrade").let { !it.optBoolean("busy") && (it.has("result") || it.optString("error").isNotEmpty()) } })
+        val j = call("aiTrade")
+        assertEquals("Compass", j.optString("chart"))
+        assertEquals("", j.optString("error"))
+        assertEquals("Compass calls (LONG, SHORT or out)", j.optJSONObject("result")?.optString("name"))
+        settle(3000)
+        compose.onAllNodesWithText("Auto-trade the Compass chart").onFirst().assertExists()
+        captureScreenRoboImage("screens/31_compass_auto_trade.png")
+        // A chart without calls of its own says where to go instead.
+        call("setChart", "type" to 0)
+        assertTrue(call("chartTradePrepare").optString("error").contains("Compass, Tide and Proof"))
+    }
+
+    @Test
+    fun a29_balance_help() {
+        // Buy or Sell with no money to trade with: the ticket says why and offers the fix.
+        val s = Repo.state.value
+        val empty = s.copy(account = s.account.copy(valid = true, equity = 0.0, available = 0.0, wallet = 0.0))
+        compose.setContent { CandlewickTheme { com.candlewick.app.ui.trade.OrderSheet(empty, OrderPreset(true)) {} } }
+        settle(2000)
+        compose.onAllNodesWithText("Your paper account is empty").onFirst().assertExists()
+        captureScreenRoboImage("screens/32_balance_help.png")
+    }
+
     /** Full screen in landscape: no tabs, the chart edge to edge with a slim bar; Back leaves it. */
     @Test
     @Config(sdk = [35], qualifiers = "w900dp-h411dp-land-xhdpi")
@@ -437,7 +518,7 @@ class ScreensTest {
             // Only the paired key and token get in.
             val (good, err) = runBlocking { VpsSetup.check(cfg) }
             assertNotNull(err, good)
-            assertEquals("0.5.0", good!!.version)
+            assertEquals("0.6.0", good!!.version)
             val wrongPin = runBlocking { VpsSetup.check(cfg.copy(pin = "A".repeat(43))) }
             assertEquals(PinnedTrust.MISMATCH, wrongPin.second)
             val wrongToken = runBlocking { VpsSetup.check(cfg.copy(token = "B".repeat(43))) }

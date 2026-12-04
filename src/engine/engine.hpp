@@ -31,6 +31,7 @@
 #include "indicators/proof.hpp"
 #include "indicators/pulse.hpp"
 #include "indicators/tide.hpp"
+#include "indicators/compass.hpp"
 #include "market/market_data.hpp"
 #include "trading/paper_broker.hpp"
 
@@ -106,6 +107,7 @@ private:
     nlohmann::json aiTradePrepare(int index);
     nlohmann::json aiTradeJson();
     nlohmann::json aiTradeStart(const nlohmann::json& j);
+    nlohmann::json chartTradePrepare();
     nlohmann::json labPin(const nlohmann::json& j);
     double defaultRiskPct(const bt::Result& r) const;
     void stopAll();
@@ -202,6 +204,8 @@ private:
         std::mutex mu;
         std::string status, error, notes;
         int analysis = -1;
+        std::string chart;   // "Compass", "Tide" or "Proof": it trades that chart's calls ("": an AI answer)
+        int bars = 3000;     // bars of history it is backtested and traded on
         std::string symbol;
         int tfIndex = 5;
         std::optional<bt::StrategyTest> test;
@@ -229,6 +233,8 @@ private:
     std::string proofLuckKey_;     // series and bar count it was computed for
     tide::Luck tideLuck_;          // the Tide chart's turns on shuffled prices
     std::string tideLuckKey_;
+    compass::Luck compassLuck_;    // the Compass chart's calls on shuffled prices
+    std::string compassLuckKey_;
     std::map<int, nlohmann::json> otherTickers_;  // markets of categories the chart is not on
 };
 

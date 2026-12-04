@@ -195,7 +195,15 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
     }
 
     // 2) Backtest every pair on every timeframe, in parallel.
-    const auto lib = libraryStrategies();
+    // The built-in strategies, less the signal charts switched off.
+    std::vector<Spec> lib;
+    for (auto& spec : libraryStrategies()) {
+        const std::string chart = chartSignalOf(spec);
+        if ((chart == "compass" && !s.searchCompass) || (chart == "tide" && !s.searchTide) ||
+            (chart == "proof" && !s.searchProof))
+            continue;
+        lib.push_back(std::move(spec));
+    }
     std::vector<PairWork> works(universe.size());
     std::atomic<size_t> nextPair{0}, donePairs{0};
     auto worker = [&] {

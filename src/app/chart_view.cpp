@@ -243,6 +243,21 @@ void ChartView::rebuild(const MarketData& md, const ChartSettings& s) {
         tide_ = {};
         tideLuckKey_.clear();
     }
+    if (s.type == ChartType::Compass && !disp_.empty()) {
+        const double barSec = md.timeframe().seconds;
+        compass::Settings cs;
+        if (md.category() == Category::Spot) cs.fundingPct8h = 0;  // no funding on spot
+        compass_ = compass::compute(disp_, barSec, cs, disp_.back().t + barSec > nowSeconds());
+        // The luck check runs the chart six more times; redo it when a bar closes or history loads.
+        std::string lk = std::to_string(md.seriesId()) + "|" + std::to_string(disp_.size());
+        if (lk != compassLuckKey_) {
+            compassLuck_ = compass::luckBaseline(disp_, barSec, cs);
+            compassLuckKey_ = lk;
+        }
+    } else if (!compass_.reading.empty()) {
+        compass_ = {};
+        compassLuckKey_.clear();
+    }
     xs_.resize(disp_.size());
     times_.resize(disp_.size());
     closes_.resize(disp_.size());
@@ -438,7 +453,11 @@ void ChartView::draw(MarketData& md, ChartSettings& s, const std::vector<PriceLi
     }
     const double lastX = xs_.back();
     if (needsInitialView_) {
-        xMin_ = lastX - tf_ * 140;
+        // Compass calls last days to weeks: show about six weeks of them.
+        const double back = s.type == ChartType::Compass && !indexMode_
+                                ? std::clamp(45 * 86400.0 / std::max(60, md.timeframe().seconds), 140.0, 1500.0)
+                                : 140.0;
+        xMin_ = lastX - tf_ * back;
         xMax_ = lastX + tf_ * 12;
         needsInitialView_ = false;
     } else if (lastBarX_ >= 0 && lastX > lastBarX_ && xMax_ >= lastBarX_) {
@@ -469,6 +488,10 @@ void ChartView::draw(MarketData& md, ChartSettings& s, const std::vector<PriceLi
     // Tide's record needs history: fetch older bars until there are a few thousand.
     const bool tide = s.type == ChartType::Tide && tide_.strength.size() == disp_.size();
     if (s.type == ChartType::Tide && md.candles().size() < 3000 && !md.historyExhausted() && !md.loading()) md.loadOlder();
+    // Compass reads 30 days and judges each side by its calls before now: up to a year of bars.
+    if (s.type == ChartType::Compass && !md.historyExhausted() && !md.loading() &&
+        static_cast<double>(md.candles().size()) < std::clamp(86400.0 / md.timeframe().seconds * 365, 3000.0, 12000.0))
+        md.loadOlder();
 
     std::vector<const Ind*> panes;
     for (const auto& in : inds_)
@@ -489,6 +512,7 @@ void ChartView::draw(MarketData& md, ChartSettings& s, const std::vector<PriceLi
     showGrid_ = s.showGrid;
     showCrosshair_ = s.showCrosshair;
     showLegend_ = s.showLegend;
+    showSummary_ = s.showSummary;
     hoverIdx_ = hoverX_ >= 0 ? static_cast<long>(indexAt(hoverX_)) : -1;
     if (ImPlot::BeginSubplots("##cw_chart", rows, 1, avail, ImPlotSubplotFlags_NoTitle | ImPlotSubplotFlags_NoMenus,
                               rowRatios_.data())) {
@@ -787,7 +811,8 @@ void ChartView::drawProof(bool under, size_t i0, size_t i1) {
         }
     }
 
-    // Verdict and the chart's own record, bottom left.
+    // Verdict and the chart's own record, bottom left (the Show menu can hide it).
+    if (!showSummary_) return;
     std::vector<std::pair<std::string, ImU32>> rows;
     rows.push_back({p.verdict, theme::kText});
     std::string rec;
@@ -843,10 +868,11 @@ void ChartView::drawPulse(const MarketData& md, size_t i0, size_t i1) {
         dl->AddRectFilled(ImVec2(x - w / 2, y), ImVec2(x - w / 2 + w * static_cast<float>(full), y + 4), theme::kAccent, 2);
         std::string t = fmt(full * 100, 0) + "%";
         ImVec2 ts = ImGui::CalcTextSize(t.c_str());
-        dl->AddText(ImVec2(x - ts.x / 2, y + 6), theme::kTextDim, t.c_str());
+        if (showLegend_) dl->AddText(ImVec2(x - ts.x / 2, y + 6), theme::kTextDim, t.c_str());
     }
 
-    // What the candles say, bottom left.
+    // What the candles say, bottom left (the Show menu can hide it).
+    if (!showSummary_) return;
     std::vector<std::pair<std::string, ImU32>> rows;
     rows.push_back({"Each candle holds the same movement: about " + fmt(pulse::unitPct(pulseUnit_), 2) + "% of the price, as much as " +
                         fmt(pulseSizeUsed_, 0) + " average " + std::string(md.timeframe().label) + " candles.",
@@ -912,6 +938,24 @@ ImU32 cellColor(int lv) {
     return mix(kTideNoise, lv > 0 ? theme::kUp : theme::kDown, t);
 }
 
+// Tide bars: the high-low pill and the close mark, by the bar's own move in noise units.
+constexpr ImU32 kBarNoise = IM_COL32(53, 61, 74, 255);
+constexpr ImU32 kCloseNoise = IM_COL32(174, 181, 194, 255);
+
+ImU32 barColor(int lv) {
+    if (lv == 9) return IM_COL32(34, 41, 53, 255);
+    if (lv == 0) return kBarNoise;
+    float t = std::abs(lv) == 1 ? 0.42f : std::abs(lv) == 2 ? 0.74f : 1.0f;
+    return mix(kBarNoise, lv > 0 ? theme::kUp : theme::kDown, t);
+}
+
+ImU32 closeColor(int lv) {
+    if (lv == 9) return IM_COL32(93, 102, 117, 255);
+    if (lv == 0) return kCloseNoise;
+    ImU32 c = lv > 0 ? theme::kUp : theme::kDown;
+    return std::abs(lv) == 1 ? mix(kCloseNoise, c, 0.6f) : std::abs(lv) == 2 ? c : mix(c, IM_COL32(255, 255, 255, 255), 0.35f);
+}
+
 // How often noise alone moves at least this far either way.
 std::string chanceText(double z) {
     double p = std::erfc(std::fabs(z) / std::sqrt(2.0));
@@ -941,7 +985,7 @@ std::vector<std::string> sentences(const std::string& text) {
 
 }  // namespace
 
-void ChartView::drawTideLine(size_t i0, size_t i1) {
+void ChartView::drawTideLine(size_t i0, size_t i1, float halfW) {
     if (tide_.strength.size() != disp_.size() || i1 <= i0) return;
     ImDrawList* dl = ImPlot::GetPlotDrawList();
     const auto X = [](double x) { return ImPlot::PlotToPixels(x, 0, ImAxis_X1, ImAxis_Y1).x; };
@@ -971,10 +1015,250 @@ void ChartView::drawTideLine(size_t i0, size_t i1) {
         dl->PrimWriteVtx(ImVec2(b.x, bottom), uv, clear);
         dl->PrimWriteVtx(ImVec2(a.x, bottom), uv, clear);
     }
+    // Tide bars: each bar's high-low range as a pill, gray unless the bar's own move (from the previous close)
+    // beat noise; then faint, solid or bright green or red, like the spectrum.
+    const bool bars = tide_.bar.size() == disp_.size();
+    const float w = std::clamp(halfW * 0.86f, 0.5f, 7.0f);
+    const bool thin = w < 1.6f;
+    auto barLevel = [&](size_t i) { return bars ? zLevel(tide_.bar[i]) : 9; };
+    if (bars)
+        for (size_t i = i0; i < to; ++i) {
+            const Candle& c = disp_[i];
+            float x = X(xs_[i]), yh = Y(c.h), yl = Y(c.l);
+            if (yl - yh < 3) {  // a flat bar still shows
+                float m = (yh + yl) / 2;
+                yh = m - 1.5f;
+                yl = m + 1.5f;
+            }
+            ImU32 col = barColor(barLevel(i));
+            if (thin) dl->AddLine(ImVec2(x, yh), ImVec2(x, yl), col, std::max(1.0f, w * 2));
+            else dl->AddRectFilled(ImVec2(x - w, yh), ImVec2(x + w, yl), col, std::min(w, 3.0f));
+        }
+    // The tide line through the closes.
     for (size_t i = from; i < to; ++i) {
         int lv = tideLevel(tide_.strength[i]);
         dl->AddLine(ImVec2(X(xs_[i - 1]), Y(disp_[i - 1].c)), ImVec2(X(xs_[i]), Y(disp_[i].c)), tideLineColor(lv),
                     std::abs(lv) == 2 ? 2.6f : 1.8f);
+    }
+    // Where each bar closed: a bright mark across the pill.
+    if (bars && !thin)
+        for (size_t i = i0; i < to; ++i) {
+            float x = X(xs_[i]), y = Y(disp_[i].c), tw = w + 2.5f, th = std::clamp(halfW * 0.3f, 1.0f, 1.6f);
+            dl->AddRectFilled(ImVec2(x - tw, y - th), ImVec2(x + tw, y + th), closeColor(barLevel(i)));
+        }
+}
+
+namespace {
+
+constexpr ImU32 kCompassNeutral = IM_COL32(128, 137, 152, 255);
+
+ImU32 callColor(int side) { return side > 0 ? theme::kUp : side < 0 ? theme::kDown : kCompassNeutral; }
+
+std::string pctText(double v, int d = 1) { return std::string(v >= 0 ? "+" : "-") + fmt(std::fabs(v), d) + "%"; }
+
+// A triangle pointing up (LONG) or down (SHORT) with its tip at `tip`.
+void callArrow(ImDrawList* dl, ImVec2 tip, int side, float size, ImU32 col) {
+    float d = side > 0 ? 1.0f : -1.0f;
+    ImVec2 a(tip.x - size, tip.y + d * size * 1.5f), b(tip.x + size, tip.y + d * size * 1.5f);
+    dl->AddTriangleFilled(tip, a, b, col);
+    dl->AddTriangle(tip, a, b, IM_COL32(10, 12, 16, 200), 1.0f);
+}
+
+}  // namespace
+
+void ChartView::drawCompass(size_t i0, size_t i1, float halfW) {
+    const size_t n = disp_.size();
+    if (compass_.call.size() != n || n == 0 || i1 <= i0) return;
+    ImDrawList* dl = ImPlot::GetPlotDrawList();
+    const auto X = [](double x) { return ImPlot::PlotToPixels(x, 0, ImAxis_X1, ImAxis_Y1).x; };
+    const auto Y = [](double v) { return ImPlot::PlotToPixels(0, v, ImAxis_X1, ImAxis_Y1).y; };
+    const size_t to = std::min(n, i1 + 1);
+    const size_t from = i0 > 0 ? i0 - 1 : 0;
+
+    // Each call's lane: between its entry and the closes, green where the call was ahead, red where behind.
+    for (const auto& k : compass_.calls) {
+        if (!k.shown) continue;
+        const size_t end = k.open ? n - 1 : k.end;
+        if (end < from || k.start >= to) continue;
+        const float ye = Y(k.entry);
+        // Plain triangles without anti-aliased edges, so neighbouring pieces meet without seams.
+        const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
+        for (size_t j = std::max(k.start, from); j < std::min(end, to - 1); ++j) {
+            ImVec2 a(X(xs_[j]), Y(disp_[j].c)), b(X(xs_[j + 1]), Y(disp_[j + 1].c));
+            const double da = k.side * (disp_[j].c - k.entry), db = k.side * (disp_[j + 1].c - k.entry);
+            auto quad = [&](ImVec2 p, ImVec2 q, bool ahead) {
+                const ImU32 col = withAlpha(ahead ? theme::kUp : theme::kDown, 48);
+                dl->PrimReserve(6, 4);
+                const auto v = static_cast<ImDrawIdx>(dl->_VtxCurrentIdx);
+                for (int t : {0, 1, 2, 0, 2, 3}) dl->PrimWriteIdx(static_cast<ImDrawIdx>(v + t));
+                dl->PrimWriteVtx(p, uv, col);
+                dl->PrimWriteVtx(q, uv, col);
+                dl->PrimWriteVtx(ImVec2(q.x, ye), uv, col);
+                dl->PrimWriteVtx(ImVec2(p.x, ye), uv, col);
+            };
+            if ((da >= 0) == (db >= 0)) {
+                quad(a, b, da >= 0);
+            } else {
+                float f = static_cast<float>(da / (da - db));  // where it crossed the entry
+                ImVec2 m(a.x + (b.x - a.x) * f, ye);
+                quad(a, m, da >= 0);
+                quad(m, b, db >= 0);
+            }
+        }
+        // The entry price across the call.
+        float x0 = X(xs_[k.start]), x1 = X(xs_[end]);
+        dashedH(dl, x0, x1, ye, withAlpha(callColor(k.side), 150), 5, 4, 1.2f);
+    }
+
+    // The path through the closes in the color of the call held after each close.
+    for (size_t j = std::max<size_t>(1, from); j < to; ++j) {
+        const int side = compass_.call[j - 1];
+        dl->AddLine(ImVec2(X(xs_[j - 1]), Y(disp_[j - 1].c)), ImVec2(X(xs_[j]), Y(disp_[j].c)),
+                    side == 0 ? withAlpha(kCompassNeutral, 150) : callColor(side), side == 0 ? 1.4f : 2.0f);
+    }
+
+    // Pearls: one per close, solid while a call is on, hollow and small while NEUTRAL.
+    const float r = std::clamp(halfW * 0.85f, 1.0f, 5.0f);
+    if (r >= 1.6f)
+        for (size_t j = i0; j < to; ++j) {
+            const int side = compass_.call[j];
+            ImVec2 c(X(xs_[j]), Y(disp_[j].c));
+            if (side == 0) {
+                dl->AddCircleFilled(c, r * 0.8f, theme::kChartBg);
+                dl->AddCircle(c, r * 0.8f, withAlpha(kCompassNeutral, 210), 0, 1.2f);
+            } else {
+                dl->AddCircleFilled(c, r, callColor(side));
+            }
+        }
+
+    // Where each call was made: an arrow pointing its way, just past the pearl.
+    const float as = std::clamp(halfW * 0.9f, 5.0f, 8.0f);
+    for (const auto& k : compass_.calls) {
+        if (!k.shown || k.start < i0 || k.start >= to) continue;
+        ImVec2 c(X(xs_[k.start]), Y(disp_[k.start].c));
+        float off = r + 3;
+        callArrow(dl, ImVec2(c.x, k.side > 0 ? c.y + off : c.y - off), k.side, as, callColor(k.side));
+    }
+}
+
+void ChartView::drawCompassMarks(size_t i0, size_t i1) {
+    const size_t n = disp_.size();
+    if (compass_.call.size() != n || n == 0) return;
+    ImDrawList* dl = ImPlot::GetPlotDrawList();
+    const auto X = [](double x) { return ImPlot::PlotToPixels(x, 0, ImAxis_X1, ImAxis_Y1).x; };
+    const auto Y = [](double v) { return ImPlot::PlotToPixels(0, v, ImAxis_X1, ImAxis_Y1).y; };
+    const ImVec2 pos = ImPlot::GetPlotPos(), size = ImPlot::GetPlotSize();
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const compass::Call* hot = nullptr;
+
+    // What each finished call made, at its exit; the open one at the last bar.
+    float lastRight = -1e9f;
+    for (const auto& k : compass_.calls) {
+        if (!k.shown) continue;
+        const size_t end = k.open ? n - 1 : k.end;
+        if (end < i0 || end >= i1 + 1 || end >= n) continue;
+        ImVec2 c(X(xs_[end]), Y(disp_[end].c));
+        const bool won = k.pnlPct > 0;
+        const ImU32 col = won ? theme::kUp : theme::kDown;
+        std::string t = k.open ? std::string(compass::callWord(k.side)) + " " + pctText(k.pnlPct) : pctText(k.pnlPct);
+        ImVec2 ts = ImGui::CalcTextSize(t.c_str());
+        // Above the path when the price ended above the entry, below otherwise.
+        const bool above = disp_[end].c >= k.entry;
+        ImVec2 a(c.x - ts.x / 2 - 4, above ? c.y - ts.y - 14 : c.y + 10);
+        if (k.open) a.x = std::min(a.x, pos.x + size.x - ts.x - 12);
+        if (!k.open) dl->AddRectFilled(ImVec2(c.x - 3, c.y - 3), ImVec2(c.x + 3, c.y + 3), col);  // where it ended
+        if (a.x > lastRight + 4 || k.open) {
+            ImVec2 b(a.x + ts.x + 8, a.y + ts.y + 4);
+            dl->AddRectFilled(a, b, k.open ? withAlpha(callColor(k.side), 235) : IM_COL32(16, 19, 26, 225), 4);
+            if (!k.open) dl->AddRect(a, b, withAlpha(col, 200), 4);
+            dl->AddText(ImVec2(a.x + 4, a.y + 2), k.open ? IM_COL32(10, 12, 16, 255) : col, t.c_str());
+            lastRight = b.x;
+        }
+        float dx = mouse.x - c.x, dy = mouse.y - c.y;
+        if (dx * dx + dy * dy < 12 * 12) hot = &k;
+    }
+    for (const auto& k : compass_.calls) {
+        if (!k.shown || k.start < i0 || k.start >= i1 || k.start >= n) continue;
+        float dx = mouse.x - X(xs_[k.start]), dy = mouse.y - Y(disp_[k.start].c);
+        if (dx * dx + dy * dy < 14 * 14) hot = &k;
+    }
+    // A call under the mouse: its bars and what it made, after costs.
+    if (hot && ImPlot::IsPlotHovered()) {
+        const compass::Call& k = *hot;
+        const size_t end = k.open ? n - 1 : k.end;
+        float x0 = X(xs_[k.start]), x1 = X(xs_[end]);
+        dl->AddRectFilled(ImVec2(x0, pos.y), ImVec2(std::max(x1, x0 + 2), pos.y + size.y), withAlpha(callColor(k.side), 18));
+        const bool local = ImPlot::GetStyle().UseLocalTime;
+        std::string tip = std::string(compass::callWord(k.side)) + " call, made " + fmtTime(times_[k.start], local) +
+                          " at " + fmt(k.entry, priceDecimals_) + "\n";
+        if (k.open)
+            tip += "Still on: " + pctText(k.pnlPct, 2) + " so far after costs (" +
+                   compass::durationText(static_cast<double>(n - 1 - k.start) * tf_) + ").";
+        else
+            tip += "Ended " + fmtTime(times_[end], local) + " at " + fmt(k.exit, priceDecimals_) + ": " + pctText(k.pnlPct, 2) +
+                   " after fees and funding (" + compass::durationText(static_cast<double>(end - k.start) * tf_) + ").";
+        ImGui::SetTooltip("%s", tip.c_str());
+    }
+
+    // The call now, big, and its record, bottom left (the Show menu can hide it).
+    if (!showSummary_) return;
+    const compass::Output& o = compass_;
+    ImFont* font = ImGui::GetFont();
+    const float big = ImGui::GetFontSize() * 1.9f;
+    const std::string word = compass::callWord(o.now);
+    const std::string pctNow = o.now != 0 ? "  " + pctText(o.nowPct) : "";
+    std::vector<std::pair<std::string, ImU32>> rows;
+    if (o.now != 0)
+        rows.push_back({"for " + compass::durationText(static_cast<double>(o.nowBars) * tf_) + ", since " +
+                            fmt(o.calls.empty() ? 0.0 : disp_[n - 1 - o.nowBars].c, priceDecimals_),
+                        theme::kTextDim});
+    else if (!o.reason.empty())
+        rows.push_back({o.reason, theme::kTextDim});
+    const compass::Record& rec = o.record;
+    if (rec.calls > 0)
+        rows.push_back({"Its calls here: " + std::to_string(rec.calls) + ", " + fmt(100.0 * rec.wins / rec.calls, 0) +
+                            "% won, " + pctText(rec.avgPct, 2) + " a call on average after costs",
+                        rec.avgPct > 0 ? theme::kText : theme::kWarn});
+    else
+        rows.push_back({"No call has finished here yet.", theme::kTextDim});
+    if (rec.calls > 0)
+        rows.push_back({"Following them " + pctText(o.followPct) + " (worst drop " + fmt(o.followDrop, 0) + "%), holding " +
+                            pctText(o.holdPct) + " (worst drop " + fmt(o.holdDrop, 0) + "%)",
+                        theme::kTextDim});
+    if (compassLuck_.runs > 0 && compassLuck_.calls > 0)
+        rows.push_back({"Same rules on shuffled prices, where no trend is real: " + pctText(compassLuck_.avgPct, 2) + " a call",
+                        theme::kTextDim});
+    rows.push_back({std::string("LONG ") + (o.longOn ? "on" : "off") + ", SHORT " + (o.shortOn ? "on" : "off") +
+                        ": a side only calls while its own past calls here paid.",
+                    theme::kTextDim});
+    const float lh = ImGui::GetTextLineHeightWithSpacing();
+    const ImVec2 bigSize = font->CalcTextSizeA(big, FLT_MAX, 0, (word + pctNow).c_str());
+    float w = bigSize.x + big * 0.9f;
+    for (const auto& r : rows) w = std::max(w, ImGui::CalcTextSize(r.first.c_str()).x);
+    const float hgt = bigSize.y + 4 + lh * static_cast<float>(rows.size());
+    float y = pos.y + size.y - 10 - hgt;
+    ImVec2 b0(pos.x + 6, y - 6), b1(pos.x + 20 + w, y + hgt + 2);
+    // Under the mouse it fades, so the chart behind it shows.
+    const bool faded = mouse.x >= b0.x && mouse.x <= b1.x && mouse.y >= b0.y && mouse.y <= b1.y;
+    auto fade = [&](ImU32 c) { return faded ? withAlpha(c, 70) : c; };
+    dl->AddRectFilled(b0, b1, IM_COL32(16, 19, 26, faded ? 40 : 215), 5);
+    const ImU32 col = fade(callColor(o.now));
+    float x = pos.x + 12;
+    if (o.now != 0) {
+        callArrow(dl, ImVec2(x + big * 0.32f, o.now > 0 ? y + big * 0.18f : y + big * 0.82f), o.now, big * 0.3f, col);
+    } else {
+        dl->AddRectFilled(ImVec2(x + big * 0.1f, y + big * 0.32f), ImVec2(x + big * 0.54f, y + big * 0.68f), col, 2);
+    }
+    x += big * 0.8f;
+    dl->AddText(font, big, ImVec2(x, y), col, word.c_str());
+    if (!pctNow.empty()) {
+        float wx = font->CalcTextSizeA(big, FLT_MAX, 0, word.c_str()).x;
+        dl->AddText(font, big, ImVec2(x + wx, y), fade(o.nowPct >= 0 ? theme::kUp : theme::kDown), pctNow.c_str());
+    }
+    y += bigSize.y + 4;
+    for (const auto& r : rows) {
+        dl->AddText(ImVec2(pos.x + 12, y), fade(r.second), r.first.c_str());
+        y += lh;
     }
 }
 
@@ -1032,7 +1316,8 @@ void ChartView::drawTideTurns(size_t i0, size_t i1) {
         ImGui::SetTooltip("%s", tip.c_str());
     }
 
-    // The verdict and the chart's own record, bottom left.
+    // The verdict and the chart's own record, bottom left (the Show menu can hide it).
+    if (!showSummary_) return;
     std::vector<std::pair<std::string, ImU32>> rows;
     for (const std::string& line : sentences(tide_.verdict)) rows.push_back({line, theme::kText});
     const tide::Record& a = tide_.all;
@@ -1147,9 +1432,11 @@ void ChartView::drawTideSpectrum(bool bottom) {
             }
         }
     }
-    ImVec2 ts = ImGui::CalcTextSize(reading.c_str());
-    dl->AddRectFilled(ImVec2(pos.x + 4, pos.y + 2), ImVec2(pos.x + 14 + ts.x, pos.y + 6 + ts.y), IM_COL32(13, 16, 21, 215), 3);
-    dl->AddText(ImVec2(pos.x + 9, pos.y + 4), readingCol, reading.c_str());
+    if (showLegend_ || readingCol == theme::kText) {  // the idle hint goes with the legend; a reading always shows
+        ImVec2 ts = ImGui::CalcTextSize(reading.c_str());
+        dl->AddRectFilled(ImVec2(pos.x + 4, pos.y + 2), ImVec2(pos.x + 14 + ts.x, pos.y + 6 + ts.y), IM_COL32(13, 16, 21, 215), 3);
+        dl->AddText(ImVec2(pos.x + 9, pos.y + 4), readingCol, reading.c_str());
+    }
     ImPlot::PopPlotClipRect();
     drawCrosshair(false, bottom, false);
     ImPlot::EndPlot();
@@ -1160,16 +1447,19 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
     if (!ImPlot::BeginPlot("##main", ImVec2(-1, 0), kPlotFlags)) return;
     auto [i0, i1] = visibleRange();
     dateOnlyLabels_ = i1 > i0 && times_[i1 - 1] - times_[i0] > 3 * 86400.0;
+    const bool compassOn = s.type == ChartType::Compass && compass_.call.size() == disp_.size();
     const bool lineType = s.type == ChartType::Line || s.type == ChartType::StepLine || s.type == ChartType::Area ||
-                          s.type == ChartType::Baseline || s.type == ChartType::Tide;
-    const bool showVolume = s.showVolume && s.type != ChartType::Tide;  // Tide: just the line and its spectrum
+                          s.type == ChartType::Baseline || s.type == ChartType::Tide || s.type == ChartType::Compass;
+    // Tide: just the bars and its spectrum. Compass: just the pearls and the calls.
+    const bool showVolume = s.showVolume && s.type != ChartType::Tide && s.type != ChartType::Compass;
 
     // Visible price range for auto-scaling.
     double lo = INFINITY, hi = -INFINITY, maxVol = 0;
+    const bool closesOnly = lineType && s.type != ChartType::Tide;  // Tide draws each bar's high-low range
     for (size_t i = i0; i < i1; ++i) {
         const Candle& c = disp_[i];
-        lo = std::min(lo, lineType ? c.c : c.l);
-        hi = std::max(hi, lineType ? c.c : c.h);
+        lo = std::min(lo, closesOnly ? c.c : c.l);
+        hi = std::max(hi, closesOnly ? c.c : c.h);
         maxVol = std::max(maxVol, c.v);
     }
     for (const auto& in : inds_) {
@@ -1184,6 +1474,14 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
                 lo = std::min(lo, v);
                 hi = std::max(hi, v);
             }
+        }
+    }
+    if (compassOn) {
+        // Keep the entry of every call made on screen in view: its lane is drawn against it.
+        for (const auto& k : compass_.calls) {
+            if (!k.shown || k.start < i0 || k.start >= i1) continue;
+            lo = std::min(lo, k.entry);
+            hi = std::max(hi, k.entry);
         }
     }
     if (s.type == ChartType::Proof && proof_.fair.size() == disp_.size()) {
@@ -1353,7 +1651,8 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
             }
             break;
         }
-        case ChartType::Tide: drawTideLine(i0, i1); break;
+        case ChartType::Tide: drawTideLine(i0, i1, halfW); break;
+        case ChartType::Compass: drawCompass(i0, i1, halfW); break;
         default: break;
     }
     ImPlot::PopPlotClipRect();
@@ -1382,6 +1681,7 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
     if (s.type == ChartType::Proof) drawProof(false, i0, i1);
     if (pulseMode_) drawPulse(md, i0, i1);
     if (s.type == ChartType::Tide) drawTideTurns(i0, i1);
+    if (compassOn) drawCompassMarks(i0, i1);
     if (overlay) drawOverlay(*overlay);
 
     // Position / order / stop lines.
@@ -1438,6 +1738,12 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
     double prev = idx > 0 ? disp_[idx - 1].c : c.o;
     double chg = prev != 0 ? (c.c - prev) / prev * 100 : 0;
     ImU32 cc = c.c >= c.o ? theme::kUp : theme::kDown;
+    // A Tide bar is colored by its own move against noise, not by its open.
+    const double barZ = s.type == ChartType::Tide && idx < tide_.bar.size() ? static_cast<double>(tide_.bar[idx]) : kNaN;
+    if (s.type == ChartType::Tide) {
+        int lv = zLevel(barZ);
+        cc = lv == 0 || lv == 9 ? theme::kText : closeColor(lv);
+    }
     float lh = ImGui::GetTextLineHeightWithSpacing();
     TextRun r{dl, ImVec2(plotPos.x + 8, plotPos.y + 6)};
     r.put(md.symbol(), theme::kText);
@@ -1471,9 +1777,18 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
     }
     float y = plotPos.y + 6 + lh;
     if (s.type == ChartType::Tide && idx < tide_.strength.size()) {
-        // The tide on this bar.
+        // This bar's own move against noise, then the tide on it.
         double st = tide_.strength[idx];
         TextRun t{dl, ImVec2(plotPos.x + 8, y)};
+        if (isNum(barZ)) {
+            int lv = zLevel(barZ);
+            t.put("Bar ", theme::kTextDim);
+            t.put(std::string(barZ >= 0 ? "up " : "down ") + fmt(std::fabs(barZ), 1) + " noise units, " + tide::zWord(barZ),
+                  lv == 0 ? theme::kTextDim : closeColor(lv));
+        } else {
+            t.put("Bar: warming up", theme::kTextDim);
+        }
+        t.gap(18);
         t.put("Tide ", theme::kTextDim);
         if (!isNum(st)) {
             t.put("warming up", theme::kTextDim);
@@ -1482,6 +1797,24 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
             t.put(std::string(st >= 0 ? "+" : "-") + fmt(std::fabs(st), 2), col);
             t.put(st >= 0.6 ? "  rising tide" : st >= 0.3 ? "  leaning up" : st <= -0.6 ? "  falling tide"
                   : st <= -0.3 ? "  leaning down" : "  slack: no bigger than noise", col);
+        }
+        y += lh;
+    }
+    if (s.type == ChartType::Compass && idx < compass_.call.size()) {
+        // The call held after this bar's close, and the reading it came from.
+        const int cl = compass_.call[idx];
+        const float rd = compass_.reading[idx];
+        TextRun t{dl, ImVec2(plotPos.x + 8, y)};
+        t.put("Call ", theme::kTextDim);
+        t.put(compass::callWord(cl), cl > 0 ? theme::kUp : cl < 0 ? theme::kDown : theme::kText);
+        t.gap(18);
+        t.put("Trend 4-30 days ", theme::kTextDim);
+        if (std::isfinite(rd)) {
+            ImU32 col = rd > 0.5f ? theme::kUp : rd < -0.5f ? theme::kDown : theme::kTextDim;
+            t.put(std::string(rd >= 0 ? "+" : "-") + fmt(std::fabs(rd), 2), col);
+            t.put(rd > 0.5f ? "  up" : rd < -0.5f ? "  down" : "  no clear trend", col);
+        } else {
+            t.put("warming up", theme::kTextDim);
         }
         y += lh;
     }

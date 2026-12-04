@@ -24,6 +24,7 @@
 #include "app/config.hpp"
 #include "indicators/indicators.hpp"
 #include "indicators/proof.hpp"
+#include "indicators/compass.hpp"
 #include "indicators/pulse.hpp"
 #include "indicators/tide.hpp"
 #include "market/market_data.hpp"
@@ -103,9 +104,14 @@ private:
     void drawPulse(const MarketData& md, size_t i0, size_t i1);
     // The Tide chart: the price as a line colored by the tide, where it turned and the
     // verdict (in the main pane), and the spectrum of time scales in a pane of its own.
-    void drawTideLine(size_t i0, size_t i1);
+    void drawTideLine(size_t i0, size_t i1, float halfW);
     void drawTideTurns(size_t i0, size_t i1);
     void drawTideSpectrum(bool bottom);
+    // The Compass chart: each call's lane (green or red against its entry), the path through
+    // the closes in the color of the call, pearls at the closes and the entry marks (`under`);
+    // then the results, the call now and its record over them.
+    void drawCompass(size_t i0, size_t i1, float halfW);
+    void drawCompassMarks(size_t i0, size_t i1);
     void drawCrosshair(bool hoveredHere, bool bottom, bool pricePane);
     void setupX(bool bottom);
     bool chip(const char* text, float right, float bottom, bool active);
@@ -147,6 +153,9 @@ private:
     tide::Output tide_;           // Tide chart, for the bars in disp_
     tide::Luck tideLuck_;         // the same chart on shuffled prices
     std::string tideLuckKey_;     // series and bar count the luck baseline is for
+    compass::Output compass_;     // Compass chart, for the bars in disp_
+    compass::Luck compassLuck_;   // the same calls on shuffled moves
+    std::string compassLuckKey_;  // series and bar count the luck baseline is for
 
     // View state shared by all panes.
     double xMin_ = 0, xMax_ = 1;
@@ -163,7 +172,7 @@ private:
     std::string rowsKey_;         // the layout rowRatios_ was set up for
 
     // Layer switches copied from the settings each frame.
-    bool showGrid_ = true, showCrosshair_ = true, showLegend_ = true;
+    bool showGrid_ = true, showCrosshair_ = true, showLegend_ = true, showSummary_ = true;
 
     // Input state carried from the previous frame.
     bool anyHovered_ = false, mainHovered_ = false, priceAxisHovered_ = false;

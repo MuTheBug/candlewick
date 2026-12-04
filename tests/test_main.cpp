@@ -39,6 +39,7 @@
 #include "bybit/rest.hpp"
 #include "core/util.hpp"
 #include "indicators/indicators.hpp"
+#include "indicators/compass.hpp"
 #include "indicators/proof.hpp"
 #include "indicators/pulse.hpp"
 #include "indicators/tide.hpp"
@@ -48,6 +49,7 @@
 #include "notify/feed.hpp"
 #include "server/frame_delta.hpp"
 #include "server/identity.hpp"
+#include "trading/bybit_broker.hpp"
 #include "trading/paper_broker.hpp"
 #include "trading/risk.hpp"
 
@@ -229,6 +231,39 @@ TEST(ticker_delta_merge) {
     CHECK_NEAR(t.last, 101, 1e-9);
     CHECK_NEAR(t.change24hPct, 2.5, 1e-9);  // kept from the snapshot
     CHECK_NEAR(t.fundingRate, 0.0001, 1e-12);
+}
+
+TEST(bybit_wallet_balance) {
+    // Cross margin: the account-wide totals (USD).
+    json cross = json::parse(R"({"list":[{"accountType":"UNIFIED","totalEquity":"1250.5","totalWalletBalance":"1200",
+        "totalAvailableBalance":"900.25","totalPerpUPL":"50.5","coin":[{"coin":"USDT","walletBalance":"1200"}]}]})");
+    Account a = parseWalletBalance(cross);
+    CHECK(a.valid);
+    CHECK_NEAR(a.equity, 1250.5, 1e-9);
+    CHECK_NEAR(a.available, 900.25, 1e-9);
+    CHECK_NEAR(a.wallet, 1200, 1e-9);
+    CHECK_NEAR(a.upnl, 50.5, 1e-9);
+    // Isolated margin: Bybit leaves the totals empty, so the USDT coin decides (margin held and a loss come off).
+    json iso = json::parse(R"({"list":[{"accountType":"UNIFIED","totalEquity":"","totalWalletBalance":"",
+        "totalAvailableBalance":"","totalPerpUPL":"","coin":[
+          {"coin":"BTC","walletBalance":"1","equity":"1"},
+          {"coin":"USDT","walletBalance":"500","equity":"480","unrealisedPnl":"-20","totalPositionIM":"100",
+           "totalOrderIM":"30","locked":"0"}]}]})");
+    a = parseWalletBalance(iso);
+    CHECK(a.valid);
+    CHECK_NEAR(a.equity, 480, 1e-9);
+    CHECK_NEAR(a.wallet, 500, 1e-9);
+    CHECK_NEAR(a.upnl, -20, 1e-9);
+    CHECK_NEAR(a.available, 500 - 130 - 20, 1e-9);
+    // No account at all.
+    CHECK(!parseWalletBalance(json::parse(R"({"list":[]})")).valid);
+    // An empty trading account with the money in Funding: the transferable USDT, as Bybit wrote it.
+    std::string amount;
+    CHECK_NEAR(parseFundingUsdt(json::parse(R"({"accountType":"FUND","balance":[{"coin":"USDC","walletBalance":"5"},
+        {"coin":"USDT","walletBalance":"250.5","transferBalance":"250.12345678"}]})"), &amount), 250.12345678, 1e-9);
+    CHECK(amount == "250.12345678");
+    CHECK_NEAR(parseFundingUsdt(json::parse(R"({"balance":{"coin":"USDT","walletBalance":"7","transferBalance":""}})")), 7, 1e-9);
+    CHECK_NEAR(parseFundingUsdt(json::parse(R"({"balance":[]})")), -1, 1e-9);
 }
 
 // ---- indicators ------------------------------------------------------------
@@ -1923,7 +1958,7 @@ TEST(auto_bar_types_shadows_and_state) {
     if (oldHome) setenv("XDG_CONFIG_HOME", keep.c_str(), 1);
     else unsetenv("XDG_CONFIG_HOME");
     std::filesystem::remove_all(dir);
-    CHECK(chartTypeMenu().front() == ChartType::Tide);  // the newest chart type comes first
+    CHECK(chartTypeMenu().front() == ChartType::Compass);  // the newest chart type comes first
     CHECK(chartTypeMenu().size() == static_cast<size_t>(ChartType::Count));  // every type is in the menu
 }
 
@@ -2159,6 +2194,235 @@ TEST(tide_words_and_luck) {
     CHECK(tide::compute(std::vector<Candle>(2)).verdict == "Not enough bars yet.");
     auto warm = tide::compute(garchCandles(100, 2));
     CHECK(warm.verdict.find("Warming up") == 0);
+}
+
+TEST(tide_bars_are_each_bars_own_move) {
+    // A Tide bar's color is its own move from the previous close in noise units:
+    // two of them make the 2-bar scale, a jump is "very clear", and no bar sees the future.
+    std::vector<Candle> c = randomCandles(700, 21);
+    c[650].c = c[649].c * 1.08;  // one big jump up
+    c[650].h = std::max(c[650].h, c[650].c);
+    auto o = tide::compute(c, {}, 3600);
+    CHECK(o.bar.size() == c.size());
+    CHECK(std::isnan(o.bar[0]));
+    size_t checked = 0;
+    for (size_t i = 100; i < c.size(); ++i) {
+        if (!std::isfinite(o.bar[i]) || !std::isfinite(o.bar[i - 1]) || !std::isfinite(o.z[0][i])) continue;
+        CHECK_NEAR(o.z[0][i], (o.bar[i] + o.bar[i - 1]) / std::sqrt(2.0), 1e-3);  // kScaleBars[0] == 2
+        ++checked;
+    }
+    CHECK(checked > 500);
+    CHECK(o.bar[650] > 3);
+    CHECK(std::string(tide::zWord(o.bar[650])) == "very clear");
+    std::vector<Candle> part(c.begin(), c.begin() + 400);
+    auto p = tide::compute(part, {}, 3600);
+    for (size_t i = 0; i < part.size(); ++i)
+        CHECK((std::isnan(p.bar[i]) && std::isnan(o.bar[i])) || std::fabs(p.bar[i] - o.bar[i]) < 1e-6);
+}
+
+// ---- the Compass chart ----------------------------------------------------------
+
+// Daily bars that trend up and down in turns: `legs` legs of `len` bars, each moving `legPct`.
+static std::vector<Candle> trendLegs(int legs, int len, double legPct, double noise, unsigned seed, bool upFirst = true) {
+    std::vector<Candle> c;
+    std::mt19937_64 rng(seed);
+    std::normal_distribution<double> nd(0, 1);
+    double px = 100, t = 1.6e9;
+    for (int i = 0; i < 260; ++i) {  // a quiet start for the warm-up
+        Candle k;
+        k.t = t;
+        t += 86400;
+        k.o = px;
+        px *= std::exp(noise * nd(rng));
+        k.c = px;
+        k.h = std::max(k.o, k.c);
+        k.l = std::min(k.o, k.c);
+        k.v = 1;
+        c.push_back(k);
+    }
+    for (int g = 0; g < legs; ++g) {
+        double drift = std::log(1 + legPct / 100) / len * (((g % 2 == 0) == upFirst) ? 1 : -1);
+        for (int i = 0; i < len; ++i) {
+            Candle k;
+            k.t = t;
+            t += 86400;
+            k.o = px;
+            px *= std::exp(drift + noise * nd(rng));
+            k.c = px;
+            k.h = std::max(k.o, k.c);
+            k.l = std::min(k.o, k.c);
+            k.v = 1;
+            c.push_back(k);
+        }
+    }
+    return c;
+}
+
+TEST(compass_warms_up_and_reads_spans_in_days) {
+    std::vector<Candle> c = randomCandles(300, 4);
+    for (size_t i = 0; i < c.size(); ++i) c[i].t = 1.6e9 + 3600.0 * static_cast<double>(i);
+    auto o = compass::compute(c, 3600);
+    // 4, 7, 14 and 30 days of hourly bars; a reading needs the longest plus 200 bars.
+    CHECK(o.spanBars[0] == 96 && o.spanBars[1] == 168 && o.spanBars[2] == 336 && o.spanBars[3] == 720);
+    CHECK(o.warmBars == 920);
+    for (float v : o.reading) CHECK(std::isnan(v));
+    CHECK(o.now == 0 && o.calls.empty());
+    CHECK(o.verdict == "NEUTRAL");
+    CHECK(o.reason.find("Warming up") == 0);
+    // Daily bars: the spans are the same numbers of bars; weekly bars use them as bar counts too.
+    CHECK(compass::compute(c, 86400).spanBars[3] == 30);
+    CHECK(compass::compute(c, 7 * 86400).spanBars[0] == 4);
+    CHECK(std::string(compass::callWord(1)) == "LONG" && std::string(compass::callWord(-1)) == "SHORT" &&
+          std::string(compass::callWord(0)) == "NEUTRAL");
+    CHECK(compass::durationText(3 * 86400) == "3 days");
+    CHECK(compass::durationText(5 * 3600) == "5 hours");
+    CHECK(compass::durationText(3600) == "1 hour");
+    CHECK(compass::durationText(600) == "10 minutes");
+    CHECK_NEAR(compass::guessBarSeconds(c), 3600, 1e-9);
+}
+
+TEST(compass_follows_trends_and_proves_each_side) {
+    // Long trends up and down: LONG is on from the start; SHORT starts off and comes on
+    // once its own paper calls have made money, and only those calls are on the chart.
+    auto c = trendLegs(14, 60, 35, 0.01, 9);
+    auto o = compass::compute(c, 86400);
+    CHECK(o.longs.calls >= 5 && o.longs.avgPct > 0);
+    CHECK(o.shorts.calls >= 5 && o.shorts.avgPct > 0);
+    CHECK(o.longOn && o.shortOn);
+    int shortsBefore = 0, firstShownShort = -1;
+    for (const auto& k : o.calls) {
+        if (k.side > 0) CHECK(k.shown);  // LONG never lost here
+        if (k.side < 0) {
+            if (k.shown && firstShownShort < 0) firstShownShort = shortsBefore;
+            ++shortsBefore;
+        }
+        CHECK(k.start < k.end || k.open);
+        CHECK(k.start >= o.warmBars);
+    }
+    CHECK(firstShownShort >= 5);  // it had to prove itself first
+    CHECK(o.record.calls > 0 && o.record.avgPct > 0);
+    // The per-bar call is the shown calls, nothing else.
+    for (const auto& k : o.calls) {
+        size_t to = k.open ? c.size() : k.end;
+        for (size_t i = k.start; i < to; ++i)
+            if (k.shown) CHECK(o.call[i] == k.side);
+    }
+    auto series = compass::callSeries(o);
+    CHECK(series.size() == c.size());
+    for (size_t i = 0; i < c.size(); ++i) CHECK(series[i] == o.call[i]);
+    // Following beat holding through the falls, and its worst drop was smaller.
+    CHECK(o.followPct > o.holdPct);
+    CHECK(o.followDrop > o.holdDrop);
+    // A side that may never prove itself makes no calls.
+    compass::Settings off;
+    off.longPrior = false;
+    off.minCalls = 100000;
+    auto none = compass::compute(c, 86400, off);
+    for (auto v : none.call) CHECK(v <= 0);
+    CHECK(none.record.calls == 0 || none.longs.calls > 0);
+}
+
+TEST(compass_is_symmetric) {
+    // Upside down prices give the opposite reading at every bar, and the same calls on the other side.
+    auto c = trendLegs(6, 50, 25, 0.015, 3);
+    std::vector<Candle> m = c;
+    for (auto& k : m) {
+        double o = 1e4 / k.o, h = 1e4 / k.l, l = 1e4 / k.h, cl = 1e4 / k.c;
+        k.o = o;
+        k.h = h;
+        k.l = l;
+        k.c = cl;
+    }
+    compass::Settings both;
+    both.shortPrior = true;
+    both.minCalls = 100000;  // no gating: every candidate is shown
+    auto a = compass::compute(c, 86400, both), b = compass::compute(m, 86400, both);
+    for (size_t i = 0; i < c.size(); ++i) {
+        if (std::isnan(a.reading[i])) {
+            CHECK(std::isnan(b.reading[i]));
+            continue;
+        }
+        CHECK_NEAR(a.reading[i], -b.reading[i], 1e-4);
+        CHECK(a.call[i] == -b.call[i]);
+    }
+    CHECK(a.calls.size() == b.calls.size());
+}
+
+TEST(compass_never_looks_ahead) {
+    // The reading and the calls up to any bar are the same whatever comes after it.
+    auto c = trendLegs(8, 45, 30, 0.02, 17);
+    auto full = compass::compute(c, 86400);
+    for (size_t m : {c.size() / 2, c.size() * 3 / 4, c.size() - 7}) {
+        std::vector<Candle> part(c.begin(), c.begin() + static_cast<long>(m));
+        auto p = compass::compute(part, 86400);
+        for (size_t i = 0; i < m; ++i) {
+            CHECK((std::isnan(p.reading[i]) && std::isnan(full.reading[i])) || p.reading[i] == full.reading[i]);
+            CHECK(p.call[i] == full.call[i]);
+        }
+        for (const auto& k : p.calls) {
+            if (k.open) continue;
+            bool found = false;
+            for (const auto& f : full.calls)
+                if (f.side == k.side && f.start == k.start) {
+                    found = true;
+                    CHECK(f.end == k.end && f.shown == k.shown);
+                    CHECK_NEAR(f.pnlPct, k.pnlPct, 1e-9);
+                }
+            CHECK(found);
+        }
+    }
+    // A still-open last bar gets a reading, but no call starts or ends on it.
+    auto f = compass::compute(c, 86400, {}, true);
+    for (const auto& k : f.calls) {
+        CHECK(k.start < c.size() - 1);
+        if (!k.open) CHECK(k.end < c.size() - 1);
+    }
+    CHECK(std::isfinite(f.reading.back()));
+}
+
+TEST(compass_indicator_strategy_and_luck) {
+    auto c = trendLegs(10, 55, 30, 0.012, 5);
+    const auto* def = ind::find("compass");
+    CHECK(def != nullptr);
+    if (def) {
+        auto out = def->compute(c, {}, 0);
+        CHECK(out.lines.size() == 2);
+        if (out.lines.size() == 2) {
+            CHECK(!out.lines[0].hidden && out.lines[1].hidden);  // the reading shows; the call is for strategies
+            auto o = compass::compute(c);
+            for (size_t i = 0; i < c.size(); ++i) CHECK(out.lines[1].v[i] == o.call[i]);
+        }
+    }
+    bool inLibrary = false;
+    for (const auto& sp : bt::libraryStrategies())
+        if (sp.name.find("Compass") != std::string::npos) inLibrary = true;
+    CHECK(inLibrary);
+    // On shuffled moves there is no trend to follow: the per-call average is far below the real one.
+    auto o = compass::compute(c, 86400);
+    auto luck = compass::luckBaseline(c, 86400, {}, 4);
+    CHECK(luck.runs == 4);
+    CHECK(o.record.avgPct > luck.avgPct);
+}
+
+TEST(chart_strategies_by_name_and_signal) {
+    // "Auto-trade this chart" and the auto panel's chart switches find the charts' own strategies.
+    struct Want {
+        const char* name;
+        const char* chart;
+    };
+    for (const Want& w : {Want{bt::kCompassStrategy, "compass"}, Want{bt::kTideStrategy, "tide"}, Want{bt::kProofStrategy, "proof"}}) {
+        auto sp = bt::libraryStrategy(w.name);
+        CHECK(sp.has_value());
+        if (sp) CHECK(bt::chartSignalOf(*sp) == w.chart);
+    }
+    CHECK(!bt::libraryStrategy("no such strategy").has_value());
+    int charts = 0, plain = 0;
+    for (const auto& sp : bt::libraryStrategies()) (bt::chartSignalOf(sp).empty() ? plain : charts)++;
+    CHECK(charts >= 5);   // Compass, three Tide and three Proof strategies
+    CHECK(plain >= 10);   // the classic strategies read none of the charts
+    // The scan searches the charts unless they are switched off.
+    bt::ScanSettings s;
+    CHECK(s.searchCompass && s.searchTide && s.searchProof);
 }
 
 // ---- Claude through the Anthropic Messages API (local fake server) -----------------------

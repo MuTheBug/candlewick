@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <tuple>
 #include <nlohmann/json.hpp>
 
 #include "ai/prompt.hpp"
@@ -98,6 +99,9 @@ bt::ScanSettings scanSettingsFrom(const Config& cfg) {
     if (a.searchRenko) s.barKinds.push_back(bt::BarSource::Kind::Renko);
     if (a.searchVolume) s.barKinds.push_back(bt::BarSource::Kind::Volume);
     if (a.searchPulse) s.barKinds.push_back(bt::BarSource::Kind::Pulse);
+    s.searchCompass = a.searchCompass;
+    s.searchTide = a.searchTide;
+    s.searchProof = a.searchProof;
     s.bars = a.bars;
     s.universe = a.universe;
     s.minTurnoverMillions = a.minTurnoverMillions;
@@ -755,19 +759,27 @@ void AutoTrader::manageOpen(AutoSlot& slot, const Position& pos, bt::Evaluator& 
     slot.state = std::string("in a ") + (isLong ? "long" : "short");
 }
 
-std::vector<Candle> AutoTrader::closedHistory(const std::string& symbol, int tfIndex) {
+std::vector<Candle> AutoTrader::closedHistory(const std::string& symbol, int tfIndex, int bars) {
     const Timeframe& tf = kTimeframes[static_cast<size_t>(tfIndex)];
-    std::vector<Candle>& h = history_[symbol + "|" + tf.label];
+    const std::string key = symbol + "|" + tf.label;
+    std::vector<Candle>& h = history_[key];
+    // As much history as its backtest used, so indicators, Renko bricks, volume candles and a
+    // chart's own record of its calls match the backtest.
+    const int want = std::max(1000, bars > 0 ? bars : cfg_.autoTrade.bars);
+    int& have = historyWant_[key];
     std::string err;
-    if (h.size() < 300) {
-        // First time: as much history as the scan used, so indicators, Renko bricks and volume candles match the backtest.
-        double& retryAt = historyRetryAt_[symbol + "|" + tf.label];
+    if (h.size() < 300 || want > have) {
+        double& retryAt = historyRetryAt_[key];
         if (monoSeconds() < retryAt) return {};
-        h = bt::fetchHistory(marketRest_, Category::Linear, symbol, tf, std::max(1000, cfg_.autoTrade.bars), &stop_, &err);
-        if (h.size() < 300) {
+        auto got = bt::fetchHistory(marketRest_, Category::Linear, symbol, tf, want, &stop_, &err);
+        if (got.size() < 300) {
             retryAt = monoSeconds() + 60;
             log(symbol + ": could not download " + tf.label + " history (" + (err.empty() ? "too few bars" : err) +
                 "), retrying in a minute");
+            if (h.size() < 300) return {};
+        } else {
+            h = std::move(got);
+            have = want;
         }
     } else {
         for (const auto& k : rest_.klines(Category::Linear, symbol, tf.api, 0, 200, &err)) {
@@ -778,11 +790,13 @@ std::vector<Candle> AutoTrader::closedHistory(const std::string& symbol, int tfI
                     if (h[j].t == k.t) h[j] = k;  // a bar that was still forming last time
             }
         }
-        size_t cap = static_cast<size_t>(std::max(1000, cfg_.autoTrade.bars)) + 500;
+        size_t cap = static_cast<size_t>(std::max(have, want)) + 500;
         if (h.size() > cap) h.erase(h.begin(), h.end() - static_cast<std::ptrdiff_t>(cap));
     }
     std::vector<Candle> closed = h;
     while (!closed.empty() && closed.back().t + tf.seconds > nowSeconds()) closed.pop_back();  // forming bar
+    const size_t keep = static_cast<size_t>(want) + 500;  // this slot's own window
+    if (closed.size() > keep) closed.erase(closed.begin(), closed.end() - static_cast<std::ptrdiff_t>(keep));
     return closed;
 }
 
@@ -1103,6 +1117,7 @@ void AutoTrader::saveState() {
                  {"expect",
                   {{"avgR", s.expect.avgR}, {"maxLossStreak", s.expect.maxLossStreak}, {"maxDrawdownR", s.expect.maxDrawdownR}}},
                  {"riskPct", s.riskPct},
+                 {"historyBars", s.historyBars},
                  {"retiring", s.retiring},
                  {"pinned", s.pinned},
                  {"lastBar", s.lastBar},
@@ -1178,6 +1193,7 @@ void AutoTrader::loadState() {
             json e = sj.value("expect", json::object());
             s.expect = {e.value("avgR", 0.0), e.value("maxLossStreak", 0), e.value("maxDrawdownR", 0.0)};
             s.riskPct = sj.value("riskPct", 0.0);
+            s.historyBars = sj.value("historyBars", 0);
             s.retiring = sj.value("retiring", false);
             s.pinned = sj.value("pinned", false);
             s.lastBar = sj.value("lastBar", 0.0);
@@ -1336,7 +1352,7 @@ void AutoTrader::loop() {
         }
         // Handle closed bars (each pair on its own timeframe).
         double now = nowSeconds();
-        std::vector<std::pair<std::string, int>> due;
+        std::vector<std::tuple<std::string, int, int>> due;  // symbol, timeframe, bars of history
         double nextClose = 0;
         std::string nextLabel;
         {
@@ -1344,7 +1360,7 @@ void AutoTrader::loop() {
             for (const auto& s : st_.slots) {
                 const Timeframe& stf = kTimeframes[static_cast<size_t>(s.tfIndex)];
                 double barStart = std::floor(now / stf.seconds) * stf.seconds;
-                if (s.lastBar < barStart - stf.seconds && now - barStart > 3) due.push_back({s.symbol, s.tfIndex});
+                if (s.lastBar < barStart - stf.seconds && now - barStart > 3) due.push_back({s.symbol, s.tfIndex, s.historyBars});
                 if (nextClose == 0 || barStart + stf.seconds < nextClose) {
                     nextClose = barStart + stf.seconds;
                     nextLabel = stf.label;
@@ -1352,11 +1368,11 @@ void AutoTrader::loop() {
             }
         }
         std::map<int, std::string> barSummary;  // per timeframe
-        for (const auto& [sym, tfi] : due) {
+        for (const auto& [sym, tfi, histBars] : due) {
             if (stop_) break;
             const Timeframe& tf = kTimeframes[static_cast<size_t>(tfi)];
             double lastClosed = std::floor(now / tf.seconds) * tf.seconds - tf.seconds;
-            auto candles = closedHistory(sym, tfi);
+            auto candles = closedHistory(sym, tfi, histBars);
             if (candles.size() < 100 || candles.back().t < lastClosed) continue;  // exchange not caught up yet
             AutoSlot slot;
             {

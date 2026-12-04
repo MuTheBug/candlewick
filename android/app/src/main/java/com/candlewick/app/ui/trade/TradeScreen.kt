@@ -80,7 +80,7 @@ fun TradeScreen(state: AppState, onOpenSettings: () -> Unit) {
                 }
             }, Modifier.fillMaxWidth(), colorOf = { Palette.env(it) })
         }
-        if (!state.hasKeys(state.env)) item {
+        if (!state.hasKeys(state.env) && balanceProblem(state)?.fix != BalanceFix.Keys) item {
             Panel(onClick = onOpenSettings) {
                 Text("Add your ${state.env.label} API keys", style = MaterialTheme.typography.titleMedium, color = Palette.Warn)
                 Text("Settings > Bybit keys. Give them trading permission only, never withdrawals.", color = Palette.Dim,
@@ -99,12 +99,13 @@ fun TradeScreen(state: AppState, onOpenSettings: () -> Unit) {
                     Stat("Unrealized P&L", state.account.upnl.signed(2), Modifier.weight(1f), color = Palette.change(state.account.upnl))
                     Stat("Wallet", state.account.wallet.price(2), Modifier.weight(1f))
                 }
-                if (state.account.error.isNotEmpty()) {
+                if (state.account.error.isNotEmpty() && balanceProblem(state) == null) {
                     Spacer(Modifier.height(8.dp))
                     Text(state.account.error, color = Palette.Down, style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
+        if (balanceProblem(state) != null) item { BalanceHelp(state, onOpenSettings) }
         item {
             Segmented(TradeTab.entries, tab, {
                 when (it) {

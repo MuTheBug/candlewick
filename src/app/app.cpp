@@ -498,9 +498,15 @@ void App::drawToolbar() {
                                       "moved a fixed amount, so every candle carries the same weight. Quiet hours\n"
                                       "merge into one candle and a burst of news unfolds over several");
                 if (t == ChartType::Tide)
-                    ImGui::SetTooltip("No candles: the trend at every time scale at once. The price is a line\n"
-                                      "colored by the tide, and under it one row per time scale shows whether\n"
-                                      "the move over that span was bigger than noise (gray: it was not)");
+                    ImGui::SetTooltip("Tide bars instead of candles: each bar's range and close, gray unless its\n"
+                                      "own move beat noise. A line colored by the tide runs through the closes,\n"
+                                      "and under it one row per time scale shows whether the move over that\n"
+                                      "span was bigger than noise (gray: it was not)");
+                if (t == ChartType::Compass)
+                    ImGui::SetTooltip("LONG, SHORT or NEUTRAL, and what its calls made. A pearl at every close in\n"
+                                      "the color of the call; each call's lane fills green or red against its entry.\n"
+                                      "It follows the trend over 4 to 30 days, and a side only calls while its own\n"
+                                      "past calls on this market paid (after fees and funding)");
                 if (t == ChartType::Proof)
                     ImGui::SetTooltip("Real candles read by evidence: fair value, a noise band, the trend state,\n"
                                       "candles faded by how little they say, signals graded by their own\n"
@@ -632,19 +638,20 @@ void App::drawShowMenu() {
     if (!ImGui::BeginPopup("##showmenu")) return;
     auto& c = cfg_.chart;
     if (ImGui::Button("Show everything")) {
-        c.showVolume = c.showLegend = c.showGrid = c.showCrosshair = c.showLastPrice = true;
+        c.showVolume = c.showLegend = c.showSummary = c.showGrid = c.showCrosshair = c.showLastPrice = true;
         c.showPositions = c.showFills = c.showAiLevels = c.showAiTrades = c.showAiSetup = c.showBacktestTrades = true;
         for (auto& in : c.indicators) in.visible = true;
     }
     ImGui::SameLine();
     if (ImGui::Button("Clean chart (candles only)")) {
-        c.showVolume = c.showLegend = c.showGrid = c.showLastPrice = false;
+        c.showVolume = c.showLegend = c.showSummary = c.showGrid = c.showLastPrice = false;
         c.showPositions = c.showFills = c.showAiLevels = c.showAiTrades = c.showAiSetup = c.showBacktestTrades = false;
         for (auto& in : c.indicators) in.visible = false;
     }
     ImGui::SeparatorText("Chart");
     ImGui::Checkbox("Volume bars", &c.showVolume);
-    ImGui::Checkbox("Legend (OHLC and indicator values)", &c.showLegend);
+    ImGui::Checkbox("Legend (OHLC, readings and indicator values)", &c.showLegend);
+    ImGui::Checkbox("Chart summary (Compass, Tide, Pulse, Proof: what it says, its record)", &c.showSummary);
     ImGui::Checkbox("Grid lines", &c.showGrid);
     ImGui::Checkbox("Crosshair", &c.showCrosshair);
     ImGui::Checkbox("Last price line", &c.showLastPrice);

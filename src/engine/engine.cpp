@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "ai/prompt.hpp"
+#include "backtest/library.hpp"
 #include "bybit/rest.hpp"
 #include "core/log.hpp"
 #include "core/util.hpp"
@@ -388,7 +389,11 @@ json Engine::pinStrategy(AutoSlot slot) {
 }
 
 json Engine::aiTradePrepare(int index) {
-    if (aiTrade_.busy) return {{"ok", true}};
+    if (aiTrade_.busy) {
+        std::lock_guard lock(aiTrade_.mu);
+        if (aiTrade_.analysis == index && aiTrade_.chart.empty()) return {{"ok", true}};
+        return {{"error", "Another strategy is being backtested; wait for it or cancel it first."}};
+    }
     if (index < 0 || index >= static_cast<int>(analyses_.size()) || !analyses_[static_cast<size_t>(index)].strategy)
         return {{"error", "that answer has no strategy"}};
     const Analysis& a = analyses_[static_cast<size_t>(index)];
@@ -433,6 +438,8 @@ json Engine::aiTradePrepare(int index) {
     {
         std::lock_guard lock(aiTrade_.mu);
         aiTrade_.analysis = index;
+        aiTrade_.chart.clear();
+        aiTrade_.bars = 3000;
         aiTrade_.symbol = a.symbol;
         aiTrade_.tfIndex = tf;
         aiTrade_.status = "asking " + name + " to turn the strategy into rules the engine can run...";
@@ -486,6 +493,7 @@ json Engine::aiTradeJson() {
     json o = {{"busy", aiTrade_.busy.load()}, {"status", aiTrade_.status}, {"error", aiTrade_.error}, {"analysis", aiTrade_.analysis},
               {"symbol", aiTrade_.symbol}, {"tf", kTimeframes[static_cast<size_t>(std::clamp(aiTrade_.tfIndex, 0, 12))].label},
               {"notes", aiTrade_.notes}, {"started", aiTrade_.started}, {"env", static_cast<int>(cfg_.env)},
+              {"chart", aiTrade_.chart}, {"barsWanted", aiTrade_.bars},
               {"maxRisk", cfg_.autopilot.limits.maxRiskPerTradePct}};
     if (!aiTrade_.test) return o;
     const auto& t = *aiTrade_.test;
@@ -536,6 +544,7 @@ json Engine::aiTradeStart(const json& j) {
         s.verdict = r.verdict;
         s.expect = {r.train.avgR, r.maxLossStreak, r.maxDrawdownR};
         s.riskPct = std::clamp(j.value("riskPct", defaultRiskPct(r)), 0.05, cfg_.autopilot.limits.maxRiskPerTradePct);
+        if (!aiTrade_.chart.empty()) s.historyBars = aiTrade_.bars;  // a chart's record of its calls needs its history
         aiTrade_.started = true;
         aiTrade_.dirty = true;
     }
@@ -543,6 +552,71 @@ json Engine::aiTradeStart(const json& j) {
     s.lastBar = std::floor(nowSeconds() / tfs) * tfs - tfs;  // act from the next bar close, like the backtest
     s.state = "waiting for the next bar close";
     return pinStrategy(std::move(s));
+}
+
+// Auto-trade the open chart: the Compass chart's calls, the Tide chart's strong
+// turns or the Proof chart's strong signals, backtested with the Lab's checks on
+// this market and timeframe, then traded like an AI strategy (aiTradeStart).
+json Engine::chartTradePrepare() {
+    const ChartType type = cfg_.chart.type;
+    const char* spec = type == ChartType::Compass ? bt::kCompassStrategy
+                       : type == ChartType::Tide  ? bt::kTideStrategy
+                       : type == ChartType::Proof ? bt::kProofStrategy
+                                                  : nullptr;
+    if (!spec)
+        return {{"error", "Auto-trading a chart works on the Compass, Tide and Proof charts, which make their own calls. "
+                          "For the other charts, the Lab tab backtests every built-in strategy on their bars."}};
+    const std::string chart = type == ChartType::Compass ? "Compass" : type == ChartType::Tide ? "Tide" : "Proof";
+    const std::string sym = md_->symbol();
+    const int tf = md_->tfIndex();
+    if (md_->category() != Category::Linear || !tradeInstrument(sym))
+        return {{"error", "Auto-trading works on USDT perpetuals; " + sym + " on this market is not one."}};
+    {
+        std::lock_guard lock(aiTrade_.mu);
+        const bool same = aiTrade_.chart == chart && aiTrade_.symbol == sym && aiTrade_.tfIndex == tf;
+        if (same && (aiTrade_.busy || (aiTrade_.test && aiTrade_.error.empty()))) return {{"ok", true}};  // already tested or testing
+        if (aiTrade_.busy) return {{"error", "Another strategy is being backtested; wait for it or cancel it first."}};
+    }
+    auto s = bt::libraryStrategy(spec);
+    if (!s) return {{"error", std::string("missing built-in strategy: ") + spec}};
+    // Compass reads 30 days and switches each side by its own record: two years of bars.
+    const double sec = kTimeframes[static_cast<size_t>(tf)].seconds;
+    if (type == ChartType::Compass && sec < 900)
+        return {{"error", "Compass calls last days to weeks: under 15 minutes a bar there is not enough history to "
+                          "backtest them. Switch the chart to 15m or longer."}};
+    const int bars = type == ChartType::Compass ? static_cast<int>(std::clamp(2 * 365 * 86400.0 / sec, 3000.0, 20000.0))
+                                                : std::max(3000, cfg_.autoTrade.bars);
+    const std::string marketRest = bybit::endpointsFor(cfg_.env).marketRest;
+    if (aiTrade_.th.joinable()) aiTrade_.th.join();
+    {
+        std::lock_guard lock(aiTrade_.mu);
+        aiTrade_.analysis = -1;
+        aiTrade_.chart = chart;
+        aiTrade_.bars = bars;
+        aiTrade_.symbol = sym;
+        aiTrade_.tfIndex = tf;
+        aiTrade_.status = "downloading history...";
+        aiTrade_.error.clear();
+        aiTrade_.notes.clear();
+        aiTrade_.test.reset();
+        aiTrade_.started = false;
+    }
+    aiTrade_.cancel = false;
+    aiTrade_.busy = true;
+    aiTrade_.th = std::thread([this, marketRest, sym, tf, bars, spec = *s] {
+        bt::StrategyTest t = bt::testStrategy(marketRest, sym, kTimeframes[static_cast<size_t>(tf)], bars, spec, bt::Config{},
+                                              &aiTrade_.cancel, [this](const std::string& st) {
+                                                  std::lock_guard lock(aiTrade_.mu);
+                                                  aiTrade_.status = st;
+                                              });
+        std::lock_guard lock(aiTrade_.mu);
+        aiTrade_.error = aiTrade_.cancel ? std::string("cancelled") : t.error;
+        if (aiTrade_.error.empty()) aiTrade_.test = std::move(t);
+        aiTrade_.status = aiTrade_.error.empty() ? "done" : "stopped";
+        aiTrade_.busy = false;
+        aiTrade_.dirty = true;
+    });
+    return {{"ok", true}};
 }
 
 json Engine::labPin(const json& j) {
@@ -918,6 +992,19 @@ json Engine::handle(const json& req) {
         });
         return ok();
     }
+    if (op == "demoFunds" || op == "fundTransfer") {
+        // No money to trade with: Bybit demo money, or the USDT that sits in the Funding wallet.
+        auto bb = std::dynamic_pointer_cast<BybitBroker>(broker_);
+        if (!bb) return {{"error", "This is for Bybit accounts; the paper account has its own Reset."}};
+        const bool demo = op == "demoFunds";
+        const double usdt = std::clamp(req.value("usdt", 100000.0), 1.0, 100000.0);
+        exec_->post([this, bb, demo, usdt] {
+            ActionResult r = demo ? bb->addDemoFunds(usdt) : bb->moveFundingToTrading();
+            bb->refresh();
+            postToMain([this, r] { notice(r.message, r.ok); });
+        });
+        return ok();
+    }
     if (op == "paperReset") {
         double bal = std::clamp(req.value("balance", 10000.0), 10.0, 1e9);
         if (broker_->env() == TradeEnv::Paper) {
@@ -1050,6 +1137,7 @@ json Engine::handle(const json& req) {
     }
     if (op == "aiTrade") return aiTradeJson();
     if (op == "aiTradeStart") return aiTradeStart(req);
+    if (op == "chartTradePrepare") return chartTradePrepare();
     if (op == "labPin") return labPin(req);
     if (op == "unpin") {
         std::string sym = req.value("symbol", "");
@@ -1158,7 +1246,7 @@ json Engine::state() {
         {"loading", md_->loading()},
         {"marketError", md_->error()},  // not "error": that key means the command failed
         {"account", {{"valid", a.valid}, {"equity", a.equity}, {"available", a.available}, {"wallet", a.wallet},
-                     {"upnl", a.upnl}, {"error", a.error}}},
+                     {"upnl", a.upnl}, {"funding", a.funding}, {"error", a.error}}},
         {"positions", positions},
         {"orders", orders},
         {"fills", fills},
@@ -1294,6 +1382,7 @@ json Engine::settingsJson() const {
                   {"ddStop", a.ddStopPct}, {"watchdog", a.watchdog}, {"allTimeframes", a.allTimeframes},
                   {"tailorPairs", a.tailorPairs}, {"fillUniverse", a.fillUniverse}, {"heikinAshi", a.searchHeikinAshi},
                   {"renko", a.searchRenko}, {"volume", a.searchVolume}, {"pulse", a.searchPulse},
+                  {"compass", a.searchCompass}, {"tide", a.searchTide}, {"proof", a.searchProof},
                   {"scanPairs", auto_ && auto_->running() ? autoScanPairs_ : a.scanPairs}}},
         {"chart", {{"type", static_cast<int>(cfg_.chart.type)}, {"showVolume", cfg_.chart.showVolume},
                    {"showPositions", cfg_.chart.showPositions}, {"showBacktestTrades", cfg_.chart.showBacktestTrades},
@@ -1372,6 +1461,9 @@ void Engine::applySettings(const json& j) {
         A.searchRenko = a.value("renko", A.searchRenko);
         A.searchVolume = a.value("volume", A.searchVolume);
         A.searchPulse = a.value("pulse", A.searchPulse);
+        A.searchCompass = a.value("compass", A.searchCompass);
+        A.searchTide = a.value("tide", A.searchTide);
+        A.searchProof = a.value("proof", A.searchProof);
         const bool running = auto_ && auto_->running();
         bool scan = a.value("scanPairs", running ? autoScanPairs_ : A.scanPairs);
         A.scanPairs = scan;
@@ -1744,8 +1836,9 @@ void Engine::saveLabResult() const {
 void Engine::saveAiTradeJob() {
     std::lock_guard lock(aiTrade_.mu);
     const std::string path = dataDir() + "/ai_trade.json";
-    if (aiTrade_.analysis < 0 || aiTrade_.busy) return;
-    json j = {{"analysis", aiTrade_.analysis}, {"symbol", aiTrade_.symbol}, {"tfIndex", aiTrade_.tfIndex},
+    if ((aiTrade_.analysis < 0 && aiTrade_.chart.empty()) || aiTrade_.busy) return;
+    json j = {{"analysis", aiTrade_.analysis}, {"chart", aiTrade_.chart}, {"bars", aiTrade_.bars},
+              {"symbol", aiTrade_.symbol}, {"tfIndex", aiTrade_.tfIndex},
               {"notes", aiTrade_.notes}, {"error", aiTrade_.error}, {"started", aiTrade_.started}};
     if (aiTrade_.test) {
         const auto& t = *aiTrade_.test;
@@ -1793,6 +1886,8 @@ void Engine::loadSavedWork() {
     if (auto j = readJson(dataDir() + "/ai_trade.json")) {
         std::lock_guard lock(aiTrade_.mu);
         aiTrade_.analysis = j->value("analysis", -1);
+        aiTrade_.chart = j->value("chart", std::string());
+        aiTrade_.bars = std::clamp(j->value("bars", 3000), 300, 20000);
         aiTrade_.symbol = j->value("symbol", std::string());
         aiTrade_.tfIndex = std::clamp(j->value("tfIndex", 5), 0, 12);
         aiTrade_.notes = j->value("notes", std::string());
@@ -2021,6 +2116,9 @@ void Engine::rebuildChart() {
         }
         size_t strOff = f.data.size();
         for (double v : td.strength) f.data.push_back(std::isfinite(v) ? std::round(v * 1000.0) / 1000.0 : NAN);
+        // Tide bars: each bar's own move in noise units, the same way.
+        size_t barOff = f.data.size();
+        for (float v : td.bar) f.data.push_back(std::isfinite(v) ? std::trunc(v * 10.0) / 10.0 : NAN);
         json sigs = json::array();
         for (const auto& g : td.signals)
             sigs.push_back({{"bar", g.bar}, {"dir", g.dir}, {"strength", g.strength}, {"entry", g.entry}, {"n", g.samples},
@@ -2029,13 +2127,52 @@ void Engine::rebuildChart() {
         auto rec = [](const tide::Record& r) {
             return json{{"signals", r.signals}, {"finished", r.finished}, {"wins", r.wins}, {"avg", r.avgPct}, {"t", r.t}};
         };
-        tideJ = {{"rows", rows}, {"str", strOff}, {"scales", scales}, {"band", {tide::kStrengthFirst, tide::kStrengthLast}},
+        tideJ = {{"rows", rows}, {"str", strOff}, {"bar", barOff}, {"scales", scales}, {"band", {tide::kStrengthFirst, tide::kStrengthLast}},
                  {"signals", sigs}, {"all", rec(td.all)}, {"strong", rec(td.strong)}, {"up", rec(td.up)},
                  {"down", rec(td.down)}, {"tendency", td.tendency},
                  {"luck", {{"runs", tideLuck_.runs}, {"per1000", tideLuck_.turnsPer1000}, {"finished", tideLuck_.finished},
                            {"wins", tideLuck_.wins}, {"avg", tideLuck_.avgPct}, {"strongPer1000", tideLuck_.strongPer1000}}},
                  {"verdict", td.verdict}, {"forming", forming}, {"hold", ts.hold}, {"turnAt", ts.turnAt},
                  {"strongT", ts.strongT}, {"minSamples", ts.minSamples}, {"cost", ts.costPct}};
+    }
+
+    // The Compass chart: LONG, SHORT or NEUTRAL from the trend over 4 to 30 days,
+    // each side calling only while its own paper record on these bars pays.
+    json compassJ = nullptr;
+    if (s.type == ChartType::Compass && n > 0) {
+        const double barSec = md_->timeframe().seconds;
+        // It reads 30 days and judges itself on the calls before now: up to a year of bars.
+        const double want = std::clamp(86400.0 / barSec * 365, 3000.0, 12000.0);
+        if (static_cast<double>(c.size()) < want && !md_->loading() && !md_->historyExhausted()) md_->loadOlder();
+        const bool forming = disp.back().t + barSec > nowSeconds();
+        compass::Settings cs;
+        if (md_->category() == Category::Spot) cs.fundingPct8h = 0;  // no funding on spot
+        compass::Output co = compass::compute(disp, barSec, cs, forming);
+        std::string lk = std::to_string(md_->seriesId()) + "|" + std::to_string(n);
+        if (lk != compassLuckKey_) {
+            compassLuck_ = compass::luckBaseline(disp, barSec, cs);
+            compassLuckKey_ = lk;
+        }
+        size_t readOff = f.data.size();
+        for (float v : co.reading) f.data.push_back(std::isfinite(v) ? std::round(v * 100.0) / 100.0 : NAN);
+        auto r2 = [](double v) { return std::round(v * 100.0) / 100.0; };
+        json calls = json::array();
+        for (const auto& k : co.calls)
+            if (k.shown)
+                calls.push_back({{"side", k.side}, {"start", k.start}, {"end", k.end}, {"entry", k.entry}, {"exit", k.exit},
+                                 {"pct", r2(k.pnlPct)}, {"open", k.open}});
+        auto rec = [&](const compass::Record& r) {
+            return json{{"calls", r.calls}, {"wins", r.wins}, {"avg", r2(r.avgPct)}, {"t", r2(r.t)}, {"sum", r2(r.sumPct)}};
+        };
+        compassJ = {{"reading", readOff}, {"calls", calls}, {"record", rec(co.record)}, {"longs", rec(co.longs)},
+                    {"shorts", rec(co.shorts)}, {"longOn", co.longOn}, {"shortOn", co.shortOn}, {"now", co.now},
+                    {"nowPct", r2(co.nowPct)}, {"nowBars", co.nowBars}, {"follow", r2(co.followPct)}, {"hold", r2(co.holdPct)},
+                    {"followDrop", r2(co.followDrop)}, {"holdDrop", r2(co.holdDrop)}, {"verdict", co.verdict},
+                    {"reason", co.reason}, {"warm", co.warmBars}, {"spans", co.spanBars}, {"enterAt", cs.enterAt},
+                    {"fee", cs.feePct}, {"funding", cs.fundingPct8h}, {"minCalls", cs.minCalls}, {"proveT", cs.proveT},
+                    {"luck", {{"runs", compassLuck_.runs}, {"calls", compassLuck_.calls}, {"wins", compassLuck_.wins},
+                              {"avg", r2(compassLuck_.avgPct)}, {"follow", r2(compassLuck_.followPct)}}},
+                    {"forming", forming}};
     }
 
     // Pulse candles: per candle, how it moved (conviction), the volume it took
@@ -2192,6 +2329,7 @@ void Engine::rebuildChart() {
                    {"proof", proofJ},
                    {"pulse", pulseJ},
                    {"tide", tideJ},
+                   {"compass", compassJ},
                    {"last", md_->lastPrice()}};
     f.header = header.dump(-1, ' ', false, json::error_handler_t::replace);
     {

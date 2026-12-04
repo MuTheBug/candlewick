@@ -13,8 +13,8 @@ android {
         applicationId = "com.candlewick.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.5.0"
+        versionCode = 6
+        versionName = "0.6.0"
         externalNativeBuild {
             cmake {
                 cppFlags += listOf("-std=c++20", "-fexceptions", "-frtti")
@@ -67,6 +67,8 @@ android {
                 providers.gradleProperty("cwServer").orNull?.let { test.systemProperty("cwServer", it) }
                 test.systemProperty("roborazzi.test.record", "true")
                 test.maxHeapSize = "3g"
+                // A JVM loads the engine library into one test sandbox only: each test class gets its own JVM.
+                test.forkEvery = 1
             }
         }
     }

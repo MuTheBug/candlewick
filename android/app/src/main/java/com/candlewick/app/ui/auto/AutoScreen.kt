@@ -173,7 +173,8 @@ fun AutoScreen(state: AppState, onStart: () -> Unit) {
                         Text("How it trades", style = MaterialTheme.typography.titleMedium)
                         val bars = listOfNotNull("candles", "Heikin-Ashi".takeIf { a.optBoolean("heikinAshi", true) },
                             "Renko".takeIf { a.optBoolean("renko", true) }, "volume candles".takeIf { a.optBoolean("volume", true) },
-                            "pulse candles".takeIf { a.optBoolean("pulse", true) })
+                            "pulse candles".takeIf { a.optBoolean("pulse", true) }, "Compass".takeIf { a.optBoolean("compass", true) },
+                            "Tide".takeIf { a.optBoolean("tide", true) }, "Proof".takeIf { a.optBoolean("proof", true) })
                         Text(if (!a.optBoolean("scanPairs", true)) "Your strategies only (no scanning)"
                             else "${a.optInt("pairs", 3)} pairs · ${if (a.optBoolean("allTimeframes", true)) "30m–12h" else TIMEFRAMES.getOrElse(a.optInt("tf", 5)) { "1h" }} · " +
                                 bars.joinToString(", "), color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
@@ -205,6 +206,21 @@ fun AutoScreen(state: AppState, onStart: () -> Unit) {
                         Text("Volume candles: each closes once an average candle's volume (USDT) has traded. Pulse candles: each closes " +
                             "once the price has moved as much as 4 average candles. Quiet hours merge and busy hours stand alone. " +
                             "Orders always fill at real prices.", color = Palette.Faint,
+                            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+                        SectionTitle("Charts that make their own calls")
+                        Text("Their calls are tried as strategies on every pair, timeframe and bar type too.",
+                            color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
+                        Spacer(Modifier.height(8.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Chip("Compass calls", a.optBoolean("compass", true), { setAuto("compass", !a.optBoolean("compass", true)) })
+                            Chip("Tide turns", a.optBoolean("tide", true), { setAuto("tide", !a.optBoolean("tide", true)) })
+                            Chip("Proof signals", a.optBoolean("proof", true), { setAuto("proof", !a.optBoolean("proof", true)) })
+                        }
+                        Text("Compass: LONG while the trend over 4 to 30 days is clearly up, SHORT while it is clearly down where its " +
+                            "short calls have paid on that market, out when the trend fades. Tide: its turns, " +
+                            "followed, faded and the strong ones. Proof: its strong signals. Line, area and the other candle styles " +
+                            "draw the same candles, so they are covered by Candles. To trade one chart on one pair, open it and " +
+                            "tap Auto-trade above the chart.", color = Palette.Faint,
                             style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
                         SectionTitle("Timeframes")
                         SwitchRow("Search 30m, 1h, 2h, 4h, 6h and 12h", a.optBoolean("allTimeframes", true), { setAuto("allTimeframes", it) },

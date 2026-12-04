@@ -59,6 +59,8 @@ private val RISKS = listOf(0.25, 0.5, 1.0, 2.0)
 /**
  * An AI strategy -> rules the engine can run -> backtest with the Lab's
  * checks -> traded in the background by the Auto Trader until you stop it.
+ * With [index] -1, the open chart's own calls (Compass, Tide or Proof): no AI,
+ * just the backtest on this market and the same checks.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -68,11 +70,15 @@ fun AiTradeSheet(index: Int, state: AppState, beforeTrading: (() -> Unit) -> Uni
     var risk by remember { mutableDoubleStateOf(-1.0) }
     var confirm by remember { mutableStateOf(false) }
     var startError by remember { mutableStateOf("") }
+    val fromChart = index < 0
+    val prepare: suspend () -> JSONObject = {
+        if (fromChart) Repo.call("chartTradePrepare") else Repo.call("aiTradePrepare", "index" to index)
+    }
     LaunchedEffect(index) {
         val now = Repo.call("aiTrade")
-        // Reuse a finished or running job for this same strategy; otherwise start one.
-        if (now.optInt("analysis", -1) != index || (!now.optBoolean("busy") && !now.has("result")))
-            Repo.call("aiTradePrepare", "index" to index).optString("error").let { if (it.isNotEmpty()) startError = it }
+        // Reuse a finished or running job for this same strategy; otherwise start one (the engine knows the chart's).
+        if (fromChart || now.optInt("analysis", -1) != index || (!now.optBoolean("busy") && !now.has("result")))
+            prepare().optString("error").let { if (it.isNotEmpty()) startError = it }
         while (true) {
             job = Repo.call("aiTrade")
             delay(if (job?.optBoolean("busy") == true) 600 else 1500)
@@ -91,7 +97,9 @@ fun AiTradeSheet(index: Int, state: AppState, beforeTrading: (() -> Unit) -> Uni
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.SmartToy, null, tint = Palette.Up)
                 Spacer(Modifier.width(8.dp))
-                Text("Auto-trade the AI's strategy", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                val chart = j?.optString("chart").orEmpty()
+                Text(if (fromChart) (if (chart.isNotEmpty()) "Auto-trade the $chart chart" else "Auto-trade this chart")
+                    else "Auto-trade the AI's strategy", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                 EnvBadge(state.env)
             }
             Text("${j?.optString("symbol") ?: ""} · ${j?.optString("tf") ?: ""}", color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
@@ -100,10 +108,16 @@ fun AiTradeSheet(index: Int, state: AppState, beforeTrading: (() -> Unit) -> Uni
             // ---- the two steps
             Panel(padding = 14.dp) {
                 val writing = busy && j?.optString("status").orEmpty().startsWith("asking")
-                Step("1", "${state.aiName} writes the strategy as rules the engine can run", done = result != null || (busy && !writing),
-                    running = writing)
-                Step("2", "Backtest on 3,000 bars with fees, slippage, funding and the luck checks", done = result != null,
-                    running = busy && !writing)
+                val bars = "%,d".format(j?.optInt("barsWanted", 3000) ?: 3000)
+                if (fromChart) {
+                    Step("1", "Backtest its calls on $bars bars of this market with fees, slippage, funding and the luck checks",
+                        done = result != null, running = busy)
+                } else {
+                    Step("1", "${state.aiName} writes the strategy as rules the engine can run", done = result != null || (busy && !writing),
+                        running = writing)
+                    Step("2", "Backtest on $bars bars with fees, slippage, funding and the luck checks", done = result != null,
+                        running = busy && !writing)
+                }
                 if (busy) {
                     Text(j?.optString("status").orEmpty(), color = Palette.Dim, style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(top = 6.dp))
@@ -118,7 +132,8 @@ fun AiTradeSheet(index: Int, state: AppState, beforeTrading: (() -> Unit) -> Uni
                     Spacer(Modifier.height(8.dp))
                     GhostButton("Try again", {
                         startError = ""
-                        Repo.send("aiTradePrepare", "index" to index) { r -> startError = r.optString("error") }
+                        if (fromChart) Repo.send("chartTradePrepare") { r -> startError = r.optString("error") }
+                        else Repo.send("aiTradePrepare", "index" to index) { r -> startError = r.optString("error") }
                     }, Modifier.fillMaxWidth())
                 }
             }
@@ -142,6 +157,9 @@ fun AiTradeSheet(index: Int, state: AppState, beforeTrading: (() -> Unit) -> Uni
                 SectionTitle("The rules it will trade")
                 Text(result.optString("name"), style = MaterialTheme.typography.titleMedium)
                 Text(result.optString("rules"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 4.dp))
+                if (j.optString("chart") == "Compass") Text("It holds each call until the trend fades, days to weeks: few trades, " +
+                    "mostly small losses and a few big wins. The stop is a wide safety net (8 ATR).", color = Palette.Dim,
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
                 val notes = j.optString("notes")
                 if (notes.isNotBlank()) {
                     SectionTitle("What the AI had to approximate")

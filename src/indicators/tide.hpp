@@ -21,6 +21,8 @@
 //    only when the turns the same way that had already finished before it had
 //    a clearly positive record on this series (the average is shrunk toward
 //    zero, so a few lucky turns are not enough).
+//  * Tide bars: each bar is drawn as its high-low range with a mark where it closed,
+//    gray unless its own move (from the previous close) was bigger than noise.
 //  * Tendency: on this series, do turns carry on, snap back, or neither?
 //  * Luck: the same chart on the same bars in a random order, where no pattern
 //    can be real: how often turns happen there and how they do.
@@ -88,6 +90,9 @@ struct Output {
     // z[k][i]: the trend over the last kScaleBars[k] bars at bar i (NaN while warming up).
     std::array<std::vector<float>, kScales> z;
     std::vector<double> strength;  // -1..+1 (NaN while warming up)
+    // Each bar's own move (close to close, so a gap counts) in noise units: what a Tide bar is
+    // colored by. Gray below 1, then leaning, clear and very clear like the spectrum. NaN while warming up.
+    std::vector<float> bar;
     std::vector<Signal> signals;   // every turn, in bar order
     Record all, strong, up, down;  // all turns; strong ones; by direction
     int tendency = 0;              // +1 turns carry on here, -1 they snap back, 0 neither (yet)

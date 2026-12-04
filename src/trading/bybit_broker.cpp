@@ -1,6 +1,9 @@
 #include "trading/bybit_broker.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
 #include <random>
 
 #include "core/log.hpp"
@@ -27,7 +30,58 @@ std::string qtyStr(double v, const Instrument& ins) {
     return formatStepFloor(v, ins.qtyStep, decimalsOf(ins.qtyStepStr));
 }
 
+// A random (version 4) UUID: Bybit wants one per transfer.
+std::string uuid4() {
+    static std::mt19937_64 rng{std::random_device{}()};
+    uint64_t a = rng(), b = rng();
+    a = (a & 0xFFFFFFFFFFFF0FFFull) | 0x0000000000004000ull;  // version 4
+    b = (b & 0x3FFFFFFFFFFFFFFFull) | 0x8000000000000000ull;  // RFC 4122 variant
+    char out[40];
+    std::snprintf(out, sizeof(out), "%08x-%04x-%04x-%04x-%012llx", static_cast<unsigned>(a >> 32),
+                  static_cast<unsigned>((a >> 16) & 0xFFFF), static_cast<unsigned>(a & 0xFFFF),
+                  static_cast<unsigned>(b >> 48), static_cast<unsigned long long>(b & 0xFFFFFFFFFFFFull));
+    return out;
+}
+
 }  // namespace
+
+Account parseWalletBalance(const json& result) {
+    Account acct;
+    auto list = result.value("list", json::array());
+    if (list.empty()) return acct;
+    const auto& a = list[0];
+    acct.valid = true;
+    acct.equity = num(a, "totalEquity");
+    acct.available = num(a, "totalAvailableBalance");
+    acct.wallet = num(a, "totalWalletBalance");
+    acct.upnl = num(a, "totalPerpUPL");
+    if (str(a, "totalAvailableBalance").empty()) {
+        // Isolated margin: no account-wide totals. Trading is in USDT, so use the USDT coin.
+        for (const auto& c : a.value("coin", json::array())) {
+            if (str(c, "coin") != "USDT") continue;
+            double wallet = num(c, "walletBalance"), upl = num(c, "unrealisedPnl");
+            double held = num(c, "totalPositionIM") + num(c, "totalOrderIM") + num(c, "locked");
+            if (str(a, "totalEquity").empty()) acct.equity = str(c, "equity").empty() ? wallet + upl : num(c, "equity");
+            if (str(a, "totalWalletBalance").empty()) acct.wallet = wallet;
+            if (str(a, "totalPerpUPL").empty()) acct.upnl = upl;
+            acct.available = std::max(0.0, wallet - held + std::min(0.0, upl));
+        }
+    }
+    return acct;
+}
+
+double parseFundingUsdt(const json& result, std::string* amount) {
+    auto bal = result.value("balance", json::array());
+    if (bal.is_object()) bal = json::array({bal});  // the one-coin query answers with an object
+    for (const auto& b : bal) {
+        if (!b.is_object() || str(b, "coin") != "USDT") continue;
+        std::string t = str(b, "transferBalance");
+        if (t.empty()) t = str(b, "walletBalance");
+        if (amount) *amount = t;
+        return toDouble(t);
+    }
+    return -1;
+}
 
 BybitBroker::BybitBroker(TradeEnv env, bybit::ApiKeys keys) : env_(env), rest_(bybit::endpointsFor(env).tradeRest) {
     rest_.setKeys(std::move(keys));
@@ -46,18 +100,26 @@ void BybitBroker::refresh() {
 
     auto w = rest_.privateGet("/v5/account/wallet-balance", {{"accountType", "UNIFIED"}});
     if (w.ok) {
-        auto list = w.result.value("list", json::array());
-        if (!list.empty()) {
-            const auto& a = list[0];
-            acct.valid = true;
-            acct.equity = num(a, "totalEquity");
-            acct.available = num(a, "totalAvailableBalance");
-            acct.wallet = num(a, "totalWalletBalance");
-            acct.upnl = num(a, "totalPerpUPL");
-        }
+        acct = parseWalletBalance(w.result);
     } else {
         error = "wallet: " + w.describe();
     }
+    // An empty trading account: is the money in the Funding wallet? Bybit puts deposits there, and
+    // it cannot trade. Demo trading has no Funding wallet. Checked at most once a minute.
+    double fundingNow;
+    {
+        std::lock_guard lock(mu_);
+        fundingNow = funding_;
+    }
+    if (acct.valid && acct.equity < 1 && env_ != TradeEnv::Demo && monoSeconds() - lastFundingCheck_ > 60) {
+        lastFundingCheck_ = monoSeconds();
+        std::string amount;
+        fundingNow = queryFunding(&amount, nullptr);
+        std::lock_guard lock(mu_);
+        funding_ = fundingNow;
+        fundingAmount_ = amount;
+    }
+    acct.funding = fundingNow;
 
     auto p = rest_.privateGet("/v5/position/list", {{"category", "linear"}, {"settleCoin", "USDT"}, {"limit", "200"}});
     if (p.ok) {
@@ -264,6 +326,53 @@ ActionResult BybitBroker::setStops(const std::string& symbol, double stopLoss, d
              (stopLoss > 0 ? priceStr(stopLoss, ins) : "none") + ", TP " +
              (takeProfit > 0 ? priceStr(takeProfit, ins) : "none"));
     return {true, "", "stops updated"};
+}
+
+double BybitBroker::queryFunding(std::string* amount, std::string* err) {
+    auto f = rest_.privateGet("/v5/asset/transfer/query-account-coins-balance", {{"accountType", "FUND"}, {"coin", "USDT"}});
+    if (!f.ok) {
+        if (err) *err = f.describe();
+        return -1;
+    }
+    double v = parseFundingUsdt(f.result, amount);
+    return v < 0 ? 0 : v;  // USDT not listed: none there
+}
+
+ActionResult BybitBroker::addDemoFunds(double usdt) {
+    if (env_ != TradeEnv::Demo) return {false, "", "Demo money is only for Bybit Demo trading."};
+    char amt[32];
+    std::snprintf(amt, sizeof(amt), "%.0f", std::clamp(usdt, 1.0, 100000.0));
+    json item = {{"coin", "USDT"}, {"amountStr", std::string(amt)}};
+    json body = {{"adjustType", 0}, {"utaDemoApplyMoney", json::array({item})}};
+    auto r = rest_.privatePost("/v5/account/demo-apply-money", body);
+    if (!r.ok) return {false, "", "Bybit did not add demo money: " + r.describe()};
+    logTrade("[DEMO] asked for " + std::string(amt) + " demo USDT");
+    return {true, "", "Added " + std::string(amt) + " demo USDT"};
+}
+
+ActionResult BybitBroker::moveFundingToTrading() {
+    if (env_ == TradeEnv::Demo) return {false, "", "Bybit Demo trading has no Funding wallet."};
+    std::string err, amount;
+    double have = queryFunding(&amount, &err);
+    if (have < 0) return {false, "", "Could not read the Funding wallet: " + err};
+    // Whole cents, never more than is there.
+    double cents = std::floor(have * 100 + 1e-6) / 100;
+    if (cents < 0.01) return {false, "", "There is no USDT in your Funding wallet."};
+    char amt[32];
+    std::snprintf(amt, sizeof(amt), "%.2f", cents);
+    json body = {{"transferId", uuid4()}, {"coin", "USDT"}, {"amount", std::string(amt)},
+                 {"fromAccountType", "FUND"}, {"toAccountType", "UNIFIED"}};
+    auto r = rest_.privatePost("/v5/asset/transfer/inter-transfer", body);
+    if (!r.ok) {
+        std::string m = "The transfer failed (" + r.describe() + ").";
+        if (r.retCode == 10005 || r.retCode == 10003 || r.retCode == 10004)
+            m += " The API key needs the Account Transfer permission, or move it in the Bybit app: Assets, Transfer, "
+                 "from Funding to Unified Trading.";
+        return {false, "", m};
+    }
+    logTrade("[" + std::string(envLabel(env_)) + "] moved " + amt + " USDT from Funding to Unified Trading");
+    lastFundingCheck_ = -1e9;  // look again on the next refresh
+    return {true, str(r.result, "transferId"), "Moved " + std::string(amt) + " USDT to your trading account"};
 }
 
 }  // namespace cw

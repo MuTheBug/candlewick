@@ -58,6 +58,7 @@ struct Account {
     double available = 0;  // free margin for new positions
     double wallet = 0;
     double upnl = 0;
+    double funding = -1;   // Bybit: USDT in the Funding wallet, which cannot trade (-1: not checked)
     std::string error;     // last refresh error, empty when fine
 };
 

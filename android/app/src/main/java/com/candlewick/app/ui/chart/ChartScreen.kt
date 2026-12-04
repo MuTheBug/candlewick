@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Functions
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -66,6 +67,8 @@ import androidx.compose.ui.unit.dp
 import com.candlewick.app.core.AppState
 import com.candlewick.app.core.ChartFrame
 import com.candlewick.app.core.ChartType
+import com.candlewick.app.core.CompassCall
+import com.candlewick.app.core.CompassData
 import com.candlewick.app.core.ProofSignal
 import com.candlewick.app.core.Repo
 import com.candlewick.app.core.TIMEFRAMES
@@ -76,6 +79,7 @@ import com.candlewick.app.core.objects
 import com.candlewick.app.core.pct
 import com.candlewick.app.core.price
 import com.candlewick.app.core.signed
+import com.candlewick.app.core.time
 import com.candlewick.app.ui.components.Chip
 import com.candlewick.app.ui.components.EnvBadge
 import com.candlewick.app.ui.components.Field
@@ -87,6 +91,7 @@ import com.candlewick.app.ui.theme.Numbers
 import com.candlewick.app.ui.theme.Palette
 import com.candlewick.app.ui.trade.OrderPreset
 import org.json.JSONArray
+import kotlin.math.roundToInt
 import org.json.JSONObject
 
 private val QUICK_TF = listOf(0, 2, 3, 5, 7, 10)  // 1m 5m 15m 1h 4h 1D
@@ -99,6 +104,8 @@ fun ChartScreen(
     onTrade: (OrderPreset) -> Unit,
     onOpenAi: () -> Unit,
     onOpenPosition: () -> Unit,
+    // Auto-trade the open chart's own calls (Compass, Tide, Proof).
+    onAutoTrade: () -> Unit = {},
     // The Proof signal or Tide turn whose card is open, by its bar's time and side (so it survives new frames).
     pick: androidx.compose.runtime.MutableState<Pair<Double, Boolean>?> = remember { mutableStateOf(null) },
     // Full screen: just the chart and a slim bar, no system bars, landscape unless turned back.
@@ -109,6 +116,10 @@ fun ChartScreen(
     val settings by Repo.settings.collectAsState()
     var sheet by remember { mutableStateOf<String?>(null) }
     var moreTf by remember { mutableStateOf(false) }
+    // What the user chose to see: the summary box above the chart, and the text on the chart.
+    var showSummary by com.candlewick.app.core.rememberSaved("chart.summary", true)
+    var showLabels by com.candlewick.app.core.rememberSaved("chart.labels", true)
+    val context = androidx.compose.ui.platform.LocalContext.current
     DisposableEffect(Unit) {
         Repo.chartVisible = true
         Repo.fast = true
@@ -129,16 +140,21 @@ fun ChartScreen(
     val pickedTurn = if (f != null && f.type == ChartType.Tide) pickedKey?.let { (t, up) ->
         f.tide?.signals?.firstOrNull { it.bar < f.n && f.t(it.bar) == t && it.up == up }
     } else null
+    val pickedCall = if (f != null && f.type == ChartType.Compass) pickedKey?.let { (t, long) ->
+        f.compass?.calls?.firstOrNull { it.start < f.n && f.t(it.start) == t && (it.side > 0) == long }
+    } else null
 
     // ---- the chart, and the card of a tapped signal or turn
     val chartArea: @Composable (Modifier) -> Unit = { mod ->
         Box(mod) {
-            CandleChart(frame, Modifier.fillMaxSize(), onNeedOlder = { Repo.send("loadOlder") }, selected = picked ?: pickedTurn,
+            CandleChart(frame, Modifier.fillMaxSize(), onNeedOlder = { Repo.send("loadOlder") }, selected = picked ?: pickedTurn ?: pickedCall,
+                labels = showLabels,
                 onSignal = { g ->
                     pickedKey = when {
                         f == null -> null
                         g is ProofSignal && g.bar < f.n -> f.t(g.bar) to g.long
                         g is TideSignal && g.bar < f.n -> f.t(g.bar) to g.up
+                        g is CompassCall && g.start < f.n -> f.t(g.start) to (g.side > 0)
                         else -> null
                     }
                 })
@@ -166,6 +182,18 @@ fun ChartScreen(
                     },
                     onClose = { pickedKey = null })
             }
+            if (pickedCall != null && f?.compass != null) {
+                CallCard(pickedCall, f, f.compass, Modifier.align(Alignment.BottomCenter).padding(10.dp),
+                    onTrade = {
+                        val g = pickedCall
+                        onTrade(OrderPreset(g.side > 0, tideStopPct(f, f.compass.spans.firstOrNull() ?: 24), null,
+                            "From the Compass chart: ${if (g.side > 0) "LONG" else "SHORT"} since ${f.t(g.start).time()}. " +
+                                "Compass ends a call when its trend fades, so watch the chart; the stop is only a safety net " +
+                                "about two typical 4-day moves away."))
+                        pickedKey = null
+                    },
+                    onClose = { pickedKey = null })
+            }
         }
     }
 
@@ -175,7 +203,8 @@ fun ChartScreen(
         androidx.activity.compose.BackHandler { onFull(false) }
         Column(Modifier.fillMaxSize().background(Palette.ChartBg)) {
             FullScreenBar(state, type, landscape, onRotate = { landscape = !landscape }, onType = { sheet = "type" },
-                onPickSymbol = onPickSymbol, onTrade = onTrade, onExit = { onFull(false) })
+                onPickSymbol = onPickSymbol, onTrade = onTrade, onExit = { onFull(false) },
+                labels = showLabels, onLabels = { showLabels = it })
             chartArea(Modifier.weight(1f).fillMaxWidth())
         }
     } else Column(Modifier.fillMaxSize().background(Palette.Bg)) {
@@ -220,14 +249,23 @@ fun ChartScreen(
                 Modifier.weight(1.2f)) { sheet = "type" }
             ToolButton(Icons.Rounded.Functions, if (indicatorCount > 0) "Indicators" else "Add indicator", Modifier.weight(1.1f)) { sheet = "ind" }
             ToolButton(Icons.Rounded.AutoAwesome, "Ask AI", Modifier.weight(0.9f), tint = Palette.Violet, busy = state.aiBusy, onClick = onOpenAi)
+            ShowMenuButton(type.hasSummary, showSummary, showLabels, onSummary = { showSummary = it }, onLabels = { showLabels = it })
         }
         Spacer(Modifier.height(8.dp))
+        // The summary box can be closed; the eye button brings it back.
+        val hideSummary = {
+            showSummary = false
+            android.widget.Toast.makeText(context, "Summary hidden. The eye button above the chart shows it again.",
+                android.widget.Toast.LENGTH_SHORT).show()
+        }
         // ---- Proof chart: the state now and the chart's own record
-        if (type == ChartType.Proof) ProofStrip(frame) { sheet = "proof" }
+        if (type == ChartType.Proof && showSummary) ProofStrip(frame, onHide = hideSummary, onAuto = onAutoTrade) { sheet = "proof" }
         // ---- Pulse chart: what one candle means, whether moves continue here, the forming candle
-        if (type == ChartType.Pulse) PulseStrip(frame) { sheet = "pulse" }
+        if (type == ChartType.Pulse && showSummary) PulseStrip(frame, onHide = hideSummary) { sheet = "pulse" }
         // ---- Tide chart: the tide now, and what its turns did on this market
-        if (type == ChartType.Tide) TideStrip(frame) { sheet = "tide" }
+        if (type == ChartType.Tide && showSummary) TideStrip(frame, onHide = hideSummary, onAuto = onAutoTrade) { sheet = "tide" }
+        // ---- Compass chart: LONG, SHORT or NEUTRAL, and what its calls made here
+        if (type == ChartType.Compass && showSummary) CompassStrip(frame, onHide = hideSummary, onAuto = onAutoTrade) { sheet = "compass" }
         // ---- the chart
         chartArea(Modifier.weight(1f).fillMaxWidth())
         // ---- your position here
@@ -256,6 +294,7 @@ fun ChartScreen(
         "proof" -> ProofSheet(frame) { sheet = null }
         "pulse" -> PulseSheet(frame) { sheet = null }
         "tide" -> TideSheet(frame) { sheet = null }
+        "compass" -> CompassSheet(frame) { sheet = null }
     }
 }
 
@@ -296,7 +335,8 @@ private fun FullScreenWindow(landscape: Boolean) {
 /** The slim bar of the full-screen chart: leave, market and price, timeframes, chart type, rotate, buy and sell. */
 @Composable
 private fun FullScreenBar(state: AppState, type: ChartType, landscape: Boolean, onRotate: () -> Unit, onType: () -> Unit,
-                          onPickSymbol: () -> Unit, onTrade: (OrderPreset) -> Unit, onExit: () -> Unit) {
+                          onPickSymbol: () -> Unit, onTrade: (OrderPreset) -> Unit, onExit: () -> Unit,
+                          labels: Boolean = true, onLabels: (Boolean) -> Unit = {}) {
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().background(Palette.Bg)) {
         val wide = maxWidth >= 600.dp
         val market: @Composable () -> Unit = {
@@ -332,6 +372,11 @@ private fun FullScreenBar(state: AppState, type: ChartType, landscape: Boolean, 
             }
             IconButton(onClick = onRotate, modifier = Modifier.size(40.dp)) {
                 Icon(Icons.Rounded.ScreenRotation, if (landscape) "turn to portrait" else "turn to landscape", tint = Palette.Text)
+            }
+            IconButton(onClick = { onLabels(!labels) }, modifier = Modifier.size(40.dp)) {
+                Icon(if (labels) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                    if (labels) "hide the text on the chart" else "show the text on the chart",
+                    tint = if (labels) Palette.Text else Palette.Dim)
             }
         }
         val trade: @Composable () -> Unit = {
@@ -407,7 +452,7 @@ private fun tideStopPct(f: ChartFrame, hold: Int): Double? {
 
 /** One glance: the tide now, what turns did on this market, and the verdict. */
 @Composable
-private fun TideStrip(frame: ChartFrame?, onMore: () -> Unit) {
+private fun TideStrip(frame: ChartFrame?, onHide: () -> Unit = {}, onAuto: () -> Unit = {}, onMore: () -> Unit) {
     val f = frame ?: return
     val t = f.tide ?: return
     if (f.n == 0) return
@@ -420,9 +465,14 @@ private fun TideStrip(frame: ChartFrame?, onMore: () -> Unit) {
             Pill(text, color)
             Spacer(Modifier.weight(1f))
             Text("How it works", color = Palette.Accent, style = MaterialTheme.typography.labelSmall)
+            HideButton(onHide)
         }
         Spacer(Modifier.height(4.dp))
-        Text(t.verdict, color = Palette.Dim, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(t.verdict, color = Palette.Dim, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f))
+            AutoTradeChip(onAuto)
+        }
     }
 }
 
@@ -480,9 +530,11 @@ private fun TideSheet(frame: ChartFrame?, onClose: () -> Unit) {
         Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp).navigationBarsPadding().verticalScroll(rememberScrollState())) {
             Text("Tide", style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(6.dp))
-            Text("A candle chart gives every wiggle the same weight, and a moving average looks at one time scale chosen in " +
-                "advance. Tide asks one question for every bar and every time scale from 2 to 256 bars at once: was the move " +
-                "over that span bigger than noise? What is left is where the market is really heading, and how sure that is.",
+            Text("A candle chart gives every wiggle the same weight: about three bars in four move no more than noise, yet " +
+                "each is painted green or red, and by its own open, so a bar that gapped up and slipped back reads red. A moving " +
+                "average looks at one time scale chosen in advance. Tide asks one question of every bar, and of every time scale " +
+                "from 2 to 256 bars at once: was the move bigger than noise? What is left is where the market is really heading, " +
+                "and how sure that is.",
                 style = MaterialTheme.typography.bodyMedium)
             if (t != null && frame.n > 0) {
                 Spacer(Modifier.height(8.dp))
@@ -491,12 +543,14 @@ private fun TideSheet(frame: ChartFrame?, onClose: () -> Unit) {
             SectionTitle("How to read it")
             val band = if (t != null) "${t.scales.getOrNull(t.bandFirst)?.label} to ${t.scales.getOrNull(t.bandLast)?.label}" else "4 to 128 bars"
             for (line in listOf(
-                "The line is the closing price, colored by the tide: green while the trend is up at most time scales, red while down, gray while the moves are no bigger than noise.",
+                "Each bar is a Tide bar: a pill from its high to its low, with a bright mark where it closed. It stays gray unless its own move (from the previous close, so a gap counts) was bigger than noise; then it is faint, solid or bright green or red, like the spectrum below. Most bars are gray: that is the noise a candle chart paints in color.",
+                "The line through the closes is colored by the tide: green while the trend is up at most time scales, red while down, gray while the moves are no bigger than noise.",
                 "Under it is the spectrum: one row per time scale, from the last 2 bars at the top to the last 256 at the bottom (the labels on the right say how long each is). Each cell is the move over that span measured in noise units.",
                 "Dark cells are noise. Faint color is leaning (1 to 2 units: noise does that about a third of the time). Solid is clear (2 to 3: about 1 time in 22). Bright is very clear (3 or more: about 1 time in 370).",
                 "The top row is the tide's strength, from −1 to +1: how much the scales from $band agree.",
                 "A ring on the line is a turn: the tide turns up when nearly all of those scales agree the trend is up (strength +${"%.1f".format(t?.turnAt ?: 0.6)}), and down at −${"%.1f".format(t?.turnAt ?: 0.6)}. A solid ring is strong: earlier turns the same way had already done clearly well on this chart.",
-                "Tap and hold to read any bar: the tide's strength, and in the spectrum the move over that span and how often noise alone does that.",
+                "Tap and hold to read any bar: its high, low and close, how big its own move was in noise units, the tide's strength, and in the spectrum the move over that span and how often noise alone does that.",
+                "The eye button above the chart hides this summary box or the text on the chart; touching the chart still shows the readings.",
                 "Tap a ring to see that turn's record before it, what it did over the next ${t?.hold ?: 10} bars, and to trade it.",
                 "Each bar's move is measured against the volatility known before it, so a calm week and a wild one read alike, and nothing on the chart uses a later bar. The bar that is still forming never makes a turn.",
             )) {
@@ -539,8 +593,177 @@ private fun TideSheet(frame: ChartFrame?, onClose: () -> Unit) {
             SectionTitle("Be careful")
             Text("Before it was built, Tide was tested on EURUSD hourly, Google, the S&P 500 and the Nasdaq. Turns came about as " +
                 "often on real prices as on shuffled ones; they carried on slightly on EURUSD and snapped back slightly on the " +
-                "stock indices, and no version beat chance by a margin that survived costs everywhere. Read it as a clear picture " +
-                "of which way the market leans and how sure that is, not as a promise that the next turn wins.",
+                "stock indices, and no version beat chance by a margin that survived costs everywhere. A bright bar says a move was " +
+                "real, not that the next one follows: after clear bars, the next ones went on slightly on Google, snapped back " +
+                "slightly on the S&P 500 and did nothing in particular on EURUSD and the Nasdaq. Read it as a clear picture of " +
+                "which way the market leans and how sure that is, not as a promise that the next turn wins.",
+                style = MaterialTheme.typography.bodySmall, color = Palette.Dim)
+        }
+    }
+}
+
+// ---- Compass chart ----------------------------------------------------------------------
+
+private fun pct1(v: Double) = (if (v >= 0) "+" else "−") + "%.1f".format(kotlin.math.abs(v)) + "%"
+
+private fun callWord(side: Int) = if (side > 0) "LONG" else if (side < 0) "SHORT" else "NEUTRAL"
+
+/** "4 days", "9 hours", "25 minutes". */
+private fun durationText(seconds: Double): String {
+    val d = seconds / 86400; val h = seconds / 3600
+    return when {
+        d >= 2 -> "${d.roundToInt()} days"
+        h >= 2 -> "${h.roundToInt()} hours"
+        h >= 1 -> "1 hour"
+        else -> "${maxOf(1, (seconds / 60).roundToInt())} minutes"
+    }
+}
+
+/** One glance: LONG, SHORT or NEUTRAL in big letters, the call's result so far, and what its calls here made. */
+@Composable
+private fun CompassStrip(frame: ChartFrame?, onHide: () -> Unit = {}, onAuto: () -> Unit = {}, onMore: () -> Unit) {
+    val f = frame ?: return
+    val c = f.compass ?: return
+    if (f.n == 0) return
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp).clip(RoundedCornerShape(12.dp))
+        .background(Palette.Surface).clickable(onClick = onMore).padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val arrow = if (c.now > 0) "▲ " else if (c.now < 0) "▼ " else ""
+            Text(arrow + callWord(c.now), color = callColor(c.now), style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold)
+            if (c.now != 0) {
+                Spacer(Modifier.width(10.dp))
+                Text(pct1(c.nowPct), color = if (c.nowPct >= 0) Palette.Up else Palette.Down,
+                    style = MaterialTheme.typography.headlineSmall.merge(Numbers), fontWeight = FontWeight.SemiBold)
+            }
+            Spacer(Modifier.weight(1f))
+            Text("How it works", color = Palette.Accent, style = MaterialTheme.typography.labelSmall)
+            HideButton(onHide)
+        }
+        val open = c.calls.lastOrNull { it.open }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (c.now != 0 && open != null) "for ${durationText(c.nowBars.toDouble() * f.tfSec)}, since ${open.entry.price(f.pd)}"
+                else c.reason,
+                color = Palette.Dim, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f))
+            AutoTradeChip(onAuto)
+        }
+        val r = c.record
+        Text(
+            (if (r.calls > 0) "${r.calls} calls · ${(r.rate * 100).roundToInt()}% won · ${pct1(r.avg)} a call"
+            else "No call has finished here yet") +
+                "  ·  following ${pct1(c.follow)}, holding ${pct1(c.hold)}",
+            color = if (r.calls > 0 && r.avg <= 0) Palette.Warn else Palette.Text,
+            style = MaterialTheme.typography.bodySmall.merge(Numbers), maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** A tapped call: when and where it was made, what it made, and a ticket while it is still on. */
+@Composable
+private fun CallCard(g: CompassCall, f: ChartFrame, c: CompassData, modifier: Modifier, onTrade: () -> Unit, onClose: () -> Unit) {
+    val col = callColor(g.side)
+    val end = if (g.open) f.n - 1 else g.end.coerceIn(0, f.n - 1)
+    val bars = (end - g.start).coerceAtLeast(0)
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Palette.Raised)
+        .border(1.dp, col.copy(alpha = 0.5f), RoundedCornerShape(16.dp)).padding(14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text((if (g.side > 0) "▲ " else "▼ ") + callWord(g.side), color = col, style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold)
+            Spacer(Modifier.width(10.dp))
+            Text(pct1(g.pct), color = if (g.pct > 0) Palette.Up else Palette.Down,
+                style = MaterialTheme.typography.titleLarge.merge(Numbers), fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            if (g.open) Pill("On now", col)
+            IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Rounded.Close, "close", tint = Palette.Dim)
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text("Made ${f.t(g.start).time()} at ${g.entry.price(f.pd)}", style = MaterialTheme.typography.bodySmall.merge(Numbers),
+            color = Palette.Text)
+        Text(
+            if (g.open) "Still on after ${durationText(bars.toDouble() * f.tfSec)}: ${pct1(g.pct)} so far after costs."
+            else "Ended ${f.t(end).time()} at ${g.exit.price(f.pd)} after ${durationText(bars.toDouble() * f.tfSec)}: " +
+                "${pct1(g.pct)} after fees${if (c.funding > 0) " and funding" else ""}.",
+            style = MaterialTheme.typography.bodySmall, color = if (g.pct > 0) Palette.Up else Palette.Down)
+        if (g.open) {
+            Spacer(Modifier.height(10.dp))
+            Box(Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(12.dp)).background(col).clickable(onClick = onTrade),
+                contentAlignment = Alignment.Center) {
+                Text("Trade this call", color = Color(0xFF07090D), fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+/** What the Compass chart shows, its rule, its record here, the luck check and what was measured before it was built. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CompassSheet(frame: ChartFrame?, onClose: () -> Unit) {
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val c = frame?.compass
+    ModalBottomSheet(onDismissRequest = onClose, sheetState = sheet, containerColor = Palette.Raised, contentColor = Palette.Text) {
+        Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp).navigationBarsPadding().verticalScroll(rememberScrollState())) {
+            Text("Compass chart", style = MaterialTheme.typography.titleLarge)
+            Spacer(Modifier.height(6.dp))
+            Text("One word: LONG, SHORT or NEUTRAL, and what its calls made.", style = MaterialTheme.typography.bodyMedium)
+            for (line in listOf(
+                "A pearl at every close, in the colour of the call: green LONG, red SHORT, grey NEUTRAL.",
+                "▲ or ▼ where a call was made, a square where it ended, with what it made after costs. Tap an arrow for the call.",
+                "Shading from the dashed entry line: green while the call is ahead, red while it is behind.",
+            )) {
+                Row(Modifier.padding(vertical = 3.dp)) {
+                    Text("•  ", color = Palette.Accent)
+                    Text(line, style = MaterialTheme.typography.bodySmall, color = Palette.Dim)
+                }
+            }
+            SectionTitle("The rule")
+            Text("It measures the trend over 4, 7, 14 and 30 days, each in units of the market's normal noise, and averages " +
+                "them. A call starts when the average passes +${"%.1f".format(c?.enterAt ?: 0.5)} (LONG) or " +
+                "−${"%.1f".format(c?.enterAt ?: 0.5)} (SHORT) and ends when it falls back through 0. The chart never looks " +
+                "ahead: each call is made at a close, with only what was known then.",
+                style = MaterialTheme.typography.bodySmall)
+            SectionTitle("Strict")
+            Text("Every possible call of each side is also traded on paper, fees${if ((c?.funding ?: 0.01) > 0) " and funding" else ""} " +
+                "charged. A side only calls while its own paper calls here have paid: after ${c?.minCalls ?: 5} finished ones it " +
+                "turns on when their evidence reaches +${"%.0f".format(c?.proveT ?: 1.0)} and off at −${"%.0f".format(c?.proveT ?: 1.0)}. " +
+                "Until then LONG is on and SHORT is off, because short calls lost money on crypto when it was tested.",
+                style = MaterialTheme.typography.bodySmall)
+            if (c != null && frame.n > 0) {
+                SectionTitle("Its record on ${frame.symbol} ${frame.tf}")
+                fun side(name: String, r: com.candlewick.app.core.CompassRecord, on: Boolean) =
+                    "$name ${if (on) "on" else "off"}: " + (if (r.calls == 0) "no finished paper call yet."
+                    else "${r.calls} paper calls, ${(r.rate * 100).roundToInt()}% won, ${pct1(r.avg)} a call, evidence ${"%.1f".format(r.t)}.")
+                val r = c.record
+                for (line in listOf(
+                    if (r.calls == 0) "No call of the chart has finished yet."
+                    else "The chart's calls: ${r.calls} finished, ${(r.rate * 100).roundToInt()}% won, ${pct1(r.avg)} a call on average after costs.",
+                    side("LONG", c.longs, c.longOn),
+                    side("SHORT", c.shorts, c.shortOn),
+                    "Following the calls: ${pct1(c.follow)} (worst drop ${"%.0f".format(c.followDrop)}%). Holding: ${pct1(c.hold)} " +
+                        "(worst drop ${"%.0f".format(c.holdDrop)}%).",
+                )) Text(line, style = MaterialTheme.typography.bodySmall.merge(Numbers), color = Palette.Text,
+                    modifier = Modifier.padding(vertical = 2.dp))
+                SectionTitle("Luck check")
+                val k = c.luck
+                Text(
+                    if (k.runs == 0 || k.calls == 0) "Not enough bars for the luck check yet."
+                    else "The same rules on shuffled prices (the same moves in a random order, so no trend in them is real): " +
+                        "${(100.0 * k.wins / k.calls).roundToInt()}% won, ${pct1(k.avg)} a call, following them ${pct1(k.follow)}. " +
+                        "The real record has to beat this to mean something.",
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            SectionTitle("Tested before it was built")
+            Text("On 8 coins (BTC, ETH, SOL, BNB, XRP, DOGE, ADA, LINK), the rule was fixed on 2020 to 2023 and then run on " +
+                "2024 to 2026, which played no part in choosing it. Following its calls on 1h and 4h bars made about +21% a " +
+                "year on average, against about +4% for the same rule on shuffled prices; on 15m bars (5 coins) +34% against " +
+                "+16%. Per coin it was mixed: it lost a little on SOL, and on LINK on 4h bars.",
+                style = MaterialTheme.typography.bodySmall)
+            SectionTitle("Be careful")
+            Text("Only about one call in three wins; the wins were about three times the size of the losses. Holding the " +
+                "coins outright made more over 2024 to 2026: the calls earn their keep by sitting out the big falls (in 2022 " +
+                "they lost 17% while holding lost 83%). 1m and 3m charts do not have the months of history it needs. " +
+                "Nothing here promises that the next call wins.",
                 style = MaterialTheme.typography.bodySmall, color = Palette.Dim)
         }
     }
@@ -557,7 +780,7 @@ private fun tendencyPill(p: com.candlewick.app.core.PulseData): Pair<String, Col
 
 /** One glance: how much one candle moves, whether moves here continue or reverse, and the forming candle. */
 @Composable
-private fun PulseStrip(frame: ChartFrame?, onMore: () -> Unit) {
+private fun PulseStrip(frame: ChartFrame?, onHide: () -> Unit = {}, onMore: () -> Unit) {
     val f = frame ?: return
     val p = f.pulse ?: return
     if (f.n == 0) return
@@ -569,6 +792,7 @@ private fun PulseStrip(frame: ChartFrame?, onMore: () -> Unit) {
             Pill("${"%.2f".format(p.pct)}% per candle", Palette.Dim)
             Spacer(Modifier.weight(1f))
             Text("How it works", color = Palette.Accent, style = MaterialTheme.typography.labelSmall)
+            HideButton(onHide)
         }
         Spacer(Modifier.height(4.dp))
         val full = (f.fill(f.n - 1).coerceIn(0.0, 1.0) * 100).toInt()
@@ -661,7 +885,7 @@ private fun rText(r: Double) = (if (r >= 0) "+" else "−") + "%.2f".format(kotl
 
 /** One glance: the state now, the chart's record here, and what it says, in a line or two. */
 @Composable
-private fun ProofStrip(frame: ChartFrame?, onMore: () -> Unit) {
+private fun ProofStrip(frame: ChartFrame?, onHide: () -> Unit = {}, onAuto: () -> Unit = {}, onMore: () -> Unit) {
     val f = frame ?: return
     val p = f.proof ?: return
     if (f.n == 0) return
@@ -681,9 +905,14 @@ private fun ProofStrip(frame: ChartFrame?, onMore: () -> Unit) {
             }
             Spacer(Modifier.weight(1f))
             Text("How it works", color = Palette.Accent, style = MaterialTheme.typography.labelSmall)
+            HideButton(onHide)
         }
         Spacer(Modifier.height(4.dp))
-        Text(p.verdict, color = Palette.Dim, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(p.verdict, color = Palette.Dim, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f))
+            AutoTradeChip(onAuto)
+        }
     }
 }
 
@@ -799,6 +1028,65 @@ private fun ToolButton(icon: androidx.compose.ui.graphics.vector.ImageVector, te
         Spacer(Modifier.width(6.dp))
         Text(if (busy) "Thinking..." else text, style = MaterialTheme.typography.labelLarge, color = tint, maxLines = 1,
             overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** The eye: what to show around the chart. Each choice is remembered. */
+@Composable
+private fun ShowMenuButton(hasSummary: Boolean, summary: Boolean, labels: Boolean, onSummary: (Boolean) -> Unit,
+                           onLabels: (Boolean) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val allShown = labels && (summary || !hasSummary)
+    Box {
+        Box(Modifier.size(width = 44.dp, height = 38.dp).clip(RoundedCornerShape(12.dp)).background(Palette.Surface)
+            .border(1.dp, Palette.Line, RoundedCornerShape(12.dp)).clickable { open = true },
+            contentAlignment = Alignment.Center) {
+            Icon(if (allShown) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff, "what to show on the chart",
+                tint = if (allShown) Palette.Text else Palette.Accent, modifier = Modifier.size(18.dp))
+        }
+        androidx.compose.material3.DropdownMenu(open, onDismissRequest = { open = false },
+            containerColor = Palette.Raised) {
+            Text("Show", color = Palette.Dim, style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+            ShowItem("Summary above the chart",
+                if (hasSummary) "What the chart says now and its record. Tap it for how it works."
+                else "Compass, Tide, Pulse and Proof charts have one.", summary) { onSummary(!summary) }
+            ShowItem("Text on the chart", "Symbol, prices and readings at the top left. Touching the chart still shows them.",
+                labels) { onLabels(!labels) }
+        }
+    }
+}
+
+@Composable
+private fun ShowItem(title: String, detail: String, checked: Boolean, onClick: () -> Unit) {
+    androidx.compose.material3.DropdownMenuItem(
+        text = {
+            Column(Modifier.width(220.dp)) {
+                Text(title, style = MaterialTheme.typography.bodyMedium, color = Palette.Text)
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = Palette.Dim)
+            }
+        },
+        trailingIcon = { androidx.compose.material3.Switch(checked = checked, onCheckedChange = null) },
+        onClick = onClick,
+    )
+}
+
+/** Auto-trade the open chart's own calls: backtested on this market first, then traded in the background. */
+@Composable
+private fun AutoTradeChip(onClick: () -> Unit) {
+    Row(Modifier.padding(start = 6.dp).clip(RoundedCornerShape(8.dp)).background(Palette.Up.copy(alpha = 0.14f))
+        .clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Rounded.SmartToy, null, tint = Palette.Up, modifier = Modifier.size(14.dp))
+        Spacer(Modifier.width(4.dp))
+        Text("Auto-trade", color = Palette.Up, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/** The small × on a summary box. */
+@Composable
+private fun HideButton(onClick: () -> Unit) {
+    Box(Modifier.size(26.dp).clip(RoundedCornerShape(13.dp)).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        Icon(Icons.Rounded.Close, "hide this summary", tint = Palette.Dim, modifier = Modifier.size(16.dp))
     }
 }
 

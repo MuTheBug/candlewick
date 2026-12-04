@@ -78,6 +78,7 @@ struct AutoSlot {
     std::string verdict;      // the backtest checks, in words
     autotrade::Expectation expect;
     double riskPct = 0;       // risk per trade, % of equity
+    int historyBars = 0;      // bars its signals are read on, as in its backtest (0: the scan's); a chart's calls need more
     bool retiring = false;    // dropped by the last scan; manage until flat
     bool pinned = false;      // a strategy you chose (AI suggestion, Strategy Lab): scans never replace it
     double lastBar = 0;       // open time of the last closed bar handled
@@ -183,7 +184,7 @@ private:
     void ruleEntry(AutoSlot& slot, bt::Evaluator& ev, const std::vector<Candle>& closed, int signal, size_t signalBar);
     // Closed candles of a pair with enough history for its indicators, Renko
     // bricks and volume candles: downloaded once, then topped up with the latest bars.
-    std::vector<Candle> closedHistory(const std::string& symbol, int tfIndex);
+    std::vector<Candle> closedHistory(const std::string& symbol, int tfIndex, int bars = 0);
     void aiDecide(AutoSlot& slot, const std::vector<Candle>& closed);
     bool aiCheck(AutoSlot& slot, const std::vector<Candle>& closed, bool isLong, double price, double stop, double target,
                  double* sizeFactor, std::string* reason);
@@ -216,6 +217,7 @@ private:
     std::map<std::string, Ticker> tickers_;
     std::map<std::string, std::vector<Candle>> history_;  // "SYMBOL|tf" -> closed candles (trading thread)
     std::map<std::string, double> historyRetryAt_;        // after a failed download, wait before trying again
+    std::map<std::string, int> historyWant_;              // bars asked for when it was downloaded
     std::set<std::string> unmanagedLogged_;
     double lastRefresh_ = 0, lastPrices_ = 0, lastSave_ = 0;
     double startedAt_ = 0;  // trades opened before this closed while the trader was off

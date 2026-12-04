@@ -19,17 +19,45 @@ same engine and a touch interface: see [android/README.md](android/README.md).
 **Charts**
 - Every Bybit market: Spot, USDT perpetuals and inverse contracts, with symbol search.
 - All 13 Bybit timeframes: 1m, 3m, 5m, 15m, 30m, 1h, 2h, 4h, 6h, 12h, 1D, 1W, 1M.
-- Thirteen chart types: **Tide**, **Pulse** and **Proof** (below), candles, hollow candles, volume candles,
+- Fourteen chart types: **Compass**, **Tide**, **Pulse** and **Proof** (below), candles, hollow candles, volume candles,
   Heikin Ashi, Renko (ATR or fixed box size, set with **Box...**), OHLC bars, line, step line, area,
   baseline.
 - **Full screen** (toolbar button or F11): the chart alone, with the window in full screen. Esc
   leaves.
+- The **Compass chart** says one word in big letters, **LONG**, **SHORT** or **NEUTRAL**, with what the
+  call has made so far. For every bar it takes the move over the last 4, 7, 14 and 30 days, each
+  divided by the market's normal noise over that span (an EWMA of squared returns, known at that
+  bar), caps each at 4 and averages them. A call starts when the average passes +0.5 (LONG) or -0.5
+  (SHORT) and ends when it falls back through 0. The closes are joined in the color of the call held
+  (pearls when zoomed in), arrows mark where calls were made, tags say what each made after fees and
+  funding, and lanes from each entry turn green while the call is ahead and red while it is behind.
+  It is **strict**: every possible call of each side is also paper-traded, and a side only calls
+  while its own paper calls on this market have paid (after 5 finished ones it switches on at an
+  evidence of +1 and off at -1; until then LONG is on and SHORT is off, because short calls lost on
+  crypto when it was tested). The box above the chart has the call, the chart's record of its calls,
+  following them against holding, and a luck check (the same rules on shuffled prices). Measured
+  before it was built on 8 coins (Binance futures 2020-2026, 0.06% fees a side, real funding): the
+  rule was fixed on 2020-2023 and then run on 2024-2026, which played no part in choosing it. On 1h
+  and 4h bars following its calls made about +21% a year on average against about +4% for the same
+  rule on shuffled prices (it beat 98% of the shuffles), and on 15m bars (5 coins) +34% against +16%.
+  Per coin it was mixed (it lost a little on SOL, and on LINK on 4h), only about one call in three
+  won (the wins were about three times the losses), and holding the coins outright made more over
+  2024-2026: the calls earn their keep by sitting out the big falls (2022: -17% against -83% for
+  holding). Nothing promises that the next call wins.
+
+  ![The Compass chart on the desktop: the closes joined in the color of the call, call arrows, result tags, green and red lanes against each entry, and the summary with the call, its record and the luck check](docs/compass-chart.png)
+
+  <sub>The desktop Compass chart, rendered from its draw lists with simulated market data.</sub>
+
 - The **Tide chart** has no candles: it shows the trend at every time scale at once, with moves no
   bigger than noise grayed out. Each bar's move is divided by the volatility known before it, and
   for 15 time scales from 2 to 256 bars (about half an octave apart) the sum of those moves over
   the span, divided by the square root of its length, is a z-score that is about standard normal on
-  pure noise. The price is a line colored by the tide (green when the trend is up at most scales,
-  red when down, gray when no move is bigger than noise). Under it a spectrum has one row per time
+  pure noise. Each bar is a **Tide bar**: its high-low range with a mark where it closed, gray unless
+  the bar's own move from the previous close beat noise, then faint, solid or bright green or red
+  like the spectrum (a candle's color only says whether it closed above its open). The closes are
+  joined by a line colored by the tide (green when the trend is up at most scales, red when down,
+  gray when no move is bigger than noise). Under it a spectrum has one row per time
   scale: gray is noise, faint is leaning (1 to 2: noise does that about a third of the time), solid
   is clear (2 to 3: about 1 time in 22), bright is very clear (3 or more: about 1 time in 370). The
   tide's strength (-1 to +1) is how much the scales from 4 to 128 bars agree, and the tide turns
@@ -91,10 +119,10 @@ same engine and a touch interface: see [android/README.md](android/README.md).
 - Volume overlay, order book, recent trades, watchlist with 24h change.
 - Your positions, stop-loss / take-profit, liquidation estimate, open orders and fills drawn on the chart.
 - A **Show...** menu hides anything you do not want to see: volume, legend, grid, crosshair, last
-  price, each indicator, positions, fills, AI drawings and backtest trades, or **Clean chart** in
-  one click.
+  price, each indicator, positions, fills, AI drawings and backtest trades, the summary box of the
+  Compass, Tide, Pulse and Proof charts, or **Clean chart** in one click.
 
-![The Tide chart on the desktop: the price as a line colored by the tide, turn markers, the plain-words summary with the turns' record against the luck check, and the spectrum of 15 time scales from 2h to 11 days](docs/tide-chart.png)
+![The Tide chart on the desktop: Tide bars, gray unless the bar's own move beat noise, under the tide line, turn markers, the plain-words summary with the turns' record against the luck check, and the spectrum of 15 time scales from 2h to 11 days](docs/tide-chart.png)
 
 <sub>The desktop Tide chart, rendered from its draw lists with simulated market data.</sub>
 
@@ -102,10 +130,10 @@ same engine and a touch interface: see [android/README.md](android/README.md).
 
 <sub>The desktop Pulse chart, rendered from its draw lists with simulated market data.</sub>
 
-**24 indicators** (all parameters editable, any number of copies)
+**25 indicators** (all parameters editable, any number of copies)
 - On the price chart: SMA, EMA, WMA, Hull MA, VWAP (daily), Bollinger Bands, Keltner Channels,
   Donchian Channels, Supertrend, Parabolic SAR, the Proof chart's fair value and noise band, Ichimoku Cloud.
-- In their own pane: Volume, Tide strength, RSI, MACD, Stochastic, Stochastic RSI, ATR, ADX/DMI, CCI,
+- In their own pane: Volume, Tide strength, Compass reading, RSI, MACD, Stochastic, Stochastic RSI, ATR, ADX/DMI, CCI,
   OBV, Money Flow Index, Williams %R.
 
 **Trading** (USDT perpetuals, one-way position mode)
@@ -116,11 +144,17 @@ same engine and a touch interface: see [android/README.md](android/README.md).
   and an estimate of margin, fees and loss at stop. Live orders ask for confirmation (can be turned off).
 - Positions, open orders and trade history tables; close, cancel and edit stops in place.
 - "Stop all" button: stops the autopilot, cancels orders and closes every position.
+- **When there is nothing to trade with**, the Trade panel says why instead of showing 0.00: an empty
+  paper account (**Reset**), an empty Bybit Demo account (**Add 100,000 demo USDT**, Bybit's free demo
+  money), Testnet (its faucet), USDT sitting in the Bybit **Funding** wallet, which cannot trade
+  (**Move X USDT to trading**: needs the key's Account Transfer permission, or move it in the Bybit
+  app), or all margin in use. Key errors are spelled out (wrong environment, secret, permission, IP
+  whitelist, clock). Isolated-margin accounts are read from the USDT balance.
 
 **Strategy Lab** (toolbar button)
 - Backtests 100 built-in strategy variants (moving-average crosses, trend pullbacks, Supertrend,
   Donchian breakouts, RSI and Bollinger reversals, MACD, failed breakouts, the Proof chart's strong
-  signals, Tide turns (followed, faded, or strong ones only), trailing-stop and break-even
+  signals, Tide turns (followed, faded, or strong ones only), the Compass chart's calls, trailing-stop and break-even
   versions...) on up to 10,000 bars of the chart's symbol and timeframe.
 - Costs are charged like the exchange would: 0.055% taker fee per side, 0.02% slippage on every
   market fill (0.05% on pairs trading under 100M a day), extra slippage on stop-loss fills in
@@ -177,7 +211,12 @@ same engine and a touch interface: see [android/README.md](android/README.md).
   where its best strategy is; a Renko box, a volume per candle or a pulse size stays fixed while it
   is traded (the trading window drops its oldest candles as new ones close; pulse candles built from
   a later start line up with the full history's again within at most 15 candles on the histories
-  above, so the recent ones do not change). Every bar type can be switched off in the window (**Bars:**) or in the terminal. The luck bar is the best
+  above, so the recent ones do not change). Every bar type can be switched off in the window (**Bars:**) or in the terminal.
+  The charts that make their own calls are searched too, as strategies on every timeframe and bar
+  type: the Compass chart's calls, the Tide chart's turns and the Proof chart's strong signals (the
+  window's **Charts:** switches; line, area and the other candle styles draw the same candles, so
+  every chart type is covered). Compass calls last days to weeks, so on short timeframes the scan's
+  history may hold too few of them to pass the checks. The luck bar is the best
   result the same search reaches on shuffled prices, so searching more does not let more luck
   through: on 150 random-price coins, 6.7% got a "validated" pick with candles alone and 8.0% with
   candles, Heikin-Ashi and Renko together. That also means about 1 pair in 13 can pass by luck, which is what the
@@ -422,6 +461,10 @@ export CANDLEWICK_DEMO_API_KEY=...    CANDLEWICK_DEMO_API_SECRET=...
 ```
 
 Your Bybit account must be a Unified Trading Account using one-way position mode (the default).
+Deposits land in the **Funding** wallet, which cannot trade: move USDT to Unified Trading (the app's
+**Move to trading** button does it if the key has the Account Transfer permission). If you restrict
+the key to IP addresses, include the machine that trades: your computer, or your VPS when the server
+runs there.
 
 Where `api.bybit.com` is blocked, market data (charts, tickers, history) can come from Bybit's
 alternative domain: `export CANDLEWICK_BYBIT_REST=https://api.bytick.com` and

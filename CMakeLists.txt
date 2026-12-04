@@ -40,6 +40,7 @@ add_library(candlewick_core STATIC
   src/indicators/proof.cpp
   src/indicators/pulse.cpp
   src/indicators/tide.cpp
+  src/indicators/compass.cpp
   src/trading/paper_broker.cpp src/trading/bybit_broker.cpp src/trading/risk.cpp
   src/ai/claude_cli.cpp src/ai/api_client.cpp src/ai/prompt.cpp src/ai/autopilot.cpp src/ai/strategy.cpp
   src/market/market_data.cpp src/app/config.cpp

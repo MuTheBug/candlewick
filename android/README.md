@@ -5,7 +5,7 @@ the same C++ trading engine as the desktop app (backtester, luck checks, risk ma
 Bybit brokers, watchdog) and a native Kotlin + Jetpack Compose interface designed for touch. It can
 also run everything on your own VPS, with the phone as its screen and remote control (below).
 
-![The Tide chart, how Tide works, a turn of the tide and its record, Settings > Run on my VPS, the chart while everything runs on the VPS, the Pulse chart](docs/screenshots.png)
+![The Compass chart saying LONG with the call's result so far, how Compass works, a tapped call and what it made, auto-trading the Compass chart after its backtest, the Tide chart with Tide bars, and the order ticket explaining an empty balance](docs/screenshots.png)
 
 <sub>Rendered by the screenshot test with simulated market data.</sub>
 
@@ -18,16 +18,18 @@ also run everything on your own VPS, with the phone as its screen and remote con
 
 Five tabs at the bottom, settings behind the gear on the chart:
 
-- **Chart**: every Bybit market, all 13 timeframes and the thirteen chart types of the desktop app:
-  the **Tide chart**, **pulse candles** and the **Proof chart** (all below), candles, hollow candles,
+- **Chart**: every Bybit market, all 13 timeframes and the fourteen chart types of the desktop app:
+  the **Compass chart**, the **Tide chart**, **pulse candles** and the **Proof chart** (all below), candles, hollow candles,
   **volume candles**, Heikin Ashi, Renko, OHLC bars, line, step line, area and baseline. The
   full-screen button turns any of them into a landscape chart (below). Volume candles are either time candles whose width follows volume, or
   **equal-volume candles** that close each time the same USDT volume has traded (the average candle
-  volume, or an amount you set). All 24 indicators, your position with its stop, target and
+  volume, or an amount you set). All 25 indicators, your position with its stop, target and
   liquidation price drawn on the chart, backtest trades from the Lab and the AI's example trades.
   Drag to scroll (with fling), pinch to zoom, drag the price axis to stretch it, press and hold for a
   crosshair with the bar's prices, double-tap to go back to the latest bar. Older history loads as you
-  scroll left; prices update live over Bybit's WebSocket.
+  scroll left; prices update live over Bybit's WebSocket. The eye button next to **Ask AI** hides
+  the summary box above the chart and the text on the chart (touching the chart still shows the
+  prices); the box's own × hides it too.
 - **Markets**: favourites, USDT perpetuals, spot and inverse markets with search and sorting by
   volume, gainers or losers. Tap a star to keep a market in Favourites.
 - **Trade**: Paper, Bybit Demo, Testnet and Live accounts. An order ticket with market and limit
@@ -35,7 +37,9 @@ Five tabs at the bottom, settings behind the gear on the chart:
   margin, fee and loss at the stop shown before you send. Positions with close and edit-stops,
   open orders, your fills and the live order book. Switching to Live, and starting trading with
   real money, is one tap on a clear red button in a confirmation (no typing); Live orders ask for
-  confirmation too. **Stop everything** cancels all orders and closes all positions.
+  confirmation too. **Stop everything** cancels all orders and closes all positions. When there is
+  nothing to trade with, the ticket and the Trade tab say why and offer the fix (see
+  [When Buy or Sell says the balance is zero](#when-buy-or-sell-says-the-balance-is-zero)).
 - **Lab** (Strategy Lab): backtests about 100 strategies on the chart's market and on the bars the
   chart shows (candles, Heikin-Ashi, Renko bricks, equal-volume or pulse candles), with fees, slippage and
   Bybit's real funding, and the same checks against luck as the desktop app: development periods,
@@ -43,24 +47,75 @@ Five tabs at the bottom, settings behind the gear on the chart:
   propose more strategies. Each result shows its checks, equity curve against buy and hold, rules
   and trades; **Trade it** runs it on the chart's market through your risk limits.
 - **Auto** (Auto Trader): scans the most liquid USDT perpetuals on 30m to 12h and on five kinds of
-  bars (candles, Heikin-Ashi, Renko, **volume candles** and **pulse candles**; each can be switched off), keeps only
-  validated strategies and trades the best pairs, with Kelly-based sizing, portfolio and drawdown
+  bars (candles, Heikin-Ashi, Renko, **volume candles** and **pulse candles**), and tries the calls of
+  the three charts that make their own (**Compass**, **Tide** and **Proof**) as strategies too; each
+  can be switched off. It keeps only validated strategies and trades the best pairs, with Kelly-based sizing, portfolio and drawdown
   limits, the watchdog and the three modes (Rules, Rules + AI check, AI decides). It keeps running
   with the screen off: a notification shows what it is doing and has a **Stop** button.
 - **Ask AI** (on the chart): an analysis of the chart, or a strategy with past example trades that
   are checked against the real candles and can be drawn on the chart. A suggested strategy has an
   **Auto-trade this strategy** button (see below).
 
+## The Compass chart
+
+One word, in big letters above the chart: **LONG**, **SHORT** or **NEUTRAL**, with what the call has
+made so far. Pick **Compass** in the chart-type menu (it is first).
+
+![The Compass chart on the desktop: a pearl path colored by the call, call arrows, result tags, green and red lanes against each entry, and the summary with the call, its record and the luck check](../docs/compass-chart.png)
+
+- **The path** joins the closes in the color of the call held then: green LONG, red SHORT, gray
+  NEUTRAL. Zoom in and each close is a **pearl**.
+- **▲ or ▼** marks where a call was made, a square where it ended, and the tag says what it made after
+  fees and funding. The call that is still on has a solid tag, such as **LONG +4.1%**.
+- **The lanes**: from each call's dashed entry line, green while the call is ahead, red while it is
+  behind.
+- **Tap an arrow** for the call's card: when and where it was made, when it ended and what it made.
+  The call that is still on has **Trade this call** (the order ticket, with a wide safety stop) and
+  the box above the chart has **Auto-trade** (below).
+- **The box above the chart**: the call, its result so far and how long it has been on (or why it is
+  NEUTRAL), then the chart's record on this market: how many calls, how many won, the average call
+  after costs, and following the calls against holding. **How it works** has the rest.
+
+**The rule.** For every bar, the move over the last 4, 7, 14 and 30 days, each divided by the market's
+normal noise over that span, averaged. A call starts when the average passes +0.5 (LONG) or -0.5
+(SHORT) and ends when it falls back through 0. Each call is made at a close with only what was known
+then; the bar that is still forming never starts or ends one.
+
+**Strict.** Every possible call of each side is also traded on paper, with fees and funding. A side
+only calls while its own paper calls on this market have paid: after 5 finished ones it switches on
+when their evidence (average over standard error) reaches +1 and off at -1. Until then LONG is on and
+SHORT is off, because short calls lost money on crypto when the rule was tested. The chart loads up to
+a year of history for this record. **How it works** shows both sides' paper records and the **luck
+check**: the same rules on the same moves in a random order, where no trend is real.
+
+**What it did before it was built.** On 8 coins (BTC, ETH, SOL, BNB, XRP, DOGE, ADA, LINK; Binance
+futures, 0.06% fees a side and the real funding) the rule was fixed on 2020 to 2023 and then run on
+2024 to 2026, which played no part in choosing it. Following its calls on 1h and 4h bars made about
++21% a year on average, against about +4% for the same rule on shuffled prices (it beat 98% of the
+shuffles); on 15m bars (5 coins) +34% against +16%. Per coin it was mixed: it lost a little on SOL,
+and on LINK on 4h bars. Only about one call in three won; the wins were about three times the size
+of the losses. Holding the coins outright made more over 2024 to 2026: the calls earn their keep by
+sitting out the big falls (in 2022 they lost 17% while holding lost 83%).
+
+**Be careful.** That is no promise that the next call wins, or that following them pays on your
+market: check the record in **How it works**, and the luck check next to it, before trusting it.
+1m and 3m charts do not have the months of history it needs. Read NEUTRAL as "no clear trend", not
+as a reason to trade the other way.
+
 ## The Tide chart
 
-A chart with no candles. Pick **Tide** in the chart-type menu (it is first).
+A chart with no candles. Pick **Tide** in the chart-type menu (second, after Compass).
 
 A candle chart gives every wiggle the same weight, and a moving average or a trend line looks at one
 time scale chosen in advance. Tide asks one question for every bar and every time scale from 2 to
 256 bars at once: was the move over that span bigger than noise? What is left is where the market
 is really heading, at which time scales, and how sure that is.
 
-- **The line** is the closing price, colored by the tide: green while the trend is up at most time
+- **Tide bars** instead of candles: each bar is its high-low range with a bright mark where it
+  closed, **gray unless the bar's own move beat noise**, then faint, solid or bright green or red
+  (leaning, clear, very clear: the spectrum's scale below). A candle's color only says whether it
+  closed above its open; a Tide bar says whether its move meant anything.
+- **The line** joins the closes, colored by the tide: green while the trend is up at most time
   scales, red while it is down, gray while the moves are no bigger than noise.
 - **The spectrum** under it has one row per time scale (15 of them, about half an octave apart):
   the last 2 bars at the top, the last 256 at the bottom. The labels on the right say how long each
@@ -102,7 +157,7 @@ faded or strong only), with the same luck checks as every other strategy.
 ## Pulse candles
 
 A new kind of candle: candles on the market's own clock. Pick **Pulse** in the chart-type menu
-(second, after Tide).
+(third, after Compass and Tide).
 
 An ordinary candle lasts a fixed time, so a quiet night gives a row of meaningless dashes and a burst
 of news is crammed into one giant candle. A pulse candle lasts a fixed amount of **price movement**
@@ -135,7 +190,7 @@ candle; on their own they did not predict the next one in those tests.
 ## The Proof chart
 
 A chart type that shows how much evidence there is behind what you see, so strong signals stand
-out from noise. Pick **Proof** in the chart-type menu (third, after Pulse). Prices are never changed:
+out from noise. Pick **Proof** in the chart-type menu (fourth, after Pulse). Prices are never changed:
 
 - **Candles** are the real ones, faded when they said little (small, quiet, inside the noise) and
   bold when they moved more than usual.
@@ -205,7 +260,7 @@ and press Test). Choose the model (Opus 5.5 by default, Sonnet 5.5 or Haiku 5.5)
 Any OpenAI-compatible provider also works (Qwen on Model Studio, DeepSeek, OpenRouter...). The AI
 only ever returns text or JSON; every order goes through the risk manager.
 
-## Auto-trading a strategy from the AI or the Lab
+## Auto-trading a strategy from the AI, the Lab or a chart
 
 **Auto-trade this strategy** (under a strategy from Ask AI) works in three steps you can watch:
 
@@ -221,9 +276,40 @@ The strategy is then **pinned** in the Auto Trader: it trades that market on eve
 the background, with the Auto Trader's sizing, portfolio limits, drawdown guard and watchdog. Scans
 never replace a pinned strategy. If the Auto Trader was not running, it starts with scanning off and
 trades only your strategies (switch **Find pairs by scanning** on in the Auto tab to add scanned
-pairs). The Strategy Lab's **Trade it** pins its strategy the same way. The Auto tab lists them under
+pairs). The Strategy Lab's **Trade it** pins its strategy the same way.
+
+**Auto-trade** in the box above the **Compass**, **Tide** and **Proof** charts does the same with the
+chart's own calls on that market and timeframe: the Compass chart's calls (LONG, SHORT or out), the
+Tide chart's strong turns or the Proof chart's strong signals. There is no AI step: the calls are
+backtested with the same costs and four checks (Compass on two years of bars, because its calls last
+days to weeks; it needs a 15m chart or longer), and once you start it they are traded on as much history as the backtest used, so
+the live calls are the chart's calls. For the other chart types the Strategy Lab backtests every
+built-in strategy on their bars, and the Auto tab's switches say which bars and charts the scan
+searches. The Auto tab lists them under
 **Your strategies**, each with **Stop this strategy**; an open position then keeps its stop and is
 managed until it closes.
+
+## When Buy or Sell says the balance is zero
+
+The order ticket shows **available 0.00 USDT** when the account you are on has nothing it can trade
+with. It now says why, with a button where one fix exists:
+
+- **Paper**: the paper account was spent. **Reset** starts it again with fresh paper money.
+- **Bybit Demo**: Demo accounts start empty. **Add 100,000 demo USDT** asks Bybit for demo money
+  (free; Demo keys are made inside Bybit's Demo trading).
+- **Testnet**: get free test USDT from the faucet on testnet.bybit.com.
+- **Live, money in the Funding wallet**: Bybit puts deposits in the Funding wallet, which cannot
+  trade. **Move X USDT to trading** transfers it to the Unified Trading account. The API key needs
+  the Account Transfer permission for that; without it, move it in the Bybit app (Assets, Transfer,
+  from Funding to Unified Trading).
+- **Live, nothing anywhere**: deposit USDT on Bybit, then move it to Unified Trading.
+- **Key problems** are spelled out instead of a code: a key from the wrong environment (Demo keys
+  only work on Demo), a secret that does not match, a key without trading permission, **an IP
+  whitelist that does not include this phone, or your VPS when everything runs there** (add the
+  VPS's IP to the key on Bybit), the clock, or a blocked region.
+- **All your margin is in use**: positions and orders hold all of it.
+
+Isolated-margin accounts, where Bybit reports no account-wide totals, are read from the USDT balance.
 
 ## Install
 

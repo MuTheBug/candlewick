@@ -41,6 +41,9 @@ struct ScanSettings {
     // (each holds the history's average candle volume, like the chart's
     // default). Candles are always included.
     std::vector<BarSource::Kind> barKinds = {BarSource::Kind::Candles};
+    // Signal charts whose own calls are searched too, as strategies: the Compass
+    // chart's calls, the Tide chart's strong turns, the Proof chart's signals.
+    bool searchCompass = true, searchTide = true, searchProof = true;
     int bars = 4000;                 // per timeframe, fewer if the market is younger
     int minBars = 1200;              // a timeframe with less history is skipped
     int universe = 20;               // how many liquid symbols to test

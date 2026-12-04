@@ -18,7 +18,7 @@
 namespace cw {
 
 // New types go at the end so saved configs keep their meaning.
-enum class ChartType { Candles, HollowCandles, HeikinAshi, Bars, Line, StepLine, Area, Baseline, VolumeCandles, Renko, Proof, Pulse, Tide, Count };
+enum class ChartType { Candles, HollowCandles, HeikinAshi, Bars, Line, StepLine, Area, Baseline, VolumeCandles, Renko, Proof, Pulse, Tide, Compass, Count };
 const char* chartTypeName(ChartType t);
 // Menu order (groups the candle-style types together).
 const std::vector<ChartType>& chartTypeMenu();
@@ -31,6 +31,7 @@ struct ChartSettings {
     bool showPositions = true;   // positions, stops, orders
     // Layers the "Show" menu can hide.
     bool showLegend = true;
+    bool showSummary = true;        // Compass, Tide, Pulse and Proof: the box with what the chart says and its record
     bool showGrid = true;
     bool showCrosshair = true;
     bool showLastPrice = true;
@@ -110,6 +111,9 @@ struct AutoSettings {
     bool searchRenko = true;          // also read signals on Renko bricks (box = ATR 14)
     bool searchVolume = true;         // also read signals on equal-volume candles (average candle volume)
     bool searchPulse = true;          // also read signals on pulse candles (4 average candles of movement)
+    bool searchCompass = true;        // also try the Compass chart's calls as a strategy
+    bool searchTide = true;           // also try the Tide chart's turns as strategies
+    bool searchProof = true;          // also try the Proof chart's signals as strategies
     bool scanPairs = true;            // find pairs by scanning; off = trade only the strategies you pinned
 };
 

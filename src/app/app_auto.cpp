@@ -185,6 +185,29 @@ void App::drawAutoWindow() {
             ImGui::SetTooltip("Also read signals on pulse candles: each closes once the price has moved as much as\n"
                               "4 average candles, like the chart's Pulse type. The size stays fixed while the pair\n"
                               "is traded. Orders always fill at real prices. The luck bar includes this search.");
+        // The signal charts' own calls, tried as strategies on every timeframe and bar type.
+        ImGui::TextUnformatted("Charts:");
+        ImGui::SameLine();
+        ImGui::Checkbox("Compass calls", &a.searchCompass);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Also try the Compass chart's calls as a strategy: LONG while the trend over 4 to 30 days\n"
+                              "is clearly up, out when it fades; SHORT only where SHORT calls have paid on that pair.\n"
+                              "It needs long history: on short timeframes the scan's bars may hold only a few calls.");
+        ImGui::SameLine();
+        ImGui::Checkbox("Tide turns", &a.searchTide);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Also try the Tide chart's turns as strategies: followed, faded, and only the strong\n"
+                              "ones (each held 10 bars).");
+        ImGui::SameLine();
+        ImGui::Checkbox("Proof signals", &a.searchProof);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Also try the Proof chart's strong signals as strategies (stop 1.5 ATR, target 2R).");
+        ImGui::SameLine();
+        ImGui::TextDisabled("(?)");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Every chart is in the search: candles and the bar charts above, and the signal charts\n"
+                              "here. Line, area and the other candle styles draw the same candles. The luck bar\n"
+                              "includes everything searched, so searching more does not let more luck through.");
         if (!a.allTimeframes) {
             ImGui::SameLine(0, 24);
             ImGui::SetNextItemWidth(w);

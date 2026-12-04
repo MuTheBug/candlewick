@@ -22,7 +22,7 @@ cat > "$OUT/stub/android/log.h" <<'H'
 #define ANDROID_LOG_ERROR 6
 #define __android_log_print(prio, tag, ...) std::fprintf(stderr, __VA_ARGS__)
 H
-CORE="core/util core/log net/crypto_portable bybit/parse bybit/rest indicators/indicators indicators/proof indicators/pulse indicators/tide trading/paper_broker
+CORE="core/util core/log net/crypto_portable bybit/parse bybit/rest indicators/indicators indicators/proof indicators/pulse indicators/tide indicators/compass trading/paper_broker
  trading/bybit_broker trading/risk ai/api_client ai/prompt ai/autopilot ai/strategy market/market_data app/config
  backtest/bars backtest/spec backtest/engine backtest/library backtest/lab backtest/lab_store backtest/runner backtest/scanner news/news
  auto/auto_trader auto/watchdog notify/notifier notify/feed engine/engine"

@@ -58,7 +58,7 @@ private fun roundPct(v: Double) = kotlin.math.round(v * 100) / 100
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun OrderSheet(state: AppState, preset: OrderPreset, onClose: () -> Unit) {
+fun OrderSheet(state: AppState, preset: OrderPreset, onOpenSettings: () -> Unit = {}, onClose: () -> Unit) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var buy by remember { mutableStateOf(preset.buy) }
     // The ticket remembers how you like it (amount, leverage, stops), also after the app restarts.
@@ -135,6 +135,8 @@ fun OrderSheet(state: AppState, preset: OrderPreset, onClose: () -> Unit) {
             }
             Text("≈ ${qty.fixed(state.qtyDecimals)} ${state.base}  ·  available ${avail.price(2)} USDT", color = Palette.Dim,
                 style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+            // No money to trade with: why, and the fix (reset paper, demo money, Funding to trading, the key).
+            BalanceHelp(state, onOpenSettings, Modifier.padding(top = 8.dp))
             SectionTitle("Leverage ${lev.roundToInt()}x")
             Slider(value = lev, onValueChange = { lev = it.roundToInt().toFloat() }, valueRange = 1f..maxLev.toFloat(),
                 steps = (maxLev - 2).coerceAtLeast(0),

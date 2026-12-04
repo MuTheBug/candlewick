@@ -111,6 +111,7 @@ Output compute(const std::vector<Candle>& c, const Settings& sIn, double barSeco
     Output o;
     for (auto& row : o.z) row.assign(n, std::numeric_limits<float>::quiet_NaN());
     o.strength.assign(n, kNaN);
+    o.bar.assign(n, std::numeric_limits<float>::quiet_NaN());
     if (n < 3) {
         o.verdict = "Not enough bars yet.";
         return o;
@@ -118,6 +119,8 @@ Output compute(const std::vector<Candle>& c, const Settings& sIn, double barSeco
 
     std::vector<double> z, sigAfter;
     normalized(c, s.volHalfLife, z, sigAfter);
+    for (size_t i = 0; i < n; ++i)
+        if (ok(z[i])) o.bar[i] = static_cast<float>(z[i]);
 
     // ---- Spectrum: the trend over each scale, in noise units ----
     size_t firstValid = n;
