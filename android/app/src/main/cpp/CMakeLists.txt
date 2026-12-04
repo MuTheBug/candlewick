@@ -42,12 +42,14 @@ add_library(candlewick SHARED
     ${CW_SRC}/auto/auto_trader.cpp
     ${CW_SRC}/auto/watchdog.cpp
     ${CW_SRC}/notify/notifier.cpp
+    ${CW_SRC}/notify/feed.cpp
+    # The engine the UI talks to (the VPS server runs the same one).
+    ${CW_SRC}/engine/engine.cpp
     # Android glue.
     claude_cli_android.cpp
     jni_env.cpp
     http_android.cpp
     ws_android.cpp
-    engine.cpp
     jni_bridge.cpp
 )
 

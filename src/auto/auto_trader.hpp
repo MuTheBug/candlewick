@@ -136,7 +136,9 @@ public:
     AutoTrader& operator=(const AutoTrader&) = delete;
 
     void start();
-    void stop();
+    // `announce`: tell the user (log and alerts) that trading stopped; a server that only
+    // restarts says so itself.
+    void stop(bool announce = true);
     bool running() const { return running_.load(); }
     void requestRescan() { rescan_ = true; }
     // "*" resumes every paused pair. Applied by the trading thread.
@@ -203,7 +205,7 @@ private:
     std::unique_ptr<Notifier> notify_;
 
     std::thread th_;
-    std::atomic<bool> stop_{false}, running_{false}, rescan_{false}, resetHwm_{false};
+    std::atomic<bool> stop_{false}, running_{false}, rescan_{false}, resetHwm_{false}, announceStop_{true};
     mutable std::mutex mu_;
     AutoStatus st_;
     std::set<std::string> resumeRequests_;  // guarded by mu_

@@ -84,6 +84,7 @@ void MarketData::reload() {
 
 void MarketData::restartStream() {
     uint64_t epoch = ++streamEpoch_;
+    streamDownSince_ = monoSeconds();
     bookBids_.clear();
     bookAsks_.clear();
     std::string url = ep_.marketWs + categoryApi(cat_);
@@ -101,6 +102,8 @@ void MarketData::restartStream() {
             postToMain([this, epoch, connected, info] {
                 if (epoch != streamEpoch_) return;
                 wsStatus_ = info;
+                if (connected) streamDownSince_ = 0;
+                else if (streamDownSince_ == 0) streamDownSince_ = monoSeconds();
                 if (!connected) {
                     // The book must be rebuilt from a fresh snapshot after reconnecting.
                     bookBids_.clear();
@@ -219,6 +222,10 @@ void MarketData::requestTickers(Category cat) {
             idx.clear();
             for (size_t i = 0; i < list.size(); ++i) idx[list[i].symbol] = i;
             tickers_[cat] = std::move(list);
+            if (cat == cat_ && streamDownSince_ > 0) {
+                // No live stream: the charted symbol's prices come from this poll.
+                if (auto it = idx.find(symbol_); it != idx.end()) ticker_ = tickers_[cat][it->second];
+            }
             // Price paper positions on symbols that are not streaming. The
             // charted linear symbol is skipped: its stream is fresher.
             if (cat == Category::Linear && priceListener_) {
@@ -232,8 +239,32 @@ void MarketData::requestTickers(Category cat) {
     });
 }
 
+void MarketData::pollLatest() {
+    if (latestInFlight_ || symbol_.empty() || candles_.empty()) return;
+    latestInFlight_ = true;
+    latestPolledAt_ = monoSeconds();
+    uint64_t sid = seriesId_;
+    Category cat = cat_;
+    std::string sym = symbol_;
+    std::string interval = timeframe().api;
+    auto rest = rest_;
+    historyWorker_.post([=, this] {
+        std::string err;
+        auto bars = rest->klines(cat, sym, interval, 0, 3, &err);
+        postToMain([=, this, bars = std::move(bars)] {
+            latestInFlight_ = false;
+            if (sid != seriesId_ || bars.empty() || streamDownSince_ == 0) return;
+            for (const auto& b : bars) mergeCandle(b);
+            // Every bar but the newest has closed.
+            if (bars.size() >= 2) lastClosedBar_ = std::max(lastClosedBar_, bars[bars.size() - 2].t);
+            ++version_;
+        });
+    });
+}
+
 void MarketData::update() {
     double now = monoSeconds();
+    if (streamDownSince_ > 0 && now - streamDownSince_ > 15.0 && now - latestPolledAt_ > 4.0) pollLatest();
     if (now - tickersPolledAt_[Category::Linear] > 5.0) requestTickers(Category::Linear);
     if (cat_ != Category::Linear && now - tickersPolledAt_[cat_] > 10.0) requestTickers(cat_);
     if (!instrumentsRequested_[cat_]) requestInstruments(cat_);

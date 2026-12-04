@@ -1,6 +1,5 @@
-#include "engine.hpp"
+#include "engine/engine.hpp"
 
-#include <android/log.h>
 #include <sys/stat.h>
 
 #include <algorithm>
@@ -14,6 +13,7 @@
 #include "core/log.hpp"
 #include "core/util.hpp"
 #include "indicators/indicators.hpp"
+#include "notify/feed.hpp"
 #include "notify/notifier.hpp"
 #include "trading/bybit_broker.hpp"
 
@@ -73,8 +73,10 @@ Engine& Engine::get() {
     return *e;
 }
 
-void Engine::init(const std::string& filesDir) {
+void Engine::init(const std::string& filesDir, const std::string& platform) {
     if (started_.exchange(true)) return;
+    platform_ = platform;
+    filesDir_ = filesDir;
     // The shared core keeps its files under $XDG_CONFIG_HOME/candlewick and
     // $XDG_DATA_HOME/candlewick: point both into the app's private storage.
     ensureDir(filesDir + "/config");
@@ -83,6 +85,7 @@ void Engine::init(const std::string& filesDir) {
     setenv("XDG_CONFIG_HOME", (filesDir + "/config").c_str(), 1);
     setenv("XDG_DATA_HOME", (filesDir + "/data").c_str(), 1);
     Log::get().setFile(dataDir() + "/candlewick.log");
+    feed::setStore(dataDir() + "/alerts.json");
 
     const bool firstRun = !readFile(configDir() + "/config.json").has_value();
     cfg_ = loadConfig();
@@ -121,9 +124,39 @@ void Engine::init(const std::string& filesDir) {
     // Saved work can be megabytes (a Lab run on 10,000 bars): read it on the engine's own
     // thread, as its first job, so opening the app is not held up and every command sees it.
     runOnEngine([this] { loadSavedWork(); });
-    logInfo("Candlewick for Android started");
+    logInfo("Candlewick " + (platform_ == "server" ? std::string("server") : "for " + platform_) + " started");
     resumeIfWanted();
     th_ = std::thread([this] { loop(); });
+}
+
+void Engine::shutdown() {
+    if (!started_.load() || quit_.load()) return;
+    auto done = std::make_shared<std::promise<void>>();
+    auto fut = done->get_future();
+    runOnEngine([this, done] {
+        // Trading pauses but keep_running.json stays: the next start carries on.
+        if (auto_) {
+            const bool wasRunning = auto_->running();
+            autoLast_ = auto_->status();
+            auto_->stop(false);
+            auto_.reset();
+            if (wasRunning && keepRunning_)
+                feed::publish(1, std::string("[") + envLabel(cfg_.env) + "] " + (platform_ == "server" ? "The server" : "The app") +
+                                     " is restarting: trading pauses for a moment and carries on when it is back");
+        }
+        runner_.stop(appWord() + " stopped");
+        saveConfig(cfg_);
+        savedConfig_ = serializeConfig(cfg_);
+        saveSessionIfChanged();
+        if (aiTrade_.dirty.exchange(false)) saveAiTradeJob();
+        logInfo("Candlewick " + platform_ + " stopped");
+        quit_ = true;  // before the loop's next round, so nothing restarts
+        done->set_value();
+    });
+    fut.wait_for(std::chrono::seconds(60));
+    quit_ = true;
+    qcv_.notify_all();
+    if (th_.joinable()) th_.join();
 }
 
 void Engine::runOnEngine(std::function<void()> fn) {
@@ -136,6 +169,7 @@ void Engine::runOnEngine(std::function<void()> fn) {
 
 std::string Engine::call(const std::string& request) {
     if (!started_) return R"({"error":"not started"})";
+    if (quit_) return R"({"error":"not running"})";
     json req;
     try {
         req = json::parse(request);
@@ -175,6 +209,7 @@ void Engine::loop() {
             } catch (...) {
             }
         }
+        if (quit_) return;  // shutdown(): nothing may start again (the Auto Trader's watchdog below)
         try {
             MainThreadQueue::get().drain();
             md_->update();
@@ -194,7 +229,7 @@ void Engine::loop() {
             }
             rebuildChart();
         } catch (const std::exception& e) {
-            __android_log_print(ANDROID_LOG_ERROR, "candlewick", "engine loop: %s", e.what());
+            logError(std::string("engine loop: ") + e.what());
         }
     }
 }
@@ -256,12 +291,12 @@ void Engine::periodic() {
             labRestart_ = nullptr;
         } else if (!md_->loading() && md_->candles().size() > 50 && chartBarSource().complete() && !lab_.busy()) {
             json r = startLab(labRestart_);
-            if (r.value("ok", false)) notice("The Strategy Lab run that was going when the app closed started again");
+            if (r.value("ok", false)) notice("The Strategy Lab run that was going when " + appWord() + " closed started again");
             labRestart_ = nullptr;
         }
     }
     // The user never stopped trading, but the Auto Trader stopped (an error): start it again.
-    if (keepRunning_ && (!auto_ || !auto_->running()) && now - lastAutoRestart_ > 60.0) {
+    if (keepRunning_ && !quit_ && (!auto_ || !auto_->running()) && now - lastAutoRestart_ > 60.0) {
         lastAutoRestart_ = now;
         logWarn("the Auto Trader had stopped; restarting it (trading stays on until you stop it)");
         startAuto(autoScanPairs_);
@@ -328,12 +363,13 @@ void Engine::resumeIfWanted() {
     // The user started trading on this account and never stopped it: carry on, Live included.
     if (env != cfg_.env) switchEnv(env);
     if (env != TradeEnv::Paper && !keys_.keys[env].valid())
-        logWarn(std::string(envLabel(env)) + ": no API keys on this phone any more; the Auto Trader cannot trade until you add them");
+        logWarn(std::string(envLabel(env)) + ": no API keys on " + deviceWord() + " any more; the Auto Trader cannot trade until you add them");
     startAuto(scanPairs);
     resumed_ = true;
     resumedAt_ = nowSeconds();
-    logWarn(std::string("trading resumed after the app restarted (") + envLabel(env) + ")");
-    notice(std::string("Trading resumed on ") + envLabel(env) + " after the app restarted");
+    logWarn("trading resumed after " + appWord() + " restarted (" + envLabel(env) + ")");
+    notice(std::string("Trading resumed on ") + envLabel(env) + " after " + appWord() + " restarted");
+    feed::publish(1, std::string("[") + envLabel(env) + "] Trading resumed after " + appWord() + " restarted");
 }
 
 double Engine::defaultRiskPct(const bt::Result& r) const {
@@ -930,9 +966,10 @@ json Engine::handle(const json& req) {
         auto out = alertTest_;
         *out = "Sending...";
         std::string token = cfg_.telegramToken, chat = cfg_.alerts.telegramChatId;
-        exec_->post([out, token, chat] {
+        std::string text = "Candlewick: test alert from " + deviceWord();
+        exec_->post([out, token, chat, text] {
             Notifier n(token, chat);
-            std::string err = n.enabled() ? n.sendNow("Candlewick: test alert from your phone") : "set the bot token and chat id first";
+            std::string err = n.enabled() ? n.sendNow(text) : "set the bot token and chat id first";
             postToMain([out, err] { *out = err.empty() ? "Sent - check Telegram" : "Failed: " + err; });
         });
         return ok();
@@ -998,6 +1035,14 @@ json Engine::handle(const json& req) {
         forgetKeepRunning();
         return ok();
     }
+    if (op == "exportSetup") return exportSetup();
+    if (op == "resumeTrading") {
+        // Undoes exportSetup when the move to the VPS did not go through.
+        TradeEnv env = static_cast<TradeEnv>(std::clamp(req.value("env", static_cast<int>(cfg_.env)), 0, 3));
+        if (env != cfg_.env) switchEnv(env);
+        startAuto(req.value("scanPairs", true));
+        return ok();
+    }
     if (op == "aiTradePrepare") return aiTradePrepare(req.value("index", -1));
     if (op == "aiTradeCancel") {
         aiTrade_.cancel = true;
@@ -1038,6 +1083,13 @@ json Engine::handle(const json& req) {
     if (op == "autoResetHwm") {
         if (auto_) auto_->resetHighWater();
         return ok();
+    }
+    if (op == "alerts") {
+        // Trades, problems and daily summaries after `since` (the phone shows them as notifications).
+        json items = json::array();
+        for (const auto& it : feed::since(req.value("since", static_cast<int64_t>(0)), 50))
+            items.push_back({{"seq", it.seq}, {"time", it.time}, {"kind", it.kind}, {"text", it.text}});
+        return {{"seq", feed::lastSeq()}, {"items", items}};
     }
     if (op == "log") {
         json arr = json::array();
@@ -1636,6 +1688,52 @@ std::optional<json> readJson(const std::string& path) {
 }
 
 }  // namespace
+
+const std::vector<std::string>& Engine::setupFiles() {
+    // Relative to the folder given to init(): what makes up "your setup" (settings, keys, the
+    // Auto Trader's pinned strategies and positions, the paper account, trading on/off and the
+    // work shown in the app). The VPS server accepts exactly these names.
+    static const std::vector<std::string> files = {
+        "config/candlewick/config.json",         "config/candlewick/keys.json",
+        "data/candlewick/keep_running.json",     "data/candlewick/paper_account.json",
+        "data/candlewick/auto_state_paper.json", "data/candlewick/auto_state_demo.json",
+        "data/candlewick/auto_state_testnet.json", "data/candlewick/auto_state_live.json",
+        "data/candlewick/engine_session.json",   "data/candlewick/ai_trade.json",
+        "data/candlewick/ai_history.json",       "data/candlewick/lab_result.json",
+        "data/candlewick/scan_last.json",        "data/candlewick/journal.jsonl",
+    };
+    return files;
+}
+
+json Engine::exportSetup() {
+    // Hands trading over to the VPS: stop here first (without forgetting that it was on, which
+    // travels in keep_running.json), save everything, then return the files.
+    std::optional<std::string> keep = readFile(keepRunningPath());
+    const bool trading = keepRunning_ || (auto_ && auto_->running());
+    stopAuto("moved to the VPS");
+    runner_.stop("moved to the VPS");
+    forgetKeepRunning();  // this phone must not resume: the VPS trades from now on
+    saveConfig(cfg_);
+    savedConfig_ = serializeConfig(cfg_);
+    saveSessionIfChanged();
+    if (aiTrade_.dirty.exchange(false)) saveAiTradeJob();
+    json files = json::object();
+    size_t total = 0;
+    for (const auto& rel : setupFiles()) {
+        std::optional<std::string> text = rel == "data/candlewick/keep_running.json" ? keep : readFile(filesDir_ + "/" + rel);
+        if (!text) continue;
+        // Big extras (a Lab run on many bars, a long journal) stay behind on slow connections.
+        const bool essential = rel.find("config/") == 0 || rel.find("auto_state_") != std::string::npos ||
+                               rel.find("keep_running") != std::string::npos || rel.find("paper_account") != std::string::npos;
+        if (!essential && text->size() > 1'000'000) continue;
+        total += text->size();
+        files[rel] = *text;
+    }
+    logInfo("setup exported for the VPS (" + std::to_string(files.size()) + " files, " + std::to_string(total / 1024) +
+            " KB" + (trading ? ", trading moves along" : "") + ")");
+    return {{"ok", true}, {"files", files}, {"trading", trading}, {"env", static_cast<int>(cfg_.env)},
+            {"scanPairs", autoScanPairs_}};
+}
 
 void Engine::saveLabResult() const {
     if (!labResult_) return;

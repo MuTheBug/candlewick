@@ -259,10 +259,23 @@ backtested with the Lab's checks, then pinned in the Auto Trader, which keeps tr
 background (also after a restart) until you stop it. Build and install steps are in
 [android/README.md](android/README.md).
 
+## Run it on your VPS
+
+`candlewick-server` runs the same engine on your own Linux server, all the time: market data, the Auto Trader,
+the Lab and the AI. The Android app becomes its screen and remote control. Closing the app or losing signal then
+interrupts nothing. The connection is built for slow mobile internet: the chart travels as small changes
+(about 300 bytes for a price tick, instead of 112 KB for the whole chart). The app keeps a light connection
+that shows the server's trades and alerts as notifications.
+
+Setting it up takes three commands on the VPS (`sudo sh server/install.sh` builds the server, installs it
+as a service and prints a pairing code). After that, pairing takes one paste in the app. The guide, with
+security and firewall notes, is in [server/README.md](server/README.md).
+
 ## Building
 
-Requirements: a C++20 compiler (GCC 11+ or Clang 14+), `pkg-config`, **SDL3**, **libcurl ≥ 8.11**
-built with WebSocket support (`curl --version` lists `ws wss`), **OpenSSL**, and OpenGL 3.
+Requirements: a C++20 compiler (GCC 11+ or Clang 14+), `pkg-config`, **SDL3**, **libcurl**, **OpenSSL 3**,
+and OpenGL 3. Live prices use libcurl's WebSocket support when it has it (`curl --version` lists `ws wss`);
+otherwise a built-in WebSocket client takes over.
 Dear ImGui, ImPlot and nlohmann/json are vendored in `third_party/`.
 
 ```sh
@@ -404,7 +417,7 @@ alternative domain: `export CANDLEWICK_BYBIT_REST=https://api.bytick.com` and
 ```
 src/
   core/        small utilities, logging, worker threads
-  net/         libcurl HTTP + WebSocket client, HMAC-SHA256 signing
+  net/         libcurl HTTP, WebSocket client (libcurl or built in), HMAC-SHA256 signing
   bybit/       Bybit V5 REST client and JSON parsers
   market/      candle history, live stream, order book, tickers
   indicators/  indicator math and the indicator registry
@@ -413,12 +426,15 @@ src/
   backtest/    strategy rule format, backtest engine, built-in library, Strategy Lab, runner, scanner
   auto/        Auto Trader (multi-pair scanning and trading, used by the window and --auto),
                watchdog, drawdown guard and shadow trades
-  notify/      optional Telegram alerts
+  notify/      optional Telegram alerts, and the alert feed the VPS server sends to phones
+  engine/      the JSON command engine shared by the Android app and the VPS server
+  server/      candlewick-server: HTTPS API, pairing, chart deltas (built with `make server`)
   news/        RSS and Bybit announcement news for the AI
   app/         UI: chart renderer, panels, settings, theme
 tests/         unit tests (indicators, signing, parsing, paper broker, risk, CLI runner, Claude API
                client, backtest validation, watchdog, state)
 android/       the Android app: the same core compiled with the NDK, a JNI engine and a Compose UI
+server/        install script and guide for running candlewick-server on a VPS
 third_party/   Dear ImGui 1.93.0, ImPlot 1.1, nlohmann/json 3.12.0 (MIT)
 ```
 

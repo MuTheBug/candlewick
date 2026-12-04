@@ -11,7 +11,11 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <chrono>
 #include <array>
+#include <atomic>
+#include <mutex>
 #include <functional>
 #include <filesystem>
 #include <random>
@@ -39,6 +43,10 @@
 #include "indicators/pulse.hpp"
 #include "net/crypto.hpp"
 #include "net/crypto_portable.hpp"
+#include "net/ws_client.hpp"
+#include "notify/feed.hpp"
+#include "server/frame_delta.hpp"
+#include "server/identity.hpp"
 #include "trading/paper_broker.hpp"
 #include "trading/risk.hpp"
 
@@ -2371,6 +2379,433 @@ TEST(claude_api_messages) {
     haiku.apiBaseUrl = "http://127.0.0.1:9";
     haiku.timeoutSec = 6;
     CHECK(!runAnthropic(haiku).ok);  // nothing listens there: a clean error, no crash
+}
+
+// ---------------------------------------------------------------------------
+// VPS server: chart deltas, identity and pairing, the alert feed
+// ---------------------------------------------------------------------------
+
+// A chart-like frame: `series` runs of `n` numbers (times, prices, indicator lines with a NaN warm-up).
+static std::vector<double> chartLike(size_t n, size_t series, unsigned seed, size_t first = 0) {
+    std::mt19937 rng(seed);
+    std::normal_distribution<double> step(0, 1);
+    std::vector<double> out;
+    for (size_t s = 0; s < series; ++s) {
+        double px = 100 + 10 * s;
+        for (size_t i = first; i < first + n; ++i) {
+            if (s == 0) {
+                out.push_back(1.7e9 + 3600.0 * static_cast<double>(i));
+            } else if (s >= 6 && i < first + 20) {
+                out.push_back(std::nan(""));
+            } else {
+                // Deterministic per (series, bar): the same bar has the same value in every frame.
+                std::mt19937 r2(seed * 7919u + static_cast<unsigned>(s * 100003 + i));
+                std::normal_distribution<double> d(0, 1);
+                px = 100 + 10 * static_cast<double>(s) + d(r2);
+                out.push_back(px);
+            }
+        }
+    }
+    (void)step;
+    (void)rng;
+    return out;
+}
+
+static bool sameBits(const std::vector<double>& a, const std::vector<double>& b) {
+    return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(double)) == 0);
+}
+
+// Reads the wire format back, as the phone does.
+static std::vector<double> decodeDelta(const std::string& w, const std::vector<double>& old, bool& ok) {
+    ok = false;
+    size_t o = 0;
+    auto u32 = [&](uint32_t& v) {
+        if (o + 4 > w.size()) return false;
+        v = 0;
+        for (int k = 0; k < 4; ++k) v |= static_cast<uint32_t>(static_cast<unsigned char>(w[o + k])) << (8 * k);
+        o += 4;
+        return true;
+    };
+    uint32_t ops;
+    if (!u32(ops)) return {};
+    std::vector<double> out;
+    for (uint32_t i = 0; i < ops; ++i) {
+        if (o >= w.size()) return {};
+        char kind = w[o++];
+        uint32_t n;
+        if (!u32(n)) return {};
+        if (kind == 0) {
+            uint32_t at;
+            if (!u32(at) || static_cast<size_t>(at) + n > old.size()) return {};
+            out.insert(out.end(), old.begin() + at, old.begin() + at + n);
+        } else {
+            if (o + 8ull * n > w.size()) return {};
+            for (uint32_t k = 0; k < n; ++k) {
+                double v;
+                std::memcpy(&v, w.data() + o, 8);
+                o += 8;
+                out.push_back(v);
+            }
+        }
+    }
+    ok = o == w.size();
+    return out;
+}
+
+TEST(server_chart_deltas_are_exact_and_small) {
+    const size_t n = 1000, series = 14;
+    std::vector<double> base = chartLike(n, series, 11);
+    auto roundTrip = [&](const std::vector<double>& next, size_t* bytes) {
+        server::Delta d = server::diff(base, next);
+        bool ok = false;
+        std::vector<double> a = server::apply(base, d, &ok);
+        CHECK(ok);
+        CHECK(sameBits(a, next));
+        std::string w;
+        server::encode(d, w);
+        std::vector<double> b = decodeDelta(w, base, ok);
+        CHECK(ok);
+        CHECK(sameBits(b, next));
+        if (bytes) *bytes = w.size();
+        return d;
+    };
+    const size_t full = base.size() * 8;
+    // 1) A tick: the forming bar changes in every series.
+    std::vector<double> tick = base;
+    for (size_t s = 1; s < series; ++s) tick[s * n + n - 1] += 0.25;
+    size_t bytes = 0;
+    server::Delta d = roundTrip(tick, &bytes);
+    CHECK(bytes < full / 50);  // a tick costs about 1% of a full frame
+    CHECK(d.values.size() <= 2 * series);
+    // 2) A new bar: every series one longer, so each later series moves by one more place.
+    std::vector<double> grown = chartLike(n + 1, series, 11);
+    roundTrip(grown, &bytes);
+    CHECK(bytes < full / 20);
+    // 3) Older history loaded: 150 bars in front of every series.
+    std::vector<double> older = chartLike(n + 150, series, 11);
+    // chartLike(first=0) puts the new bars at the end; shift so the old ones are the newest.
+    std::vector<double> prepended;
+    {
+        std::vector<double> front = chartLike(150, series, 11, 0), back = base;
+        for (size_t s = 0; s < series; ++s) {
+            prepended.insert(prepended.end(), front.begin() + s * 150, front.begin() + (s + 1) * 150);
+            prepended.insert(prepended.end(), back.begin() + s * n, back.begin() + (s + 1) * n);
+        }
+    }
+    roundTrip(prepended, &bytes);
+    CHECK(bytes < full / 3);  // the new history is new; everything else is copied
+    (void)older;
+    // 4) Something unrelated (another symbol): still exact.
+    roundTrip(chartLike(n, series, 99), &bytes);
+    CHECK(bytes > full / 2);
+    // 5) Edge cases: nothing before, nothing after, tiny arrays, NaN bit patterns kept.
+    {
+        server::Delta e = server::diff({}, base);
+        CHECK(sameBits(server::apply({}, e), base));
+        server::Delta z = server::diff(base, {});
+        bool ok = false;
+        CHECK(server::apply(base, z, &ok).empty() && ok);
+        std::vector<double> small = {1, 2, 3}, small2 = {1, 2, 4, 5};
+        CHECK(sameBits(server::apply(small, server::diff(small, small2)), small2));
+        std::vector<double> nan1(64, std::nan("")), nan2 = nan1;
+        nan2[10] = std::nan("1");  // a different NaN payload must survive as is
+        CHECK(sameBits(server::apply(nan1, server::diff(nan1, nan2)), nan2));
+    }
+    // 6) A delta that does not fit the old frame is refused, not applied.
+    {
+        server::Delta bad;
+        bad.ops.push_back({true, static_cast<uint32_t>(base.size() - 2), 5});
+        bool ok = true;
+        CHECK(server::apply(base, bad, &ok).empty());
+        CHECK(!ok);
+        std::string w;
+        server::encode(bad, w);
+        decodeDelta(w, base, ok);
+        CHECK(!ok);
+    }
+    // 7) Full frames are plain little-endian doubles.
+    std::string fullWire;
+    server::encodeFull({1.5, -2.0}, fullWire);
+    CHECK(fullWire.size() == 16);
+    double first;
+    std::memcpy(&first, fullWire.data(), 8);
+    CHECK(first == 1.5);
+}
+
+TEST(server_identity_and_pairing_code) {
+    // RFC 4648 vectors (base64url without padding).
+    auto b64 = [](const char* s) { return server::base64url(reinterpret_cast<const unsigned char*>(s), std::strlen(s)); };
+    CHECK(b64("") == "");
+    CHECK(b64("f") == "Zg");
+    CHECK(b64("fo") == "Zm8");
+    CHECK(b64("foo") == "Zm9v");
+    CHECK(b64("foob") == "Zm9vYg");
+    CHECK(b64("fooba") == "Zm9vYmE");
+    CHECK(b64("foobar") == "Zm9vYmFy");
+    const unsigned char hi[] = {0xFB, 0xFF};
+    CHECK(server::base64url(hi, 2) == "-_8");  // the URL-safe letters
+
+    std::string err;
+    auto a = server::makeIdentity(&err);
+    auto b = server::makeIdentity(&err);
+    CHECK(a.has_value() && b.has_value());
+    if (!a || !b) return;
+    CHECK(a->token.size() == 43);  // 256 bits
+    CHECK(a->pin.size() == 43);    // SHA-256
+    CHECK(a->token != b->token);
+    CHECK(a->pin != b->pin);
+    CHECK(server::pinOf(a->certPem) == a->pin);
+    CHECK(server::pinOf("not a certificate").empty());
+    CHECK(a->certPem.find("BEGIN CERTIFICATE") != std::string::npos);
+    CHECK(a->keyPem.find("PRIVATE KEY") != std::string::npos);
+
+    // Made once, then the same identity on every start; the file is for its owner only.
+    std::string dir = dataDir() + "/server_test";
+    std::filesystem::create_directories(dir);
+    std::string path = dir + "/server.json";
+    std::remove(path.c_str());
+    auto c = server::loadOrCreate(path, &err);
+    auto d = server::loadOrCreate(path, &err);
+    CHECK(c && d && c->token == d->token && c->pin == d->pin);
+    struct stat st {};
+    CHECK(::stat(path.c_str(), &st) == 0 && (st.st_mode & 077) == 0);
+    writeFile(path, "{broken");
+    CHECK(!server::loadOrCreate(path, &err).has_value());  // a damaged file is reported, never silently replaced
+    CHECK(err.find("damaged") != std::string::npos);
+
+    std::string code = server::pairingCode("203.0.113.5", 8443, *a);
+    CHECK(code == "candlewick://pair?host=203.0.113.5&port=8443&token=" + a->token + "&pin=" + a->pin);
+    CHECK(server::pairingCode("my vps&x", 1, *a).find("host=my%20vps%26x&") != std::string::npos);
+    CHECK(server::randomToken(16).size() == 22);
+}
+
+TEST(alert_feed_keeps_order_and_survives_a_restart) {
+    std::string path = dataDir() + "/alerts_test.json";
+    std::remove(path.c_str());
+    feed::setStore(path);
+    const int64_t s0 = feed::lastSeq();
+    feed::publish(0, "BTCUSDT: bought");
+    feed::publish(1, "stopped");
+    feed::publish(2, "daily summary");
+    auto items = feed::since(s0);
+    CHECK(items.size() == 3);
+    if (items.size() == 3) {
+        CHECK(items[0].seq == s0 + 1 && items[2].seq == s0 + 3);
+        CHECK(items[0].kind == 0 && items[0].text == "BTCUSDT: bought");
+        CHECK(items[2].kind == 2);
+        CHECK(items[0].time > 1.7e9);
+    }
+    CHECK(feed::since(s0 + 2).size() == 1);
+    // A long poll answers at once when something is there, and waits when nothing is.
+    double t0 = monoSeconds();
+    CHECK(feed::waitAfter(s0, 2000).size() == 3);
+    CHECK(monoSeconds() - t0 < 0.5);
+    t0 = monoSeconds();
+    CHECK(feed::waitAfter(feed::lastSeq(), 120).empty());
+    CHECK(monoSeconds() - t0 >= 0.1);
+    // ...and wakes up when an item arrives.
+    std::thread later([] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        feed::publish(1, "late");
+    });
+    t0 = monoSeconds();
+    auto got = feed::waitAfter(s0 + 3, 3000);
+    later.join();
+    CHECK(got.size() == 1 && got[0].text == "late");
+    CHECK(monoSeconds() - t0 < 2.0);
+    // After a restart the list and its numbering carry on from the file.
+    const int64_t last = feed::lastSeq();
+    feed::setStore(path);
+    CHECK(feed::lastSeq() == last);
+    CHECK(feed::since(s0).size() == 4);
+    // Only the newest items are kept.
+    for (int i = 0; i < 260; ++i) feed::publish(0, "trade " + std::to_string(i));
+    auto newest = feed::since(0, 1000);
+    CHECK(newest.size() == 200);
+    CHECK(!newest.empty() && newest.back().text == "trade 259");
+    CHECK(feed::since(0).size() == 100);  // at most `max` per answer, the newest ones
+    CHECK(feed::since(0).back().text == "trade 259");
+}
+
+TEST(websocket_protocol_pieces) {
+    // RFC 6455 section 1.3 and 5.7 examples.
+    CHECK(ws::acceptKey("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+    const std::string hello = ws::encodeFrame(1, "Hello", 0x37fa213d);
+    const unsigned char want[] = {0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58};
+    CHECK(hello.size() == sizeof want && std::memcmp(hello.data(), want, sizeof want) == 0);
+    CHECK(ws::base64(reinterpret_cast<const unsigned char*>("fo"), 2) == "Zm8=");
+
+    ws::FrameReader r;
+    ws::Frame f;
+    // A masked frame is unmasked; bytes arriving one at a time are fine.
+    for (size_t i = 0; i + 1 < hello.size(); ++i) {
+        r.feed(hello.data() + i, 1);
+        CHECK(r.next(f) == 0);
+    }
+    r.feed(hello.data() + hello.size() - 1, 1);
+    CHECK(r.next(f) == 1 && f.fin && f.opcode == 1 && f.payload == "Hello");
+    CHECK(r.next(f) == 0);
+    // An unmasked message split in two frames, then a ping.
+    const unsigned char split[] = {0x01, 0x03, 'H', 'e', 'l', 0x80, 0x02, 'l', 'o', 0x89, 0x00};
+    r.feed(reinterpret_cast<const char*>(split), sizeof split);
+    CHECK(r.next(f) == 1 && !f.fin && f.opcode == 1 && f.payload == "Hel");
+    CHECK(r.next(f) == 1 && f.fin && f.opcode == 0 && f.payload == "lo");
+    CHECK(r.next(f) == 1 && f.opcode == 9 && f.payload.empty());
+    // 16- and 64-bit lengths, both ways.
+    for (size_t n : {size_t(126), size_t(65535), size_t(65536), size_t(300000)}) {
+        std::string big(n, 'x');
+        big[n - 1] = 'y';
+        std::string fr = ws::encodeFrame(2, big, 0x01020304);
+        CHECK(fr.size() == n + (n < 65536 ? 8u : 14u));
+        ws::FrameReader rr;
+        rr.feed(fr.data(), fr.size() / 2);
+        CHECK(rr.next(f) == 0);
+        rr.feed(fr.data() + fr.size() / 2, fr.size() - fr.size() / 2);
+        CHECK(rr.next(f) == 1 && f.opcode == 2 && f.payload == big);
+    }
+    // Broken streams: reserved bits, an unknown opcode, a long or split control frame.
+    for (std::string bad : {std::string("\xC1\x00", 2), std::string("\x83\x00", 2), std::string("\x89\x7E\x00\x80", 4),
+                            std::string("\x09\x00", 2)}) {
+        ws::FrameReader rb;
+        rb.feed(bad.data(), bad.size());
+        CHECK(rb.next(f) == -1);
+    }
+
+    ws::Url u;
+    CHECK(ws::parseUrl("wss://stream.bybit.com/v5/public/linear", u));
+    CHECK(u.tls && u.host == "stream.bybit.com" && u.port == 443 && u.target == "/v5/public/linear" &&
+          u.hostHeader == "stream.bybit.com");
+    CHECK(ws::parseUrl("ws://127.0.0.1:8099/v5/public/spot?x=1", u));
+    CHECK(!u.tls && u.port == 8099 && u.hostHeader == "127.0.0.1:8099" && u.target == "/v5/public/spot?x=1");
+    CHECK(ws::parseUrl("ws://[::1]:9000", u));
+    CHECK(u.host == "::1" && u.port == 9000 && u.target == "/" && u.hostHeader == "[::1]:9000");
+    CHECK(ws::parseUrl("wss://example.com:443/a", u) && u.hostHeader == "example.com");
+    CHECK(!ws::parseUrl("https://example.com/", u));
+    CHECK(!ws::parseUrl("wss://", u));
+    CHECK(!ws::parseUrl("wss://example.com:99999/", u));
+    CHECK(!ws::parseUrl("wss://example.com:/", u));
+    CHECK(!ws::parseUrl("wss://user:pw@example.com/", u));
+}
+
+// The built-in client against a tiny local WebSocket server: handshake,
+// subscriptions, pings, a message in pieces, and a reconnect after a close.
+TEST(websocket_client_talks_to_a_server) {
+    setenv("CANDLEWICK_WS", "native", 1);
+    int lfd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    ::bind(lfd, reinterpret_cast<sockaddr*>(&a), sizeof a);
+    ::listen(lfd, 4);
+    socklen_t al = sizeof a;
+    ::getsockname(lfd, reinterpret_cast<sockaddr*>(&a), &al);
+    const int port = ntohs(a.sin_port);
+
+    std::atomic<int> handshakes{0}, pongsOk{0};
+    std::vector<std::string> subs;  // what the client asked for, per connection
+    std::mutex subsMu;
+    std::atomic<bool> serverDone{false};
+    std::thread server([&] {
+        for (int conn = 0; conn < 2; ++conn) {
+            int c = ::accept(lfd, nullptr, nullptr);
+            if (c < 0) return;
+            timeval tv{5, 0};
+            ::setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+            std::string head;
+            char buf[4096];
+            while (head.find("\r\n\r\n") == std::string::npos) {
+                ssize_t n = ::recv(c, buf, sizeof buf, 0);
+                if (n <= 0) break;
+                head.append(buf, n);
+            }
+            std::string key;
+            if (size_t k = head.find("Sec-WebSocket-Key: "); k != std::string::npos)
+                key = head.substr(k + 19, head.find("\r\n", k) - k - 19);
+            if (head.rfind("GET /v5/public/linear HTTP/1.1\r\n", 0) == 0 && !key.empty()) ++handshakes;
+            std::string ans = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                              "Sec-WebSocket-Accept: " + ws::acceptKey(key) + "\r\n\r\n";
+            ::send(c, ans.data(), ans.size(), MSG_NOSIGNAL);
+            ws::FrameReader rd;
+            auto nextFrame = [&](ws::Frame& f) {
+                for (;;) {
+                    if (rd.next(f) == 1) return true;
+                    ssize_t n = ::recv(c, buf, sizeof buf, 0);
+                    if (n <= 0) return false;
+                    rd.feed(buf, n);
+                }
+            };
+            ws::Frame f;
+            if (nextFrame(f) && f.opcode == 1) {
+                std::lock_guard l(subsMu);
+                subs.push_back(f.payload);
+            }
+            // A ping with a payload must come back as a pong with the same payload.
+            const char ping[] = {char(0x89), 0x02, 'h', 'i'};
+            ::send(c, ping, sizeof ping, MSG_NOSIGNAL);
+            if (nextFrame(f) && f.opcode == 10 && f.payload == "hi") ++pongsOk;
+            // A text message in two frames, then one in a single frame.
+            const char part1[] = {0x01, 0x05, '{', '"', 'a', '"', ':'};
+            const char part2[] = {char(0x80), 0x02, '1', '}'};
+            ::send(c, part1, sizeof part1, MSG_NOSIGNAL);
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            ::send(c, part2, sizeof part2, MSG_NOSIGNAL);
+            std::string whole = std::string("\x81\x07") + "{\"b\":2}";
+            ::send(c, whole.data(), whole.size(), MSG_NOSIGNAL);
+            if (conn == 0) {
+                // Close the first connection: the client must answer and come back.
+                const char bye[] = {char(0x88), 0x02, 0x03, char(0xE8)};
+                ::send(c, bye, sizeof bye, MSG_NOSIGNAL);
+                if (nextFrame(f) && f.opcode == 8 && f.payload == std::string("\x03\xE8", 2)) ++pongsOk;
+            } else {
+                while (!serverDone) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            ::close(c);
+        }
+    });
+
+    std::mutex gotMu;
+    std::vector<std::string> got;
+    std::atomic<int> ups{0};
+    {
+        WsClient client;
+        client.setTopics({"kline.1.BTCUSDT"});
+        client.start(
+            "ws://127.0.0.1:" + std::to_string(port) + "/v5/public/linear",
+            [&](const std::string& m) {
+                std::lock_guard l(gotMu);
+                got.push_back(m);
+            },
+            [&](bool up, const std::string&) { ups += up ? 1 : 0; });
+        const double until = monoSeconds() + 8.0;
+        for (;;) {
+            {
+                std::lock_guard l(gotMu);
+                if (got.size() >= 4) break;
+            }
+            if (monoSeconds() > until) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        CHECK(client.connected());
+        serverDone = true;
+        client.stop();
+    }
+    server.join();
+    ::close(lfd);
+    unsetenv("CANDLEWICK_WS");
+    CHECK(handshakes == 2);
+    CHECK(ups == 2);
+    CHECK(pongsOk == 3);  // two pongs and the close answer
+    {
+        std::lock_guard l(subsMu);
+        CHECK(subs.size() == 2);
+        for (const auto& s : subs) CHECK(s == "{\"op\":\"subscribe\",\"args\":[\"kline.1.BTCUSDT\"]}");
+    }
+    std::lock_guard l(gotMu);
+    CHECK(got.size() == 4);
+    if (got.size() == 4) {
+        CHECK(got[0] == "{\"a\":1}" && got[1] == "{\"b\":2}");
+        CHECK(got[2] == "{\"a\":1}" && got[3] == "{\"b\":2}");
+    }
 }
 
 int main() {

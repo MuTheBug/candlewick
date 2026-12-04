@@ -43,9 +43,9 @@ add_library(candlewick_core STATIC
   src/ai/claude_cli.cpp src/ai/api_client.cpp src/ai/prompt.cpp src/ai/autopilot.cpp src/ai/strategy.cpp
   src/market/market_data.cpp src/app/config.cpp
   src/backtest/bars.cpp src/backtest/spec.cpp src/backtest/engine.cpp src/backtest/library.cpp src/backtest/lab.cpp src/backtest/lab_store.cpp src/backtest/runner.cpp src/backtest/scanner.cpp
-  src/news/news.cpp src/auto/auto_trader.cpp src/auto/watchdog.cpp src/notify/notifier.cpp)
+  src/news/news.cpp src/auto/auto_trader.cpp src/auto/watchdog.cpp src/notify/notifier.cpp src/notify/feed.cpp)
 target_include_directories(candlewick_core PUBLIC src third_party)
-target_link_libraries(candlewick_core PUBLIC CURL::libcurl OpenSSL::Crypto Threads::Threads)
+target_link_libraries(candlewick_core PUBLIC CURL::libcurl OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
 target_compile_options(candlewick_core PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
 # ---- App ------------------------------------------------------------------------
@@ -57,8 +57,16 @@ target_compile_options(candlewick PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
 # ---- Tests ----------------------------------------------------------------------
 enable_testing()
-add_executable(candlewick_tests tests/test_main.cpp)
+add_executable(candlewick_tests tests/test_main.cpp src/server/frame_delta.cpp src/server/identity.cpp)
 target_link_libraries(candlewick_tests PRIVATE candlewick_core)
 add_test(NAME unit COMMAND candlewick_tests)
+
+# ---- VPS server: the Android app's engine behind HTTPS ----------------------------
+find_package(ZLIB REQUIRED)
+add_executable(candlewick-server
+  src/engine/engine.cpp src/server/identity.cpp src/server/https.cpp src/server/frame_delta.cpp
+  src/server/server.cpp src/server/main.cpp)
+target_link_libraries(candlewick-server PRIVATE candlewick_core OpenSSL::SSL ZLIB::ZLIB)
+target_compile_options(candlewick-server PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
 install(TARGETS candlewick RUNTIME DESTINATION bin)

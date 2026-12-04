@@ -4,8 +4,11 @@ deterministic random walk with trends, ending near today's levels; volume
 follows a daily cycle and rises with volatility. It also answers as a simulated
 OpenAI-compatible AI at /v1/chat/completions (Settings > AI base URL
 http://<host>:<port>/v1, any key) with canned replies, to test the AI screens.
+Live prices stream at ws://<host>:<port>/v5/public/<category> like Bybit's public
+WebSocket (kline, tickers, publicTrade, orderbook.50): the price walks every half
+second and bars form and close on time (CANDLEWICK_BYBIT_WS=ws://<host>:<port>/v5/public/).
 Usage: python3 fake_bybit.py [port]"""
-import json, math, random, time, hashlib
+import json, math, random, time, hashlib, struct, base64, threading
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
@@ -47,6 +50,43 @@ def series(sym, iv):
     cache[key] = out
     return out
 
+# --- live prices ---------------------------------------------------------------
+live_lock = threading.Lock()
+live_px = {}
+live_started = False
+
+def live_step():
+    """Moves every symbol's price and the forming bar of every cached series."""
+    rng = random.Random()
+    while True:
+        time.sleep(0.5)
+        now = time.time()
+        with live_lock:
+            for sym in SYMBOLS:
+                if sym not in live_px: live_px[sym] = SYMBOLS[sym][0]
+                live_px[sym] *= math.exp(rng.gauss(0, 0.0005))
+            for (sym, iv), bars in list(cache.items()):
+                px = live_px[sym]; t = int(now) // iv * iv
+                if t > bars[-1][0]:
+                    prev = bars[-1][4]
+                    bars.append([t, prev, max(prev, px), min(prev, px), px, 0.0, 0.0])
+                b = bars[-1]
+                b[2] = max(b[2], px); b[3] = min(b[3], px); b[4] = px
+                turn = SYMBOLS[sym][0] * rng.uniform(0.5, 4) * (1 if sym == "BTCUSDT" else 0.3)
+                b[6] += turn; b[5] += turn / px
+
+def start_live():
+    global live_started
+    with live_lock:
+        if live_started: return
+        live_started = True
+    threading.Thread(target=live_step, daemon=True).start()
+
+def kline_item(b, iv_name, iv, tick, confirm):
+    return {"start": b[0] * 1000, "end": (b[0] + iv) * 1000 - 1, "interval": iv_name, "open": fmt(b[1], tick),
+            "close": fmt(b[4], tick), "high": fmt(b[2], tick), "low": fmt(b[3], tick), "volume": f"{b[5]:.4f}",
+            "turnover": f"{b[6]:.2f}", "confirm": confirm, "timestamp": int(time.time() * 1000)}
+
 def fmt(x, tick):
     d = max(0, -int(math.floor(math.log10(tick))))
     return f"{x:.{d}f}"
@@ -68,9 +108,100 @@ class H(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
             return
         self.send({}, 10001, "unknown path")
+    def ws_send(self, lock, text):
+        data = text.encode(); n = len(data)
+        head = bytes([0x81]) + (bytes([n]) if n < 126 else bytes([126]) + struct.pack(">H", n) if n < 65536
+                                else bytes([127]) + struct.pack(">Q", n))
+        with lock:
+            self.wfile.write(head + data); self.wfile.flush()
+
+    def ws_recv(self):
+        h = self.rfile.read(2)
+        if len(h) < 2: return None
+        op = h[0] & 15; n = h[1] & 127
+        if n == 126: n = struct.unpack(">H", self.rfile.read(2))[0]
+        elif n == 127: n = struct.unpack(">Q", self.rfile.read(8))[0]
+        mask = self.rfile.read(4) if h[1] & 128 else b"\0\0\0\0"
+        data = bytes(c ^ mask[i % 4] for i, c in enumerate(self.rfile.read(n)))
+        return op, data
+
+    def websocket(self):
+        key = self.headers.get("Sec-WebSocket-Key", "")
+        accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+        self.send_response(101, "Switching Protocols"); self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade"); self.send_header("Sec-WebSocket-Accept", accept); self.end_headers()
+        self.wfile.flush(); self.close_connection = True
+        start_live()
+        lock = threading.Lock(); topics = set(); alive = [True]
+
+        def pump():
+            sent_bar = {}; tick_n = 0
+            while alive[0]:
+                time.sleep(0.5); tick_n += 1
+                try:
+                    for topic in list(topics):
+                        parts = topic.split(".")
+                        sym = parts[-1]
+                        if sym not in SYMBOLS: continue
+                        tick = SYMBOLS[sym][1]
+                        with live_lock: px = live_px.get(sym, SYMBOLS[sym][0])
+                        ts = int(time.time() * 1000)
+                        if parts[0] == "kline":
+                            iv = IV.get(parts[1], 60); bars = series(sym, iv)
+                            with live_lock:
+                                cur = list(bars[-1]); prev = list(bars[-2]) if len(bars) > 1 else None
+                            items = []
+                            if topic in sent_bar and sent_bar[topic] != cur[0] and prev:
+                                items.append(kline_item(prev, parts[1], iv, tick, True))  # the bar that just closed
+                            sent_bar[topic] = cur[0]
+                            items.append(kline_item(cur, parts[1], iv, tick, False))
+                            self.ws_send(lock, json.dumps({"topic": topic, "data": items, "ts": ts, "type": "snapshot"}))
+                        elif parts[0] == "tickers":
+                            self.ws_send(lock, json.dumps({"topic": topic, "type": "snapshot", "ts": ts, "data": {
+                                "symbol": sym, "lastPrice": fmt(px, tick), "markPrice": fmt(px, tick), "indexPrice": fmt(px, tick),
+                                "bid1Price": fmt(px - tick, tick), "ask1Price": fmt(px + tick, tick), "fundingRate": "0.0001"}}))
+                        elif parts[0] == "publicTrade":
+                            side = random.choice(["Buy", "Sell"])
+                            self.ws_send(lock, json.dumps({"topic": topic, "type": "snapshot", "ts": ts, "data": [
+                                {"T": ts, "s": sym, "S": side, "v": SYMBOLS[sym][2], "p": fmt(px, tick), "BT": False}]}))
+                        elif parts[0] == "orderbook" and tick_n % 2 == 0:
+                            step = max(tick, px * 0.00005)
+                            bids = [[fmt(px - step * (k + 1), tick), f"{random.uniform(0.1, 5):.3f}"] for k in range(50)]
+                            asks = [[fmt(px + step * (k + 1), tick), f"{random.uniform(0.1, 5):.3f}"] for k in range(50)]
+                            self.ws_send(lock, json.dumps({"topic": topic, "type": "snapshot", "ts": ts,
+                                                           "data": {"s": sym, "b": bids, "a": asks, "u": tick_n, "seq": tick_n}}))
+                except (OSError, ValueError):
+                    alive[0] = False
+
+        threading.Thread(target=pump, daemon=True).start()
+        try:
+            while alive[0]:
+                fr = self.ws_recv()
+                if fr is None: break
+                op, data = fr
+                if op == 8:
+                    with lock: self.wfile.write(b"\x88\x02\x03\xe8"); self.wfile.flush()
+                    break
+                if op == 9:
+                    with lock: self.wfile.write(bytes([0x8A, len(data)]) + data); self.wfile.flush()
+                    continue
+                if op != 1: continue
+                msg = json.loads(data or b"{}")
+                if msg.get("op") == "ping":
+                    self.ws_send(lock, json.dumps({"success": True, "ret_msg": "pong", "conn_id": "fake", "op": "ping"}))
+                elif msg.get("op") in ("subscribe", "unsubscribe"):
+                    for t in msg.get("args", []):
+                        (topics.add if msg["op"] == "subscribe" else topics.discard)(t)
+                    self.ws_send(lock, json.dumps({"success": True, "ret_msg": "", "conn_id": "fake", "op": msg["op"]}))
+        except (OSError, ValueError):
+            pass
+        alive[0] = False
+
     def do_GET(self):
         u = urlparse(self.path); q = {k: v[0] for k, v in parse_qs(u.query).items()}
         cat = q.get("category", "linear")
+        if self.headers.get("Upgrade", "").lower() == "websocket" and u.path.startswith("/v5/public/"):
+            return self.websocket()
         if u.path == "/v5/market/time":
             return self.send({"timeSecond": str(int(time.time())), "timeNano": str(time.time_ns())})
         if u.path == "/v5/market/kline":

@@ -25,8 +25,8 @@ H
 CORE="core/util core/log net/crypto_portable bybit/parse bybit/rest indicators/indicators indicators/proof indicators/pulse trading/paper_broker
  trading/bybit_broker trading/risk ai/api_client ai/prompt ai/autopilot ai/strategy market/market_data app/config
  backtest/bars backtest/spec backtest/engine backtest/library backtest/lab backtest/lab_store backtest/runner backtest/scanner news/news
- auto/auto_trader auto/watchdog notify/notifier"
-GLUE="claude_cli_android jni_env http_android ws_android engine jni_bridge"
+ auto/auto_trader auto/watchdog notify/notifier notify/feed engine/engine"
+GLUE="claude_cli_android jni_env http_android ws_android jni_bridge"
 FLAGS="-std=c++20 -O1 -fPIC -DCW_PORTABLE_CRYPTO=1 -DCW_ANDROID=1 -I$OUT/stub -I$ROOT/src -I$ROOT/third_party -Iapp/src/main/cpp -I$JDK/include -I$JDK/include/linux"
 for f in $CORE; do echo "$ROOT/src/$f.cpp"; done > "$OUT/sources"
 for f in $GLUE; do echo "app/src/main/cpp/$f.cpp"; done >> "$OUT/sources"

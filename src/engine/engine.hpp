@@ -1,9 +1,11 @@
-// The Android app's engine: everything the desktop App does except drawing.
-// It owns the settings, market data, brokers, Strategy Lab, strategy runner,
-// Auto Trader and AI helpers, and runs them on one thread (the "main thread"
-// of the shared core: MainThreadQueue callbacks and MarketData updates happen
-// here). The Kotlin UI talks to it with small JSON commands (call()) and
-// fetches chart data as one header plus one array of numbers (chartFrame()).
+// The engine behind the Android app and the VPS server: everything the
+// desktop App does except drawing. It owns the settings, market data,
+// brokers, Strategy Lab, strategy runner, Auto Trader and AI helpers, and runs
+// them on one thread (the "main thread" of the shared core: MainThreadQueue
+// callbacks and MarketData updates happen here). The Kotlin UI talks to it
+// with small JSON commands (call()) and fetches chart data as one header plus
+// one array of numbers (chartFrame()): through JNI on the phone, or over HTTPS
+// when the app runs everything on the user's VPS (src/server).
 #pragma once
 
 #include <atomic>
@@ -43,9 +45,19 @@ public:
     static Engine& get();
 
     // Sets the data folders (app-private storage), loads the settings and
-    // starts the engine thread. Safe to call more than once.
-    void init(const std::string& filesDir);
+    // starts the engine thread. Safe to call more than once. `platform` is
+    // only used in messages ("Android", "server").
+    void init(const std::string& filesDir, const std::string& platform = "Android");
     bool started() const { return started_.load(); }
+
+    // The files that make up the user's setup, relative to the init() folder
+    // (moved from a phone to the VPS; the server accepts only these).
+    static const std::vector<std::string>& setupFiles();
+
+    // Stops for good (the server shuts down or restarts): trading pauses
+    // without forgetting that it was on, so the next start carries on, and
+    // settings and work in progress are saved. Open positions keep their stops.
+    void shutdown();
 
     // Runs one command on the engine thread and returns its JSON answer.
     std::string call(const std::string& request);
@@ -110,6 +122,7 @@ private:
     void saveAiTradeJob();
     void saveSessionIfChanged();
     nlohmann::json scanJson(const bt::ScanResult& scan) const;
+    nlohmann::json exportSetup();
     void notice(const std::string& text, bool ok = true);
 
     // Chart (computed on the engine thread).
@@ -117,6 +130,11 @@ private:
     std::string chartKey() const;
 
     std::atomic<bool> started_{false}, quit_{false};
+    std::string platform_ = "Android";
+    std::string filesDir_;
+    // Words for messages: "the app" / "this phone" on Android, "the server" / "this server" on a VPS.
+    std::string appWord() const { return platform_ == "server" ? "the server" : "the app"; }
+    std::string deviceWord() const { return platform_ == "server" ? "this server" : "this phone"; }
     std::thread th_;
     std::mutex qmu_;
     std::condition_variable qcv_;

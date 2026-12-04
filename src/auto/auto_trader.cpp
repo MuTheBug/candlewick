@@ -9,6 +9,7 @@
 #include "core/log.hpp"
 #include "core/util.hpp"
 #include "news/news.hpp"
+#include "notify/feed.hpp"
 #include "trading/risk.hpp"
 
 namespace cw {
@@ -147,7 +148,8 @@ void AutoTrader::start() {
     });
 }
 
-void AutoTrader::stop() {
+void AutoTrader::stop(bool announce) {
+    announceStop_ = announce;
     stop_ = true;
     if (th_.joinable()) th_.join();
     running_ = false;
@@ -219,6 +221,8 @@ void AutoTrader::log(const std::string& text) {
 }
 
 void AutoTrader::alert(int kind, const std::string& text) {
+    // The app shows these as notifications (also from a VPS), with or without Telegram.
+    feed::publish(kind, std::string("[") + envLabel(st_.env) + "] " + text);
     if (!notify_ || !notify_->enabled()) return;
     const auto& a = cfg_.alerts;
     if ((kind == 0 && !a.trades) || (kind == 1 && !a.problems) || (kind == 2 && !a.daily)) return;
@@ -1412,6 +1416,10 @@ void AutoTrader::loop() {
     }
     if (scanFuture_.valid()) scanFuture_.wait();  // the scan sees stop_ and ends quickly
     saveState();
+    if (!announceStop_) {
+        log("paused for a restart (open positions keep their stop-loss and take-profit orders)");
+        return;
+    }
     log("stopped (open positions keep their stop-loss and take-profit orders)");
     alert(1, "Auto Trader stopped (open positions keep their stops)");
 }

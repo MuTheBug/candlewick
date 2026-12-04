@@ -1,7 +1,7 @@
 // JNI entry points of com.candlewick.app.core.Native.
 #include <jni.h>
 
-#include "engine.hpp"
+#include "engine/engine.hpp"
 #include "jni_env.hpp"
 
 namespace cw {

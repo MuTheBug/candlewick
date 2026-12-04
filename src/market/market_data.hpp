@@ -73,6 +73,7 @@ private:
     void requestHistory(bool older);
     void requestInstruments(Category cat);
     void requestTickers(Category cat);
+    void pollLatest();
     void onWsMessage(uint64_t epoch, const std::string& text);
     void mergeCandle(const Candle& c);
 
@@ -95,6 +96,11 @@ private:
     bool exhausted_ = false;
     std::string error_;
     double lastClosedBar_ = 0;
+    // While the live stream is down (a network that blocks it, an outage), the
+    // newest bars come from REST every few seconds so the chart keeps moving.
+    double streamDownSince_ = 0;
+    double latestPolledAt_ = 0;
+    bool latestInFlight_ = false;
 
     Ticker ticker_;
     std::map<double, double, std::greater<double>> bookBids_;
