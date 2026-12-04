@@ -6,6 +6,7 @@
 
 #include "core/util.hpp"
 #include "indicators/proof.hpp"
+#include "indicators/tide.hpp"
 
 namespace cw::ind {
 
@@ -774,6 +775,26 @@ std::vector<IndicatorDef> buildRegistry() {
                      o.lines.push_back(line("MA", sma(volumes(c), P(p, 0)), kOrange, 1.2f));
                      return o;
                  }});
+    r.push_back({"tide", "Tide strength",
+                 "How much the trend agrees across time scales from 4 to 128 bars, each measured against noise "
+                 "(-1 down everywhere, +1 up everywhere). Turn is +1 / -1 where the tide turns up / down; Signal "
+                 "only on turns whose direction already had a clear walk-forward record.",
+                 Pane::Separate, {{"Hold", 10, 1, 200, true}, {"Evidence", 2.0, 0.5, 6, false}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     tide::Settings s;
+                     s.hold = P(p, 0);
+                     s.strongT = p[1];
+                     tide::Output td = tide::compute(c, s);
+                     Output o;
+                     o.lines.push_back(line("Strength", td.strength, col, 1.6f));
+                     auto hide = [](OutLine l) { l.hidden = true; return l; };
+                     o.lines.push_back(hide(line("Turn", tide::turnSeries(td, c.size(), false), kGray)));
+                     o.lines.push_back(hide(line("Signal", tide::turnSeries(td, c.size(), true), kGray)));
+                     o.levels = {-0.6, 0, 0.6};
+                     o.fixedMin = -1;
+                     o.fixedMax = 1;
+                     return o;
+                 }});
     r.push_back({"rsi", "Relative Strength Index", "Momentum oscillator 0-100; >70 overbought, <30 oversold.",
                  Pane::Separate, {{"Length", 14, 2, 500, true}},
                  [](const auto& c, const auto& p, uint32_t col) {
@@ -909,7 +930,7 @@ std::string label(const Instance& inst) {
         {"dc", "DC"}, {"rsi", "RSI"}, {"stoch", "Stoch"}, {"stochrsi", "StochRSI"}, {"atr", "ATR"},
         {"adx", "ADX"}, {"cci", "CCI"}, {"obv", "OBV"}, {"mfi", "MFI"}, {"willr", "%R"},
         {"psar", "SAR"}, {"vwap", "VWAP"}, {"ichimoku", "Ichimoku"}, {"supertrend", "Supertrend"},
-        {"macd", "MACD"}, {"volume", "Vol"}, {"proof", "Proof"},
+        {"macd", "MACD"}, {"volume", "Vol"}, {"proof", "Proof"}, {"tide", "Tide"},
     };
     for (const auto& [id, name] : shortNames)
         if (inst.id == id) s = name;

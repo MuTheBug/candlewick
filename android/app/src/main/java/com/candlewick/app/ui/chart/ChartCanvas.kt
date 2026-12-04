@@ -25,6 +25,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -42,6 +44,7 @@ import com.candlewick.app.core.ChartFrame
 import com.candlewick.app.core.ChartType
 import com.candlewick.app.core.ProofSignal
 import com.candlewick.app.core.Session
+import com.candlewick.app.core.TideSignal
 import com.candlewick.app.core.compact
 import com.candlewick.app.core.durationText
 import com.candlewick.app.core.price
@@ -55,6 +58,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.log10
 import kotlin.math.max
@@ -69,9 +73,9 @@ private const val PROOF_MARGIN = 15f  // room for the Proof chart's cone
 
 private fun rightMargin(t: ChartType?) = if (t == ChartType.Proof) PROOF_MARGIN else RIGHT_MARGIN
 
-/** Where the Proof chart's signal markers were drawn, so a tap can find them. */
+/** Where signal markers were drawn (Proof signals, Tide turns), so a tap can find them. */
 private class SignalHits {
-    val list = ArrayList<Pair<Offset, ProofSignal>>()
+    val list = ArrayList<Pair<Offset, Any>>()
 }
 
 /** Keeps the view (which bars are on screen) across frames. */
@@ -88,7 +92,7 @@ private class ViewState {
 
 @Composable
 fun CandleChart(frame: ChartFrame?, modifier: Modifier = Modifier, onNeedOlder: () -> Unit = {},
-                selected: ProofSignal? = null, onSignal: (ProofSignal?) -> Unit = {}) {
+                selected: Any? = null, onSignal: (Any?) -> Unit = {}) {
     val view = remember { ViewState() }
     val hits = remember { SignalHits() }
     var cross by remember { mutableStateOf<Offset?>(null) }
@@ -238,7 +242,7 @@ fun CandleChart(frame: ChartFrame?, modifier: Modifier = Modifier, onNeedOlder: 
                         },
                         onTap = { at ->
                             cross = null
-                            // A tap on a Proof signal opens its card; anywhere else closes it.
+                            // A tap on a Proof signal or a Tide turn opens its card; anywhere else closes it.
                             val r = 30.dp.toPx()
                             val hit = hits.list.minByOrNull { (o, _) -> (o - at).getDistance() }
                             onSignal(hit?.takeIf { (it.first - at).getDistance() < r }?.second)
@@ -291,14 +295,19 @@ private fun DrawScope.text(m: TextMeasurer, s: String, x: Float, y: Float, style
 }
 
 private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, m: TextMeasurer, hits: SignalHits,
-                                selected: ProofSignal?) {
+                                selected: Any?) {
     val axisW = 58.dp.toPx()
     val timeH = 20.dp.toPx()
     val plotW = size.width - axisW
     val panes = f.panes.take(3)
     val paneH = if (panes.isEmpty()) 0f else min(size.height * 0.2f, 120.dp.toPx())
     val mainTop = 0f
-    val mainH = size.height - timeH - paneH * panes.size
+    // Tide: no candles; the price line on top, its spectrum (one row per time scale) under it.
+    val tide = if (f.type == ChartType.Tide) f.tide?.takeIf { it.rowOffs.size == it.scales.size && it.rowOffs.isNotEmpty() } else null
+    val specH = if (tide == null) 0f else
+        ((size.height - timeH - paneH * panes.size) * 0.40f).coerceIn(110.dp.toPx(), 280.dp.toPx())
+    val mainH = size.height - timeH - paneH * panes.size - specH
+    val showVol = f.showVolume && tide == null
     val barW = plotW / view.count
     val n = f.n
     val first = max(0, floor(view.right - view.count).toInt() - 1)
@@ -311,7 +320,9 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
     var hi = -Double.MAX_VALUE
     var maxVol = 0.0
     for (i in first..last) {
-        lo = min(lo, f.l(i)); hi = max(hi, f.h(i)); maxVol = max(maxVol, f.v(i))
+        if (tide != null) { lo = min(lo, f.c(i)); hi = max(hi, f.c(i)) }  // a line of closes
+        else { lo = min(lo, f.l(i)); hi = max(hi, f.h(i)) }
+        maxVol = max(maxVol, f.v(i))
     }
     for (li in f.lines) if (li.overlay) for (i in first..last) {
         val v = f.line(li, i)
@@ -332,7 +343,7 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
     val mid = (hi + lo) / 2
     val half = (hi - lo) / 2 / view.priceZoom
     val padTop = 0.07 * 2 * half
-    val padBot = (if (f.showVolume) 0.16 else 0.07) * 2 * half
+    val padBot = (if (showVol) 0.16 else 0.07) * 2 * half
     val pHi = mid + half + padTop
     val pLo = mid - half - padBot
     fun y(p: Double) = (mainTop + (pHi - p) / (pHi - pLo) * mainH).toFloat()
@@ -370,7 +381,7 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
 
     clipRect(0f, mainTop, plotW, mainTop + mainH) {
         // ---- volume
-        if (f.showVolume && maxVol > 0) {
+        if (showVol && maxVol > 0) {
             val volH = mainH * 0.16f
             for (i in first..last) {
                 val vh = (f.v(i) / maxVol * volH).toFloat()
@@ -397,8 +408,9 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
         }
         for (li in f.lines) if (li.overlay) drawIndicatorLine(f, li, first, last, ::x, { y(it) }, barW)
 
-        // ---- the bars
-        drawBars(f, first, last, barW, ::x, ::y, maxVol)
+        // ---- the bars (Tide: the price line, colored by the tide)
+        if (tide != null) drawTidePrice(f, first, last, ::x, ::y, mainTop, mainTop + mainH)
+        else drawBars(f, first, last, barW, ::x, ::y, maxVol)
         // ---- Pulse chart: how full the forming candle is (it closes at 100%)
         if (f.type == ChartType.Pulse && f.pulse != null && n > 0 && n - 1 in first..last) {
             val i = n - 1
@@ -415,7 +427,9 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
         }
         // ---- Proof chart: graded signals and the cone
         hits.list.clear()
-        if (proof != null) drawProofOver(f, first, last, barW, ::x, ::y, m, hits, selected)
+        if (proof != null) drawProofOver(f, first, last, barW, ::x, ::y, m, hits, selected as? ProofSignal)
+        // ---- Tide: where it turned, and for a tapped turn the bars its record counts
+        if (tide != null) drawTideTurns(f, first, last, barW, ::x, ::y, mainTop, mainH, m, hits, selected as? TideSignal)
 
         // ---- backtest / AI trades
         for (t in f.trades) {
@@ -474,9 +488,15 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
             fontFeatureSettings = "tnum"), alignRight = true, bg = c)
     }
 
+    // ---- Tide spectrum
+    val crossHi = if (cross != null && cross.x < plotW) ((view.right - (plotW - cross.x) / barW) + 0.0).roundToInt().coerceIn(0, n - 1) else -1
+    val tideRows = if (tide != null) TideRows(mainTop + mainH, specH, tide.rowOffs.size, density) else null
+    val crossRow = if (tideRows != null && cross != null && crossHi >= 0) tideRows.rowAt(cross.y) else null
+    if (tide != null && tideRows != null) drawTideSpectrum(f, first, last, ::x, barW, plotW, tideRows, m, crossHi, crossRow)
+
     // ---- indicator panes
     panes.forEachIndexed { k, pane ->
-        val top = mainH + k * paneH
+        val top = mainH + specH + k * paneH
         drawLine(Palette.Line, Offset(0f, top), Offset(size.width, top), 1f)
         var pmin = pane.min
         var pmax = pane.max
@@ -510,21 +530,47 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
     }
 
     // ---- legend: symbol, bars, OHLC of the bar under the crosshair (or the last one)
-    val hi0 = if (cross != null && cross.x < plotW) ((view.right - (plotW - cross.x) / barW) + 0.0).roundToInt().coerceIn(0, n - 1) else n - 1
+    val hi0 = if (crossHi >= 0) crossHi else n - 1
     val o = f.o(hi0); val h = f.h(hi0); val l = f.l(hi0); val c = f.c(hi0)
     val cc = if (c >= o) Palette.Up else Palette.Down
     val bars = when {
         f.volumeMode -> "  ·  equal-volume ${f.barVolume.compact()}"
         f.type == ChartType.Renko -> "  ·  box ${f.box.price(f.pd)}"
         f.type == ChartType.Proof -> "  ·  Proof"
+        tide != null -> "  ·  Tide"
         f.type == ChartType.Pulse && f.pulse != null -> "  ·  Pulse ${"%.2f".format(f.pulse.pct)}% per candle"
         else -> ""
     }
     val legendBg = Palette.ChartBg.copy(alpha = 0.75f)
     text(m, "${f.symbol}  ${f.tf}$bars", 8f, 6f, TextStyle(color = Palette.Text, fontSize = 11.sp, fontWeight = FontWeight.SemiBold), bg = legendBg)
-    text(m, "O ${o.price(f.pd)}  H ${h.price(f.pd)}  L ${l.price(f.pd)}  C ${c.price(f.pd)}", 8f, 6f + 15.sp.toPx(),
-        TextStyle(color = cc, fontSize = 10.5.sp, fontFeatureSettings = "tnum"), bg = legendBg)
+    if (tide != null) {
+        // The close, and the tide on that bar.
+        val st = f.tideStrength(hi0)
+        val lv = tideLevel(st, tide.turnAt)
+        text(m, "C ${c.price(f.pd)}   Tide ${if (st.isNaN()) "—" else "%+.2f".format(st)} · ${tideWord(lv)}", 8f, 6f + 15.sp.toPx(),
+            TextStyle(color = tideLineColor(lv), fontSize = 10.5.sp, fontFeatureSettings = "tnum"), bg = legendBg)
+    } else {
+        text(m, "O ${o.price(f.pd)}  H ${h.price(f.pd)}  L ${l.price(f.pd)}  C ${c.price(f.pd)}", 8f, 6f + 15.sp.toPx(),
+            TextStyle(color = cc, fontSize = 10.5.sp, fontFeatureSettings = "tnum"), bg = legendBg)
+    }
     var ly = 6f + 31.sp.toPx()
+    if (tide != null && crossRow != null && crossHi >= 0) {
+        // Reading the spectrum: the move over that span in noise units, and how often noise alone does that.
+        val line = if (crossRow < 0) {
+            val st = f.tideStrength(crossHi)
+            if (st.isNaN()) "Strength: warming up"
+            else "Strength ${"%+.2f".format(st)}: how much the scales from ${tide.scales[tide.bandFirst].label} to " +
+                "${tide.scales[tide.bandLast].label} agree"
+        } else {
+            val z = f.tideZ(crossRow, crossHi)
+            val span = tide.scales[crossRow].label
+            if (z.isNaN()) "Over $span: warming up"
+            else "Over $span: ${if (z >= 0) "up" else "down"} ${"%.1f".format(abs(z))}σ · ${zWord(z)} · " +
+                "noise does this ${chanceText(z)}"
+        }
+        text(m, line, 8f, ly, TextStyle(color = Palette.Text, fontSize = 10.sp, fontFeatureSettings = "tnum"), bg = legendBg)
+        ly += 15.sp.toPx()
+    }
     if (f.type == ChartType.Pulse && f.pulse != null) {
         // What this pulse candle is made of and how it moved.
         val z = f.conviction(hi0)
@@ -552,6 +598,12 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
         if (cross.y < mainH) {
             val p = pHi - (cross.y - mainTop) / mainH * (pHi - pLo)
             text(m, p.price(f.pd), size.width - 4f, cross.y - 7.sp.toPx(), TextStyle(color = Color(0xFF0A0D12), fontSize = 10.5.sp,
+                fontWeight = FontWeight.Bold), alignRight = true, bg = Palette.Text)
+        } else if (tide != null && crossRow != null) {
+            // The cell's value on the axis: noise units, or the strength.
+            val v = if (crossRow < 0) f.tideStrength(hi0) else f.tideZ(crossRow, hi0)
+            val tag = if (v.isNaN()) "—" else if (crossRow < 0) "%+.2f".format(v) else "%+.1fσ".format(v)
+            text(m, tag, size.width - 4f, cross.y - 7.sp.toPx(), TextStyle(color = Color(0xFF0A0D12), fontSize = 10.5.sp,
                 fontWeight = FontWeight.Bold), alignRight = true, bg = Palette.Text)
         }
         text(m, f.t(hi0).time("dd MMM HH:mm"), xx, size.height - timeH + 2.dp.toPx(), TextStyle(color = Color(0xFF0A0D12), fontSize = 10.sp,
@@ -785,5 +837,224 @@ private fun DrawScope.drawProofOver(f: ChartFrame, first: Int, last: Int, barW: 
             text(m, label, xx, ty, TextStyle(color = col, fontSize = 9.5.sp, fontWeight = FontWeight.Bold), center = true)
         }
         hits.list.add(Offset(xx, (tipY + baseY) / 2) to g)
+    }
+}
+
+// ---- Tide chart -----------------------------------------------------------------------
+
+private val TideSlack = Color(0xFF8A93A3)   // the line while the tide is slack
+private val TideNoise = Color(0xFF1B212B)   // a spectrum cell no bigger than noise
+
+/** Strength as a level: ±2 a tide (at or beyond the turn level), ±1 leaning, 0 slack; 9 while warming up. */
+internal fun tideLevel(s: Double, turnAt: Double): Int = when {
+    s.isNaN() -> 9
+    s >= turnAt -> 2
+    s >= 0.3 -> 1
+    s <= -turnAt -> -2
+    s <= -0.3 -> -1
+    else -> 0
+}
+
+internal fun tideWord(level: Int) = when (level) {
+    2 -> "rising tide"
+    1 -> "leaning up"
+    0 -> "slack"
+    -1 -> "leaning down"
+    -2 -> "falling tide"
+    else -> "warming up"
+}
+
+internal fun tideLineColor(level: Int): Color = when (level) {
+    2 -> Palette.Up
+    1 -> lerp(TideSlack, Palette.Up, 0.6f)
+    -1 -> lerp(TideSlack, Palette.Down, 0.6f)
+    -2 -> Palette.Down
+    9 -> Palette.Faint
+    else -> TideSlack
+}
+
+/** The move over a span in noise units, as a level: 0 noise, ±1 leaning, ±2 clear, ±3 very clear; 9 not measured yet. */
+private fun zLevel(z: Double): Int = when {
+    z.isNaN() -> 9
+    z >= 3 -> 3
+    z >= 2 -> 2
+    z >= 1 -> 1
+    z <= -3 -> -3
+    z <= -2 -> -2
+    z <= -1 -> -1
+    else -> 0
+}
+
+private val cellColors: Array<Color> = Array(7) { k ->
+    val lv = k - 3
+    if (lv == 0) TideNoise
+    else lerp(TideNoise, if (lv > 0) Palette.Up else Palette.Down, when (abs(lv)) { 1 -> 0.32f; 2 -> 0.68f; else -> 1f })
+}
+
+private fun cellColor(level: Int): Color = if (level == 9) Palette.ChartBg else cellColors[level.coerceIn(-3, 3) + 3]
+
+internal fun zWord(z: Double): String {
+    val a = abs(z)
+    return if (a < 1) "noise" else if (a < 2) "leaning" else if (a < 3) "clear" else "very clear"
+}
+
+/** How often noise alone moves at least this far either way: "32% of the time", "1 time in 370". */
+internal fun chanceText(z: Double): String {
+    val p = erfc(abs(z) / sqrt(2.0))
+    if (p >= 0.1) return "${(p * 100).roundToInt()}% of the time"
+    if (p < 1e-6) return "almost never"
+    val inv = 1 / p
+    val mag = 10.0.pow(floor(log10(inv)) - 1)
+    return "1 time in ${"%,d".format((kotlin.math.round(inv / mag) * mag).toLong())}"
+}
+
+/** The complementary error function (Numerical Recipes' erfcc: relative error below 1.2e-7). */
+internal fun erfc(x: Double): Double {
+    val z = abs(x)
+    val t = 1.0 / (1.0 + 0.5 * z)
+    val r = t * exp(-z * z - 1.26551223 + t * (1.00002368 + t * (0.37409196 + t * (0.09678418 + t * (-0.18628806 +
+        t * (0.27886807 + t * (-1.13520398 + t * (1.48851587 + t * (-0.82215223 + t * 0.17087277)))))))))
+    return if (x >= 0) r else 2.0 - r
+}
+
+/** Where the Tide spectrum's rows are: the strength row on top, then one row per time scale, shortest first. */
+private class TideRows(val top: Float, val height: Float, val scales: Int, density: Float) {
+    private val padTop = 4f * density
+    private val gap = 4f * density
+    val unit = max(1f, (height - padTop - gap - 3f * density) / (scales + 1.6f))
+    val strTop = top + padTop
+    val strBottom = strTop + unit * 1.6f
+    val rowsTop = strBottom + gap
+    fun rowTop(k: Int) = rowsTop + k * unit
+
+    /** The row at [y]: -1 the strength row, 0 until [scales] a time scale, null outside them. */
+    fun rowAt(y: Float): Int? = when {
+        y >= strTop - gap / 2 && y < strBottom + gap / 2 -> -1
+        y >= rowsTop && y < rowsTop + scales * unit -> ((y - rowsTop) / unit).toInt().coerceIn(0, scales - 1)
+        else -> null
+    }
+}
+
+/** The price as a line, colored by the tide on each bar, with a soft fill under it. */
+private fun DrawScope.drawTidePrice(f: ChartFrame, first: Int, last: Int, x: (Int) -> Float, y: (Double) -> Float,
+                                    top: Float, bottom: Float) {
+    val td = f.tide ?: return
+    var i = first
+    while (i <= last) {
+        val lv = tideLevel(f.tideStrength(i), td.turnAt)
+        var j = i
+        while (j + 1 <= last && tideLevel(f.tideStrength(j + 1), td.turnAt) == lv) j++
+        // Bars i..j, joined to the bar before so the line has no gaps.
+        val s = max(first, i - 1)
+        if (j > s) {
+            val line = Path().apply {
+                moveTo(x(s), y(f.c(s)))
+                for (k in s + 1..j) lineTo(x(k), y(f.c(k)))
+            }
+            val col = tideLineColor(lv)
+            if (abs(lv) == 1 || abs(lv) == 2) {  // slack water: no fill
+                val a = if (abs(lv) == 2) 0.24f else 0.12f
+                val fill = Path().apply { addPath(line); lineTo(x(j), bottom); lineTo(x(s), bottom); close() }
+                drawPath(fill, androidx.compose.ui.graphics.Brush.verticalGradient(listOf(col.copy(alpha = a), col.copy(alpha = 0f)),
+                    startY = top, endY = bottom))
+            }
+            drawPath(line, col, style = Stroke((if (abs(lv) == 2) 2.4f else 1.7f) * density, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+        i = j + 1
+    }
+}
+
+/** Where the tide turned, and for a tapped turn the bars its paper trade covers and how it did. */
+private fun DrawScope.drawTideTurns(f: ChartFrame, first: Int, last: Int, barW: Float, x: (Int) -> Float, y: (Double) -> Float,
+                                    top: Float, height: Float, m: TextMeasurer, hits: SignalHits, selected: TideSignal?) {
+    val td = f.tide ?: return
+    val n = f.n
+    if (selected != null && selected.bar in 0 until n) {
+        val g = selected
+        // In at the next bar's open, out at the close `hold` bars later.
+        val end = if (g.done) g.exitBar.coerceIn(0, n - 1) else min(n - 1, g.bar + td.hold)
+        val oc = if (!g.done) Palette.Accent else if (g.pct > 0) Palette.Up else Palette.Down
+        if (end > g.bar) {
+            val x0 = x(g.bar) + barW / 2
+            val x1 = x(end) + barW / 2
+            drawRect(oc.copy(alpha = 0.08f), Offset(x0, top), Size(x1 - x0, height))
+            drawLine(oc.copy(alpha = 0.5f), Offset(x1, top), Offset(x1, top + height), 1f,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 5f)))
+        }
+        if (g.done) {
+            val e = Offset(x(end), y(f.c(end)))
+            drawCircle(oc, 3.5f * density, e)
+            text(m, (if (g.pct >= 0) "+" else "−") + "%.2f".format(abs(g.pct)) + "%", e.x, e.y - 20.sp.toPx(),
+                TextStyle(color = oc, fontSize = 10.sp, fontWeight = FontWeight.Bold), center = true,
+                bg = Palette.ChartBg.copy(alpha = 0.85f))
+        }
+    }
+    for (g in td.signals) {
+        if (g.bar < first || g.bar > last || g.bar >= n) continue
+        val col = if (g.up) Palette.Up else Palette.Down
+        val c = Offset(x(g.bar), y(f.c(g.bar)))
+        val r = (if (g.strong) 5.5f else 4.5f) * density
+        if (g == selected) drawCircle(col.copy(alpha = 0.25f), r * 2.6f, c)
+        // A ring on the line where it turned (solid when strong), and a chevron pointing the new way.
+        drawCircle(Palette.ChartBg, r, c)
+        if (g.strong) drawCircle(col, r, c) else drawCircle(col, r - density, c, style = Stroke(2f * density))
+        val d = if (g.up) -1f else 1f
+        val w = 4f * density
+        val cy = c.y + d * (r + 6f * density)
+        val chev = Path().apply {
+            moveTo(c.x - w, cy - d * w * 0.5f); lineTo(c.x, cy + d * w * 0.5f); lineTo(c.x + w, cy - d * w * 0.5f)
+        }
+        drawPath(chev, col, style = Stroke(2f * density, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        if (g.strong && barW > 3f && g.samples > 0) {
+            val ty = if (g.up) cy - w - 14.sp.toPx() else cy + w + 2f
+            text(m, "${g.wins * 100 / g.samples}%", c.x, ty, TextStyle(color = col, fontSize = 9.5.sp, fontWeight = FontWeight.Bold), center = true)
+        }
+        hits.list.add(c to g)
+    }
+}
+
+/** The spectrum: for every bar and time scale, was the move over that span bigger than noise? */
+private fun DrawScope.drawTideSpectrum(f: ChartFrame, first: Int, last: Int, x: (Int) -> Float, barW: Float, plotW: Float,
+                                       rows: TideRows, m: TextMeasurer, crossBar: Int, crossRow: Int?) {
+    val td = f.tide ?: return
+    drawLine(Palette.Line, Offset(0f, rows.top), Offset(size.width, rows.top), 1f)
+    // Bar edges on whole pixels, so neighbouring cells meet without seams.
+    fun edge(i: Int) = (x(i) - barW / 2).roundToInt().toFloat()
+    fun runs(y0: Float, y1: Float, level: (Int) -> Int, color: (Int) -> Color) {
+        var i = first
+        while (i <= last) {
+            val lv = level(i)
+            var j = i
+            while (j + 1 <= last && level(j + 1) == lv) j++
+            if (lv != 9) {
+                val a = edge(i)
+                drawRect(color(lv), Offset(a, y0), Size(edge(j + 1) - a, y1 - y0))
+            }
+            i = j + 1
+        }
+    }
+    clipRect(0f, rows.top, plotW, rows.top + rows.height) {
+        drawRect(Palette.ChartBg, Offset(0f, rows.top), Size(plotW, rows.height))
+        runs(rows.strTop.roundToInt().toFloat(), rows.strBottom.roundToInt().toFloat(), { tideLevel(f.tideStrength(it), td.turnAt) }) { lv ->
+            when (lv) { 2 -> cellColor(3); 1 -> cellColor(1); -1 -> cellColor(-1); -2 -> cellColor(-3); else -> cellColor(0) }
+        }
+        for (k in 0 until rows.scales) {
+            runs(rows.rowTop(k).roundToInt().toFloat(), rows.rowTop(k + 1).roundToInt().toFloat(), { zLevel(f.tideZ(k, it)) }, ::cellColor)
+        }
+        // The cell under the crosshair.
+        if (crossRow != null && crossBar >= 0) {
+            val y0 = if (crossRow < 0) rows.strTop else rows.rowTop(crossRow)
+            val y1 = if (crossRow < 0) rows.strBottom else rows.rowTop(crossRow + 1)
+            val a = edge(crossBar)
+            drawRect(Color.White, Offset(a, y0), Size(max(2f, edge(crossBar + 1) - a), y1 - y0), style = Stroke(1.5f))
+        }
+    }
+    // On the axis: the strength row, then how long each scale is (as many as fit).
+    val small = TextStyle(color = Palette.Dim, fontSize = 9.sp, fontFeatureSettings = "tnum")
+    text(m, "Tide", size.width - 6f, (rows.strTop + rows.strBottom) / 2 - 6.5.sp.toPx(),
+        small.copy(color = Palette.Text, fontWeight = FontWeight.SemiBold), alignRight = true)
+    val every = max(1, ceil(11.sp.toPx() / rows.unit).toInt())
+    for (k in 0 until rows.scales step every) {
+        text(m, td.scales[k].label, size.width - 6f, rows.rowTop(k) + rows.unit / 2 - 6.sp.toPx(), small, alignRight = true)
     }
 }

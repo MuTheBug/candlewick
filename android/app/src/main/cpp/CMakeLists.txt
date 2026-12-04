@@ -21,6 +21,7 @@ add_library(candlewick SHARED
     ${CW_SRC}/indicators/indicators.cpp
     ${CW_SRC}/indicators/proof.cpp
     ${CW_SRC}/indicators/pulse.cpp
+    ${CW_SRC}/indicators/tide.cpp
     ${CW_SRC}/trading/paper_broker.cpp
     ${CW_SRC}/trading/bybit_broker.cpp
     ${CW_SRC}/trading/risk.cpp

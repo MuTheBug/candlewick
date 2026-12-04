@@ -18,7 +18,7 @@
 namespace cw {
 
 // New types go at the end so saved configs keep their meaning.
-enum class ChartType { Candles, HollowCandles, HeikinAshi, Bars, Line, StepLine, Area, Baseline, VolumeCandles, Renko, Proof, Pulse, Count };
+enum class ChartType { Candles, HollowCandles, HeikinAshi, Bars, Line, StepLine, Area, Baseline, VolumeCandles, Renko, Proof, Pulse, Tide, Count };
 const char* chartTypeName(ChartType t);
 // Menu order (groups the candle-style types together).
 const std::vector<ChartType>& chartTypeMenu();

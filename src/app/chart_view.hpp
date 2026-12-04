@@ -25,6 +25,7 @@
 #include "indicators/indicators.hpp"
 #include "indicators/proof.hpp"
 #include "indicators/pulse.hpp"
+#include "indicators/tide.hpp"
 #include "market/market_data.hpp"
 
 namespace cw {
@@ -100,6 +101,11 @@ private:
     void drawProof(bool under, size_t i0, size_t i1);
     // The Pulse chart: the forming candle's progress and what the candles say, bottom left.
     void drawPulse(const MarketData& md, size_t i0, size_t i1);
+    // The Tide chart: the price as a line colored by the tide, where it turned and the
+    // verdict (in the main pane), and the spectrum of time scales in a pane of its own.
+    void drawTideLine(size_t i0, size_t i1);
+    void drawTideTurns(size_t i0, size_t i1);
+    void drawTideSpectrum(bool bottom);
     void drawCrosshair(bool hoveredHere, bool bottom, bool pricePane);
     void setupX(bool bottom);
     bool chip(const char* text, float right, float bottom, bool active);
@@ -138,6 +144,9 @@ private:
     proof::Output proof_;         // Proof chart, for the bars in disp_
     proof::Luck proofLuck_;       // the same rules on shuffled prices
     std::string proofLuckKey_;    // series and bar count the luck baseline is for
+    tide::Output tide_;           // Tide chart, for the bars in disp_
+    tide::Luck tideLuck_;         // the same chart on shuffled prices
+    std::string tideLuckKey_;     // series and bar count the luck baseline is for
 
     // View state shared by all panes.
     double xMin_ = 0, xMax_ = 1;
@@ -151,6 +160,7 @@ private:
     int priceDecimals_ = 2;
     char yFmt_[16] = "%.2f";
     std::vector<float> rowRatios_;
+    std::string rowsKey_;         // the layout rowRatios_ was set up for
 
     // Layer switches copied from the settings each frame.
     bool showGrid_ = true, showCrosshair_ = true, showLegend_ = true;

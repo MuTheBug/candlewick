@@ -41,6 +41,7 @@
 #include "indicators/indicators.hpp"
 #include "indicators/proof.hpp"
 #include "indicators/pulse.hpp"
+#include "indicators/tide.hpp"
 #include "net/crypto.hpp"
 #include "net/crypto_portable.hpp"
 #include "net/ws_client.hpp"
@@ -1922,7 +1923,8 @@ TEST(auto_bar_types_shadows_and_state) {
     if (oldHome) setenv("XDG_CONFIG_HOME", keep.c_str(), 1);
     else unsetenv("XDG_CONFIG_HOME");
     std::filesystem::remove_all(dir);
-    CHECK(chartTypeMenu().front() == ChartType::Pulse);
+    CHECK(chartTypeMenu().front() == ChartType::Tide);  // the newest chart type comes first
+    CHECK(chartTypeMenu().size() == static_cast<size_t>(ChartType::Count));  // every type is in the menu
 }
 
 
@@ -2017,6 +2019,146 @@ TEST(idea_to_rules_prompt) {
     CHECK(p.find("Strategy JSON format") != std::string::npos);  // the engine's format
     CHECK(p.find("exactly ONE strategy") != std::string::npos);
     CHECK(!bt::ideaToRulesSystemPrompt().empty());
+}
+
+// ---- the Tide chart ------------------------------------------------------------
+
+TEST(tide_spectrum_is_noise_units_on_noise) {
+    // On a driftless market every scale reads about standard normal.
+    auto c = garchCandles(20000, 21);
+    auto o = tide::compute(c);
+    for (int k = 0; k < tide::kScales; ++k) {
+        double s = 0, s2 = 0;
+        int n = 0;
+        // Non-overlapping windows, so the samples are independent.
+        for (size_t i = 400; i < c.size(); i += static_cast<size_t>(tide::kScaleBars[k])) {
+            double z = o.z[k][i];
+            if (!std::isfinite(z)) continue;
+            s += z, s2 += z * z, ++n;
+        }
+        double mean = s / n, var = s2 / n - mean * mean;
+        CHECK(n > 70);
+        CHECK(std::fabs(mean) < 4.0 / std::sqrt(static_cast<double>(n)) + 0.05);
+        CHECK(var > 0.75 && var < 1.3);
+    }
+    // Turns happen in noise too. Before costs they are a coin flip there; after
+    // costs they lose about the costs.
+    CHECK(o.all.signals > 100);
+    CHECK(o.all.avgPct < 0);
+    tide::Settings free;
+    free.costPct = 0;
+    auto o0 = tide::compute(c, free);
+    CHECK(o0.all.signals == o.all.signals);
+    CHECK(std::fabs(o0.all.t) < 2.5);
+    CHECK(o0.tendency == 0);
+    CHECK(o.strength.front() != o.strength.front());  // NaN while warming up
+    double lo = 1, hi = -1;
+    for (double v : o.strength)
+        if (std::isfinite(v)) lo = std::min(lo, v), hi = std::max(hi, v);
+    CHECK(lo >= -1 && hi <= 1 && hi > 0.6 && lo < -0.6);
+}
+
+TEST(tide_never_looks_ahead) {
+    // Everything known at a bar is the same whether or not later bars exist.
+    auto c = garchCandles(3000, 33, 0.05);
+    auto full = tide::compute(c);
+    for (size_t cut : {700ul, 1500ul, 2999ul}) {
+        std::vector<Candle> part(c.begin(), c.begin() + static_cast<long>(cut));
+        auto p = tide::compute(part);
+        bool same = true;
+        for (int k = 0; k < tide::kScales; ++k)
+            for (size_t i = 0; i < cut; ++i) {
+                float a = p.z[k][i], b = full.z[k][i];
+                if (!(a == b || (a != a && b != b))) same = false;
+            }
+        CHECK(same);
+        // The turns, their evidence and grades match; only outcomes that need later bars differ.
+        size_t m = 0;
+        while (m < p.signals.size() && m < full.signals.size()) {
+            const auto& a = p.signals[m];
+            const auto& b = full.signals[m];
+            CHECK(a.bar == b.bar && a.dir == b.dir && a.strong == b.strong && a.samples == b.samples);
+            CHECK_NEAR(a.t, b.t, 1e-12);
+            if (a.done) CHECK_NEAR(a.outcomePct, b.outcomePct, 1e-12);
+            ++m;
+        }
+        CHECK(m == p.signals.size());
+    }
+    // A still-open last candle is drawn but never turns.
+    auto f = tide::compute(c, {}, 3600, true);
+    for (const auto& g : f.signals) CHECK(g.bar < c.size() - 1);
+    CHECK(std::isfinite(f.strength.back()));
+}
+
+TEST(tide_reads_a_steady_trend) {
+    // A strong steady climb: up at every scale, one turn up, a verdict that says so.
+    std::vector<Candle> c;
+    std::mt19937_64 rng(5);
+    std::normal_distribution<double> nd(0, 1);
+    double px = 100;
+    for (int i = 0; i < 600; ++i) {
+        double r = (i < 300 ? 0.0 : 0.004) + 0.005 * nd(rng);
+        Candle k;
+        k.t = 1700000000.0 + i * 3600.0;
+        k.o = px;
+        px *= std::exp(r);
+        k.c = px;
+        k.h = std::max(k.o, k.c) * 1.001;
+        k.l = std::min(k.o, k.c) * 0.999;
+        k.v = 10;
+        c.push_back(k);
+    }
+    auto o = tide::compute(c, {}, 3600);
+    CHECK(o.strength.back() > 0.8);
+    for (int k = 6; k < tide::kScales; ++k) CHECK(o.z[k].back() > 2);  // 16 bars and longer
+    int ups = 0;
+    for (const auto& g : o.signals) ups += g.dir > 0 && g.bar > 300;
+    CHECK(ups >= 1);
+    CHECK(o.verdict.find("Rising tide") == 0);
+    CHECK(o.verdict.find("4h to 5d") != std::string::npos);
+    CHECK(o.verdict.find("Beyond noise: up over 16h to 11d.") != std::string::npos);
+    auto up = tide::turnSeries(o, c.size(), false);
+    CHECK(std::count(up.begin(), up.end(), 1.0) == static_cast<long>(o.up.signals));
+    // The "tide" indicator: strength in its own pane, turns and strong turns hidden for strategies.
+    const auto* def = ind::find("tide");
+    CHECK(def != nullptr && def->pane == ind::Pane::Separate);
+    if (def) {
+        auto out = def->compute(c, {10, 2.0}, 0);
+        CHECK(out.lines.size() == 3);
+        if (out.lines.size() == 3) {
+            CHECK(!out.lines[0].hidden && out.lines[1].hidden && out.lines[2].hidden);
+            CHECK(out.lines[1].name == "Turn" && out.lines[2].name == "Signal");
+            CHECK_NEAR(out.lines[0].v.back(), o.strength.back(), 1e-12);
+            int turns = 0;
+            for (double v : out.lines[1].v) {
+                CHECK(v == 0 || v == 1 || v == -1);
+                turns += v != 0;
+            }
+            CHECK(turns == o.all.signals);
+        }
+        CHECK(out.fixedMin == -1 && out.fixedMax == 1);
+    }
+}
+
+TEST(tide_words_and_luck) {
+    CHECK(tide::scaleText(2, 60) == "2m");
+    CHECK(tide::scaleText(4, 3600) == "4h");
+    CHECK(tide::scaleText(128, 3600) == "5d");
+    CHECK(tide::scaleText(32, 86400) == "5w");
+    CHECK(tide::scaleText(256, 86400) == "8mo");
+    CHECK(tide::scaleText(256, 7 * 86400) == "4.9y");
+    CHECK(tide::scaleText(16, 0) == "16 bars");
+    CHECK(std::string(tide::zWord(0.5)) == "noise" && std::string(tide::zWord(-2.5)) == "clear");
+    auto c = garchCandles(4000, 44);
+    auto L = tide::luckBaseline(c, {}, 2);
+    CHECK(L.runs == 2);
+    CHECK(L.turnsPer1000 > 5 && L.turnsPer1000 < 60);
+    CHECK(L.finished > 20);
+    // Shuffled noise: about half the turns go the right way.
+    CHECK(L.wins > L.finished / 4 && L.wins < L.finished * 3 / 4);
+    CHECK(tide::compute(std::vector<Candle>(2)).verdict == "Not enough bars yet.");
+    auto warm = tide::compute(garchCandles(100, 2));
+    CHECK(warm.verdict.find("Warming up") == 0);
 }
 
 // ---- Claude through the Anthropic Messages API (local fake server) -----------------------

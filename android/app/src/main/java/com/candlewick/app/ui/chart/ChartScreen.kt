@@ -66,6 +66,8 @@ import com.candlewick.app.core.ChartType
 import com.candlewick.app.core.ProofSignal
 import com.candlewick.app.core.Repo
 import com.candlewick.app.core.TIMEFRAMES
+import com.candlewick.app.core.TideData
+import com.candlewick.app.core.TideSignal
 import com.candlewick.app.core.compact
 import com.candlewick.app.core.objects
 import com.candlewick.app.core.pct
@@ -94,7 +96,7 @@ fun ChartScreen(
     onTrade: (OrderPreset) -> Unit,
     onOpenAi: () -> Unit,
     onOpenPosition: () -> Unit,
-    // The Proof signal whose card is open, by its bar's time and side (so it survives new frames).
+    // The Proof signal or Tide turn whose card is open, by its bar's time and side (so it survives new frames).
     pick: androidx.compose.runtime.MutableState<Pair<Double, Boolean>?> = remember { mutableStateOf(null) },
 ) {
     val frame by Repo.chart.collectAsState()
@@ -117,6 +119,9 @@ fun ChartScreen(
     val f = frame
     val picked = if (f != null && f.type == ChartType.Proof) pickedKey?.let { (t, long) ->
         f.proof?.signals?.firstOrNull { it.bar < f.n && f.t(it.bar) == t && it.long == long }
+    } else null
+    val pickedTurn = if (f != null && f.type == ChartType.Tide) pickedKey?.let { (t, up) ->
+        f.tide?.signals?.firstOrNull { it.bar < f.n && f.t(it.bar) == t && it.up == up }
     } else null
 
     Column(Modifier.fillMaxSize().background(Palette.Bg)) {
@@ -166,10 +171,19 @@ fun ChartScreen(
         if (type == ChartType.Proof) ProofStrip(frame) { sheet = "proof" }
         // ---- Pulse chart: what one candle means, whether moves continue here, the forming candle
         if (type == ChartType.Pulse) PulseStrip(frame) { sheet = "pulse" }
+        // ---- Tide chart: the tide now, and what its turns did on this market
+        if (type == ChartType.Tide) TideStrip(frame) { sheet = "tide" }
         // ---- the chart
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            CandleChart(frame, Modifier.fillMaxSize(), onNeedOlder = { Repo.send("loadOlder") }, selected = picked,
-                onSignal = { g -> pickedKey = if (g != null && f != null && g.bar < f.n) f.t(g.bar) to g.long else null })
+            CandleChart(frame, Modifier.fillMaxSize(), onNeedOlder = { Repo.send("loadOlder") }, selected = picked ?: pickedTurn,
+                onSignal = { g ->
+                    pickedKey = when {
+                        f == null -> null
+                        g is ProofSignal && g.bar < f.n -> f.t(g.bar) to g.long
+                        g is TideSignal && g.bar < f.n -> f.t(g.bar) to g.up
+                        else -> null
+                    }
+                })
             if (picked != null && f != null) {
                 SignalCard(picked, f, Modifier.align(Alignment.BottomCenter).padding(10.dp),
                     onTrade = {
@@ -179,6 +193,17 @@ fun ChartScreen(
                         onTrade(OrderPreset(picked.long, sl, tp,
                             "From the Proof chart: ${if (picked.long) "long" else "short"} ${picked.setup}, stop 1.5 ATR, target 2R " +
                                 "(it won ${(picked.winRate * 100).toInt()}% of ${picked.samples} times before)."))
+                        pickedKey = null
+                    },
+                    onClose = { pickedKey = null })
+            }
+            if (pickedTurn != null && f?.tide != null) {
+                TurnCard(pickedTurn, f, f.tide, Modifier.align(Alignment.BottomCenter).padding(10.dp),
+                    onTrade = {
+                        val g = pickedTurn
+                        onTrade(OrderPreset(g.up, tideStopPct(f, f.tide.hold), null,
+                            "From the Tide chart: the tide turned ${if (g.up) "up" else "down"} on ${f.tf}. Its record counts each " +
+                                "turn over the next ${f.tide.hold} bars; the stop is about two typical ${f.tide.hold}-bar moves."))
                         pickedKey = null
                     },
                     onClose = { pickedKey = null })
@@ -209,6 +234,187 @@ fun ChartScreen(
         "ind" -> IndicatorSheet(chartJson) { sheet = null }
         "proof" -> ProofSheet(frame) { sheet = null }
         "pulse" -> PulseSheet(frame) { sheet = null }
+        "tide" -> TideSheet(frame) { sheet = null }
+    }
+}
+
+// ---- Tide chart -------------------------------------------------------------------------
+
+private fun pctText(v: Double) = (if (v >= 0) "+" else "−") + "%.2f".format(kotlin.math.abs(v)) + "%"
+
+private fun tideState(level: Int): Pair<String, Color> = when (level) {
+    2 -> "Rising tide" to Palette.Up
+    1 -> "Leaning up" to Palette.Up.copy(alpha = 0.8f)
+    -1 -> "Leaning down" to Palette.Down.copy(alpha = 0.8f)
+    -2 -> "Falling tide" to Palette.Down
+    0 -> "Slack water" to Palette.Dim
+    else -> "Warming up" to Palette.Dim
+}
+
+/** What turns did on this market, as a pill: right-way count against the coin flip, colored by the tendency. */
+private fun turnsPill(t: TideData): Pair<String, Color> {
+    val a = t.all
+    return when {
+        a.finished < t.minSamples -> (if (a.signals == 0) "No turns yet" else "Learning this market") to Palette.Dim
+        t.tendency > 0 -> "Turns carry on · ${a.wins}/${a.finished}" to Palette.Accent
+        t.tendency < 0 -> "Turns snap back · ${a.wins}/${a.finished}" to Palette.Warn
+        else -> "Turns: ${a.wins}/${a.finished} right way" to Palette.Dim
+    }
+}
+
+/** A stop about two typical moves over the hold, from the visible closes (% of the price). */
+private fun tideStopPct(f: ChartFrame, hold: Int): Double? {
+    val from = maxOf(1, f.n - 200)
+    if (f.n - from < 20) return null
+    var sum = 0.0
+    var cnt = 0
+    for (i in from until f.n) {
+        val a = f.c(i - 1); val b = f.c(i)
+        if (a > 0 && b > 0) { val r = kotlin.math.ln(b / a); sum += r * r; cnt++ }
+    }
+    if (cnt < 20) return null
+    val sd = kotlin.math.sqrt(sum / cnt)
+    return (200 * sd * kotlin.math.sqrt(hold.toDouble())).coerceIn(0.2, 25.0)
+}
+
+/** One glance: the tide now, what turns did on this market, and the verdict. */
+@Composable
+private fun TideStrip(frame: ChartFrame?, onMore: () -> Unit) {
+    val f = frame ?: return
+    val t = f.tide ?: return
+    if (f.n == 0) return
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp).clip(RoundedCornerShape(12.dp))
+        .background(Palette.Surface).clickable(onClick = onMore).padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val (state, sc) = tideState(tideLevel(f.tideStrength(f.n - 1), t.turnAt))
+            Pill(state, sc)
+            val (text, color) = turnsPill(t)
+            Pill(text, color)
+            Spacer(Modifier.weight(1f))
+            Text("How it works", color = Palette.Accent, style = MaterialTheme.typography.labelSmall)
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(t.verdict, color = Palette.Dim, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** A tapped turn: what the scales said, the record turns the same way had before it, and what it did. */
+@Composable
+private fun TurnCard(g: TideSignal, f: ChartFrame, t: TideData, modifier: Modifier, onTrade: () -> Unit, onClose: () -> Unit) {
+    val col = if (g.up) Palette.Up else Palette.Down
+    val way = if (g.up) "up" else "down"
+    val recent = g.bar >= f.n - 3 && !g.done
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Palette.Raised)
+        .border(1.dp, col.copy(alpha = 0.5f), RoundedCornerShape(16.dp)).padding(14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Pill(if (g.up) "UP" else "DOWN", col)
+            Spacer(Modifier.width(8.dp))
+            Text("The tide turned $way", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            if (g.strong) Pill("Strong", col)
+            IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Rounded.Close, "close", tint = Palette.Dim)
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        val band = "${t.scales.getOrNull(t.bandFirst)?.label ?: ""} to ${t.scales.getOrNull(t.bandLast)?.label ?: ""}"
+        Text("Strength reached ${"%+.2f".format(g.strength)}: nearly every time scale from $band agreed the trend was $way.",
+            style = MaterialTheme.typography.bodySmall, color = Palette.Text)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            if (g.samples == 0) "No earlier turn $way had finished on this chart yet, so it has no record."
+            else "Before it, ${g.wins} of ${g.samples} earlier turns $way went the right way over the next ${t.hold} bars, " +
+                "${pctText(g.avgPct)} on average after costs (evidence ${"%.1f".format(g.t)}; strong needs ${"%.1f".format(t.strongT)}).",
+            style = MaterialTheme.typography.bodySmall, color = Palette.Text)
+        Spacer(Modifier.height(4.dp))
+        Text(if (g.done) "What it did: ${pctText(g.pct)} after costs over the next ${t.hold} bars."
+            else "Its ${t.hold} bars are still running.",
+            style = MaterialTheme.typography.bodySmall, color = if (g.done) (if (g.pct > 0) Palette.Up else Palette.Down) else Palette.Dim)
+        Spacer(Modifier.height(4.dp))
+        Text("At ${g.entry.price(f.pd)}  ·  graded from the next bar's open", style = MaterialTheme.typography.bodySmall.merge(Numbers),
+            color = Palette.Dim)
+        if (recent) {
+            Spacer(Modifier.height(10.dp))
+            Box(Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(12.dp)).background(col).clickable(onClick = onTrade),
+                contentAlignment = Alignment.Center) {
+                Text("Trade this turn", color = Color(0xFF07090D), fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+/** What the Tide chart shows, how to read it, its record on this market and the luck check. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TideSheet(frame: ChartFrame?, onClose: () -> Unit) {
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val t = frame?.tide
+    ModalBottomSheet(onDismissRequest = onClose, sheetState = sheet, containerColor = Palette.Raised, contentColor = Palette.Text) {
+        Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp).navigationBarsPadding().verticalScroll(rememberScrollState())) {
+            Text("Tide", style = MaterialTheme.typography.titleLarge)
+            Spacer(Modifier.height(6.dp))
+            Text("A candle chart gives every wiggle the same weight, and a moving average looks at one time scale chosen in " +
+                "advance. Tide asks one question for every bar and every time scale from 2 to 256 bars at once: was the move " +
+                "over that span bigger than noise? What is left is where the market is really heading, and how sure that is.",
+                style = MaterialTheme.typography.bodyMedium)
+            if (t != null && frame.n > 0) {
+                Spacer(Modifier.height(8.dp))
+                Text(t.verdict, style = MaterialTheme.typography.bodyMedium, color = Palette.Accent)
+            }
+            SectionTitle("How to read it")
+            val band = if (t != null) "${t.scales.getOrNull(t.bandFirst)?.label} to ${t.scales.getOrNull(t.bandLast)?.label}" else "4 to 128 bars"
+            for (line in listOf(
+                "The line is the closing price, colored by the tide: green while the trend is up at most time scales, red while down, gray while the moves are no bigger than noise.",
+                "Under it is the spectrum: one row per time scale, from the last 2 bars at the top to the last 256 at the bottom (the labels on the right say how long each is). Each cell is the move over that span measured in noise units.",
+                "Dark cells are noise. Faint color is leaning (1 to 2 units: noise does that about a third of the time). Solid is clear (2 to 3: about 1 time in 22). Bright is very clear (3 or more: about 1 time in 370).",
+                "The top row is the tide's strength, from −1 to +1: how much the scales from $band agree.",
+                "A ring on the line is a turn: the tide turns up when nearly all of those scales agree the trend is up (strength +${"%.1f".format(t?.turnAt ?: 0.6)}), and down at −${"%.1f".format(t?.turnAt ?: 0.6)}. A solid ring is strong: earlier turns the same way had already done clearly well on this chart.",
+                "Tap and hold to read any bar: the tide's strength, and in the spectrum the move over that span and how often noise alone does that.",
+                "Tap a ring to see that turn's record before it, what it did over the next ${t?.hold ?: 10} bars, and to trade it.",
+                "Each bar's move is measured against the volatility known before it, so a calm week and a wild one read alike, and nothing on the chart uses a later bar. The bar that is still forming never makes a turn.",
+            )) {
+                Row(Modifier.padding(vertical = 3.dp)) {
+                    Text("•  ", color = Palette.Accent)
+                    Text(line, style = MaterialTheme.typography.bodySmall, color = Palette.Dim)
+                }
+            }
+            if (t != null && frame.n > 0) {
+                SectionTitle("Its record on ${frame.symbol} ${frame.tf}")
+                val a = t.all
+                fun rec(name: String, r: com.candlewick.app.core.TideRecord) = if (r.finished == 0) "$name: ${r.signals}, none finished yet."
+                    else "$name: ${r.signals}, finished ${r.finished}: ${r.wins} went the right way (${(r.rate * 100).toInt()}%), " +
+                        "${pctText(r.avgPct)} on average after costs, evidence ${"%.1f".format(r.t)}."
+                Text("Every turn is traded on paper the same way: in at the next bar's open, out ${t.hold} bars later, " +
+                    "${"%.2f".format(t.cost)}% costs charged.", style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(4.dp))
+                for ((name, r) in listOf("All turns" to a, "Turns up" to t.up, "Turns down" to t.down, "Strong turns" to t.strong)) {
+                    Text(rec(name, r), style = MaterialTheme.typography.bodySmall.merge(Numbers), color = Palette.Text,
+                        modifier = Modifier.padding(vertical = 2.dp))
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(when {
+                    a.finished < t.minSamples -> "Too few finished turns to say anything yet."
+                    t.tendency > 0 -> "Here, turns have tended to carry on."
+                    t.tendency < 0 -> "Here, turns have tended to snap back: fading them did better than following them."
+                    else -> "Here, turns have been no better than a coin flip so far."
+                }, style = MaterialTheme.typography.bodySmall, color = if (t.tendency != 0) Palette.Accent else Palette.Dim)
+                SectionTitle("Luck check")
+                val k = t.luck
+                Text(
+                    if (k.runs == 0) "Not enough bars for the luck check yet."
+                    else "The same chart on shuffled prices (the same moves in a random order, so no trend in them is real) " +
+                        "turned ${"%.1f".format(k.per1000)} times per 1000 bars" +
+                        (if (k.finished > 0) ", ${k.wins} of ${k.finished} the right way (${(k.rate * 100).toInt()}%), ${pctText(k.avgPct)} on average" else "") +
+                        ". Here: ${"%.1f".format(1000.0 * a.signals / frame.n.coerceAtLeast(1))} per 1000 bars. " +
+                        "The real record has to beat this to mean something.",
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            SectionTitle("Be careful")
+            Text("Before it was built, Tide was tested on EURUSD hourly, Google, the S&P 500 and the Nasdaq. Turns came about as " +
+                "often on real prices as on shuffled ones; they carried on slightly on EURUSD and snapped back slightly on the " +
+                "stock indices, and no version beat chance by a margin that survived costs everywhere. Read it as a clear picture " +
+                "of which way the market leans and how sure that is, not as a promise that the next turn wins.",
+                style = MaterialTheme.typography.bodySmall, color = Palette.Dim)
+        }
     }
 }
 
@@ -636,6 +842,34 @@ fun ChartGlyph(t: ChartType, modifier: Modifier) {
                 val gx = bw * 4.5f
                 drawLine(Palette.Line, Offset(gx - bw * 0.45f, y(0.86f)), Offset(gx + bw * 0.45f, y(0.86f)), 4f, cap = StrokeCap.Round)
                 drawLine(Palette.Accent, Offset(gx - bw * 0.45f, y(0.86f)), Offset(gx + bw * 0.1f, y(0.86f)), 4f, cap = StrokeCap.Round)
+            }
+            ChartType.Tide -> {
+                // A line that falls (red), goes slack (gray) and rises (green), over a small spectrum.
+                val cols = 10
+                val cw = size.width / cols
+                val lineYs = floatArrayOf(0.18f, 0.26f, 0.36f, 0.40f, 0.38f, 0.40f, 0.33f, 0.24f, 0.14f, 0.06f)
+                val lv = intArrayOf(-2, -2, -2, 0, 0, 0, 1, 2, 2, 2)
+                for (i in 1 until cols) {
+                    val c = when (lv[i]) { 2 -> Palette.Up; 1 -> Palette.Up.copy(alpha = 0.7f); -2 -> Palette.Down; else -> Color(0xFF8A93A3) }
+                    drawLine(c, Offset(cw * (i - 0.5f), y(lineYs[i - 1])), Offset(cw * (i + 0.5f), y(lineYs[i])), 2.5f, cap = StrokeCap.Round)
+                }
+                // Rows: short scales react first, long ones follow.
+                val grid = arrayOf(
+                    intArrayOf(-1, -2, 0, 0, 1, 0, 2, 3, 2, 2),
+                    intArrayOf(-2, -2, -1, 0, 0, 0, 1, 2, 3, 3),
+                    intArrayOf(-1, -2, -2, -1, 0, 0, 0, 1, 2, 3),
+                    intArrayOf(-1, -1, -2, -2, -1, 0, 0, 0, 1, 2),
+                )
+                val top = y(0.54f)
+                val rh = (size.height - top) / grid.size
+                grid.forEachIndexed { r, row ->
+                    row.forEachIndexed { i, v ->
+                        val base = Color(0xFF1B212B)
+                        val c = if (v == 0) base else androidx.compose.ui.graphics.lerp(base, if (v > 0) Palette.Up else Palette.Down,
+                            when (kotlin.math.abs(v)) { 1 -> 0.32f; 2 -> 0.68f; else -> 1f })
+                        drawRect(c, Offset(cw * i, top + rh * r), Size(cw + 0.5f, rh + 0.5f))
+                    }
+                }
             }
             ChartType.Renko -> {
                 val steps = intArrayOf(0, 1, 2, 3, 2, 3)

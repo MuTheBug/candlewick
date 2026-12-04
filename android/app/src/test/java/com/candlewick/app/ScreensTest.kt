@@ -311,6 +311,52 @@ class ScreensTest {
         call("autoStop")  // leave nothing running
     }
 
+    @Test
+    fun a22_tide_chart() {
+        call("setChart", "type" to 12)
+        runBlocking { Repo.loadSettings() }
+        show(Tab.Chart)
+        // Tide fetches a few thousand bars of history for its record.
+        compose.waitUntil(90_000) { Repo.chart.value?.let { it.tide != null && it.n >= 2500 } == true }
+        settle(3000)
+        val f = Repo.chart.value!!
+        val t = f.tide!!
+        // Every time scale is measured on the last bar, in noise units, and strength stays in -1..+1.
+        assertEquals(15, t.scales.size)
+        for (k in t.scales.indices) assertTrue("scale $k", f.tideZ(k, f.n - 1).isFinite())
+        assertTrue((0 until f.n).all { f.tideStrength(it).let { s -> s.isNaN() || s in -1.0..1.0 } })
+        assertTrue(t.signals.all { it.bar < f.n - 1 || !t.forming })
+        println("tide: ${t.signals.size} turns (${t.signals.count { it.strong }} strong), all ${t.all}, up ${t.up}, down ${t.down}, " +
+            "tendency ${t.tendency}, luck ${t.luck}; verdict: ${t.verdict}")
+        compose.onRoot().captureRoboImage("screens/23_tide_chart.png")
+        compose.onAllNodesWithText("How it works").onFirst().performClick()
+        settle(2500)
+        captureScreenRoboImage("screens/24_tide_explained.png")
+    }
+
+    @Test
+    fun a23_tide_turn() {
+        val f = Repo.chart.value
+        val t = f?.tide
+        assumeTrue("no Tide chart", f != null && t != null)
+        // The latest finished turn, with its card open.
+        val g = t!!.signals.lastOrNull { it.done } ?: t.signals.lastOrNull()
+        assumeTrue("no turn on the Tide chart", g != null)
+        val pick = androidx.compose.runtime.mutableStateOf<Pair<Double, Boolean>?>(f!!.t(g!!.bar) to g.up)
+        compose.setContent {
+            CandlewickTheme {
+                androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides
+                    com.candlewick.app.ui.theme.Palette.Text) {
+                    com.candlewick.app.ui.chart.ChartScreen(Repo.state.value, {}, {}, {}, {}, {}, pick = pick)
+                }
+            }
+        }
+        settle(3000)
+        compose.onAllNodesWithText("The tide turned ${if (g.up) "up" else "down"}").onFirst().assertExists()
+        compose.onRoot().captureRoboImage("screens/25_tide_turn.png")
+        call("setChart", "type" to 0)  // back to ordinary candles for the next run
+    }
+
     /**
      * VPS mode against the real server (-PcwServer=<path to candlewick-server>): the pairing code,
      * the key pin, the token, the chart as changes, alerts, and the app's screens drawn from the

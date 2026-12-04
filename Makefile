@@ -29,7 +29,7 @@ CORE_SRC := \
 	src/core/util.cpp src/core/log.cpp \
 	src/net/http.cpp src/net/crypto.cpp src/net/crypto_portable.cpp src/net/ws_client.cpp \
 	src/bybit/parse.cpp src/bybit/rest.cpp \
-	src/indicators/indicators.cpp src/indicators/proof.cpp src/indicators/pulse.cpp \
+	src/indicators/indicators.cpp src/indicators/proof.cpp src/indicators/pulse.cpp src/indicators/tide.cpp \
 	src/trading/paper_broker.cpp src/trading/bybit_broker.cpp src/trading/risk.cpp \
 	src/ai/claude_cli.cpp src/ai/api_client.cpp src/ai/prompt.cpp src/ai/autopilot.cpp src/ai/strategy.cpp \
 	src/market/market_data.cpp src/app/config.cpp \

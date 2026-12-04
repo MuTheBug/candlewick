@@ -26,11 +26,13 @@ enum class ChartType(val id: Int, val label: String, val hint: String) {
     Renko(9, "Renko", "Bricks of a fixed price size; time is ignored"),
     Proof(10, "Proof", "Signals graded by their own track record, noise faded, a price cone"),
     Pulse(11, "Pulse", "Candles on the market's own clock: each one closes once the price has moved a fixed amount, " +
-        "so every candle carries the same weight");
+        "so every candle carries the same weight"),
+    Tide(12, "Tide", "No candles: the trend at every time scale at once, from minutes to months, with moves no bigger " +
+        "than noise greyed out");
 
     companion object {
         fun of(i: Int) = entries.firstOrNull { it.id == i } ?: Candles
-        val menu = listOf(Pulse, Proof, Candles, Hollow, Volume, HeikinAshi, Renko, Bars, Line, Step, Area, Baseline)
+        val menu = listOf(Tide, Pulse, Proof, Candles, Hollow, Volume, HeikinAshi, Renko, Bars, Line, Step, Area, Baseline)
     }
 }
 
@@ -315,6 +317,74 @@ class PulseData(
     }
 }
 
+/** A Tide turn: strength crossed the turn level on [bar]; the record turns the same way had before it. */
+data class TideSignal(
+    val bar: Int,
+    val up: Boolean,
+    val strength: Double,
+    val entry: Double,     // close of the turn bar
+    val samples: Int,      // finished past turns the same way
+    val wins: Int,         // how many of them went the right way, after costs
+    val avgPct: Double,    // their average result after costs, % of the price
+    val t: Double,         // evidence
+    val strong: Boolean,
+    val done: Boolean,     // its own paper trade has finished
+    val pct: Double,       // its own result after costs, % of the price
+    val exitBar: Int,
+)
+
+/** What turns did afterwards on this series. */
+data class TideRecord(val signals: Int = 0, val finished: Int = 0, val wins: Int = 0, val avgPct: Double = 0.0, val t: Double = 0.0) {
+    val rate get() = if (finished > 0) wins.toDouble() / finished else 0.0
+}
+
+data class TideLuck(val runs: Int = 0, val per1000: Double = 0.0, val finished: Int = 0, val wins: Int = 0,
+                    val avgPct: Double = 0.0, val strongPer1000: Double = 0.0) {
+    val rate get() = if (finished > 0) wins.toDouble() / finished else 0.0
+}
+
+data class TideScale(val bars: Int, val label: String)
+
+/** The Tide chart: where its rows are in the frame (one per time scale, then strength), and what it says. */
+class TideData(
+    val rowOffs: List<Int>, val strOff: Int,
+    val scales: List<TideScale>,
+    val bandFirst: Int, val bandLast: Int,   // the scales strength is made of
+    val signals: List<TideSignal>,
+    val all: TideRecord, val strong: TideRecord, val up: TideRecord, val down: TideRecord,
+    val tendency: Int,                       // +1 turns carry on here, -1 they snap back, 0 neither (yet)
+    val luck: TideLuck,
+    val verdict: String,
+    val forming: Boolean,
+    val hold: Int, val turnAt: Double, val strongT: Double, val minSamples: Int, val cost: Double,
+) {
+    companion object {
+        fun parse(j: JSONObject?): TideData? {
+            if (j == null) return null
+            fun rec(o: JSONObject?) = if (o == null) TideRecord() else
+                TideRecord(o.optInt("signals"), o.optInt("finished"), o.optInt("wins"), o.optDouble("avg", 0.0), o.optDouble("t", 0.0))
+            val k = j.optJSONObject("luck") ?: JSONObject()
+            val band = j.optJSONArray("band").ints()
+            return TideData(
+                j.optJSONArray("rows").ints(), j.optInt("str"),
+                j.optJSONArray("scales").objects().map { TideScale(it.optInt("bars"), it.optString("label")) },
+                band.getOrElse(0) { 2 }, band.getOrElse(1) { 12 },
+                j.optJSONArray("signals").objects().map {
+                    TideSignal(it.optInt("bar"), it.optInt("dir") > 0, it.optDouble("strength", 0.0), it.optDouble("entry", 0.0),
+                        it.optInt("n"), it.optInt("wins"), it.optDouble("avg", 0.0), it.optDouble("t", 0.0), it.optBoolean("strong"),
+                        it.optBoolean("done"), it.optDouble("pct", 0.0), it.optInt("exit"))
+                },
+                rec(j.optJSONObject("all")), rec(j.optJSONObject("strong")), rec(j.optJSONObject("up")), rec(j.optJSONObject("down")),
+                j.optInt("tendency"),
+                TideLuck(k.optInt("runs"), k.optDouble("per1000", 0.0), k.optInt("finished"), k.optInt("wins"),
+                    k.optDouble("avg", 0.0), k.optDouble("strongPer1000", 0.0)),
+                j.optString("verdict"), j.optBoolean("forming"), j.optInt("hold", 10), j.optDouble("turnAt", 0.6),
+                j.optDouble("strongT", 2.0), j.optInt("minSamples", 12), j.optDouble("cost", 0.15),
+            )
+        }
+    }
+}
+
 class ChartFrame(
     val symbol: String,
     val tf: String,
@@ -341,8 +411,12 @@ class ChartFrame(
     val trades: List<TradeMark>,
     val proof: ProofData? = null,
     val pulse: PulseData? = null,
+    val tide: TideData? = null,
 ) {
     fun t(i: Int) = data[i]
+    /** Tide: the trend over the scale [k] at bar [i] in noise units (NaN while warming up), and strength (-1..+1). */
+    fun tideZ(k: Int, i: Int) = tide?.let { data[it.rowOffs[k] + i] } ?: Double.NaN
+    fun tideStrength(i: Int) = tide?.let { data[it.strOff + i] } ?: Double.NaN
     /** Pulse candles: conviction (how one-way the movement inside was), effort (volume per movement, 1 = usual),
      *  how full the candle is (1 = closed), and how many real candles and seconds it took. */
     fun conviction(i: Int) = pulse?.let { data[it.zOff + i] } ?: 0.0
@@ -423,6 +497,7 @@ class ChartFrame(
                 },
                 proof = ProofData.parse(j.optJSONObject("proof")),
                 pulse = PulseData.parse(j.optJSONObject("pulse")),
+                tide = TideData.parse(j.optJSONObject("tide")),
             )
         }
     }

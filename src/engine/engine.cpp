@@ -1995,6 +1995,47 @@ void Engine::rebuildChart() {
                   {"verdict", pr.verdict}, {"forming", forming}, {"strongT", ps.strongT}, {"minSamples", ps.minSamples}};
     }
 
+    // The Tide chart: the trend at every time scale in noise units, its
+    // strength, the turns with their walk-forward record, luck and the verdict.
+    json tideJ = nullptr;
+    if (s.type == ChartType::Tide && n > 0) {
+        // Its record needs history: fetch older bars until there are a few thousand.
+        if (c.size() < 3000 && !md_->loading() && !md_->historyExhausted()) md_->loadOlder();
+        const double barSec = md_->timeframe().seconds;
+        const bool forming = disp.back().t + barSec > nowSeconds();
+        const tide::Settings ts;
+        tide::Output td = tide::compute(disp, ts, barSec, forming);
+        std::string lk = std::to_string(md_->seriesId()) + "|" + std::to_string(n);
+        if (lk != tideLuckKey_) {
+            tideLuck_ = tide::luckBaseline(disp, ts);
+            tideLuckKey_ = lk;
+        }
+        // Rounded, so a tick or older history arriving changes only the values that really moved.
+        json rows = json::array(), scales = json::array();
+        for (int k = 0; k < tide::kScales; ++k) {
+            rows.push_back(f.data.size());
+            for (float v : td.z[k]) f.data.push_back(std::isfinite(v) ? std::round(v * 100.0) / 100.0 : NAN);
+            scales.push_back({{"bars", tide::kScaleBars[k]}, {"label", tide::scaleText(tide::kScaleBars[k], barSec)}});
+        }
+        size_t strOff = f.data.size();
+        for (double v : td.strength) f.data.push_back(std::isfinite(v) ? std::round(v * 1000.0) / 1000.0 : NAN);
+        json sigs = json::array();
+        for (const auto& g : td.signals)
+            sigs.push_back({{"bar", g.bar}, {"dir", g.dir}, {"strength", g.strength}, {"entry", g.entry}, {"n", g.samples},
+                            {"wins", g.wins}, {"avg", g.avgPct}, {"t", g.t}, {"strong", g.strong}, {"done", g.done},
+                            {"pct", g.outcomePct}, {"exit", g.exitBar}});
+        auto rec = [](const tide::Record& r) {
+            return json{{"signals", r.signals}, {"finished", r.finished}, {"wins", r.wins}, {"avg", r.avgPct}, {"t", r.t}};
+        };
+        tideJ = {{"rows", rows}, {"str", strOff}, {"scales", scales}, {"band", {tide::kStrengthFirst, tide::kStrengthLast}},
+                 {"signals", sigs}, {"all", rec(td.all)}, {"strong", rec(td.strong)}, {"up", rec(td.up)},
+                 {"down", rec(td.down)}, {"tendency", td.tendency},
+                 {"luck", {{"runs", tideLuck_.runs}, {"per1000", tideLuck_.turnsPer1000}, {"finished", tideLuck_.finished},
+                           {"wins", tideLuck_.wins}, {"avg", tideLuck_.avgPct}, {"strongPer1000", tideLuck_.strongPer1000}}},
+                 {"verdict", td.verdict}, {"forming", forming}, {"hold", ts.hold}, {"turnAt", ts.turnAt},
+                 {"strongT", ts.strongT}, {"minSamples", ts.minSamples}, {"cost", ts.costPct}};
+    }
+
     // Pulse candles: per candle, how it moved (conviction), the volume it took
     // (effort), how full it is, and how many real candles and seconds it took.
     json pulseJ = nullptr;
@@ -2148,6 +2189,7 @@ void Engine::rebuildChart() {
                    {"trades", trades},
                    {"proof", proofJ},
                    {"pulse", pulseJ},
+                   {"tide", tideJ},
                    {"last", md_->lastPrice()}};
     f.header = header.dump(-1, ' ', false, json::error_handler_t::replace);
     {

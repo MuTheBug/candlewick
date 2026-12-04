@@ -26,6 +26,7 @@ const char* chartTypeName(ChartType t) {
         case ChartType::Renko: return "Renko";
         case ChartType::Proof: return "Proof";
         case ChartType::Pulse: return "Pulse";
+        case ChartType::Tide: return "Tide";
         case ChartType::Count: break;
     }
     return "?";
@@ -33,7 +34,7 @@ const char* chartTypeName(ChartType t) {
 
 const std::vector<ChartType>& chartTypeMenu() {
     static const std::vector<ChartType> order = {
-        ChartType::Pulse,  ChartType::Proof,  ChartType::Candles,  ChartType::HollowCandles, ChartType::VolumeCandles,
+        ChartType::Tide,   ChartType::Pulse,  ChartType::Proof,  ChartType::Candles,  ChartType::HollowCandles, ChartType::VolumeCandles,
         ChartType::HeikinAshi, ChartType::Renko, ChartType::Bars,         ChartType::Line,
         ChartType::StepLine, ChartType::Area,   ChartType::Baseline,
     };

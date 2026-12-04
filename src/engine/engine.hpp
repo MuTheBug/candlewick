@@ -30,6 +30,7 @@
 #include "core/task_queue.hpp"
 #include "indicators/proof.hpp"
 #include "indicators/pulse.hpp"
+#include "indicators/tide.hpp"
 #include "market/market_data.hpp"
 #include "trading/paper_broker.hpp"
 
@@ -226,6 +227,8 @@ private:
     std::string pulseQualityKey_;
     proof::Luck proofLuck_;        // the Proof chart's rules on shuffled prices
     std::string proofLuckKey_;     // series and bar count it was computed for
+    tide::Luck tideLuck_;          // the Tide chart's turns on shuffled prices
+    std::string tideLuckKey_;
     std::map<int, nlohmann::json> otherTickers_;  // markets of categories the chart is not on
 };
 
