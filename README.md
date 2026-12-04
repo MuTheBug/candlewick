@@ -19,8 +19,20 @@ same engine and a touch interface: see [android/README.md](android/README.md).
 **Charts**
 - Every Bybit market: Spot, USDT perpetuals and inverse contracts, with symbol search.
 - All 13 Bybit timeframes: 1m, 3m, 5m, 15m, 30m, 1h, 2h, 4h, 6h, 12h, 1D, 1W, 1M.
-- Ten chart types: candles, hollow candles, volume candles, Heikin Ashi,
+- Eleven chart types: **Proof** (below), candles, hollow candles, volume candles, Heikin Ashi,
   Renko (ATR or fixed box size, set with **Box...**), OHLC bars, line, step line, area, baseline.
+- The **Proof chart** shows how much evidence is behind what you see. The candles are the real ones,
+  faded when they said little and bold when they moved more than usual; a low-lag fair-value line
+  (green in an uptrend, red in a downtrend, gray without a trend) runs inside a band of the market's
+  usual noise. Five setups in each direction (breakout, pullback, thrust, reversion, trend start)
+  are paper-traded every time they fire (next bar's open, 1.5 ATR stop, 2R target, 30 bars at most,
+  costs charged), and a signal is marked **strong** only when the same setup had already won
+  clearly on this market and timeframe before it fired: only trades finished by then count (no
+  look-ahead) and the score is shrunk so a few lucky trades are not enough. Each signal shows its
+  past win rate; the chart keeps a record of what its strong signals did afterwards, next to a luck
+  check (the same chart on shuffled prices), and a cone shows where price is likely to be over the
+  next 12 bars (50% and 90%), calibrated on the market's own past misses, with its measured hit
+  rate. A plain-words summary says what the market is doing now.
   In Renko mode the time axis is replaced by one slot per brick, and indicators are computed on the bricks.
 - Volume candles come in two forms (set with **Volume...**): time candles whose body width follows
   volume, or **equal-volume candles**, where each candle closes once the same volume (USDT) has
@@ -56,8 +68,8 @@ same engine and a touch interface: see [android/README.md](android/README.md).
 
 **Strategy Lab** (toolbar button)
 - Backtests about 90 built-in strategy variants (moving-average crosses, trend pullbacks,
-  Supertrend, Donchian breakouts, RSI and Bollinger reversals, MACD, failed breakouts, trailing-stop
-  and break-even versions...) on up to 10,000 bars of the chart's symbol and timeframe.
+  Supertrend, Donchian breakouts, RSI and Bollinger reversals, MACD, failed breakouts, the Proof
+  chart's strong signals, trailing-stop and break-even versions...) on up to 10,000 bars of the chart's symbol and timeframe.
 - Costs are charged like the exchange would: 0.055% taker fee per side, 0.02% slippage on every
   market fill (0.05% on pairs trading under 100M a day), extra slippage on stop-loss fills in
   proportion to volatility, and Bybit's **real funding history** for the period.
@@ -203,16 +215,17 @@ from the Strategy Lab:
 
 It also refuses to pyramid or flip (an opposite position must be closed first), refuses
 stops on the wrong side of the price, switches off after three failed AI calls in a row,
-and stops if you change the chart's symbol or timeframe. On a Live account you must type the
-symbol to arm it, and the app always starts in Paper mode. Every decision, risk verdict and
+and stops if you change the chart's symbol or timeframe. On a Live account it asks for one
+confirmation that lists its limits, and the app always starts in Paper mode. Every decision, risk verdict and
 execution result is written to `journal.jsonl`.
 
 ## Android
 
-The `android/` folder holds Candlewick for Android: charts (all ten chart types, including volume
-and equal-volume candles), Paper / Demo / Testnet / Live trading, the Strategy Lab and the Auto
-Trader running in the background, built on the same C++ engine as this app with a Kotlin + Jetpack
-Compose interface. Claude is used through the Anthropic API with your key, since the Claude Code CLI
+The `android/` folder holds Candlewick for Android: charts (all eleven chart types, including the
+Proof chart and equal-volume candles), Paper / Demo / Testnet / Live trading, the Strategy Lab and
+the Auto Trader running in the background, built on the same C++ engine as this app with a Kotlin +
+Jetpack Compose interface. It opens where you left off: the screen, your forms, each chart's
+position, the Lab's results and a Lab run that was interrupted. Claude is used through the Anthropic API with your key, since the Claude Code CLI
 does not run on phones. A strategy the AI suggests can be auto-traded: it is turned into rules,
 backtested with the Lab's checks, then pinned in the Auto Trader, which keeps trading in the
 background (also after a restart) until you stop it. Build and install steps are in
@@ -269,7 +282,7 @@ options (`candlewick --help`) default to the Auto Trader settings saved by the a
 `--resume-paused`, `--reset-high-water`, `--telegram-chat ID`, `--test-alert`, `--balance` (paper).
 The Telegram bot token comes from the app's Alerts settings or `CANDLEWICK_TELEGRAM_TOKEN`. Paper trading from the terminal
 uses its own account file, `paper_auto.json`. Ctrl+C stops it; open positions keep their stop-loss
-and take-profit on the exchange. For `--env live` it asks you to type `LIVE`; when it runs without a
+and take-profit on the exchange. For `--env live` it asks you to press Enter to confirm; when it runs without a
 terminal (for example as a service) it refuses unless you add `--yes-live`.
 
 To keep it running after you log out, use `tmux`/`screen`, or a systemd user service such as

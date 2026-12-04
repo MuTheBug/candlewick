@@ -84,6 +84,12 @@ private:
     std::optional<LabResult> result_;
 };
 
+// A finished result as JSON and back, so an app can show it again after a
+// restart: the candles and the best `maxEntries` strategies with their trades,
+// equity curves and checks.
+nlohmann::json labResultToJson(const LabResult& r, size_t maxEntries = 30);
+std::optional<LabResult> labResultFromJson(const nlohmann::json& j, std::string* err = nullptr);
+
 // Downloads up to `bars` closed candles, newest last (several REST pages).
 std::vector<Candle> fetchHistory(const std::string& marketRest, Category cat, const std::string& symbol,
                                  const Timeframe& tf, int bars, const std::atomic<bool>* cancel, std::string* err);

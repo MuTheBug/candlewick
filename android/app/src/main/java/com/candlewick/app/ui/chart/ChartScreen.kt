@@ -24,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CandlestickChart
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -59,7 +60,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.candlewick.app.core.AppState
+import com.candlewick.app.core.ChartFrame
 import com.candlewick.app.core.ChartType
+import com.candlewick.app.core.ProofSignal
 import com.candlewick.app.core.Repo
 import com.candlewick.app.core.TIMEFRAMES
 import com.candlewick.app.core.compact
@@ -76,6 +79,7 @@ import com.candlewick.app.ui.components.Segmented
 import com.candlewick.app.ui.components.SwitchRow
 import com.candlewick.app.ui.theme.Numbers
 import com.candlewick.app.ui.theme.Palette
+import com.candlewick.app.ui.trade.OrderPreset
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -86,9 +90,11 @@ fun ChartScreen(
     state: AppState,
     onPickSymbol: () -> Unit,
     onOpenSettings: () -> Unit,
-    onTrade: (buy: Boolean) -> Unit,
+    onTrade: (OrderPreset) -> Unit,
     onOpenAi: () -> Unit,
     onOpenPosition: () -> Unit,
+    // The Proof signal whose card is open, by its bar's time and side (so it survives new frames).
+    pick: androidx.compose.runtime.MutableState<Pair<Double, Boolean>?> = remember { mutableStateOf(null) },
 ) {
     val frame by Repo.chart.collectAsState()
     val settings by Repo.settings.collectAsState()
@@ -106,6 +112,11 @@ fun ChartScreen(
     val type = ChartType.of(chartJson?.optInt("type") ?: 0)
     val volumeEqual = chartJson?.optBoolean("volumeEqual") == true
     val indicatorCount = chartJson?.optJSONArray("indicators")?.length() ?: 0
+    var pickedKey by pick
+    val f = frame
+    val picked = if (f != null && f.type == ChartType.Proof) pickedKey?.let { (t, long) ->
+        f.proof?.signals?.firstOrNull { it.bar < f.n && f.t(it.bar) == t && it.long == long }
+    } else null
 
     Column(Modifier.fillMaxSize().background(Palette.Bg)) {
         // ---- header: symbol, price, environment
@@ -150,8 +161,26 @@ fun ChartScreen(
             ToolButton(Icons.Rounded.AutoAwesome, "Ask AI", Modifier.weight(0.9f), tint = Palette.Violet, busy = state.aiBusy, onClick = onOpenAi)
         }
         Spacer(Modifier.height(8.dp))
+        // ---- Proof chart: the state now and the chart's own record
+        if (type == ChartType.Proof) ProofStrip(frame) { sheet = "proof" }
         // ---- the chart
-        CandleChart(frame, Modifier.weight(1f).fillMaxWidth(), onNeedOlder = { Repo.send("loadOlder") })
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            CandleChart(frame, Modifier.fillMaxSize(), onNeedOlder = { Repo.send("loadOlder") }, selected = picked,
+                onSignal = { g -> pickedKey = if (g != null && f != null && g.bar < f.n) f.t(g.bar) to g.long else null })
+            if (picked != null && f != null) {
+                SignalCard(picked, f, Modifier.align(Alignment.BottomCenter).padding(10.dp),
+                    onTrade = {
+                        val entry = if (state.last > 0) state.last else picked.entry
+                        val sl = kotlin.math.abs(picked.entry - picked.stop) / entry * 100
+                        val tp = kotlin.math.abs(picked.target - picked.entry) / entry * 100
+                        onTrade(OrderPreset(picked.long, sl, tp,
+                            "From the Proof chart: ${if (picked.long) "long" else "short"} ${picked.setup}, stop 1.5 ATR, target 2R " +
+                                "(it won ${(picked.winRate * 100).toInt()}% of ${picked.samples} times before)."))
+                        pickedKey = null
+                    },
+                    onClose = { pickedKey = null })
+            }
+        }
         // ---- your position here
         state.positionHere?.let { p ->
             Row(Modifier.fillMaxWidth().background(Palette.Surface).clickable(onClick = onOpenPosition)
@@ -167,14 +196,153 @@ fun ChartScreen(
         // ---- buy / sell
         Row(Modifier.fillMaxWidth().background(Palette.Bg).padding(horizontal = 12.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            TradeButton("Buy / Long", Palette.Up, Modifier.weight(1f)) { onTrade(true) }
-            TradeButton("Sell / Short", Palette.Down, Modifier.weight(1f)) { onTrade(false) }
+            TradeButton("Buy / Long", Palette.Up, Modifier.weight(1f)) { onTrade(OrderPreset(true)) }
+            TradeButton("Sell / Short", Palette.Down, Modifier.weight(1f)) { onTrade(OrderPreset(false)) }
         }
     }
 
     when (sheet) {
         "type" -> ChartTypeSheet(chartJson) { sheet = null }
         "ind" -> IndicatorSheet(chartJson) { sheet = null }
+        "proof" -> ProofSheet(frame) { sheet = null }
+    }
+}
+
+// ---- Proof chart ------------------------------------------------------------------------
+
+private fun stateText(st: Int, clarity: Float) = when {
+    st > 0 -> "Uptrend · ${(clarity * 100).toInt()}% clear"
+    st < 0 -> "Downtrend · ${(clarity * 100).toInt()}% clear"
+    else -> "No trend · noise"
+}
+
+private fun rText(r: Double) = (if (r >= 0) "+" else "−") + "%.2f".format(kotlin.math.abs(r)) + "R"
+
+/** One glance: the state now, the chart's record here, and what it says, in a line or two. */
+@Composable
+private fun ProofStrip(frame: ChartFrame?, onMore: () -> Unit) {
+    val f = frame ?: return
+    val p = f.proof ?: return
+    if (f.n == 0) return
+    val st = f.state(f.n - 1)
+    val stColor = if (st > 0) Palette.Up else if (st < 0) Palette.Down else Palette.Dim
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp).clip(RoundedCornerShape(12.dp))
+        .background(Palette.Surface).clickable(onClick = onMore).padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Pill(stateText(st, f.clarity(f.n - 1)), stColor)
+            val l = p.ledger
+            if (l.signals > 0) {
+                val good = l.finished > 0 && l.avgR > 0
+                Pill(if (l.finished > 0) "Strong: ${l.wins}/${l.finished} won · ${rText(l.avgR)}" else "Strong: ${l.open} open",
+                    if (good) Palette.Up else Palette.Warn)
+            } else {
+                Pill("No strong signal yet", Palette.Dim)
+            }
+            Spacer(Modifier.weight(1f))
+            Text("How it works", color = Palette.Accent, style = MaterialTheme.typography.labelSmall)
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(p.verdict, color = Palette.Dim, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** A tapped signal: its record before it fired, what it did, and a ticket with its stop and target. */
+@Composable
+private fun SignalCard(g: ProofSignal, f: ChartFrame, modifier: Modifier, onTrade: () -> Unit, onClose: () -> Unit) {
+    val col = if (g.long) Palette.Up else Palette.Down
+    val p = f.proof
+    val forming = p?.forming == true && g.bar == f.n - 1
+    val recent = g.bar >= f.n - 2 && !g.done
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Palette.Raised)
+        .border(1.dp, col.copy(alpha = 0.5f), RoundedCornerShape(16.dp)).padding(14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Pill(if (g.long) "LONG" else "SHORT", col)
+            Spacer(Modifier.width(8.dp))
+            Text(g.setup.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            Pill(if (g.strong) "Strong" else "Promising", if (g.strong) col else Palette.Warn)
+            IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+                Icon(androidx.compose.material.icons.Icons.Rounded.Close, "close", tint = Palette.Dim)
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text("Before this signal, the same setup won ${(g.winRate * 100).toInt()}% of ${g.samples} times on this chart, " +
+            "${rText(g.avgR)} on average after costs (evidence ${"%.1f".format(g.t)}; strong needs ${"%.1f".format(p?.strongT ?: 2.0)}).",
+            style = MaterialTheme.typography.bodySmall, color = Palette.Text)
+        Spacer(Modifier.height(4.dp))
+        val outcome = when {
+            forming -> "This bar has not closed yet: the signal can still disappear."
+            g.done -> "What it did: " + (if (g.outcomeR > 0) "won " else "lost ") + rText(g.outcomeR) +
+                " after ${g.exitBar - g.bar} bars."
+            else -> "Its trade is still running."
+        }
+        Text(outcome, style = MaterialTheme.typography.bodySmall, color = if (g.done) (if (g.outcomeR > 0) Palette.Up else Palette.Down) else Palette.Dim)
+        Spacer(Modifier.height(4.dp))
+        Text("Entry ≈ ${g.entry.price(f.pd)}  ·  Stop ${g.stop.price(f.pd)}  ·  Target ${g.target.price(f.pd)}",
+            style = MaterialTheme.typography.bodySmall.merge(Numbers), color = Palette.Dim)
+        if (recent) {
+            Spacer(Modifier.height(10.dp))
+            Box(Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(12.dp)).background(col).clickable(onClick = onTrade),
+                contentAlignment = Alignment.Center) {
+                Text("Trade this signal", color = Color(0xFF07090D), fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+/** What the Proof chart shows, its record on this market, the luck check and how often the cone was right. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ProofSheet(frame: ChartFrame?, onClose: () -> Unit) {
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val p = frame?.proof
+    ModalBottomSheet(onDismissRequest = onClose, sheetState = sheet, containerColor = Palette.Raised, contentColor = Palette.Text) {
+        Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp).navigationBarsPadding().verticalScroll(rememberScrollState())) {
+            Text("Proof chart", style = MaterialTheme.typography.titleLarge)
+            Spacer(Modifier.height(6.dp))
+            if (p != null) {
+                Text(p.verdict, style = MaterialTheme.typography.bodyMedium)
+                SectionTitle("Its record on ${frame.symbol} ${frame.tf}")
+                val l = p.ledger
+                Text(
+                    if (l.signals == 0) "No strong signal on these bars yet: no setup has earned a clear winning record here. " +
+                        "That is the chart being honest, not broken."
+                    else "Strong signals shown: ${l.signals}. Finished: ${l.finished}, won ${l.wins}" +
+                        (if (l.finished > 0) " (${l.wins * 100 / l.finished}%), ${rText(l.avgR)} per trade on average after costs" else "") +
+                        (if (l.open > 0) ". Still open: ${l.open}." else "."),
+                    style = MaterialTheme.typography.bodySmall)
+                SectionTitle("Luck check")
+                val k = p.luck
+                Text(
+                    if (k.runs == 0) "Not enough bars for the luck check yet."
+                    else "The same rules on shuffled prices (the same candles in a random order, so no pattern in them is real) " +
+                        "gave ${"%.1f".format(k.per1000)} strong signals per 1000 bars" +
+                        (if (k.finished > 0) ", ${rText(k.avgR)} on average" else "") +
+                        ". Here: ${"%.1f".format(1000.0 * l.signals / frame.n.coerceAtLeast(1))} per 1000 bars. " +
+                        "The real record has to beat this to mean something.",
+                    style = MaterialTheme.typography.bodySmall)
+                if (p.coneTests > 50) {
+                    SectionTitle("Cone accuracy")
+                    Text("On this chart, the 90% range held the price ${(p.cone90 * 100).toInt()}% of the time and the 50% range " +
+                        "${(p.cone50 * 100).toInt()}% (${p.coneTests} checks, each made only with what was known at the time).",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            SectionTitle("How to read it")
+            for (line in listOf(
+                "Candles are the real prices. Faint candles said little (small, quiet, inside the noise); bold ones moved more than usual.",
+                "The line is fair value: green while the trend is up, red while down, gray when there is no trend. The gray band around it is the noise: closes inside it mean little.",
+                "Triangles are signals. Solid means strong: before it fired, that setup in that direction had already won clearly on this market and timeframe, counting only trades that had finished, with costs. The number is its past win rate. Hollow means promising: some evidence, not enough.",
+                "On the bar that is still forming, a signal is drawn hollow: it can still disappear before the bar closes.",
+                "The cone on the right is where the price is likely to be over the next 12 bars: 50% of the time inside the darker part, 90% inside the whole cone.",
+                "Tap a triangle to see its record and what it did, and to trade it with its stop (1.5 ATR) and target (2R).",
+                "Nothing predicts markets. A strong signal is evidence from the past, not a promise; size your trades so a loss is fine.",
+            )) {
+                Row(Modifier.padding(vertical = 3.dp)) {
+                    Text("•  ", color = Palette.Accent)
+                    Text(line, style = MaterialTheme.typography.bodySmall, color = Palette.Dim)
+                }
+            }
+        }
     }
 }
 
@@ -304,6 +472,29 @@ fun ChartGlyph(t: ChartType, modifier: Modifier) {
                 }
                 drawPath(p, if (t == ChartType.Baseline) Palette.Up else Palette.Accent, style = Stroke(2.5f))
                 if (t == ChartType.Baseline) drawLine(Palette.Down, Offset(0f, y(0.5f)), Offset(size.width, y(0.5f)), 1.5f)
+            }
+            ChartType.Proof -> {
+                // A noise band around a green fair value, faint and bold candles, a solid signal and a cone.
+                val oc = arrayOf(0.70f to 0.62f, 0.62f to 0.66f, 0.66f to 0.46f, 0.47f to 0.44f, 0.44f to 0.30f)
+                val bw = size.width * 0.72f / oc.size
+                val band = Path().apply {
+                    moveTo(0f, y(0.56f)); lineTo(bw * 5f, y(0.24f)); lineTo(bw * 5f, y(0.44f)); lineTo(0f, y(0.78f)); close()
+                }
+                drawPath(band, Color(0xFF96A0AF).copy(alpha = 0.16f))
+                drawLine(Palette.Up, Offset(0f, y(0.67f)), Offset(bw * 5f, y(0.34f)), 2.5f)
+                oc.forEachIndexed { i, (o, c) ->
+                    val up = c < o
+                    val bold = i == 2 || i == 4
+                    val col = (if (up) Palette.Up else Palette.Down).copy(alpha = if (bold) 1f else 0.35f)
+                    val x = bw * (i + 0.5f)
+                    drawLine(col, Offset(x, y(minOf(o, c)) - 4f), Offset(x, y(maxOf(o, c)) + 4f), 1.5f)
+                    drawRect(col, Offset(x - bw * 0.3f, y(minOf(o, c))), Size(bw * 0.6f, (y(maxOf(o, c)) - y(minOf(o, c))).coerceAtLeast(2f)))
+                }
+                val tx = bw * 2.5f; val ty = y(0.80f)
+                drawPath(Path().apply { moveTo(tx, ty); lineTo(tx - 5f, ty + 8f); lineTo(tx + 5f, ty + 8f); close() }, Palette.Up)
+                val cx = bw * 5f
+                val cone = Path().apply { moveTo(cx, y(0.30f)); lineTo(size.width, y(0.08f)); lineTo(size.width, y(0.50f)); close() }
+                drawPath(cone, Palette.Accent.copy(alpha = 0.25f))
             }
             ChartType.Renko -> {
                 val steps = intArrayOf(0, 1, 2, 3, 2, 3)

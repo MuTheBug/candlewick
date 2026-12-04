@@ -110,7 +110,7 @@ class ScreensTest {
 
     @Test
     fun a04_order_sheet() {
-        compose.setContent { CandlewickTheme { OrderSheet(Repo.state.value, initialBuy = true) {} } }
+        compose.setContent { CandlewickTheme { OrderSheet(Repo.state.value, com.candlewick.app.ui.trade.OrderPreset(true)) {} } }
         settle(2000)
         captureScreenRoboImage("screens/04_order.png")
     }
@@ -190,6 +190,58 @@ class ScreensTest {
         show(Tab.Auto)
         settle(3000)
         compose.onRoot().captureRoboImage("screens/12_auto_your_strategy.png")
+    }
+
+    @Test
+    fun a14_proof_chart() {
+        call("setChart", "type" to 10)
+        runBlocking { Repo.loadSettings() }
+        show(Tab.Chart)
+        // The Proof chart fetches a few thousand bars of history for its evidence.
+        compose.waitUntil(90_000) { Repo.chart.value?.let { it.proof != null && it.n >= 2500 } == true }
+        settle(3000)
+        compose.onRoot().captureRoboImage("screens/14_proof_chart.png")
+        compose.onAllNodesWithText("How it works").onFirst().performClick()
+        settle(2500)
+        captureScreenRoboImage("screens/15_proof_explained.png")
+    }
+
+    @Test
+    fun a16_proof_signal() {
+        val f = Repo.chart.value
+        val p = f?.proof
+        assumeTrue("no Proof chart", f != null && p != null)
+        // The latest strong signal (or, failing that, the latest graded one), with its card open.
+        val sig = p!!.signals.lastOrNull { it.strong && it.bar < f!!.n - 2 } ?: p.signals.lastOrNull()
+        assumeTrue("no signal on the Proof chart", sig != null)
+        println("proof: ${p.signals.size} graded signals, ${p.signals.count { it.strong }} strong, ledger ${p.ledger}, luck ${p.luck}, " +
+            "cone ${p.cone50}/${p.cone90} of ${p.coneTests}; verdict: ${p.verdict}")
+        val pick = androidx.compose.runtime.mutableStateOf<Pair<Double, Boolean>?>(f!!.t(sig!!.bar) to sig.long)
+        compose.setContent {
+            CandlewickTheme {
+                // In the app the chart sits in AppRoot's Scaffold, which sets the text color.
+                androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides
+                    com.candlewick.app.ui.theme.Palette.Text) {
+                    com.candlewick.app.ui.chart.ChartScreen(Repo.state.value, {}, {}, {}, {}, {}, pick = pick)
+                }
+            }
+        }
+        settle(3000)
+        compose.onRoot().captureRoboImage("screens/16_proof_signal.png")
+    }
+
+    @Test
+    fun a17_remembers_where_you_were() {
+        // What a previous run of the app left behind: the Lab tab with an idea typed in.
+        com.candlewick.app.core.Session.put("tab", "Lab")
+        com.candlewick.app.core.Session.put("lab.rounds", 1)
+        com.candlewick.app.core.Session.put("lab.bars", 5000)
+        com.candlewick.app.core.Session.put("lab.idea", "breakouts after quiet weeks")
+        compose.setContent { CandlewickTheme { AppRoot() } }
+        settle(2500)
+        compose.onAllNodesWithText("Strategy Lab").onFirst().assertExists()
+        compose.onAllNodesWithText("breakouts after quiet weeks").onFirst().assertExists()
+        compose.onRoot().captureRoboImage("screens/17_remembered.png")
     }
 
     @Test

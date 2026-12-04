@@ -40,6 +40,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import com.candlewick.app.core.Repo
+import com.candlewick.app.core.rememberSaved
+import com.candlewick.app.core.rememberSavedEnum
+import com.candlewick.app.core.rememberSavedIndex
 import com.candlewick.app.ui.ai.AiSheet
 import com.candlewick.app.ui.ai.AiTradeSheet
 import com.candlewick.app.ui.auto.AutoScreen
@@ -55,14 +58,23 @@ enum class Tab(val label: String) { Markets("Markets"), Chart("Chart"), Trade("T
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AppRoot(initialTab: Tab = Tab.Chart, beforeTrading: (start: () -> Unit) -> Unit = { it() }) {
+fun AppRoot(initialTab: Tab? = null, beforeTrading: (start: () -> Unit) -> Unit = { it() }) {
     val state by Repo.state.collectAsState()
-    var tab by rememberSaveable { mutableStateOf(initialTab) }
-    var settings by remember { mutableStateOf(false) }
-    var order by remember { mutableStateOf<Boolean?>(null) }
-    var ai by remember { mutableStateOf(false) }
-    var aiTrade by remember { mutableStateOf<Int?>(null) }  // an AI strategy being turned into auto trading
-    var symbolPicker by remember { mutableStateOf(false) }
+    // Where you were: the tab and the sheet that was open come back after the app restarts.
+    var tab by (if (initialTab != null) remember { mutableStateOf(initialTab) } else rememberSavedEnum("tab", Tab.Chart))
+    var settings by rememberSaved("open.settings", false)
+    val orderSaved = rememberSaved("open.order", "")
+    var order by remember {
+        mutableStateOf(when (orderSaved.value) {
+            "buy" -> com.candlewick.app.ui.trade.OrderPreset(true)
+            "sell" -> com.candlewick.app.ui.trade.OrderPreset(false)
+            else -> null
+        })
+    }
+    LaunchedEffect(order) { orderSaved.value = when (order?.buy) { true -> "buy"; false -> "sell"; null -> "" } }
+    var ai by rememberSaved("open.ai", false)
+    var aiTrade by rememberSavedIndex("open.aiTrade")  // an AI strategy being turned into auto trading
+    var symbolPicker by rememberSaved("open.symbols", false)
     val snackbar = remember { SnackbarHostState() }
     var lastNotice by remember { mutableStateOf(state.noticeId) }
     LaunchedEffect(state.noticeId) {
@@ -128,7 +140,7 @@ fun AppRoot(initialTab: Tab = Tab.Chart, beforeTrading: (start: () -> Unit) -> U
         }
     }
 
-    order?.let { buy -> OrderSheet(state, buy) { order = null } }
+    order?.let { preset -> OrderSheet(state, preset) { order = null } }
     if (ai) AiSheet(state, onOpenSettings = { settings = true }, onAutoTrade = { aiTrade = it; ai = false }) { ai = false }
     aiTrade?.let { index ->
         AiTradeSheet(index, state, beforeTrading = beforeTrading, onOpenAuto = { aiTrade = null; tab = Tab.Auto }) { aiTrade = null }

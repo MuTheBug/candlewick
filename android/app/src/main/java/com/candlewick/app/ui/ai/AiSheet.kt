@@ -65,8 +65,8 @@ import org.json.JSONObject
 @Composable
 fun AiSheet(state: AppState, onOpenSettings: () -> Unit, onAutoTrade: (Int) -> Unit = {}, onClose: () -> Unit) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var question by remember { mutableStateOf("") }
-    var withAccount by remember { mutableStateOf(true) }
+    var question by com.candlewick.app.core.rememberSaved("ai.question", "")
+    var withAccount by com.candlewick.app.core.rememberSaved("ai.withAccount", true)
     var list by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var error by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {

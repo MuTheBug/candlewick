@@ -19,6 +19,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -50,20 +51,29 @@ import kotlin.math.roundToInt
 
 private const val TAKER_FEE = 0.00055
 
+/** How the order ticket opens: the side, and optionally a stop and target (in % of the price) and where they came from. */
+data class OrderPreset(val buy: Boolean, val slPct: Double? = null, val tpPct: Double? = null, val note: String? = null)
+
+private fun roundPct(v: Double) = kotlin.math.round(v * 100) / 100
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun OrderSheet(state: AppState, initialBuy: Boolean, onClose: () -> Unit) {
+fun OrderSheet(state: AppState, preset: OrderPreset, onClose: () -> Unit) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var buy by remember { mutableStateOf(initialBuy) }
-    var limit by remember { mutableStateOf(false) }
+    var buy by remember { mutableStateOf(preset.buy) }
+    // The ticket remembers how you like it (amount, leverage, stops), also after the app restarts.
+    var limit by com.candlewick.app.core.rememberSaved("order.limit", false)
     var limitPrice by remember { mutableStateOf(if (state.last > 0) state.last.fixed(state.pd) else "") }
-    var usdt by remember { mutableStateOf("100") }
+    var usdt by com.candlewick.app.core.rememberSaved("order.usdt", "100")
     val maxLev = max(1, minOf(state.maxLev, 50.0).toInt())
-    var lev by remember { mutableFloatStateOf(minOf(5, maxLev).toFloat()) }
-    var useSl by remember { mutableStateOf(true) }
-    var slPct by remember { mutableStateOf(2.0) }
-    var useTp by remember { mutableStateOf(false) }
-    var tpPct by remember { mutableStateOf(4.0) }
+    val savedLev = com.candlewick.app.core.rememberSaved("order.lev", 5f)
+    var lev by remember { mutableFloatStateOf(savedLev.value.coerceIn(1f, maxLev.toFloat())) }
+    LaunchedEffect(lev) { savedLev.value = lev }
+    // A signal's stop and target are for this ticket only; your own choices are kept for the next one.
+    var useSl by (if (preset.slPct != null) remember { mutableStateOf(true) } else com.candlewick.app.core.rememberSaved("order.useSl", true))
+    var slPct by (if (preset.slPct != null) remember { mutableStateOf(roundPct(preset.slPct)) } else com.candlewick.app.core.rememberSaved("order.slPct", 2.0))
+    var useTp by (if (preset.tpPct != null) remember { mutableStateOf(true) } else com.candlewick.app.core.rememberSaved("order.useTp", false))
+    var tpPct by (if (preset.tpPct != null) remember { mutableStateOf(roundPct(preset.tpPct)) } else com.candlewick.app.core.rememberSaved("order.tpPct", 4.0))
     var reduceOnly by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
 
@@ -97,6 +107,10 @@ fun OrderSheet(state: AppState, initialBuy: Boolean, onClose: () -> Unit) {
                 EnvBadge(state.env)
             }
             Text("Last ${state.last.price(state.pd)}", color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
+            preset.note?.let {
+                Spacer(Modifier.height(8.dp))
+                Panel(padding = 10.dp) { Text(it, color = Palette.Accent, style = MaterialTheme.typography.bodySmall) }
+            }
             if (!state.tradable) {
                 Spacer(Modifier.height(12.dp))
                 Panel { Text("Orders are for USDT perpetuals. ${state.symbol} on this market can only be charted.", color = Palette.Warn) }

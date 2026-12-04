@@ -26,6 +26,7 @@
 #include "backtest/runner.hpp"
 #include "backtest/scanner.hpp"
 #include "core/task_queue.hpp"
+#include "indicators/proof.hpp"
 #include "market/market_data.hpp"
 #include "trading/paper_broker.hpp"
 
@@ -101,6 +102,13 @@ private:
     bool labMatchesChart() const;
     void saveAiHistory() const;
     void loadAiHistory();
+    // What you were doing, kept across restarts: the Lab result, the last
+    // scan, the AI strategy's backtest and what was selected.
+    void loadSavedWork();
+    void saveLabResult() const;
+    void saveAiTradeJob();
+    void saveSessionIfChanged();
+    nlohmann::json scanJson(const bt::ScanResult& scan) const;
     void notice(const std::string& text, bool ok = true);
 
     // Chart (computed on the engine thread).
@@ -178,7 +186,12 @@ private:
         int tfIndex = 5;
         std::optional<bt::StrategyTest> test;
         bool started = false;
+        std::atomic<bool> dirty{false};  // changed since it was last saved
     } aiTrade_;
+    nlohmann::json scanCache_;     // the last scan as the UI shows it, kept across restarts
+    nlohmann::json labRestart_;    // a Lab run the app was closed during: started again once the chart has loaded
+    double labRestartSince_ = 0;
+    std::string savedSession_;
 
     // Chart cache.
     mutable std::mutex chartMu_;
@@ -188,6 +201,8 @@ private:
     uint64_t overlayHash_ = 0;
     double renkoBox_ = 0, barVolume_ = 0;
     std::string renkoKey_, volumeKey_;
+    proof::Luck proofLuck_;        // the Proof chart's rules on shuffled prices
+    std::string proofLuckKey_;     // series and bar count it was computed for
     std::map<int, nlohmann::json> otherTickers_;  // markets of categories the chart is not on
 };
 

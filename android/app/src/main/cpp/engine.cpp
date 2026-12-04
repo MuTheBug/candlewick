@@ -108,15 +108,19 @@ void Engine::init(const std::string& filesDir) {
         // Testnet prices differ from mainnet; never feed them to the paper account.
         if (cfg_.env != TradeEnv::Testnet) paper_->onPrice(sym, px);
     });
+    // Open where you left off: the same account (LIVE included, since you chose
+    // it; without a LIVE key there is nothing to trade with, so Paper then).
     TradeEnv startEnv = cfg_.env;
-    if (startEnv == TradeEnv::Live) {
-        // Never resume on real money silently.
+    if (startEnv == TradeEnv::Live && !keys_.keys[TradeEnv::Live].valid()) {
         startEnv = TradeEnv::Paper;
-        logWarn("started in PAPER mode; choose LIVE again to trade real funds");
+        logWarn("no LIVE API key: started on Paper");
     }
     switchEnv(startEnv);
     changeSeries(cfg_.category, cfg_.symbol, cfg_.tfIndex);
     loadAiHistory();
+    // Saved work can be megabytes (a Lab run on 10,000 bars): read it on the engine's own
+    // thread, as its first job, so opening the app is not held up and every command sees it.
+    runOnEngine([this] { loadSavedWork(); });
     logInfo("Candlewick for Android started");
     resumeIfWanted();
     th_ = std::thread([this] { loop(); });
@@ -181,6 +185,8 @@ void Engine::loop() {
             if (auto r = scanner_.take()) {
                 scanResult_ = std::move(*r);
                 if (!scanResult_->error.empty()) notice(scanResult_->error, false);
+                scanCache_ = scanJson(*scanResult_);
+                writeFile(dataDir() + "/scan_last.json", scanCache_.dump(-1, ' ', false, json::error_handler_t::replace));
             }
             if (auto r = aiTester_.take()) {
                 *aiTest_ = r->ok ? "OK - " + aiName(cfg_) + " answered (" + fmt(r->durationSec, 1) + " s)"
@@ -244,6 +250,16 @@ void Engine::requestRefresh() {
 
 void Engine::periodic() {
     double now = monoSeconds();
+    // The Strategy Lab was running when the app closed: run it again once the chart has its bars.
+    if (!labRestart_.is_null()) {
+        if (now - labRestartSince_ > 120) {
+            labRestart_ = nullptr;
+        } else if (!md_->loading() && md_->candles().size() > 50 && chartBarSource().complete() && !lab_.busy()) {
+            json r = startLab(labRestart_);
+            if (r.value("ok", false)) notice("The Strategy Lab run that was going when the app closed started again");
+            labRestart_ = nullptr;
+        }
+    }
     // The user never stopped trading, but the Auto Trader stopped (an error): start it again.
     if (keepRunning_ && (!auto_ || !auto_->running()) && now - lastAutoRestart_ > 60.0) {
         lastAutoRestart_ = now;
@@ -258,7 +274,9 @@ void Engine::periodic() {
             saveConfig(cfg_);
             savedConfig_ = s;
         }
+        saveSessionIfChanged();
     }
+    if (aiTrade_.dirty.exchange(false)) saveAiTradeJob();
 }
 
 void Engine::stopAuto(const std::string& reason) {
@@ -395,6 +413,7 @@ json Engine::aiTradePrepare(int index) {
             aiTrade_.error = std::move(err);
             aiTrade_.status = aiTrade_.error.empty() ? "done" : "stopped";
             aiTrade_.busy = false;
+            aiTrade_.dirty = true;
         };
         ClaudeResult res = runAi(req, &aiTrade_.cancel);
         if (aiTrade_.cancel) return finish("cancelled");
@@ -482,6 +501,7 @@ json Engine::aiTradeStart(const json& j) {
         s.expect = {r.train.avgR, r.maxLossStreak, r.maxDrawdownR};
         s.riskPct = std::clamp(j.value("riskPct", defaultRiskPct(r)), 0.05, cfg_.autopilot.limits.maxRiskPerTradePct);
         aiTrade_.started = true;
+        aiTrade_.dirty = true;
     }
     double tfs = kTimeframes[static_cast<size_t>(s.tfIndex)].seconds;
     s.lastBar = std::floor(nowSeconds() / tfs) * tfs - tfs;  // act from the next bar close, like the backtest
@@ -590,6 +610,7 @@ bool Engine::labMatchesChart() const {
 void Engine::pollLab() {
     auto res = lab_.take();
     if (!res) return;
+    std::remove((dataDir() + "/lab_running.json").c_str());
     labResult_ = std::move(*res);
     labSelected_ = 0;
     if (!labResult_->error.empty()) {
@@ -597,6 +618,7 @@ void Engine::pollLab() {
         notice(labResult_->error, false);
     } else {
         logInfo("Strategy Lab finished: " + std::to_string(labResult_->entries.size()) + " strategies tested");
+        saveLabResult();
     }
 }
 
@@ -948,6 +970,7 @@ json Engine::handle(const json& req) {
     }
     if (op == "labStart") return startLab(req);
     if (op == "labCancel") {
+        std::remove((dataDir() + "/lab_running.json").c_str());
         lab_.cancel();
         return ok();
     }
@@ -990,6 +1013,8 @@ json Engine::handle(const json& req) {
     if (op == "autoScan") {
         if (!scanner_.busy()) {
             scanResult_.reset();
+            scanCache_ = nullptr;
+            std::remove((dataDir() + "/scan_last.json").c_str());
             scanner_.start(bybit::endpointsFor(cfg_.env).marketRest, scanSettingsFrom(cfg_), aiRequest(cfg_), aiName(cfg_));
         }
         return ok();
@@ -1387,6 +1412,9 @@ json Engine::startLab(const json& j) {
     req.aiName = aiName(cfg_);
     req.snapshot = marketSnapshot();
     req.idea = trim(j.value("idea", ""));
+    // If the app is closed before it finishes, it starts again the next time the app opens.
+    writeFile(dataDir() + "/lab_running.json",
+              json{{"bars", bars}, {"rounds", rounds}, {"idea", req.idea}, {"symbol", req.symbol}, {"tf", req.tf.label}}.dump());
     lab_.start(std::move(req));
     labResult_.reset();
     logInfo("Strategy Lab started for " + md_->symbol() + " " + md_->timeframe().label);
@@ -1527,31 +1555,159 @@ json Engine::autoJson() const {
         if (st->scan) o["status"]["scanNotes"] = st->scan->aiNotes;
     }
     const std::optional<bt::ScanResult>& scan = scanResult_ ? scanResult_ : (st && st->scan ? st->scan : std::optional<bt::ScanResult>{});
-    if (scan) {
-        json pairs = json::array();
-        for (const auto& p : scan->pairs) {
-            pairs.push_back({{"symbol", p.symbol},
-                             {"tf", kTimeframes[static_cast<size_t>(std::clamp(p.tfIndex, 0, 12))].label},
-                             {"bars", p.source.shortLabel()},
-                             {"strategy", p.best.spec.name},
-                             {"validated", p.best.result.validated},
-                             {"picked", p.picked},
-                             {"skip", p.skipReason},
-                             {"aiKeep", p.aiKeep},
-                             {"aiReason", p.aiReason},
-                             {"riskPct", p.riskPct},
-                             {"train", statsJson(p.best.result.train)},
-                             {"test", statsJson(p.best.result.test)},
-                             {"series", p.seriesTested},
-                             {"verdict", p.best.result.verdict}});
-        }
-        o["scan"] = {{"timeframe", scan->timeframe}, {"pairs", pairs}, {"picks", scan->picks}, {"warnings", scan->warnings},
-                     {"error", scan->error}, {"aiNotes", scan->aiNotes}, {"finishedAt", scan->finishedAt}};
-    }
+    if (scan) o["scan"] = scanJson(*scan);
+    else if (!scanCache_.is_null()) o["scan"] = scanCache_;  // the last scan, from before the app restarted
     o["scanBusy"] = scanner_.busy();
     o["scanProgress"] = scanner_.progress();
     o["scanStatus"] = scanner_.status();
     return o;
+}
+
+json Engine::scanJson(const bt::ScanResult& scan) const {
+    json pairs = json::array();
+    for (const auto& p : scan.pairs) {
+        pairs.push_back({{"symbol", p.symbol},
+                         {"tf", kTimeframes[static_cast<size_t>(std::clamp(p.tfIndex, 0, 12))].label},
+                         {"bars", p.source.shortLabel()},
+                         {"strategy", p.best.spec.name},
+                         {"validated", p.best.result.validated},
+                         {"picked", p.picked},
+                         {"skip", p.skipReason},
+                         {"aiKeep", p.aiKeep},
+                         {"aiReason", p.aiReason},
+                         {"riskPct", p.riskPct},
+                         {"train", statsJson(p.best.result.train)},
+                         {"test", statsJson(p.best.result.test)},
+                         {"series", p.seriesTested},
+                         {"verdict", p.best.result.verdict}});
+    }
+    return {{"timeframe", scan.timeframe}, {"pairs", pairs}, {"picks", scan.picks}, {"warnings", scan.warnings},
+            {"error", scan.error}, {"aiNotes", scan.aiNotes}, {"finishedAt", scan.finishedAt}};
+}
+
+// ---------------------------------------------------------------------------
+// What you were doing, kept across restarts
+// ---------------------------------------------------------------------------
+
+namespace {
+
+json instrumentJson(const Instrument& i) {
+    return {{"base", i.base}, {"quote", i.quote}, {"tickSizeStr", i.tickSizeStr}, {"qtyStepStr", i.qtyStepStr},
+            {"tickSize", i.tickSize}, {"qtyStep", i.qtyStep}, {"minOrderQty", i.minOrderQty}, {"maxOrderQty", i.maxOrderQty},
+            {"minNotional", i.minNotional}, {"maxLeverage", i.maxLeverage}, {"symbolType", i.symbolType}};
+}
+
+Instrument instrumentFrom(const std::string& symbol, const json& j) {
+    Instrument i;
+    i.symbol = symbol;
+    i.status = "Trading";
+    i.base = j.value("base", std::string());
+    i.quote = j.value("quote", std::string("USDT"));
+    i.tickSizeStr = j.value("tickSizeStr", i.tickSizeStr);
+    i.qtyStepStr = j.value("qtyStepStr", i.qtyStepStr);
+    i.tickSize = j.value("tickSize", i.tickSize);
+    i.qtyStep = j.value("qtyStep", i.qtyStep);
+    i.minOrderQty = j.value("minOrderQty", i.minOrderQty);
+    i.maxOrderQty = j.value("maxOrderQty", i.maxOrderQty);
+    i.minNotional = j.value("minNotional", i.minNotional);
+    i.maxLeverage = j.value("maxLeverage", i.maxLeverage);
+    i.symbolType = j.value("symbolType", std::string());
+    return i;
+}
+
+std::optional<json> readJson(const std::string& path) {
+    auto s = readFile(path);
+    if (!s) return std::nullopt;
+    try {
+        return json::parse(*s);
+    } catch (const std::exception& e) {
+        logWarn(path + " could not be read: " + e.what());
+        return std::nullopt;
+    }
+}
+
+}  // namespace
+
+void Engine::saveLabResult() const {
+    if (!labResult_) return;
+    writeFile(dataDir() + "/lab_result.json",
+              bt::labResultToJson(*labResult_).dump(-1, ' ', false, json::error_handler_t::replace));
+}
+
+void Engine::saveAiTradeJob() {
+    std::lock_guard lock(aiTrade_.mu);
+    const std::string path = dataDir() + "/ai_trade.json";
+    if (aiTrade_.analysis < 0 || aiTrade_.busy) return;
+    json j = {{"analysis", aiTrade_.analysis}, {"symbol", aiTrade_.symbol}, {"tfIndex", aiTrade_.tfIndex},
+              {"notes", aiTrade_.notes}, {"error", aiTrade_.error}, {"started", aiTrade_.started}};
+    if (aiTrade_.test) {
+        const auto& t = *aiTrade_.test;
+        bt::LabResult R;
+        R.symbol = aiTrade_.symbol;
+        R.candles = t.candles;
+        R.entries = {t.entry};
+        R.luckThreshold = t.luckThreshold;
+        R.fundingIncluded = t.fundingIncluded;
+        R.warnings = t.warnings;
+        j["test"] = bt::labResultToJson(R, 1);
+        j["ins"] = instrumentJson(t.ins);
+    }
+    writeFile(path, j.dump(-1, ' ', false, json::error_handler_t::replace));
+}
+
+void Engine::saveSessionIfChanged() {
+    std::string s = json{{"labSelected", labSelected_}, {"aiShown", aiShown_}}.dump();
+    if (s == savedSession_) return;
+    if (writeFile(dataDir() + "/engine_session.json", s)) savedSession_ = s;
+}
+
+void Engine::loadSavedWork() {
+    if (auto j = readJson(dataDir() + "/lab_result.json")) {
+        std::string err;
+        if (auto r = bt::labResultFromJson(*j, &err)) labResult_ = std::move(*r);
+        else logWarn("the saved Strategy Lab result could not be restored: " + err);
+    }
+    if (auto j = readJson(dataDir() + "/scan_last.json")) scanCache_ = *j;
+    if (auto j = readJson(dataDir() + "/lab_running.json")) {
+        // Only once: if this run is what stopped the app, it is not started again and again.
+        std::remove((dataDir() + "/lab_running.json").c_str());
+        if (j->value("symbol", std::string()) == cfg_.symbol && j->value("tf", std::string()) == kTimeframes[static_cast<size_t>(cfg_.tfIndex)].label) {
+            labRestart_ = *j;
+            labRestartSince_ = monoSeconds();
+        }
+    }
+    if (auto j = readJson(dataDir() + "/engine_session.json")) {
+        labSelected_ = j->value("labSelected", 0);
+        aiShown_ = j->value("aiShown", -1);
+    }
+    if (!labResult_ || labSelected_ < 0 || labSelected_ >= static_cast<int>(labResult_->entries.size())) labSelected_ = 0;
+    if (aiShown_ >= static_cast<int>(analyses_.size())) aiShown_ = -1;
+    savedSession_ = json{{"labSelected", labSelected_}, {"aiShown", aiShown_}}.dump();
+    if (auto j = readJson(dataDir() + "/ai_trade.json")) {
+        std::lock_guard lock(aiTrade_.mu);
+        aiTrade_.analysis = j->value("analysis", -1);
+        aiTrade_.symbol = j->value("symbol", std::string());
+        aiTrade_.tfIndex = std::clamp(j->value("tfIndex", 5), 0, 12);
+        aiTrade_.notes = j->value("notes", std::string());
+        aiTrade_.error = j->value("error", std::string());
+        aiTrade_.started = j->value("started", false);
+        aiTrade_.status = aiTrade_.error.empty() ? "done" : "stopped";
+        if (j->contains("test")) {
+            std::string err;
+            auto R = bt::labResultFromJson((*j)["test"], &err);
+            if (R && !R->entries.empty()) {
+                bt::StrategyTest t;
+                t.entry = std::move(R->entries[0]);
+                t.candles = std::move(R->candles);
+                t.luckThreshold = R->luckThreshold;
+                t.fundingIncluded = R->fundingIncluded;
+                t.warnings = R->warnings;
+                t.ins = instrumentFrom(aiTrade_.symbol, j->value("ins", json::object()));
+                aiTrade_.test = std::move(t);
+            }
+        }
+        if (aiTrade_.analysis >= static_cast<int>(analyses_.size())) aiTrade_.analysis = -1;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1660,6 +1816,62 @@ void Engine::rebuildChart() {
     push([](const Candle& k) { return k.l; });
     push([](const Candle& k) { return k.c; });
     push([](const Candle& k) { return k.v; });
+
+    // The Proof chart: fair value, noise band, state and salience per bar,
+    // the graded signals, the chart's own record, the cone and the verdict.
+    json proofJ = nullptr;
+    if (s.type == ChartType::Proof && n > 0) {
+        // Its grades need history: fetch older bars until there are a few thousand.
+        if (c.size() < 3000 && !md_->loading() && !md_->historyExhausted()) md_->loadOlder();
+        proof::Output pr = proof::compute(disp);
+        std::string lk = std::to_string(md_->seriesId()) + "|" + std::to_string(n);
+        if (lk != proofLuckKey_) {
+            proofLuck_ = proof::luckBaseline(disp);
+            proofLuckKey_ = lk;
+        }
+        auto pushSeries = [&](const auto& v) {
+            size_t off = f.data.size();
+            for (auto x : v) f.data.push_back(std::isfinite(static_cast<double>(x)) ? static_cast<double>(x) : NAN);
+            return off;
+        };
+        size_t fairOff = pushSeries(pr.fair), hiOff = pushSeries(pr.bandHi), loOff = pushSeries(pr.bandLo);
+        size_t stOff = pushSeries(pr.state), salOff = pushSeries(pr.salience), strOff = pushSeries(pr.strength);
+        // The best signal per bar and direction, strong or promising (some
+        // evidence, not enough yet); the others are not worth drawing.
+        json sigs = json::array();
+        const proof::Settings ps;
+        for (size_t a = 0; a < pr.signals.size();) {
+            size_t b = a;
+            const proof::Signal* best[2] = {nullptr, nullptr};
+            for (; b < pr.signals.size() && pr.signals[b].bar == pr.signals[a].bar; ++b) {
+                const auto& g = pr.signals[b];
+                bool promising = g.samples >= ps.minSamples && g.t >= 1.0;
+                if (!g.strong && !promising) continue;
+                const proof::Signal*& slot = best[g.dir > 0 ? 0 : 1];
+                if (!slot || g.t > slot->t) slot = &g;
+            }
+            for (const proof::Signal* g : best) {
+                if (!g) continue;
+                sigs.push_back({{"bar", g->bar}, {"dir", g->dir}, {"setup", proof::setupName(g->setup)}, {"n", g->samples},
+                                {"win", g->winRate}, {"avgR", g->avgR}, {"t", g->t}, {"strong", g->strong},
+                                {"entry", g->entry}, {"stop", g->stop}, {"target", g->target}, {"done", g->done},
+                                {"r", g->outcomeR}, {"exit", g->exitBar}});
+            }
+            a = b;
+        }
+        const Candle& lastBar = disp.back();
+        bool forming = lastBar.t + md_->timeframe().seconds > nowSeconds();
+        proofJ = {{"fair", fairOff}, {"hi", hiOff}, {"lo", loOff}, {"state", stOff}, {"sal", salOff}, {"str", strOff},
+                  {"signals", sigs},
+                  {"ledger", {{"signals", pr.ledger.signals}, {"wins", pr.ledger.wins}, {"open", pr.ledger.open},
+                              {"avgR", pr.ledger.avgR}, {"t", pr.ledger.t}}},
+                  {"luck", {{"runs", proofLuck_.runs}, {"per1000", proofLuck_.strongPer1000}, {"finished", proofLuck_.finished},
+                            {"wins", proofLuck_.wins}, {"avgR", proofLuck_.avgR}}},
+                  {"cone", {{"mid", pr.coneMid}, {"lo50", pr.cone50Lo}, {"hi50", pr.cone50Hi}, {"lo90", pr.cone90Lo},
+                            {"hi90", pr.cone90Hi}}},
+                  {"coneTests", pr.coneTests}, {"cone50", pr.cone50Hit}, {"cone90", pr.cone90Hit},
+                  {"verdict", pr.verdict}, {"forming", forming}, {"strongT", ps.strongT}, {"minSamples", ps.minSamples}};
+    }
 
     json lines = json::array(), bands = json::array(), panes = json::array();
     for (const auto& in : s.indicators) {
@@ -1780,6 +1992,7 @@ void Engine::rebuildChart() {
                    {"priceLines", priceLines},
                    {"markers", markers},
                    {"trades", trades},
+                   {"proof", proofJ},
                    {"last", md_->lastPrice()}};
     f.header = header.dump(-1, ' ', false, json::error_handler_t::replace);
     {

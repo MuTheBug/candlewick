@@ -4,7 +4,7 @@ The Candlewick terminal on your phone: charts, trading, the Strategy Lab and the
 the same C++ trading engine as the desktop app (backtester, luck checks, risk manager, paper and
 Bybit brokers, watchdog) and a native Kotlin + Jetpack Compose interface designed for touch.
 
-![Equal-volume candles chart, an AI strategy, auto-trading it after its backtest, the Auto tab with your strategy, a Strategy Lab result](docs/screenshots.png)
+![The Proof chart, a strong signal's record, how to read the Proof chart, equal-volume candles, auto-trading an AI strategy after its backtest, the Auto tab with your strategy](docs/screenshots.png)
 
 <sub>Rendered by the screenshot test with simulated market data.</sub>
 
@@ -17,9 +17,9 @@ Bybit brokers, watchdog) and a native Kotlin + Jetpack Compose interface designe
 
 Five tabs at the bottom, settings behind the gear on the chart:
 
-- **Chart**: every Bybit market, all 13 timeframes and the ten chart types of the desktop app:
-  candles, hollow candles, **volume candles**, Heikin Ashi, Renko, OHLC bars, line, step line, area
-  and baseline. Volume candles are either time candles whose width follows volume, or
+- **Chart**: every Bybit market, all 13 timeframes and the eleven chart types of the desktop app:
+  the **Proof chart** (below), candles, hollow candles, **volume candles**, Heikin Ashi, Renko, OHLC
+  bars, line, step line, area and baseline. Volume candles are either time candles whose width follows volume, or
   **equal-volume candles** that close each time the same USDT volume has traded (the average candle
   volume, or an amount you set). All 22 indicators, your position with its stop, target and
   liquidation price drawn on the chart, backtest trades from the Lab and the AI's example trades.
@@ -31,8 +31,9 @@ Five tabs at the bottom, settings behind the gear on the chart:
 - **Trade**: Paper, Bybit Demo, Testnet and Live accounts. An order ticket with market and limit
   orders, size in USDT with quick percentages, leverage, stop-loss and take-profit presets and the
   margin, fee and loss at the stop shown before you send. Positions with close and edit-stops,
-  open orders, your fills and the live order book. Live orders ask for confirmation; switching to
-  Live needs you to type LIVE. **Stop everything** cancels all orders and closes all positions.
+  open orders, your fills and the live order book. Switching to Live, and starting trading with
+  real money, is one tap on a clear red button in a confirmation (no typing); Live orders ask for
+  confirmation too. **Stop everything** cancels all orders and closes all positions.
 - **Lab** (Strategy Lab): backtests about 90 strategies on the chart's market and on the bars the
   chart shows (candles, Heikin-Ashi, Renko bricks or equal-volume candles), with fees, slippage and
   Bybit's real funding, and the same checks against luck as the desktop app: development periods,
@@ -47,6 +48,57 @@ Five tabs at the bottom, settings behind the gear on the chart:
 - **Ask AI** (on the chart): an analysis of the chart, or a strategy with past example trades that
   are checked against the real candles and can be drawn on the chart. A suggested strategy has an
   **Auto-trade this strategy** button (see below).
+
+## The Proof chart
+
+A chart type that shows how much evidence there is behind what you see, so strong signals stand
+out from noise. Pick **Proof** in the chart-type menu (it is first). Prices are never changed:
+
+- **Candles** are the real ones, faded when they said little (small, quiet, inside the noise) and
+  bold when they moved more than usual.
+- **Fair value** is a smooth, low-lag line through the closes: green while the trend is up, red
+  while it is down, gray when there is no trend. The **gray band** around it is the market's usual
+  noise: a close inside it means little.
+- **Signals** are triangles: five setups in each direction (breakout of the noise band, pullback to
+  fair value in a trend, thrust candle, stretch back to fair value without a trend, trend start).
+  Every time a setup fires it is paper-traded the same way (in at the next bar's open, stop 1.5 ATR,
+  target 2R, out after 30 bars at most, fees and slippage charged). A signal is **strong** (solid)
+  only when the same setup in the same direction had already won clearly on this market and
+  timeframe before it fired. Only trades that had finished by then count, so the chart never looks
+  ahead, and the score is shrunk so a few lucky trades are not enough. Hollow means promising: some
+  evidence, not enough. The number next to it is its past win rate.
+- **Tap a triangle** for its card: how often that setup won before, its average result after
+  costs, its evidence score, and what it then did. A recent one has **Trade this signal**, which
+  opens the order ticket with its stop-loss and take-profit filled in.
+- **The record** at the top: what the strong signals the chart showed did afterwards on this market,
+  compared with the **luck check**, the same chart on shuffled prices (the same candles in a random
+  order, so no pattern in them is real). On random prices strong signals are rare; when the record
+  does not beat luck, do not trust the signals on that market.
+- **The cone** on the right: where the price is likely to be over the next 12 bars, 50% of the time
+  inside the darker part and 90% inside the whole cone. It is calibrated on this market's own past
+  misses, and **How it works** shows how often it actually held the price.
+- A plain-words summary says what the market is doing now and what the last strong signal did.
+
+The chart loads about 3,000 bars of history for its evidence. The Strategy Lab and the Auto Trader
+can trade its strong signals too (**Proof chart strong signals** strategies, at three evidence
+levels), with the same luck checks as every other strategy. Nothing predicts markets: a strong
+signal is evidence from the past, not a promise.
+
+## It remembers where you were
+
+Close the app, swipe it away or restart the phone: it opens where you left off.
+
+- The tab, and the screen that was open on it: the order ticket with its choices (market or limit,
+  size, leverage, stop-loss and take-profit), Ask AI with your question, an AI strategy's backtest,
+  settings or the symbol picker.
+- The market, timeframe, chart type and indicators, and where each chart was scrolled and zoomed
+  (per market, timeframe and chart type).
+- The account you were on (Live included; without a Live key it opens on Paper).
+- The Strategy Lab's settings and your idea, its last results (the best 30 in full: checks, equity
+  curve, trades) and the one you were looking at. A Lab run that was still going when the app closed
+  starts again by itself, once.
+- The Auto Trader's last scan, the AI strategy you were backtesting, and trading that was running,
+  which keeps going until you stop it (see below).
 
 ## AI
 
@@ -120,8 +172,9 @@ account is simulated inside the app, so its stops only trigger while the app run
 
 Bybit keys, the AI key and the Telegram token are stored in the app's private storage, which other
 apps cannot read, and are excluded from cloud backups and device transfers. Settings, the paper
-account, the Auto Trader's state (`auto_state_<env>.json`) and the AI history live there too.
-Uninstalling the app deletes them.
+account, the Auto Trader's state (`auto_state_<env>.json`), the AI history and what the app
+remembers about where you were (`lab_result.json`, `scan_last.json`, `ai_trade.json`,
+`engine_session.json` and the screens' state) live there too. Uninstalling the app deletes them.
 
 ## How it is built
 

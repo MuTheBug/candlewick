@@ -193,9 +193,9 @@ fun AiTradeSheet(index: Int, state: AppState, beforeTrading: (() -> Unit) -> Uni
             "Trades ${j?.optString("symbol")} ${j?.optString("tf")} with these rules on every closed bar, risking ${risk}% per trade, on your " +
                 "${state.env.label} account" + (if (live) " (REAL money)" else "") + ". It runs in the background, also after the app " +
                 "closes or the phone restarts, until you stop it." + if (!result.optBoolean("validated")) " It did NOT pass every check." else "",
-            "Start", {
+            if (live) "Start with real money" else "Start", {
                 beforeTrading { Repo.send("aiTradeStart", "riskPct" to risk) }
-            }, { confirm = false }, color = if (live) Palette.Down else Palette.Up, typeToConfirm = if (live) "LIVE" else null,
+            }, { confirm = false }, color = if (live) Palette.Down else Palette.Up,
         )
     }
 }

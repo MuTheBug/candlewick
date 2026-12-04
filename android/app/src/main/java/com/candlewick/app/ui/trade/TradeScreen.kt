@@ -62,7 +62,7 @@ private enum class TradeTab(val label: String) { Positions("Positions"), Orders(
 
 @Composable
 fun TradeScreen(state: AppState, onOpenSettings: () -> Unit) {
-    var tab by remember { mutableStateOf(TradeTab.Positions) }
+    var tab by com.candlewick.app.core.rememberSavedEnum("trade.tab", TradeTab.Positions)
     var askEnv by remember { mutableStateOf<TradeEnv?>(null) }
     var stopsFor by remember { mutableStateOf<Position?>(null) }
     var closeFor by remember { mutableStateOf<Position?>(null) }
@@ -168,7 +168,7 @@ fun TradeScreen(state: AppState, onOpenSettings: () -> Unit) {
     askEnv?.let { e ->
         ConfirmDialog("Trade with real money?", "LIVE sends real orders to your Bybit account. Strategies and the Auto Trader stop " +
             "when you switch. Use an API key with trading permission only.", "Switch to LIVE",
-            { Repo.send("env", "env" to e.ordinal) }, { askEnv = null }, color = Palette.Down, typeToConfirm = "LIVE")
+            { Repo.send("env", "env" to e.ordinal) }, { askEnv = null }, color = Palette.Down)
     }
     closeFor?.let { p ->
         ConfirmDialog("Close ${p.symbol}?", "Closes the whole ${if (p.isLong) "long" else "short"} position at market " +

@@ -338,7 +338,6 @@ void App::drawLabWindow() {
                                                                                  : IM_COL32(40, 120, 90, 255)));
     if (ImGui::Button(label.c_str(), ImVec2(260, 0))) {
         if (cfg_.env == TradeEnv::Live) {
-            confirmText_.clear();
             armRunnerOpen_ = true;
         } else {
             startRunner();

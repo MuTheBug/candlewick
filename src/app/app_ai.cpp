@@ -541,7 +541,6 @@ void App::drawAutopilotTab() {
         ImGui::PushStyleColor(ImGuiCol_Button, theme::v4(IM_COL32(40, 120, 90, 255)));
         if (ImGui::Button(label.c_str(), ImVec2(-1, 0))) {
             if (live) {
-                confirmText_.clear();
                 armAutopilotOpen_ = true;
             } else {
                 runner_.stop("the AI autopilot took over");

@@ -19,6 +19,7 @@ add_library(candlewick SHARED
     ${CW_SRC}/bybit/parse.cpp
     ${CW_SRC}/bybit/rest.cpp
     ${CW_SRC}/indicators/indicators.cpp
+    ${CW_SRC}/indicators/proof.cpp
     ${CW_SRC}/trading/paper_broker.cpp
     ${CW_SRC}/trading/bybit_broker.cpp
     ${CW_SRC}/trading/risk.cpp
@@ -33,6 +34,7 @@ add_library(candlewick SHARED
     ${CW_SRC}/backtest/engine.cpp
     ${CW_SRC}/backtest/library.cpp
     ${CW_SRC}/backtest/lab.cpp
+    ${CW_SRC}/backtest/lab_store.cpp
     ${CW_SRC}/backtest/runner.cpp
     ${CW_SRC}/backtest/scanner.cpp
     ${CW_SRC}/news/news.cpp

@@ -35,6 +35,7 @@
 #include "bybit/rest.hpp"
 #include "core/util.hpp"
 #include "indicators/indicators.hpp"
+#include "indicators/proof.hpp"
 #include "net/crypto.hpp"
 #include "net/crypto_portable.hpp"
 #include "trading/paper_broker.hpp"
@@ -1791,6 +1792,230 @@ struct FakeHttp {
     static json body(const std::string& req) { return json::parse(req.substr(req.find("\r\n\r\n") + 4)); }
 };
 }  // namespace
+
+// Prices that trend for a few hundred bars, then turn: real structure the
+// Proof chart should find, unlike a random walk.
+static std::vector<Candle> trendRegimes(size_t n, unsigned seed) {
+    std::mt19937 rng(seed);
+    std::normal_distribution<double> N(0.0, 1.0);
+    std::vector<Candle> c;
+    double px = 100, drift = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (i % 300 == 0) drift = (static_cast<int>(rng() % 3) - 1) * 0.0015;
+        double r = 0.006 * N(rng) + drift;
+        Candle k;
+        k.t = 1700000000.0 + i * 3600.0;
+        k.o = px;
+        px *= std::exp(r);
+        k.c = px;
+        k.h = std::max(k.o, k.c) * std::exp(std::fabs(N(rng)) * 0.003);
+        k.l = std::min(k.o, k.c) * std::exp(-std::fabs(N(rng)) * 0.003);
+        k.v = 1000 * (1 + std::fabs(N(rng)));
+        c.push_back(k);
+    }
+    return c;
+}
+
+TEST(proof_chart_never_looks_ahead) {
+    // Everything drawn on a bar, the signals and their grades included, must
+    // be the same when the bars after it do not exist yet.
+    auto c = trendRegimes(2400, 5);
+    auto full = proof::compute(c);
+    CHECK(!full.signals.empty());
+    for (size_t m : {400, 1000, 1777, 2399}) {
+        std::vector<Candle> pre(c.begin(), c.begin() + static_cast<long>(m));
+        auto p = proof::compute(pre);
+        for (size_t i = 0; i < m; ++i) {
+            CHECK(p.state[i] == full.state[i]);
+            CHECK(p.salience[i] == full.salience[i]);
+            if (std::isfinite(full.fair[i])) {
+                CHECK_NEAR(p.fair[i], full.fair[i], 1e-9);
+                CHECK_NEAR(p.bandHi[i], full.bandHi[i], 1e-9);
+            }
+        }
+        size_t k = 0;
+        for (const auto& g : full.signals) {
+            if (g.bar >= m) break;
+            CHECK(k < p.signals.size());
+            if (k >= p.signals.size()) break;
+            const auto& h = p.signals[k++];
+            CHECK(h.bar == g.bar && h.dir == g.dir && h.setup == g.setup);
+            CHECK(h.samples == g.samples && h.strong == g.strong);
+            CHECK_NEAR(h.t, g.t, 1e-9);
+        }
+        CHECK(k == p.signals.size());
+    }
+}
+
+TEST(proof_chart_evidence_and_trades) {
+    proof::Settings s;
+    auto c = trendRegimes(3000, 9);
+    auto o = proof::compute(c, s);
+    int strong = 0;
+    for (size_t a = 0; a < o.signals.size(); ++a) {
+        const auto& g = o.signals[a];
+        if (g.done) {
+            // Out by the stop, the target or the time limit, costs charged.
+            CHECK(g.exitBar > g.bar && g.exitBar <= g.bar + static_cast<size_t>(s.maxHold));
+            CHECK(g.outcomeR <= s.targetR + 1e-9);
+        } else {
+            CHECK(g.bar + 1 >= c.size() || g.bar + static_cast<size_t>(s.maxHold) >= c.size() - 1);
+        }
+        // The grade only counts trades of the same setup and direction that had
+        // finished when this signal fired.
+        int n = 0;
+        for (size_t b = 0; b < a; ++b) {
+            const auto& h = o.signals[b];
+            if (h.setup == g.setup && h.dir == g.dir && h.done && h.exitBar <= g.bar) ++n;
+        }
+        CHECK(g.samples == n);
+        if (g.strong) {
+            ++strong;
+            CHECK(g.samples >= s.minSamples && g.t >= s.strongT);
+        }
+    }
+    // Trending markets give the setups a real record, and the strong ones pay.
+    CHECK(strong > 10);
+    CHECK(o.ledger.signals > 10);
+    CHECK(o.ledger.avgR > 0);
+    CHECK(o.ledger.wins > 0);
+    CHECK(!o.verdict.empty());
+    // The "proof" indicator's signal line is +1 / -1 exactly on strong signals.
+    const auto* def = ind::find("proof");
+    CHECK(def != nullptr);
+    if (def) {
+        auto out = def->compute(c, {20, 2.0}, 0);
+        CHECK(out.lines.size() == 6);
+        if (out.lines.size() == 6) {
+            CHECK(out.lines[3].hidden && out.lines[3].name == "Signal");
+            int marks = 0;
+            for (double v : out.lines[3].v) {
+                CHECK(v == 0 || v == 1 || v == -1);
+                marks += v != 0;
+            }
+            CHECK(marks > 0);
+        }
+    }
+}
+
+TEST(proof_chart_is_quiet_on_noise) {
+    // On a random walk no setup can have a real record: strong signals are
+    // rare, and the shuffled-price baseline sees about as many.
+    int strong = 0;
+    size_t bars = 0;
+    for (unsigned seed = 1; seed <= 4; ++seed) {
+        auto c = randomWalk(3000, 900 + seed);
+        auto o = proof::compute(c);
+        strong += o.ledger.signals;
+        bars += c.size();
+        CHECK(o.state.size() == c.size());
+    }
+    CHECK(1000.0 * strong / static_cast<double>(bars) < 4.0);
+    auto luck = proof::luckBaseline(randomWalk(2000, 77), {}, 2);
+    CHECK(luck.runs == 2);
+    CHECK(luck.strongPer1000 < 5.0);
+}
+
+TEST(proof_chart_cone_is_calibrated) {
+    // The cone is calibrated on the chart's own history: its 50% and 90%
+    // ranges held the price about that often, on calm and trending data.
+    for (int kind = 0; kind < 2; ++kind) {
+        auto c = kind == 0 ? randomWalk(4000, 31) : trendRegimes(4000, 32);
+        auto o = proof::compute(c);
+        CHECK(o.coneTests > 3000);
+        CHECK(o.cone50Hit > 0.44 && o.cone50Hit < 0.57);
+        CHECK(o.cone90Hit > 0.86 && o.cone90Hit < 0.94);
+        CHECK(o.coneMid.size() == 12);
+        for (size_t k = 0; k < o.coneMid.size(); ++k) {
+            CHECK(o.cone90Lo[k] < o.cone50Lo[k] && o.cone50Lo[k] < o.coneMid[k]);
+            CHECK(o.coneMid[k] < o.cone50Hi[k] && o.cone50Hi[k] < o.cone90Hi[k]);
+            if (k > 0) CHECK(o.cone90Hi[k] - o.cone90Lo[k] > o.cone90Hi[k - 1] - o.cone90Lo[k - 1]);
+        }
+    }
+    // Too few bars: no crash, an honest message.
+    std::vector<Candle> few(randomWalk(2, 1));
+    auto o = proof::compute(few);
+    CHECK(o.signals.empty() && !o.verdict.empty());
+    CHECK(proof::compute({}).state.empty());
+}
+
+TEST(proof_chart_strategy_backtests) {
+    auto lib = bt::libraryStrategies();
+    int found = 0;
+    auto c = trendRegimes(2500, 13);
+    bt::Evaluator ev(c);
+    bt::Config cfg;
+    for (const auto& s : lib) {
+        if (s.name.rfind("Proof chart", 0) != 0) continue;
+        ++found;
+        CHECK(s.maxBars == 30);
+        auto r = bt::run(s, ev, cfg);
+        CHECK(r.all.trades > 0);
+    }
+    CHECK(found == 3);
+}
+
+TEST(lab_result_survives_a_restart) {
+    // The Lab's result is saved as JSON and restored with the same strategies,
+    // trades, equity curves and checks (only the best ones are kept).
+    auto c = trendRegimes(1200, 21);
+    bt::Evaluator ev(c);
+    bt::Config cfg;
+    bt::LabResult R;
+    R.symbol = "BTCUSDT";
+    R.timeframe = "1h";
+    R.candles = c;
+    R.luckThreshold = 2.25;
+    R.source.kind = bt::BarSource::Kind::Volume;
+    R.source.barVolume = 1.5e6;
+    R.warnings = {"a warning"};
+    R.finishedAt = 1700000123;
+    auto lib = bt::libraryStrategies();
+    for (size_t i = 0; i < 40 && i < lib.size(); ++i) {
+        bt::LabEntry e;
+        e.spec = lib[i];
+        e.result = bt::run(lib[i], ev, cfg);
+        e.result.verdict = "checked";
+        e.round = static_cast<int>(i % 2);
+        R.entries.push_back(e);
+    }
+    std::string text = bt::labResultToJson(R, 30).dump();
+    std::string err;
+    auto back = bt::labResultFromJson(nlohmann::json::parse(text), &err);
+    CHECK(back.has_value());
+    if (!back) return;
+    CHECK(err.empty());
+    CHECK(back->symbol == "BTCUSDT" && back->timeframe == "1h");
+    CHECK(back->candles.size() == c.size());
+    CHECK_NEAR(back->candles[500].c, c[500].c, 1e-12);
+    CHECK(back->entries.size() == 30);
+    CHECK(back->source.kind == bt::BarSource::Kind::Volume);
+    CHECK_NEAR(back->source.barVolume, 1.5e6, 1e-6);
+    CHECK_NEAR(back->luckThreshold, 2.25, 1e-12);
+    CHECK(back->warnings.size() == 1);
+    for (size_t i = 0; i < back->entries.size(); ++i) {
+        const auto& a = R.entries[i];
+        const auto& b = back->entries[i];
+        CHECK(bt::toJson(a.spec) == bt::toJson(b.spec));
+        CHECK(a.round == b.round);
+        CHECK(a.result.trades.size() == b.result.trades.size());
+        CHECK(a.result.equity.size() == b.result.equity.size());
+        CHECK(a.result.splitBar == b.result.splitBar);
+        CHECK(a.result.all.trades == b.result.all.trades);
+        CHECK_NEAR(a.result.train.tStat, b.result.train.tStat, 1e-9);
+        CHECK(b.result.verdict == "checked");
+        if (!a.result.trades.empty() && a.result.trades.size() == b.result.trades.size()) {
+            const auto& ta = a.result.trades.back();
+            const auto& tb = b.result.trades.back();
+            CHECK(ta.isLong == tb.isLong && ta.entryBar == tb.entryBar && ta.reason == tb.reason);
+            CHECK_NEAR(ta.r, tb.r, 1e-12);
+            CHECK_NEAR(ta.exitTime, tb.exitTime, 1e-9);
+        }
+        if (!a.result.equity.empty()) CHECK_NEAR(a.result.equity.back(), b.result.equity.back(), 0.006);
+    }
+    CHECK(!bt::labResultFromJson(nlohmann::json::object()).has_value());
+    CHECK(!bt::labResultFromJson(nlohmann::json{{"version", 1}, {"candles", 5}}).has_value());
+}
 
 TEST(claude_api_messages) {
     CHECK(isAnthropicApi("https://api.anthropic.com/v1"));

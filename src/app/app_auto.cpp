@@ -289,7 +289,6 @@ void App::drawAutoWindow() {
                                                                                          : IM_COL32(40, 120, 90, 255)));
             if (ImGui::Button(label.c_str(), ImVec2(-1, ImGui::GetFrameHeight() * 1.3f))) {
                 if (cfg_.env == TradeEnv::Live) {
-                    confirmText_.clear();
                     armAutoOpen_ = true;
                 } else {
                     startAutoTrader();

@@ -467,6 +467,10 @@ void App::drawToolbar() {
                     ImGui::SetTooltip("Candle width follows the bar's volume; with Volume... > Equal volume,\n"
                                       "each candle closes after the same volume has traded");
                 if (t == ChartType::Renko) ImGui::SetTooltip("Fixed-size bricks that ignore time; set the box with Box...");
+                if (t == ChartType::Proof)
+                    ImGui::SetTooltip("Real candles read by evidence: fair value, a noise band, the trend state,\n"
+                                      "candles faded by how little they say, signals graded by their own\n"
+                                      "walk-forward record on this market, and a calibrated price cone");
             }
         }
         ImGui::EndCombo();
@@ -772,7 +776,6 @@ void App::drawSettingsWindow() {
                 if (ImGui::RadioButton(envLabel(envs[i]), sel) && !sel) {
                     if (envs[i] == TradeEnv::Live) {
                         pendingEnv_ = TradeEnv::Live;
-                        confirmText_.clear();
                         confirmLiveOpen_ = true;
                     } else {
                         switchEnv(envs[i]);
@@ -1150,15 +1153,10 @@ void App::drawModals() {
             "Leveraged futures can lose more than you expect, quickly. Test your setup in Paper, Demo or Testnet "
             "first. Use an API key without withdrawal permission.");
         if (!keys_.keys[TradeEnv::Live].valid()) ImGui::TextColored(theme::v4(theme::kWarn), "No LIVE API key set yet.");
-        ImGui::Text("Type LIVE to confirm:");
-        ImGui::SetNextItemWidth(200);
-        ImGui::InputText("##confirm", &confirmText_);
-        ImGui::BeginDisabled(confirmText_ != "LIVE");
         if (ImGui::Button("Switch to LIVE", ImVec2(160, 0))) {
             switchEnv(TradeEnv::Live);
             ImGui::CloseCurrentPopup();
         }
-        ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button("Cancel", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
@@ -1179,17 +1177,12 @@ void App::drawModals() {
                           l.requireStopLoss ? "required" : "optional");
         ImGui::BulletText("Max %d trades/day, halt after %s%% daily loss", l.maxTradesPerDay,
                           fmt(l.maxDailyLossPct, 2).c_str());
-        ImGui::Text("Type %s to arm the autopilot:", md_.symbol().c_str());
-        ImGui::SetNextItemWidth(200);
-        ImGui::InputText("##arm", &confirmText_);
-        ImGui::BeginDisabled(toUpper(trim(confirmText_)) != md_.symbol());
         if (ImGui::Button("Start LIVE autopilot", ImVec2(200, 0))) {
             runner_.stop("the AI autopilot took over");
             stopAuto("the AI autopilot took over");
             autopilot_.enable(md_, broker_->account().equity);
             ImGui::CloseCurrentPopup();
         }
-        ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button("Cancel", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
@@ -1207,15 +1200,10 @@ void App::drawModals() {
         ImGui::BulletText("Max position %s USDT, max leverage %dx", fmt(l.maxPositionUsdt, 2).c_str(), l.maxLeverage);
         ImGui::BulletText("Max loss per trade %s%% of equity", fmt(l.maxRiskPerTradePct, 2).c_str());
         ImGui::BulletText("Max %d trades/day, stop after %s%% daily loss", l.maxTradesPerDay, fmt(l.maxDailyLossPct, 2).c_str());
-        ImGui::Text("Type %s to start:", md_.symbol().c_str());
-        ImGui::SetNextItemWidth(200);
-        ImGui::InputText("##armrunner", &confirmText_);
-        ImGui::BeginDisabled(toUpper(trim(confirmText_)) != md_.symbol());
         if (ImGui::Button("Start LIVE trading", ImVec2(200, 0))) {
             startRunner();
             ImGui::CloseCurrentPopup();
         }
-        ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button("Cancel", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
@@ -1234,15 +1222,10 @@ void App::drawModals() {
         ImGui::BulletText("Max %s%% of equity at risk per trade, %s%% across all pairs, leverage up to %dx",
                           fmt(l.maxRiskPerTradePct, 2).c_str(), fmt(a.maxTotalRiskPct, 2).c_str(), l.maxLeverage);
         ImGui::BulletText("No new trades for the day after a %s%% loss", fmt(l.maxDailyLossPct, 2).c_str());
-        ImGui::Text("Type LIVE to start:");
-        ImGui::SetNextItemWidth(200);
-        ImGui::InputText("##armauto", &confirmText_);
-        ImGui::BeginDisabled(trim(confirmText_) != "LIVE");
         if (ImGui::Button("Start LIVE auto trading", ImVec2(240, 0))) {
             startAutoTrader();
             ImGui::CloseCurrentPopup();
         }
-        ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button("Cancel", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();

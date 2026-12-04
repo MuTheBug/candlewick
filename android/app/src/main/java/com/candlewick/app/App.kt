@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.map
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
+        com.candlewick.app.core.Session.init(this)
         val override = if (BuildConfig.DEBUG) getSharedPreferences("dev", MODE_PRIVATE).getString("market", null) else null
         Repo.start(this, override)
         // Trading was on when the app last ran: the engine resumes it, the service keeps it alive.

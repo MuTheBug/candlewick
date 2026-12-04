@@ -63,9 +63,9 @@ private enum class Sort(val label: String) { Volume("Volume"), Gainers("Gainers"
  */
 @Composable
 fun MarketsScreen(currentSymbol: String, onOpen: (category: Int, symbol: String) -> Unit, title: String = "Markets") {
-    var category by remember { mutableIntStateOf(-1) }  // -1 = favourites
+    var category by com.candlewick.app.core.rememberSaved("markets.category", -1)  // -1 = favourites
     var query by remember { mutableStateOf("") }
-    var sort by remember { mutableStateOf(Sort.Volume) }
+    var sort by com.candlewick.app.core.rememberSavedEnum("markets.sort", Sort.Volume)
     var tickers by remember { mutableStateOf<List<Ticker>>(emptyList()) }
     var watch by remember { mutableStateOf<List<String>>(emptyList()) }
     var loaded by remember { mutableStateOf(false) }

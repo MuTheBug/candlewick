@@ -282,21 +282,17 @@ fun EmptyState(icon: ImageVector, title: String, text: String, modifier: Modifie
 
 @Composable
 fun ConfirmDialog(title: String, text: String, confirm: String, onConfirm: () -> Unit, onDismiss: () -> Unit,
-                  color: Color = Palette.Accent, typeToConfirm: String? = null) {
-    var typed by remember { mutableStateOf("") }
+                  color: Color = Palette.Accent) {
+    // One tap confirms: the button says exactly what happens, in the action's color.
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Palette.Raised,
         title = { Text(title) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(text, color = Palette.Dim)
-                if (typeToConfirm != null) Field("Type $typeToConfirm to confirm", typed, { typed = it })
-            }
-        },
+        text = { Text(text, color = Palette.Dim) },
         confirmButton = {
-            TextButton(onClick = { onConfirm(); onDismiss() }, enabled = typeToConfirm == null || typed.trim().equals(typeToConfirm, ignoreCase = true)) {
-                Text(confirm, color = color, fontWeight = FontWeight.Bold)
+            Box(Modifier.clip(RoundedCornerShape(12.dp)).background(color).clickable { onConfirm(); onDismiss() }
+                .padding(horizontal = 18.dp, vertical = 10.dp)) {
+                Text(confirm, color = Color(0xFF07090D), fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Palette.Dim) } },

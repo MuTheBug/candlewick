@@ -268,10 +268,10 @@ int runAuto(int argc, char** argv, int from, bool scanOnly) {
                 std::fprintf(stderr, "Refusing to start LIVE without a terminal; add --yes-live if you really mean it.\n");
                 return 2;
             }
-            std::printf("  Type LIVE to start: ");
+            std::printf("  Press Enter to start, Ctrl+C to cancel: ");
             std::fflush(stdout);
             char line[64] = {0};
-            if (!std::fgets(line, sizeof(line), stdin) || cw::trim(line) != "LIVE") {
+            if (!std::fgets(line, sizeof(line), stdin)) {
                 std::printf("Not started.\n");
                 return 1;
             }

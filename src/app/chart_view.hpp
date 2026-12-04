@@ -23,6 +23,7 @@
 
 #include "app/config.hpp"
 #include "indicators/indicators.hpp"
+#include "indicators/proof.hpp"
 #include "market/market_data.hpp"
 
 namespace cw {
@@ -91,6 +92,9 @@ private:
     void drawPane(const Ind& ind, bool bottom);
     void drawLines(const ind::Output& out, size_t i0, size_t i1, int uid);
     void drawOverlay(const StrategyOverlay& o);
+    // The Proof chart: trend tint, noise band and fair value under the candles
+    // (`under`), graded signals, the cone and the verdict over them.
+    void drawProof(bool under, size_t i0, size_t i1);
     void drawCrosshair(bool hoveredHere, bool bottom, bool pricePane);
     void setupX(bool bottom);
     bool chip(const char* text, float right, float bottom, bool active);
@@ -118,6 +122,9 @@ private:
     double barVolume_ = 0;        // equal-volume candles: volume in one candle
     std::string volumeKey_;       // series + volume settings it was computed for
     double cacheFirstRawT_ = 0;
+    proof::Output proof_;         // Proof chart, for the bars in disp_
+    proof::Luck proofLuck_;       // the same rules on shuffled prices
+    std::string proofLuckKey_;    // series and bar count the luck baseline is for
 
     // View state shared by all panes.
     double xMin_ = 0, xMax_ = 1;

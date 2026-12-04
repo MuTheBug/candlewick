@@ -81,7 +81,7 @@ private val MODE_HELP = mapOf(
 fun AutoScreen(state: AppState, onStart: () -> Unit) {
     var auto by remember { mutableStateOf<JSONObject?>(null) }
     val settings by Repo.settings.collectAsState()
-    var showSettings by remember { mutableStateOf(false) }
+    var showSettings by com.candlewick.app.core.rememberSaved("auto.settings", false)
     var confirmStart by remember { mutableStateOf(false) }
     var confirmStop by remember { mutableStateOf(false) }
     var unpin by remember { mutableStateOf<String?>(null) }
@@ -315,8 +315,7 @@ fun AutoScreen(state: AppState, onStart: () -> Unit) {
             (if (a.optBoolean("scanPairs", true)) "It finds and trades up to ${a.optInt("pairs", 3)} pairs" else "It trades your strategies") +
                 " on your ${state.env.label} account in the background, also after the app closes or the phone restarts, until you " +
                 "press Stop." + if (live) " This is REAL money." else "",
-            "Start", onStart, { confirmStart = false }, color = if (live) Palette.Down else Palette.Up,
-            typeToConfirm = if (live) "LIVE" else null,
+            if (live) "Start with real money" else "Start", onStart, { confirmStart = false }, color = if (live) Palette.Down else Palette.Up,
         )
     }
 }

@@ -80,10 +80,10 @@ private val HISTORY = listOf(1000, 2000, 3000, 5000, 10000)
 @Composable
 fun LabScreen(state: AppState, onShowChart: () -> Unit, beforeTrading: (() -> Unit) -> Unit = { it() }, onOpenAuto: () -> Unit = {}) {
     var lab by remember { mutableStateOf<JSONObject?>(null) }
-    var bars by remember { mutableIntStateOf(3000) }
-    var rounds by remember { mutableIntStateOf(0) }
-    var idea by remember { mutableStateOf("") }
-    var detail by remember { mutableStateOf<Int?>(null) }
+    var bars by com.candlewick.app.core.rememberSaved("lab.bars", 3000)
+    var rounds by com.candlewick.app.core.rememberSaved("lab.rounds", 0)
+    var idea by com.candlewick.app.core.rememberSaved("lab.idea", "")
+    var detail by com.candlewick.app.core.rememberSavedIndex("lab.detail")
     var error by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
         while (true) {
@@ -296,8 +296,8 @@ private fun LabDetailSheet(index: Int, state: AppState, onShowChart: () -> Unit,
             "Trade \"${d?.optString("name")}\"?",
             "Trades ${state.symbol} with your ${state.env.label} account" + (if (d?.optBoolean("validated") != true) ". It did NOT pass every check." else ".") +
                 " It runs in the background, also after the app closes or the phone restarts, until you stop it in the Auto tab.",
-            "Start", { beforeTrading { Repo.send("labPin") { onClose(); onOpenAuto() } } }, { confirm = false },
-            color = if (live) Palette.Down else Palette.Up, typeToConfirm = if (live) state.symbol else null,
+            if (live) "Start with real money" else "Start", { beforeTrading { Repo.send("labPin") { onClose(); onOpenAuto() } } }, { confirm = false },
+            color = if (live) Palette.Down else Palette.Up,
         )
     }
 }

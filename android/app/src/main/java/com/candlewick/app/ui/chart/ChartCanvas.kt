@@ -40,11 +40,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.candlewick.app.core.ChartFrame
 import com.candlewick.app.core.ChartType
+import com.candlewick.app.core.ProofSignal
+import com.candlewick.app.core.Session
 import com.candlewick.app.core.compact
 import com.candlewick.app.core.price
 import com.candlewick.app.core.time
 import com.candlewick.app.ui.theme.Palette
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -59,6 +63,14 @@ import kotlin.math.roundToInt
 
 private const val DEFAULT_BARS = 64f
 private const val RIGHT_MARGIN = 4f
+private const val PROOF_MARGIN = 15f  // room for the Proof chart's cone
+
+private fun rightMargin(t: ChartType?) = if (t == ChartType.Proof) PROOF_MARGIN else RIGHT_MARGIN
+
+/** Where the Proof chart's signal markers were drawn, so a tap can find them. */
+private class SignalHits {
+    val list = ArrayList<Pair<Offset, ProofSignal>>()
+}
 
 /** Keeps the view (which bars are on screen) across frames. */
 private class ViewState {
@@ -73,8 +85,10 @@ private class ViewState {
 }
 
 @Composable
-fun CandleChart(frame: ChartFrame?, modifier: Modifier = Modifier, onNeedOlder: () -> Unit = {}) {
+fun CandleChart(frame: ChartFrame?, modifier: Modifier = Modifier, onNeedOlder: () -> Unit = {},
+                selected: ProofSignal? = null, onSignal: (ProofSignal?) -> Unit = {}) {
     val view = remember { ViewState() }
+    val hits = remember { SignalHits() }
     var cross by remember { mutableStateOf<Offset?>(null) }
     val measurer = rememberTextMeasurer(cacheSize = 256)
     val scope = rememberCoroutineScope()
@@ -85,10 +99,14 @@ fun CandleChart(frame: ChartFrame?, modifier: Modifier = Modifier, onNeedOlder: 
         val n = frame.n
         val firstT = if (n > 0) frame.t(0) else 0.0
         if (!view.initialized || frame.series != view.series || frame.type != view.type) {
-            view.right = n - 1 + RIGHT_MARGIN
-            view.count = DEFAULT_BARS
+            // Each market, timeframe and chart type opens zoomed and scrolled the way you left it.
+            val key = viewKey(frame)
+            val offset = Session.get("$key.offset", Float.NaN)
+            view.right = n - 1 + (if (offset.isNaN()) rightMargin(frame.type) else offset)
+            view.count = Session.get("$key.count", DEFAULT_BARS).coerceIn(12f, 420f)
             view.priceZoom = 1f
             view.initialized = n > 0
+            if (n > 0) clampView(view.also { it.n = n })
             cross = null
         } else if (n != view.n) {
             val added = (n - view.n).toFloat()
@@ -100,6 +118,18 @@ fun CandleChart(frame: ChartFrame?, modifier: Modifier = Modifier, onNeedOlder: 
         view.type = frame.type
         view.n = n
         view.firstT = firstT
+    }
+
+    // Remember the zoom and how far back you scrolled (relative to the latest bar), a moment after you stop.
+    LaunchedEffect(frame?.series, frame?.type) {
+        val f = frame ?: return@LaunchedEffect
+        val key = viewKey(f)
+        snapshotFlow { view.count to (view.right - (view.n - 1)) }.distinctUntilChanged().collectLatest { (count, offset) ->
+            delay(600)
+            if (!view.initialized) return@collectLatest
+            Session.put("$key.count", count)
+            Session.put("$key.offset", offset)
+        }
     }
 
     // Ask for older history when the left edge comes near the first bar.
@@ -199,12 +229,18 @@ fun CandleChart(frame: ChartFrame?, modifier: Modifier = Modifier, onNeedOlder: 
                 .pointerInput(Unit) {
                     detectTapGestures(
                         onDoubleTap = {
-                            view.right = view.n - 1 + RIGHT_MARGIN
+                            view.right = view.n - 1 + rightMargin(view.type)
                             view.count = DEFAULT_BARS
                             view.priceZoom = 1f
                             cross = null
                         },
-                        onTap = { cross = null },
+                        onTap = { at ->
+                            cross = null
+                            // A tap on a Proof signal opens its card; anywhere else closes it.
+                            val r = 30.dp.toPx()
+                            val hit = hits.list.minByOrNull { (o, _) -> (o - at).getDistance() }
+                            onSignal(hit?.takeIf { (it.first - at).getDistance() < r }?.second)
+                        },
                     )
                 },
         ) {
@@ -216,10 +252,12 @@ fun CandleChart(frame: ChartFrame?, modifier: Modifier = Modifier, onNeedOlder: 
                 drawText(layout, topLeft = Offset((size.width - layout.size.width) / 2, (size.height - layout.size.height) / 2))
                 return@Canvas
             }
-            drawChart(f, view, cross, measurer)
+            drawChart(f, view, cross, measurer, hits, selected)
         }
     }
 }
+
+private fun viewKey(f: ChartFrame) = "view.${f.symbol}|${f.tf}|${f.type.id}|${if (f.volumeMode) 1 else 0}"
 
 private fun clampView(v: ViewState) {
     if (v.n <= 0) return
@@ -250,7 +288,8 @@ private fun DrawScope.text(m: TextMeasurer, s: String, x: Float, y: Float, style
     drawText(layout, topLeft = Offset(px, y))
 }
 
-private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, m: TextMeasurer) {
+private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, m: TextMeasurer, hits: SignalHits,
+                                selected: ProofSignal?) {
     val axisW = 58.dp.toPx()
     val timeH = 20.dp.toPx()
     val plotW = size.width - axisW
@@ -275,6 +314,16 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
     for (li in f.lines) if (li.overlay) for (i in first..last) {
         val v = f.line(li, i)
         if (!v.isNaN()) { lo = min(lo, v); hi = max(hi, v) }
+    }
+    val proof = if (f.type == ChartType.Proof) f.proof else null
+    if (proof != null) {
+        for (i in first..last) {
+            val a = f.bandHi(i); val b = f.bandLo(i)
+            if (!a.isNaN() && !b.isNaN()) { hi = max(hi, a); lo = min(lo, b) }
+        }
+        // The cone, as far as the space after the last bar is on screen.
+        val shown = min(proof.coneMid.size, (view.right - (n - 1)).toInt())
+        for (k in 0 until shown) { hi = max(hi, proof.coneHi90[k]); lo = min(lo, proof.coneLo90[k]) }
     }
     if (lo > hi) { lo = f.last * 0.99; hi = f.last * 1.01 }
     if (hi - lo < hi * 1e-6) { hi += hi * 0.001 + 1e-9; lo -= lo * 0.001 + 1e-9 }
@@ -327,6 +376,8 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
                     Offset(x(i) - barW * 0.36f, mainTop + mainH - vh), Size(barW * 0.72f, vh))
             }
         }
+        // ---- Proof chart: trend tint, noise band, fair value
+        if (proof != null) drawProofUnder(f, first, last, barW, ::x, ::y, mainTop, mainH)
         // ---- bands, then overlay lines
         for (b in f.bands) {
             val la = f.lines.getOrNull(b.a) ?: continue
@@ -345,6 +396,9 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
 
         // ---- the bars
         drawBars(f, first, last, barW, ::x, ::y, maxVol)
+        // ---- Proof chart: graded signals and the cone
+        hits.list.clear()
+        if (proof != null) drawProofOver(f, first, last, barW, ::x, ::y, m, hits, selected)
 
         // ---- backtest / AI trades
         for (t in f.trades) {
@@ -445,6 +499,7 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
     val bars = when {
         f.volumeMode -> "  ·  equal-volume ${f.barVolume.compact()}"
         f.type == ChartType.Renko -> "  ·  box ${f.box.price(f.pd)}"
+        f.type == ChartType.Proof -> "  ·  Proof"
         else -> ""
     }
     val legendBg = Palette.ChartBg.copy(alpha = 0.75f)
@@ -564,6 +619,8 @@ private fun DrawScope.drawBars(f: ChartFrame, first: Int, last: Int, barW: Float
                 val up = c >= o
                 var col = if (up) Palette.Up else Palette.Down
                 if (type == ChartType.Hollow && i > 0) col = if (c >= f.c(i - 1)) Palette.Up else Palette.Down
+                // Proof chart: candles that say little fade, the ones that matter stand out.
+                if (type == ChartType.Proof) col = col.copy(alpha = 0.22f + 0.78f * f.salience(i).coerceIn(0f, 1f))
                 val xx = x(i)
                 var hw = body / 2
                 if (type == ChartType.Volume && maxVol > 0) {
@@ -597,5 +654,99 @@ private fun DrawScope.drawBars(f: ChartFrame, first: Int, last: Int, barW: Float
                 }
             }
         }
+    }
+}
+
+// ---- Proof chart ----------------------------------------------------------------------
+
+private val Noise = Color(0xFF96A0AF)
+
+private fun DrawScope.drawProofUnder(f: ChartFrame, first: Int, last: Int, barW: Float, x: (Int) -> Float, y: (Double) -> Float,
+                                     top: Float, height: Float) {
+    // Green behind the bars while the trend is up, red while it is down; clearer trends tint more.
+    for (i in first..last) {
+        val st = f.state(i)
+        if (st == 0) continue
+        val a = 0.035f + 0.09f * f.clarity(i).coerceIn(0f, 1f)
+        drawRect((if (st > 0) Palette.Up else Palette.Down).copy(alpha = a), Offset(x(i) - barW / 2, top), Size(barW + 0.5f, height))
+    }
+    // The noise band: closes inside it are noise.
+    val band = Path()
+    val upper = Path()
+    val lower = Path()
+    var i = max(first, 0)
+    while (i <= last) {
+        if (f.bandHi(i).isNaN()) { i++; continue }
+        var j = i
+        while (j + 1 <= last && !f.bandHi(j + 1).isNaN()) j++
+        band.moveTo(x(i), y(f.bandHi(i)))
+        upper.moveTo(x(i), y(f.bandHi(i)))
+        lower.moveTo(x(i), y(f.bandLo(i)))
+        for (k in i + 1..j) {
+            band.lineTo(x(k), y(f.bandHi(k)))
+            upper.lineTo(x(k), y(f.bandHi(k)))
+            lower.lineTo(x(k), y(f.bandLo(k)))
+        }
+        for (k in j downTo i) band.lineTo(x(k), y(f.bandLo(k)))
+        band.close()
+        i = j + 1
+    }
+    drawPath(band, Noise.copy(alpha = 0.10f))
+    drawPath(upper, Noise.copy(alpha = 0.35f), style = Stroke(1.2f))
+    drawPath(lower, Noise.copy(alpha = 0.35f), style = Stroke(1.2f))
+    // Fair value, colored by the state.
+    val w = 2.4f * density
+    for (k in max(first, 1)..last) {
+        val a = f.fair(k - 1); val b = f.fair(k)
+        if (a.isNaN() || b.isNaN()) continue
+        val st = f.state(k)
+        val c = if (st > 0) Palette.Up else if (st < 0) Palette.Down else Noise
+        drawLine(c, Offset(x(k - 1), y(a)), Offset(x(k), y(b)), w, cap = StrokeCap.Round)
+    }
+}
+
+private fun DrawScope.drawProofOver(f: ChartFrame, first: Int, last: Int, barW: Float, x: (Int) -> Float, y: (Double) -> Float,
+                                    m: TextMeasurer, hits: SignalHits, selected: ProofSignal?) {
+    val p = f.proof ?: return
+    val n = f.n
+    // ---- the cone: where price is likely to be over the next bars (50% and 90%)
+    if (p.coneMid.isNotEmpty() && last >= n - 1) {
+        val x0 = x(n - 1); val c0 = f.c(n - 1)
+        fun xk(k: Int) = x(n + k)
+        fun band(lo: List<Double>, hi: List<Double>) = Path().apply {
+            moveTo(x0, y(c0))
+            for (k in hi.indices) lineTo(xk(k), y(hi[k]))
+            for (k in lo.indices.reversed()) lineTo(xk(k), y(lo[k]))
+            close()
+        }
+        drawPath(band(p.coneLo90, p.coneHi90), Palette.Accent.copy(alpha = 0.10f))
+        drawPath(band(p.coneLo50, p.coneHi50), Palette.Accent.copy(alpha = 0.18f))
+        val mid = Path().apply { moveTo(x0, y(c0)); for (k in p.coneMid.indices) lineTo(xk(k), y(p.coneMid[k])) }
+        drawPath(mid, Palette.Accent.copy(alpha = 0.85f), style = Stroke(1.6f * density, pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 6f))))
+        val end = p.coneMid.size - 1
+        val small = TextStyle(color = Palette.Accent.copy(alpha = 0.9f), fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+        text(m, "90%", xk(end) + 4f, y(p.coneHi90[end]) - 6.sp.toPx(), small)
+        text(m, "50%", xk(end) + 4f, y(p.coneHi50[end]) - 6.sp.toPx(), small)
+    }
+    // ---- signals: strong ones solid with their past win rate, promising ones hollow
+    for (g in p.signals) {
+        if (g.bar < first || g.bar > last) continue
+        val col = if (g.long) Palette.Up else Palette.Down
+        val xx = x(g.bar)
+        val s = (if (g.strong) 6.5f else 4.5f) * density
+        val gap = 5f * density
+        val tipY = if (g.long) y(f.l(g.bar)) + gap else y(f.h(g.bar)) - gap
+        val baseY = if (g.long) tipY + s * 1.6f else tipY - s * 1.6f
+        val path = Path().apply { moveTo(xx, tipY); lineTo(xx - s, baseY); lineTo(xx + s, baseY); close() }
+        val forming = p.forming && g.bar == n - 1
+        if (g == selected) drawCircle(col.copy(alpha = 0.25f), s * 2.6f, Offset(xx, (tipY + baseY) / 2))
+        if (g.strong && !forming) drawPath(path, col)
+        else drawPath(path, col.copy(alpha = if (g.strong) 1f else 0.7f), style = Stroke(1.6f * density))
+        if (g.strong && barW > 3f) {
+            val label = "${(g.winRate * 100).roundToInt()}%"
+            val ty = if (g.long) baseY + 2f else baseY - 13.sp.toPx()
+            text(m, label, xx, ty, TextStyle(color = col, fontSize = 9.5.sp, fontWeight = FontWeight.Bold), center = true)
+        }
+        hits.list.add(Offset(xx, (tipY + baseY) / 2) to g)
     }
 }

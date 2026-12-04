@@ -209,6 +209,16 @@ std::vector<Spec> libraryStrategies() {
         s.entryShort = all({C(close, Op::Lt, I("dc", {n}, 2, 1))});
         out.push_back(s);
     }
+    // 15. The Proof chart's strong signals: setups that already had a clear
+    // walk-forward record on this market, traded the way they were graded.
+    for (double t : {1.5, 2.0, 2.5}) {
+        Spec s = base(f("Proof chart strong signals (evidence %g)", t), 1.5, 2.0);
+        s.maxBars = 30;
+        Operand sig = I("proof", {20, t}, 3);
+        s.entryLong = all({C(sig, Op::Gt, V(0.5))});
+        s.entryShort = all({C(sig, Op::Lt, V(-0.5))});
+        out.push_back(s);
+    }
     return out;
 }
 

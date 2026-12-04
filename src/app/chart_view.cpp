@@ -191,6 +191,18 @@ void ChartView::rebuild(const MarketData& md, const ChartSettings& s) {
     } else {
         disp_ = s.type == ChartType::HeikinAshi ? ind::heikinAshi(c) : c;
     }
+    if (s.type == ChartType::Proof) {
+        proof_ = proof::compute(disp_);
+        // The luck baseline runs the chart three more times; redo it when a bar closes or history loads.
+        std::string lk = std::to_string(md.seriesId()) + "|" + std::to_string(disp_.size());
+        if (lk != proofLuckKey_) {
+            proofLuck_ = proof::luckBaseline(disp_);
+            proofLuckKey_ = lk;
+        }
+    } else if (!proof_.fair.empty()) {
+        proof_ = {};
+        proofLuckKey_.clear();
+    }
     xs_.resize(disp_.size());
     times_.resize(disp_.size());
     closes_.resize(disp_.size());
@@ -628,6 +640,134 @@ void ChartView::drawOverlay(const StrategyOverlay& o) {
     }
 }
 
+void ChartView::drawProof(bool under, size_t i0, size_t i1) {
+    const proof::Output& p = proof_;
+    if (disp_.empty() || p.fair.size() != disp_.size()) return;
+    ImDrawList* dl = ImPlot::GetPlotDrawList();
+    const auto X = [](double x) { return ImPlot::PlotToPixels(x, 0, ImAxis_X1, ImAxis_Y1).x; };
+    const auto Y = [](double v) { return ImPlot::PlotToPixels(0, v, ImAxis_X1, ImAxis_Y1).y; };
+    const ImVec2 pos = ImPlot::GetPlotPos(), size = ImPlot::GetPlotSize();
+    const float slot = std::max(1.0f, X(xMin_ + tf_) - X(xMin_));
+    const ImU32 kNoise = IM_COL32(150, 160, 175, 255);
+    if (under) {
+        // Trend tint behind the bars: green while the state is up, red while down.
+        for (size_t i = i0; i < i1; ++i) {
+            if (!p.state[i]) continue;
+            float x = X(xs_[i]);
+            int a = 7 + static_cast<int>(20 * p.strength[i]);
+            dl->AddRectFilled(ImVec2(x - slot / 2, pos.y), ImVec2(x + slot / 2, pos.y + size.y),
+                              withAlpha(p.state[i] > 0 ? theme::kUp : theme::kDown, a));
+        }
+        // Noise band and fair value, colored by the state.
+        for (size_t i = std::max<size_t>(i0, 1); i < i1; ++i) {
+            if (!isNum(p.bandHi[i - 1]) || !isNum(p.bandHi[i])) continue;
+            float xa = X(xs_[i - 1]), xb = X(xs_[i]);
+            ImVec2 a(xa, Y(p.bandHi[i - 1])), b(xb, Y(p.bandHi[i])), c(xb, Y(p.bandLo[i])), d(xa, Y(p.bandLo[i - 1]));
+            dl->AddQuadFilled(a, b, c, d, withAlpha(kNoise, 24));
+            dl->AddLine(a, b, withAlpha(kNoise, 80));
+            dl->AddLine(d, c, withAlpha(kNoise, 80));
+            ImU32 col = p.state[i] > 0 ? theme::kUp : p.state[i] < 0 ? theme::kDown : kNoise;
+            dl->AddLine(ImVec2(xa, Y(p.fair[i - 1])), ImVec2(xb, Y(p.fair[i])), col, 2.2f);
+        }
+        return;
+    }
+
+    // Signals: the best one per bar and direction. Strong ones are solid with
+    // their past win rate; promising ones (some evidence, not enough) hollow.
+    const proof::Signal* best[2] = {nullptr, nullptr};
+    size_t bestBar = static_cast<size_t>(-1);
+    auto flush = [&]() {
+        for (const proof::Signal* g : best) {
+            if (!g) continue;
+            const Candle& k = disp_[g->bar];
+            float x = X(xs_[g->bar]);
+            bool L = g->dir > 0;
+            float sz = g->strong ? 7.0f : 5.0f;
+            float y = L ? Y(k.l) + 6 : Y(k.h) - 6;
+            ImVec2 tip(x, y), b1(x - sz, L ? y + sz * 1.6f : y - sz * 1.6f), b2(x + sz, L ? y + sz * 1.6f : y - sz * 1.6f);
+            ImU32 col = L ? theme::kUp : theme::kDown;
+            bool forming = g->bar + 1 == disp_.size();
+            if (g->strong && !forming) dl->AddTriangleFilled(tip, b1, b2, col);
+            else dl->AddTriangle(tip, b1, b2, withAlpha(col, g->strong ? 255 : 170), 1.5f);
+            if (g->strong) {
+                std::string t = fmt(g->winRate * 100, 0) + "%";
+                ImVec2 ts = ImGui::CalcTextSize(t.c_str());
+                float ty = L ? b1.y + 2 : b1.y - ts.y - 2;
+                dl->AddText(ImVec2(x - ts.x / 2, ty), col, t.c_str());
+            }
+        }
+        best[0] = best[1] = nullptr;
+    };
+    for (const proof::Signal& g : p.signals) {
+        if (g.bar < i0 || g.bar >= i1) continue;
+        bool promising = g.samples >= 12 && g.t >= 1.0;
+        if (!g.strong && !promising) continue;
+        if (g.bar != bestBar) {
+            flush();
+            bestBar = g.bar;
+        }
+        const proof::Signal*& slotRef = best[g.dir > 0 ? 0 : 1];
+        if (!slotRef || g.t > slotRef->t) slotRef = &g;
+    }
+    flush();
+
+    // Cone: where price is likely to be over the next bars (50% and 90%).
+    if (!p.coneMid.empty()) {
+        double x0 = xs_.back(), px = disp_.back().c;
+        double prevLo50 = px, prevHi50 = px, prevLo90 = px, prevHi90 = px, prevMid = px;
+        double prevX = x0;
+        for (size_t k = 0; k < p.coneMid.size(); ++k) {
+            double x = x0 + tf_ * static_cast<double>(k + 1);
+            float xa = X(prevX), xb = X(x);
+            dl->AddQuadFilled(ImVec2(xa, Y(prevHi90)), ImVec2(xb, Y(p.cone90Hi[k])), ImVec2(xb, Y(p.cone90Lo[k])),
+                              ImVec2(xa, Y(prevLo90)), withAlpha(theme::kAccent, 28));
+            dl->AddQuadFilled(ImVec2(xa, Y(prevHi50)), ImVec2(xb, Y(p.cone50Hi[k])), ImVec2(xb, Y(p.cone50Lo[k])),
+                              ImVec2(xa, Y(prevLo50)), withAlpha(theme::kAccent, 50));
+            dl->AddLine(ImVec2(xa, Y(prevMid)), ImVec2(xb, Y(p.coneMid[k])), withAlpha(theme::kAccent, 200), 1.5f);
+            prevX = x;
+            prevLo50 = p.cone50Lo[k];
+            prevHi50 = p.cone50Hi[k];
+            prevLo90 = p.cone90Lo[k];
+            prevHi90 = p.cone90Hi[k];
+            prevMid = p.coneMid[k];
+        }
+    }
+
+    // Verdict and the chart's own record, bottom left.
+    std::vector<std::pair<std::string, ImU32>> rows;
+    rows.push_back({p.verdict, theme::kText});
+    std::string rec;
+    int done = p.ledger.signals - p.ledger.open;
+    if (p.ledger.signals == 0) rec = "Record: no strong signal on these bars yet.";
+    else
+        rec = "Record of its strong signals here: " + std::to_string(done) + " finished, " +
+              std::to_string(p.ledger.wins) + " won, " + (p.ledger.avgR >= 0 ? "+" : "") + fmt(p.ledger.avgR, 2) +
+              "R on average" + (p.ledger.open ? ", " + std::to_string(p.ledger.open) + " still open." : ".");
+    rows.push_back({rec, p.ledger.signals && p.ledger.avgR > 0 ? theme::kUp : theme::kTextDim});
+    if (proofLuck_.runs > 0) {
+        std::string luck = "On shuffled prices (where no pattern is real) the same rules gave " +
+                           fmt(proofLuck_.strongPer1000, 1) + " strong signals per 1000 bars";
+        if (proofLuck_.finished > 0)
+            luck += ", " + std::string(proofLuck_.avgR >= 0 ? "+" : "") + fmt(proofLuck_.avgR, 2) + "R on average";
+        luck += "; here " + fmt(1000.0 * p.ledger.signals / static_cast<double>(disp_.size()), 1) + ".";
+        rows.push_back({luck, theme::kTextDim});
+    }
+    if (p.coneTests > 50)
+        rows.push_back({"Cone: the 90% range held the price " + fmt(p.cone90Hit * 100, 0) + "% of the time on this chart, the 50% range " +
+                            fmt(p.cone50Hit * 100, 0) + "%.",
+                        theme::kTextDim});
+    float lh = ImGui::GetTextLineHeightWithSpacing();
+    float y = pos.y + size.y - 10 - lh * static_cast<float>(rows.size());
+    float w = 0;
+    for (const auto& r : rows) w = std::max(w, ImGui::CalcTextSize(r.first.c_str()).x);
+    dl->AddRectFilled(ImVec2(pos.x + 6, y - 4), ImVec2(pos.x + 18 + w, y + lh * static_cast<float>(rows.size()) + 2),
+                      IM_COL32(16, 19, 26, 205), 4);
+    for (const auto& r : rows) {
+        dl->AddText(ImVec2(pos.x + 12, y), r.second, r.first.c_str());
+        y += lh;
+    }
+}
+
 void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<PriceLine>& lines,
                          const std::vector<ChartMarker>& markers, const StrategyOverlay* overlay, bool bottom) {
     if (!ImPlot::BeginPlot("##main", ImVec2(-1, 0), kPlotFlags)) return;
@@ -655,6 +795,20 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
                 if (!isNum(v)) continue;
                 lo = std::min(lo, v);
                 hi = std::max(hi, v);
+            }
+        }
+    }
+    if (s.type == ChartType::Proof && proof_.fair.size() == disp_.size()) {
+        for (size_t i = i0; i < i1; ++i) {
+            if (!isNum(proof_.bandHi[i])) continue;
+            lo = std::min(lo, proof_.bandLo[i]);
+            hi = std::max(hi, proof_.bandHi[i]);
+        }
+        if (!proof_.cone90Hi.empty() && xs_.back() + tf_ <= xMax_ && xs_.back() >= xMin_) {
+            size_t k = std::min(proof_.cone90Hi.size(), static_cast<size_t>(std::max(0.0, (xMax_ - xs_.back()) / tf_)));
+            for (size_t j = 0; j < k; ++j) {
+                lo = std::min(lo, proof_.cone90Lo[j]);
+                hi = std::max(hi, proof_.cone90Hi[j]);
             }
         }
     }
@@ -725,6 +879,12 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
     }
     ImPlot::PopPlotClipRect();
 
+    if (s.type == ChartType::Proof) {
+        ImPlot::PushPlotClipRect();
+        drawProof(true, i0, i1);
+        ImPlot::PopPlotClipRect();
+    }
+
     // Overlay indicator bands and lines underneath the candles.
     for (const auto& in : inds_)
         if (in.pane == ind::Pane::Overlay) drawLines(in.out, i0, i1, in.inst.uid);
@@ -737,12 +897,16 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
         case ChartType::HollowCandles:
         case ChartType::VolumeCandles:
         case ChartType::Renko:
+        case ChartType::Proof:
         case ChartType::Bars: {
+            const bool proofAlpha = s.type == ChartType::Proof && proof_.salience.size() == disp_.size();
             for (size_t i = i0; i < i1; ++i) {
                 const Candle& c = disp_[i];
                 bool up = c.c >= c.o;
                 ImU32 col = up ? theme::kUp : theme::kDown;
                 if (s.type == ChartType::HollowCandles && i > 0) col = c.c >= disp_[i - 1].c ? theme::kUp : theme::kDown;
+                // Proof chart: candles that say little fade, the ones that matter stand out.
+                if (proofAlpha) col = withAlpha(col, 55 + static_cast<int>(200 * proof_.salience[i]));
                 float x = X(xs_[i]);
                 float yh = Y(c.h), yl = Y(c.l), yo = Y(c.o), yc = Y(c.c);
                 float hw = halfW;
@@ -815,6 +979,7 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
 
     ImPlot::PushPlotClipRect();
     dl = ImPlot::GetPlotDrawList();
+    if (s.type == ChartType::Proof) drawProof(false, i0, i1);
     if (overlay) drawOverlay(*overlay);
 
     // Position / order / stop lines.

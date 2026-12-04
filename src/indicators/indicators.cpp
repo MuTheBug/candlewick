@@ -5,6 +5,7 @@
 #include <ctime>
 
 #include "core/util.hpp"
+#include "indicators/proof.hpp"
 
 namespace cw::ind {
 
@@ -712,6 +713,31 @@ std::vector<IndicatorDef> buildRegistry() {
                      o.lines.push_back(std::move(l));
                      return o;
                  }});
+    r.push_back({"proof", "Proof chart",
+                 "Fair value and noise band, with signals graded by their own walk-forward record. "
+                 "Signal is +1 / -1 on bars with a strong long / short signal.",
+                 Pane::Overlay, {{"Fair length", 20, 5, 200, true}, {"Evidence", 2.0, 0.5, 6, false}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     proof::Settings s;
+                     s.fairLength = P(p, 0);
+                     s.strongT = p[1];
+                     proof::Output pr = proof::compute(c, s);
+                     Output o;
+                     o.lines.push_back(line("Fair", pr.fair, col, 1.8f));
+                     o.lines.push_back(line("Upper", pr.bandHi, withAlpha(col, 110), 1.0f));
+                     o.lines.push_back(line("Lower", pr.bandLo, withAlpha(col, 110), 1.0f));
+                     o.bands.push_back({1, 2, withAlpha(col, 20), withAlpha(col, 20)});
+                     Series state(c.size()), clarity(c.size());
+                     for (size_t i = 0; i < c.size(); ++i) {
+                         state[i] = pr.state[i];
+                         clarity[i] = pr.strength[i];
+                     }
+                     auto hide = [](OutLine l) { l.hidden = true; return l; };
+                     o.lines.push_back(hide(line("Signal", proof::strongSignalSeries(pr, c.size()), kGray)));
+                     o.lines.push_back(hide(line("State", std::move(state), kGray)));
+                     o.lines.push_back(hide(line("Clarity", std::move(clarity), kGray)));
+                     return o;
+                 }});
     r.push_back({"ichimoku", "Ichimoku Cloud", "Conversion/base lines, leading spans (cloud) and lagging span.",
                  Pane::Overlay,
                  {{"Conversion", 9, 1, 200, true}, {"Base", 26, 1, 200, true}, {"Span B", 52, 1, 400, true},
@@ -883,7 +909,7 @@ std::string label(const Instance& inst) {
         {"dc", "DC"}, {"rsi", "RSI"}, {"stoch", "Stoch"}, {"stochrsi", "StochRSI"}, {"atr", "ATR"},
         {"adx", "ADX"}, {"cci", "CCI"}, {"obv", "OBV"}, {"mfi", "MFI"}, {"willr", "%R"},
         {"psar", "SAR"}, {"vwap", "VWAP"}, {"ichimoku", "Ichimoku"}, {"supertrend", "Supertrend"},
-        {"macd", "MACD"}, {"volume", "Vol"},
+        {"macd", "MACD"}, {"volume", "Vol"}, {"proof", "Proof"},
     };
     for (const auto& [id, name] : shortNames)
         if (inst.id == id) s = name;

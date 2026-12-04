@@ -23,11 +23,12 @@ enum class ChartType(val id: Int, val label: String, val hint: String) {
     Area(6, "Area", "A line with a filled area below"),
     Baseline(7, "Baseline", "Green above, red below the middle of the range"),
     Volume(8, "Volume candles", "Width follows volume, or equal-volume candles"),
-    Renko(9, "Renko", "Bricks of a fixed price size; time is ignored");
+    Renko(9, "Renko", "Bricks of a fixed price size; time is ignored"),
+    Proof(10, "Proof", "Signals graded by their own track record, noise faded, a price cone");
 
     companion object {
         fun of(i: Int) = entries.firstOrNull { it.id == i } ?: Candles
-        val menu = listOf(Candles, Hollow, Volume, HeikinAshi, Renko, Bars, Line, Step, Area, Baseline)
+        val menu = listOf(Proof, Candles, Hollow, Volume, HeikinAshi, Renko, Bars, Line, Step, Area, Baseline)
     }
 }
 
@@ -223,6 +224,66 @@ data class FillMarker(val t: Double, val price: Double, val buy: Boolean)
 data class TradeMark(val et: Double, val ep: Double, val xt: Double, val xp: Double, val sl: Double, val tp: Double,
                      val long: Boolean, val win: Boolean, val ai: Boolean, val label: String)
 
+/** A Proof chart signal: a setup that fired on [bar], with the record it had before. */
+data class ProofSignal(
+    val bar: Int,
+    val long: Boolean,
+    val setup: String,
+    val samples: Int,      // finished past trades of this setup and direction
+    val winRate: Double,   // 0..1
+    val avgR: Double,
+    val t: Double,
+    val strong: Boolean,
+    val entry: Double, val stop: Double, val target: Double,
+    val done: Boolean,     // its own paper trade has finished
+    val outcomeR: Double,
+    val exitBar: Int,
+)
+
+data class ProofLedger(val signals: Int = 0, val wins: Int = 0, val open: Int = 0, val avgR: Double = 0.0, val t: Double = 0.0) {
+    val finished get() = signals - open
+}
+
+data class ProofLuck(val runs: Int = 0, val per1000: Double = 0.0, val finished: Int = 0, val wins: Int = 0, val avgR: Double = 0.0)
+
+class ProofData(
+    val fairOff: Int, val hiOff: Int, val loOff: Int, val stateOff: Int, val salOff: Int, val strOff: Int,
+    val signals: List<ProofSignal>,
+    val ledger: ProofLedger,
+    val luck: ProofLuck,
+    val coneMid: List<Double>, val coneLo50: List<Double>, val coneHi50: List<Double>,
+    val coneLo90: List<Double>, val coneHi90: List<Double>,
+    val coneTests: Int, val cone50: Double, val cone90: Double,
+    val verdict: String,
+    val forming: Boolean,
+    val strongT: Double,
+    val minSamples: Int,
+) {
+    companion object {
+        fun parse(j: JSONObject?): ProofData? {
+            if (j == null) return null
+            val cone = j.optJSONObject("cone")
+            val l = j.optJSONObject("ledger") ?: JSONObject()
+            val k = j.optJSONObject("luck") ?: JSONObject()
+            return ProofData(
+                j.optInt("fair"), j.optInt("hi"), j.optInt("lo"), j.optInt("state"), j.optInt("sal"), j.optInt("str"),
+                j.optJSONArray("signals").objects().map {
+                    ProofSignal(it.optInt("bar"), it.optInt("dir") > 0, it.optString("setup"), it.optInt("n"),
+                        it.optDouble("win", 0.0), it.optDouble("avgR", 0.0), it.optDouble("t", 0.0), it.optBoolean("strong"),
+                        it.optDouble("entry", 0.0), it.optDouble("stop", 0.0), it.optDouble("target", 0.0),
+                        it.optBoolean("done"), it.optDouble("r", 0.0), it.optInt("exit"))
+                },
+                ProofLedger(l.optInt("signals"), l.optInt("wins"), l.optInt("open"), l.optDouble("avgR", 0.0), l.optDouble("t", 0.0)),
+                ProofLuck(k.optInt("runs"), k.optDouble("per1000", 0.0), k.optInt("finished"), k.optInt("wins"), k.optDouble("avgR", 0.0)),
+                cone?.optJSONArray("mid").doubles(), cone?.optJSONArray("lo50").doubles(), cone?.optJSONArray("hi50").doubles(),
+                cone?.optJSONArray("lo90").doubles(), cone?.optJSONArray("hi90").doubles(),
+                j.optInt("coneTests"), j.optDouble("cone50", 0.0), j.optDouble("cone90", 0.0),
+                j.optString("verdict"), j.optBoolean("forming"), j.optDouble("strongT", 2.0), j.optInt("minSamples", 12),
+            )
+        }
+    }
+}
+
 class ChartFrame(
     val symbol: String,
     val tf: String,
@@ -247,8 +308,15 @@ class ChartFrame(
     val priceLines: List<PriceLine>,
     val markers: List<FillMarker>,
     val trades: List<TradeMark>,
+    val proof: ProofData? = null,
 ) {
     fun t(i: Int) = data[i]
+    fun fair(i: Int) = proof?.let { data[it.fairOff + i] } ?: Double.NaN
+    fun bandHi(i: Int) = proof?.let { data[it.hiOff + i] } ?: Double.NaN
+    fun bandLo(i: Int) = proof?.let { data[it.loOff + i] } ?: Double.NaN
+    fun state(i: Int) = proof?.let { data[it.stateOff + i].toInt() } ?: 0
+    fun salience(i: Int) = proof?.let { data[it.salOff + i].toFloat() } ?: 1f
+    fun clarity(i: Int) = proof?.let { data[it.strOff + i].toFloat() } ?: 0f
     fun o(i: Int) = data[n + i]
     fun h(i: Int) = data[2 * n + i]
     fun l(i: Int) = data[3 * n + i]
@@ -314,6 +382,7 @@ class ChartFrame(
                         it.optDouble("sl", 0.0), it.optDouble("tp", 0.0), it.optBoolean("long"), it.optBoolean("win"),
                         it.optBoolean("ai"), it.optString("label"))
                 },
+                proof = ProofData.parse(j.optJSONObject("proof")),
             )
         }
     }

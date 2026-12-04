@@ -213,7 +213,6 @@ private:
     bool panicOpen_ = false;
     bool resetPaperOpen_ = false;
     double resetBalance_ = 10000;
-    std::string confirmText_;
     std::string keyEdit_, secretEdit_;
     TradeEnv keyEnv_ = TradeEnv::Testnet;
     std::string keyTestResult_;
