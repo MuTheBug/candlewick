@@ -4,7 +4,7 @@ The Candlewick terminal on your phone: charts, trading, the Strategy Lab and the
 the same C++ trading engine as the desktop app (backtester, luck checks, risk manager, paper and
 Bybit brokers, watchdog) and a native Kotlin + Jetpack Compose interface designed for touch.
 
-![The Proof chart, a strong signal's record, how to read the Proof chart, equal-volume candles, auto-trading an AI strategy after its backtest, the Auto tab with your strategy](docs/screenshots.png)
+![The Pulse chart, how pulse candles work, the Proof chart, a strong signal's record, the Strategy Lab on pulse candles, auto-trading an AI strategy after its backtest](docs/screenshots.png)
 
 <sub>Rendered by the screenshot test with simulated market data.</sub>
 
@@ -17,9 +17,9 @@ Bybit brokers, watchdog) and a native Kotlin + Jetpack Compose interface designe
 
 Five tabs at the bottom, settings behind the gear on the chart:
 
-- **Chart**: every Bybit market, all 13 timeframes and the eleven chart types of the desktop app:
-  the **Proof chart** (below), candles, hollow candles, **volume candles**, Heikin Ashi, Renko, OHLC
-  bars, line, step line, area and baseline. Volume candles are either time candles whose width follows volume, or
+- **Chart**: every Bybit market, all 13 timeframes and the twelve chart types of the desktop app:
+  **pulse candles** and the **Proof chart** (both below), candles, hollow candles, **volume candles**,
+  Heikin Ashi, Renko, OHLC bars, line, step line, area and baseline. Volume candles are either time candles whose width follows volume, or
   **equal-volume candles** that close each time the same USDT volume has traded (the average candle
   volume, or an amount you set). All 22 indicators, your position with its stop, target and
   liquidation price drawn on the chart, backtest trades from the Lab and the AI's example trades.
@@ -35,13 +35,13 @@ Five tabs at the bottom, settings behind the gear on the chart:
   real money, is one tap on a clear red button in a confirmation (no typing); Live orders ask for
   confirmation too. **Stop everything** cancels all orders and closes all positions.
 - **Lab** (Strategy Lab): backtests about 90 strategies on the chart's market and on the bars the
-  chart shows (candles, Heikin-Ashi, Renko bricks or equal-volume candles), with fees, slippage and
+  chart shows (candles, Heikin-Ashi, Renko bricks, equal-volume or pulse candles), with fees, slippage and
   Bybit's real funding, and the same checks against luck as the desktop app: development periods,
   the luck bar from shuffled prices, nudged settings and the untouched holdout. Optional AI rounds
   propose more strategies. Each result shows its checks, equity curve against buy and hold, rules
   and trades; **Trade it** runs it on the chart's market through your risk limits.
-- **Auto** (Auto Trader): scans the most liquid USDT perpetuals on 30m to 12h and on four kinds of
-  bars (candles, Heikin-Ashi, Renko and **volume candles**; each can be switched off), keeps only
+- **Auto** (Auto Trader): scans the most liquid USDT perpetuals on 30m to 12h and on five kinds of
+  bars (candles, Heikin-Ashi, Renko, **volume candles** and **pulse candles**; each can be switched off), keeps only
   validated strategies and trades the best pairs, with Kelly-based sizing, portfolio and drawdown
   limits, the watchdog and the three modes (Rules, Rules + AI check, AI decides). It keeps running
   with the screen off: a notification shows what it is doing and has a **Stop** button.
@@ -49,10 +49,43 @@ Five tabs at the bottom, settings behind the gear on the chart:
   are checked against the real candles and can be drawn on the chart. A suggested strategy has an
   **Auto-trade this strategy** button (see below).
 
+## Pulse candles
+
+A new kind of candle: candles on the market's own clock. Pick **Pulse** in the chart-type menu (it
+is first).
+
+An ordinary candle lasts a fixed time, so a quiet night gives a row of meaningless dashes and a burst
+of news is crammed into one giant candle. A pulse candle lasts a fixed amount of **price movement**
+instead: it closes once the price has moved as much as 4 average candles (2 to 8 in the chart-type
+menu). Quiet hours merge into one candle, busy hours unfold over several, and every candle carries
+about the same weight, so shapes compare anywhere on the chart. A real candle's movement is its
+high-low range plus any gap, so a candle that went up and back down moved too. Prices are exact: a
+pulse candle is whole real candles merged, never split.
+
+- **Solid or faint**: solid when the movement inside the candle went one way, faint when it went back
+  and forth (its conviction).
+- **Wide or narrow**: wide when it took more volume than usual to move the price, narrow when the
+  price moved easily (its effort).
+- **The forming candle** on the right has a bar under it that fills up; it closes at 100%.
+- **Press and hold** a candle to see how many ordinary candles it merged, how long it took, its
+  conviction and effort.
+- **The strip above the chart** says how far one candle moves and whether moves on this market tend
+  to continue or reverse from one candle to the next. That is counted on the market's own history
+  and only claimed when the evidence is clear (2 standard errors over at least 50 candles).
+- **How it works** explains all of this and compares the candles with ordinary candles on the same
+  history: how even their sizes are and how often a freak move happens.
+
+Measured on real histories (EURUSD hourly, Google, S&P 500 and Nasdaq daily) against ordinary
+candles grouped to the same count: candle sizes vary about half as much, moves beyond 3 standard
+deviations are 4 to 14 times rarer (close to what a bell curve gives), and calm and wild stretches
+no longer cluster. The Strategy Lab backtests on pulse candles when the chart shows them, and the
+Auto Trader searches them too; orders always fill at real prices. Conviction and effort describe a
+candle; on their own they did not predict the next one in those tests.
+
 ## The Proof chart
 
 A chart type that shows how much evidence there is behind what you see, so strong signals stand
-out from noise. Pick **Proof** in the chart-type menu (it is first). Prices are never changed:
+out from noise. Pick **Proof** in the chart-type menu (second, after Pulse). Prices are never changed:
 
 - **Candles** are the real ones, faded when they said little (small, quiet, inside the noise) and
   bold when they moved more than usual.

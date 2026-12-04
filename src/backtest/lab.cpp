@@ -7,6 +7,7 @@
 #include <sstream>
 
 #include "backtest/library.hpp"
+#include "indicators/pulse.hpp"
 #include "bybit/rest.hpp"
 #include "core/log.hpp"
 #include "core/util.hpp"
@@ -454,7 +455,7 @@ void Lab::runJob(LabRequest req) {
     out.buyHoldTestPct = buyAndHoldPct(candles, split, candles.size() - 1);
 
     // 2) Built-in library, reading signals on the chart's bars (candles,
-    //    Heikin-Ashi, Renko or volume candles) and filling orders on the real candles.
+    //    Heikin-Ashi, Renko, volume or pulse candles) and filling orders on the real candles.
     if (req.source.kind == BarSource::Kind::Renko && req.source.renkoBox <= 0) {
         // No box given (terminal): the chart's default, ATR(14) of the history on the tick grid.
         double box = ind::renkoAtrBox(candles, 14);
@@ -471,6 +472,16 @@ void Lab::runJob(LabRequest req) {
             return;
         }
     }
+    if (req.source.kind == BarSource::Kind::Pulse && req.source.pulseUnit <= 0) {
+        // No unit given (terminal): the chart's default, 4 average candles of movement.
+        req.source.pulseUnit = pulse::unitFor(candles, pulse::kDefaultSize);
+        if (!(req.source.pulseUnit > 0)) {
+            out.error = "The price did not move in this history, so there are no pulse candles to backtest.";
+            std::lock_guard lock(mu_);
+            result_ = std::move(out);
+            return;
+        }
+    }
     SignalSeries sig = req.source.plain() ? SignalSeries{} : makeSignalSeries(candles, req.source);
     Evaluator ev = req.source.plain() ? Evaluator(candles) : Evaluator(sig.bars, candles, sig.realIndex);
     out.source = req.source;
@@ -479,7 +490,9 @@ void Lab::runJob(LabRequest req) {
         out.error = "Only " + std::to_string(out.signalBars) + " " + req.source.label() + " formed in " +
                     std::to_string(candles.size()) + " " + req.tf.label +
                     " bars: too few to judge a strategy. Load more history, or use a smaller " +
-                    (req.source.kind == BarSource::Kind::Volume ? "volume per candle." : "Renko box.");
+                    (req.source.kind == BarSource::Kind::Volume  ? "volume per candle."
+                     : req.source.kind == BarSource::Kind::Pulse ? "pulse size."
+                                                                  : "Renko box.");
         std::lock_guard lock(mu_);
         result_ = std::move(out);
         return;

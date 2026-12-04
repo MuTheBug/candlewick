@@ -55,6 +55,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -163,6 +164,8 @@ fun ChartScreen(
         Spacer(Modifier.height(8.dp))
         // ---- Proof chart: the state now and the chart's own record
         if (type == ChartType.Proof) ProofStrip(frame) { sheet = "proof" }
+        // ---- Pulse chart: what one candle means, whether moves continue here, the forming candle
+        if (type == ChartType.Pulse) PulseStrip(frame) { sheet = "pulse" }
         // ---- the chart
         Box(Modifier.weight(1f).fillMaxWidth()) {
             CandleChart(frame, Modifier.fillMaxSize(), onNeedOlder = { Repo.send("loadOlder") }, selected = picked,
@@ -205,6 +208,110 @@ fun ChartScreen(
         "type" -> ChartTypeSheet(chartJson) { sheet = null }
         "ind" -> IndicatorSheet(chartJson) { sheet = null }
         "proof" -> ProofSheet(frame) { sheet = null }
+        "pulse" -> PulseSheet(frame) { sheet = null }
+    }
+}
+
+// ---- Pulse chart ------------------------------------------------------------------------
+
+private fun tendencyPill(p: com.candlewick.app.core.PulseData): Pair<String, Color> = when {
+    p.pairs < 50 -> "Learning this market" to Palette.Dim
+    p.tendency > 0 -> "Moves tend to continue · ${(p.sameRate * 100).toInt()}%" to Palette.Accent
+    p.tendency < 0 -> "Moves tend to reverse · ${(p.sameRate * 100).toInt()}%" to Palette.Warn
+    else -> "No clear tendency · ${(p.sameRate * 100).toInt()}%" to Palette.Dim
+}
+
+/** One glance: how much one candle moves, whether moves here continue or reverse, and the forming candle. */
+@Composable
+private fun PulseStrip(frame: ChartFrame?, onMore: () -> Unit) {
+    val f = frame ?: return
+    val p = f.pulse ?: return
+    if (f.n == 0) return
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp).clip(RoundedCornerShape(12.dp))
+        .background(Palette.Surface).clickable(onClick = onMore).padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val (text, color) = tendencyPill(p)
+            Pill(text, color)
+            Pill("${"%.2f".format(p.pct)}% per candle", Palette.Dim)
+            Spacer(Modifier.weight(1f))
+            Text("How it works", color = Palette.Accent, style = MaterialTheme.typography.labelSmall)
+        }
+        Spacer(Modifier.height(4.dp))
+        val full = (f.fill(f.n - 1).coerceIn(0.0, 1.0) * 100).toInt()
+        Text("Each candle closes once the price has moved as much as ${"%.0f".format(p.size)} average ${f.tf} candles. " +
+            "The forming one is $full% full.",
+            color = Palette.Dim, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** What pulse candles are, how to read them, and how they compare with ordinary candles on this market. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PulseSheet(frame: ChartFrame?, onClose: () -> Unit) {
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val p = frame?.pulse
+    ModalBottomSheet(onDismissRequest = onClose, sheetState = sheet, containerColor = Palette.Raised, contentColor = Palette.Text) {
+        Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp).navigationBarsPadding().verticalScroll(rememberScrollState())) {
+            Text("Pulse candles", style = MaterialTheme.typography.titleLarge)
+            Spacer(Modifier.height(6.dp))
+            Text("Ordinary candles last a fixed time, so a quiet night gives a row of meaningless dashes and a burst of news is " +
+                "crammed into one giant candle. A pulse candle lasts a fixed amount of price movement instead: it closes once " +
+                "the price has moved as much as ${"%.0f".format(p?.size ?: 4.0)} average candles. Quiet hours merge into one candle, " +
+                "busy ones unfold over several, and every candle carries about the same weight, so shapes compare anywhere on the chart.",
+                style = MaterialTheme.typography.bodyMedium)
+            if (p != null && frame.n > 0) {
+                SectionTitle("On ${frame.symbol} ${frame.tf}")
+                Text("One candle moves about ${"%.2f".format(p.pct)}% of the price.", style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(4.dp))
+                Text(p.characterText, style = MaterialTheme.typography.bodySmall,
+                    color = if (p.tendency != 0) Palette.Accent else Palette.Text)
+                if (p.qualityText.isNotEmpty()) {
+                    SectionTitle("Against ordinary candles")
+                    Text(p.qualityText, style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(8.dp))
+                    CompareBar("Size spread", p.sizeVarPulse, p.sizeVarClock)
+                    CompareBar("Extreme moves", p.extremePulse * 100, p.extremeClock * 100, suffix = "%")
+                    Text("Shorter is better: candles of an even size, and fewer freak moves (beyond 3 standard deviations).",
+                        color = Palette.Faint, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+                }
+            }
+            SectionTitle("How to read it")
+            for (line in listOf(
+                "Every candle holds the same amount of movement, so a tall body means the movement went one way, and long wicks mean it went back and forth.",
+                "Solid candles moved one way; faint ones went back and forth. This is the candle's conviction.",
+                "Wide candles took more volume than usual to move the price (effort); narrow ones moved easily.",
+                "The candle on the right is still filling: the bar under it shows how full it is. It closes at 100%.",
+                "Tap and hold a candle to see how many ordinary candles it merged, how long it took, its conviction and effort.",
+                "The time labels are uneven on purpose: busy hours take more room, quiet days less.",
+                "The Strategy Lab backtests on these candles when the chart shows them, and the Auto Trader can trade on them. Orders always fill at real prices.",
+                "Conviction and effort describe a candle; on their own they do not predict the next one. Whether moves tend to continue or reverse is measured on this market's own history, and is shown only when the evidence is clear.",
+            )) {
+                Row(Modifier.padding(vertical = 3.dp)) {
+                    Text("•  ", color = Palette.Accent)
+                    Text(line, style = MaterialTheme.typography.bodySmall, color = Palette.Dim)
+                }
+            }
+        }
+    }
+}
+
+/** Two horizontal bars: pulse candles against ordinary candles (shorter is better). */
+@Composable
+private fun CompareBar(label: String, pulse: Double, clock: Double, suffix: String = "") {
+    val top = maxOf(pulse, clock, 1e-9)
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = Palette.Dim)
+        for ((name, v, col) in listOf(Triple("Pulse", pulse, Palette.Accent), Triple("Ordinary", clock, Palette.Faint))) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 3.dp)) {
+                Text(name, style = MaterialTheme.typography.labelSmall, color = Palette.Dim, modifier = Modifier.width(62.dp))
+                Box(Modifier.weight(1f).height(10.dp)) {
+                    Box(Modifier.fillMaxWidth((v / top).toFloat().coerceIn(0.02f, 1f)).height(10.dp).clip(RoundedCornerShape(5.dp))
+                        .background(col))
+                }
+                Text(" " + (if (suffix == "%") "%.1f".format(v) else "%.2f".format(v)) + suffix,
+                    style = MaterialTheme.typography.labelSmall.merge(Numbers), color = Palette.Text, modifier = Modifier.width(52.dp))
+            }
+        }
     }
 }
 
@@ -429,6 +536,21 @@ fun ChartTypeSheet(chart: JSONObject?, onClose: () -> Unit) {
                     Text("Ordinary time candles drawn wider when more volume traded.", color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
                 }
             }
+            if (type == ChartType.Pulse) {
+                SectionTitle("Pulse size")
+                val size = chart?.optDouble("pulseSize", 4.0) ?: 4.0
+                Text("One candle moves as much as this many average candles. Smaller: more, finer candles. Larger: fewer, calmer ones.",
+                    color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (v in listOf(2.0, 3.0, 4.0, 6.0, 8.0))
+                        Chip("${v.toInt()}×", size == v, { Repo.send("setChart", "pulseSize" to v, reloadSettings = true) })
+                }
+                val pct = chart?.optDouble("pulsePctInUse", 0.0) ?: 0.0
+                if (pct > 0) Text("In use: about ${"%.2f".format(pct)}% of the price per candle. The Strategy Lab backtests on these " +
+                    "candles and the Auto Trader can trade them.", color = Palette.Faint, style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 6.dp))
+            }
             if (type == ChartType.Renko) {
                 SectionTitle("Renko box")
                 val atr = chart?.optBoolean("renkoUseAtr") != false
@@ -495,6 +617,25 @@ fun ChartGlyph(t: ChartType, modifier: Modifier) {
                 val cx = bw * 5f
                 val cone = Path().apply { moveTo(cx, y(0.30f)); lineTo(size.width, y(0.08f)); lineTo(size.width, y(0.50f)); close() }
                 drawPath(cone, Palette.Accent.copy(alpha = 0.25f))
+            }
+            ChartType.Pulse -> {
+                // Candles of one size: solid when they moved one way, faint when back and forth, wide when heavy;
+                // the last one is still filling.
+                val oc = arrayOf(0.72f to 0.50f, 0.50f to 0.58f, 0.58f to 0.36f, 0.36f to 0.44f, 0.44f to 0.22f)
+                val alpha = floatArrayOf(1f, 0.35f, 1f, 0.35f, 0.9f)
+                val widths = floatArrayOf(0.55f, 0.4f, 0.8f, 0.45f, 0.6f)
+                val bw = size.width * 0.84f / oc.size
+                oc.forEachIndexed { i, (o, c) ->
+                    val up = c < o
+                    val col = (if (up) Palette.Up else Palette.Down).copy(alpha = alpha[i])
+                    val x = bw * (i + 0.5f)
+                    drawLine(col, Offset(x, y(minOf(o, c)) - 5f), Offset(x, y(maxOf(o, c)) + 5f), 1.5f)
+                    val hw = bw * widths[i] / 2
+                    drawRect(col, Offset(x - hw, y(minOf(o, c))), Size(hw * 2, y(maxOf(o, c)) - y(minOf(o, c))))
+                }
+                val gx = bw * 4.5f
+                drawLine(Palette.Line, Offset(gx - bw * 0.45f, y(0.86f)), Offset(gx + bw * 0.45f, y(0.86f)), 4f, cap = StrokeCap.Round)
+                drawLine(Palette.Accent, Offset(gx - bw * 0.45f, y(0.86f)), Offset(gx + bw * 0.1f, y(0.86f)), 4f, cap = StrokeCap.Round)
             }
             ChartType.Renko -> {
                 val steps = intArrayOf(0, 1, 2, 3, 2, 3)

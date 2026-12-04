@@ -245,6 +245,52 @@ class ScreensTest {
     }
 
     @Test
+    fun a18_pulse_chart() {
+        call("setChart", "type" to 11, "pulseSize" to 4.0)
+        runBlocking { Repo.loadSettings() }
+        show(Tab.Chart)
+        compose.waitUntil(60_000) { Repo.chart.value?.let { it.pulse != null && it.n > 60 } == true }
+        settle(3000)
+        val f = Repo.chart.value!!
+        val p = f.pulse!!
+        // Every candle is whole real candles merged: the closed ones are full, the forming one is not.
+        val merged = (0 until f.n).sumOf { f.merged(it) }
+        println("pulse: ${f.n} candles from $merged real ones, ${"%.2f".format(p.pct)}% each; ${p.characterText} ${p.qualityText}")
+        org.junit.Assert.assertTrue((0 until f.n - 1).all { f.fill(it) >= 1.0 })
+        org.junit.Assert.assertTrue(f.fill(f.n - 1) < 1.0 || f.n == 1)
+        org.junit.Assert.assertTrue(f.indexMode)
+        compose.onRoot().captureRoboImage("screens/18_pulse_chart.png")
+        compose.onAllNodesWithText("How it works").onFirst().performClick()
+        settle(2500)
+        captureScreenRoboImage("screens/19_pulse_explained.png")
+    }
+
+    @Test
+    fun a19_pulse_size() {
+        runBlocking { Repo.loadSettings() }
+        compose.setContent { CandlewickTheme { ChartTypeSheet(Repo.settings.value?.optJSONObject("chart")) {} } }
+        settle(2000)
+        compose.onAllNodesWithText("PULSE SIZE").onFirst().assertExists()  // section titles are in capitals
+        captureScreenRoboImage("screens/20_pulse_size.png")
+    }
+
+    @Test
+    fun a20_lab_on_pulse_candles() {
+        // The chart shows pulse candles, so the Strategy Lab backtests on them.
+        val r = call("labStart", "bars" to 3000, "rounds" to 0)
+        org.junit.Assert.assertFalse(r.toString(), r.has("error"))
+        waitFor(300_000) { call("lab").let { !it.optBoolean("busy") && it.optBoolean("has") } }
+        val lab = call("lab")
+        val bars = lab.optJSONObject("result")?.optString("bars") ?: lab.optString("bars")
+        println("lab on pulse candles: ${lab.optJSONObject("result")?.optJSONArray("entries")?.length()} strategies, bars '$bars'")
+        org.junit.Assert.assertTrue(lab.toString().take(400), lab.toString().contains("pulse candles"))
+        show(Tab.Lab)
+        settle(4000)
+        compose.onRoot().captureRoboImage("screens/21_lab_pulse.png")
+        call("setChart", "type" to 0)  // back to ordinary candles for the next run
+    }
+
+    @Test
     fun a13_settings_background() {
         compose.setContent { CandlewickTheme { SettingsScreen(Repo.state.value) {} } }
         settle(2500)

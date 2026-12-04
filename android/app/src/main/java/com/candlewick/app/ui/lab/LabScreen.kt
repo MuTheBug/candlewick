@@ -112,7 +112,7 @@ fun LabScreen(state: AppState, onShowChart: () -> Unit, beforeTrading: (() -> Un
                     }
                     GhostButton("Chart", onShowChart)
                 }
-                Text("Change the chart's symbol, timeframe or type (Renko, Heikin Ashi, equal-volume candles) to test other bars.",
+                Text("Change the chart's symbol, timeframe or type (Pulse, Renko, Heikin Ashi, equal-volume candles) to test other bars.",
                     color = Palette.Faint, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
                 SectionTitle("History")
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

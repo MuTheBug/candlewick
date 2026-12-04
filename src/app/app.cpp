@@ -11,6 +11,7 @@
 #include "bybit/rest.hpp"
 #include "core/log.hpp"
 #include "core/util.hpp"
+#include "indicators/pulse.hpp"
 #include "notify/notifier.hpp"
 #include "trading/bybit_broker.hpp"
 
@@ -467,6 +468,10 @@ void App::drawToolbar() {
                     ImGui::SetTooltip("Candle width follows the bar's volume; with Volume... > Equal volume,\n"
                                       "each candle closes after the same volume has traded");
                 if (t == ChartType::Renko) ImGui::SetTooltip("Fixed-size bricks that ignore time; set the box with Box...");
+                if (t == ChartType::Pulse)
+                    ImGui::SetTooltip("Candles on the market's own clock: each one closes once the price has\n"
+                                      "moved a fixed amount, so every candle carries the same weight. Quiet hours\n"
+                                      "merge into one candle and a burst of news unfolds over several");
                 if (t == ChartType::Proof)
                     ImGui::SetTooltip("Real candles read by evidence: fair value, a noise band, the trend state,\n"
                                       "candles faded by how little they say, signals graded by their own\n"
@@ -495,6 +500,23 @@ void App::drawToolbar() {
             int pd = md_.currentInstrument() ? decimalsOf(md_.currentInstrument()->tickSizeStr) : 2;
             ImGui::TextDisabled("Box in use: %s", fmt(chart_.renkoBox(), pd).c_str());
             ImGui::TextDisabled("A brick forms when the close moves one box;\na reversal needs two boxes.");
+            ImGui::EndPopup();
+        }
+    }
+    if (cfg_.chart.type == ChartType::Pulse) {
+        flow(buttonW("Size..."), st.ItemSpacing.x);
+        if (ImGui::Button("Size...")) ImGui::OpenPopup("##pulsesize");
+        if (ImGui::BeginPopup("##pulsesize")) {
+            auto& c = cfg_.chart;
+            ImGui::TextDisabled("One pulse candle moves as much as");
+            for (double v : {2.0, 3.0, 4.0, 6.0, 8.0}) {
+                std::string label = fmt(v, 0) + " average candles" + (v == pulse::kDefaultSize ? " (default)" : "");
+                if (ImGui::RadioButton(label.c_str(), c.pulseSize == v)) c.pulseSize = v;
+            }
+            ImGui::TextDisabled("In use: about %s%% of the price per candle", fmt(pulse::unitPct(chart_.pulseUnit()), 2).c_str());
+            ImGui::TextDisabled("Smaller: more, finer candles. Larger: fewer, calmer ones.\n"
+                                "The Strategy Lab backtests on these candles and the\n"
+                                "Auto Trader can trade on them.");
             ImGui::EndPopup();
         }
     }

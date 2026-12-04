@@ -36,6 +36,7 @@
 #include "core/util.hpp"
 #include "indicators/indicators.hpp"
 #include "indicators/proof.hpp"
+#include "indicators/pulse.hpp"
 #include "net/crypto.hpp"
 #include "net/crypto_portable.hpp"
 #include "trading/paper_broker.hpp"
@@ -1514,6 +1515,236 @@ TEST(heikin_ashi_signals_fill_at_real_prices) {
     CHECK(src.label() == "Heikin-Ashi candles");
 }
 
+// ---- pulse candles ----------------------------------------------------------
+
+// A random walk with volatility clustering (GARCH(1,1), t(5) shocks) and a daily
+// activity cycle; highs and lows come from 12 steps inside each candle.
+static std::vector<Candle> garchCandles(size_t n, unsigned seed, double drift = 0) {
+    std::mt19937_64 rng(seed);
+    std::student_t_distribution<double> td(5.0);
+    std::normal_distribution<double> nd(0, 1);
+    const double w = 0.02e-5, a = 0.08, b = 0.90;
+    double var = w / (1 - a - b), px = 100, lastR = 0;
+    std::vector<Candle> out;
+    for (size_t i = 0; i < n; ++i) {
+        var = w + a * lastR * lastR + b * var;
+        double season = 0.6 + 0.8 * std::pow(std::sin(3.14159265 * static_cast<double>(i % 24) / 24.0), 2);
+        double sd = std::sqrt(var) * season;
+        Candle k;
+        k.t = 1700000000.0 + static_cast<double>(i) * 3600;
+        k.o = k.h = k.l = px;
+        double r = 0;
+        for (int s = 0; s < 12; ++s) {
+            double step = sd / std::sqrt(12.0) * td(rng) / std::sqrt(5.0 / 3.0) + drift * sd / 12.0;
+            r += step;
+            px *= std::exp(step);
+            k.h = std::max(k.h, px);
+            k.l = std::min(k.l, px);
+        }
+        k.c = px;
+        lastR = r / season;
+        k.v = 1000 * season * std::sqrt(var / (w / (1 - a - b))) * std::exp(0.4 * nd(rng));
+        out.push_back(k);
+    }
+    return out;
+}
+
+TEST(pulse_candles_are_exact_and_causal) {
+    // Movement: Parkinson's range term plus the squared gap from the previous close.
+    std::vector<Candle> two = {{0, 99, 101, 98, 100, 1, 0}, {3600, 101, 110, 100, 105, 1, 0}};
+    double range = std::log(1.1) * std::log(1.1) / (4 * std::log(2.0)), gap = std::log(1.01) * std::log(1.01);
+    CHECK_NEAR(pulse::movement(two, 1), range + gap, 1e-15);
+    CHECK_NEAR(pulse::movement(two, 0), std::pow(std::log(101.0 / 98), 2) / (4 * std::log(2.0)), 1e-15);  // no gap before the first
+    CHECK_NEAR(pulse::unitPct(0.0001), 1.0, 1e-12);  // a unit of 1e-4 is about 1% of the price
+
+    auto c = garchCandles(3000, 11);
+    double unit = pulse::unitFor(c, 4);
+    CHECK(unit > 0);
+    CHECK_NEAR(unit, 4 * pulse::averageMovement(c), 1e-18);
+    std::vector<size_t> at;
+    std::vector<pulse::Info> info;
+    auto p = pulse::build(c, unit, &at, false, &info);
+    // About one pulse candle per 4 real candles (a little fewer: the last real candle overshoots the unit).
+    CHECK(p.size() > 3000 / 4 * 0.6 && p.size() <= 3000 / 4);
+    CHECK(at.size() == p.size() && info.size() == p.size());
+    bool exact = true, chained = true, full = true;
+    for (size_t i = 0; i < p.size(); ++i) {
+        const pulse::Info& in = info[i];
+        // Whole real candles merged, never split: exact prices and volume.
+        double hi = 0, lo = 1e18, vol = 0;
+        for (size_t j = in.first; j <= in.last; ++j) {
+            hi = std::max(hi, c[j].h);
+            lo = std::min(lo, c[j].l);
+            vol += c[j].v;
+        }
+        exact = exact && p[i].t == c[in.first].t && p[i].o == c[in.first].o && p[i].c == c[in.last].c && p[i].h == hi &&
+                p[i].l == lo && std::fabs(p[i].v - vol) < 1e-9 * vol && at[i] == in.last;
+        chained = chained && in.first == (i ? info[i - 1].last + 1 : 0);
+        full = full && in.move >= 1;  // closed once a whole unit of movement was reached
+    }
+    CHECK(exact);
+    CHECK(chained);
+    CHECK(full);
+    // The forming candle: on charts only, and not full yet.
+    std::vector<pulse::Info> withInfo;
+    auto forming = pulse::build(c, unit, nullptr, true, &withInfo);
+    if (at.back() + 1 < c.size()) {
+        CHECK(forming.size() == p.size() + 1);
+        CHECK(withInfo.back().move < 1);
+        CHECK(withInfo.back().last == c.size() - 1);
+    }
+    // Never looks ahead: a pulse candle and its description are the same when the real candles after it do not exist yet.
+    for (size_t m : {500, 1234, 2999}) {
+        std::vector<Candle> pre(c.begin(), c.begin() + static_cast<long>(m));
+        std::vector<size_t> at2;
+        std::vector<pulse::Info> info2;
+        auto q = pulse::build(pre, unit, &at2, false, &info2);
+        size_t same = 0, expect = 0;
+        for (size_t i = 0; i < p.size() && at[i] < m; ++i) {
+            ++expect;
+            if (i < q.size() && q[i].c == p[i].c && q[i].h == p[i].h && at2[i] == at[i] && info2[i].z == info[i].z &&
+                info2[i].effort == info[i].effort)
+                ++same;
+        }
+        CHECK(q.size() == expect);
+        CHECK(same == expect);
+    }
+    // Dropping old history (a trading window that slides) does not move the recent candles.
+    for (size_t cut : {1, 7, 50, 137, 400}) {
+        std::vector<Candle> later(c.begin() + static_cast<long>(cut), c.end());
+        std::vector<size_t> at2;
+        auto q = pulse::build(later, unit, &at2);
+        size_t same = 0;
+        for (size_t k = 1; k <= 300 && k <= q.size(); ++k)
+            if (at2[at2.size() - k] + cut == at[at.size() - k] && q[q.size() - k].o == p[p.size() - k].o) ++same;
+        CHECK(same == 300);
+    }
+    CHECK(pulse::build(c, 0).empty());
+    CHECK(pulse::build({}, unit).empty());
+    CHECK(pulse::build(c, unit, nullptr, false, nullptr, 10).size() == 10);  // capped
+    std::vector<Candle> flat(50, Candle{0, 5, 5, 5, 5, 1, 0});
+    CHECK(pulse::unitFor(flat, 4) == 0);  // a price that never moves has no pulse candles
+}
+
+TEST(pulse_candles_statistics) {
+    // Conviction is about standard normal on a random walk: it is not a signal there.
+    auto c = garchCandles(20000, 3);
+    std::vector<pulse::Info> info;
+    auto p = pulse::build(c, pulse::unitFor(c, 4), nullptr, false, &info);
+    double m = 0, v = 0;
+    for (const auto& in : info) m += in.z;
+    m /= static_cast<double>(info.size());
+    for (const auto& in : info) v += (in.z - m) * (in.z - m);
+    double sd = std::sqrt(v / static_cast<double>(info.size()));
+    CHECK(std::fabs(m) < 0.08);
+    CHECK(sd > 0.8 && sd < 1.3);
+    double effortSum = 0;
+    for (size_t i = 150; i < info.size(); ++i) effortSum += info[i].effort;
+    double effortMean = effortSum / static_cast<double>(info.size() - 150);
+    CHECK(effortMean > 0.8 && effortMean < 1.3);  // 1 = the usual volume per movement
+
+    // Against ordinary candles grouped to the same count: more even sizes, fewer freak moves.
+    auto q = pulse::quality(c, pulse::unitFor(c, 4));
+    CHECK(q.pulses > 3000);
+    CHECK(q.clockPer >= 4 && q.clockPer <= 7);
+    CHECK(q.sizeVarPulse < q.sizeVarClock * 0.75);
+    CHECK(q.extremePulse < q.extremeClock);
+    CHECK(q.kurtPulse < q.kurtClock);
+    CHECK(pulse::qualityText(q).find("more even") != std::string::npos);
+    CHECK(pulse::quality(randomCandles(40), 1).pulses == 0);  // too little history to compare
+    CHECK(pulse::qualityText(pulse::Quality{}).empty());
+
+    // Character: continuing, reversing, or no clear tendency.
+    std::vector<Candle> up, zigzag;
+    for (int i = 0; i < 80; ++i) {
+        up.push_back({i * 1.0, 100.0 + i, 101.0 + i, 99.5 + i, 100.5 + i, 1, 0});
+        double z = i % 2 ? 101 : 100;
+        zigzag.push_back({i * 1.0, z, z + 1, z - 1, z, 1, 0});
+    }
+    auto ch = pulse::character(up, up.size());
+    CHECK(ch.tendency == 1 && ch.rate == 1 && ch.n == 78);
+    CHECK(pulse::character(zigzag, zigzag.size()).tendency == -1);
+    CHECK(pulse::character(up, 40).tendency == 0);  // fewer than 50 pairs: not enough to tell
+    CHECK(pulse::characterText(pulse::character(up, 40)).find("Too few") != std::string::npos);
+    CHECK(pulse::characterText(ch).find("continue") != std::string::npos);
+    int falseAlarms = 0;
+    for (unsigned seed = 1; seed <= 20; ++seed) {
+        auto rw = garchCandles(4000, 100 + seed);
+        auto pr = pulse::build(rw, pulse::unitFor(rw, 4));
+        falseAlarms += pulse::character(pr, pr.size()).tendency != 0;
+    }
+    CHECK(falseAlarms <= 3);  // a random walk rarely shows a tendency (about 1 in 20 by chance)
+    int found = 0;
+    for (unsigned seed = 1; seed <= 5; ++seed) {
+        auto tr = garchCandles(8000, 200 + seed, 0.25);  // a steady drift of a quarter of a candle: moves continue
+        auto pr = pulse::build(tr, pulse::unitFor(tr, 4));
+        found += pulse::character(pr, pr.size()).tendency == 1;
+    }
+    CHECK(found >= 4);
+
+    CHECK(pulse::convictionText(2.3) == "moved one way" && pulse::convictionText(-1.2) == "mostly one way" &&
+          pulse::convictionText(0.3) == "back and forth");
+    CHECK(pulse::effortText(2) == "heavy" && pulse::effortText(1) == "usual" && pulse::effortText(0.5) == "light");
+    CHECK(pulse::durationText(45 * 60) == "45m" && pulse::durationText(6.25 * 3600) == "6h 15m" &&
+          pulse::durationText(76 * 3600) == "3d 4h" && pulse::durationText(0).empty());
+}
+
+TEST(pulse_candle_signals_fill_at_real_prices) {
+    // Every real candle moves the same (same range, no gaps), so with a unit just under two
+    // candles' movement each pulse candle is two real candles.
+    std::vector<Candle> c;
+    double px = 100;
+    for (int i = 0; i < 40; ++i) {
+        double o = px;
+        px *= 1.002;
+        c.push_back({i * 3600.0, o, px * 1.004, o / 1.004, px, 1, 0});
+    }
+    bt::BarSource src;
+    src.kind = bt::BarSource::Kind::Pulse;
+    src.pulseUnit = 1.999 * pulse::movement(c, 0);
+    CHECK(src.complete());
+    auto sig = bt::makeSignalSeries(c, src);
+    CHECK(sig.bars.size() == 20);
+    bool pairs = sig.realIndex.size() == 20;
+    for (size_t j = 0; pairs && j < 20; ++j) pairs = sig.realIndex[j] == 2 * j + 1 && sig.bars[j].o == c[2 * j].o;
+    CHECK(pairs);
+    bt::Spec spec;
+    spec.name = "pulse candle above 105";
+    spec.allowShort = false;
+    spec.entryLong.conditions.push_back({btPrice("close"), bt::Op::Gt, btValue(105)});
+    spec.stop = {bt::StopRule::Type::Percent, 2.0, 14};
+    spec.target = {bt::TargetRule::Type::None, 0, 14};
+    bt::Config cfg;
+    cfg.slippagePct = 0;
+    cfg.volSlippage = 0;
+    bt::Evaluator ev(sig.bars, c, sig.realIndex);
+    auto r = bt::run(spec, ev, cfg);
+    CHECK(r.trades.size() == 1);
+    if (!r.trades.empty()) {
+        // c[24] closes at 105.1 but only completes half a pulse candle; c[25] completes it.
+        CHECK(r.trades[0].entrySignalBar == 12);
+        CHECK(r.trades[0].entryBar == 26);              // the real candle after it
+        CHECK_NEAR(r.trades[0].entry, c[26].o, 1e-12);  // at its real open
+    }
+    auto [first, end] = bt::barsCompletedAt(ev, 25);
+    CHECK(first == 12 && end == 13);
+    auto none = bt::barsCompletedAt(ev, 24);
+    CHECK(none.first == none.second);  // half a pulse candle completes nothing
+    CHECK(bt::luckThreshold(c, {spec}, cfg, 2, 5, src) >= 0);
+    bt::BarSource one;
+    one.kind = bt::BarSource::Kind::Pulse;
+    one.pulseUnit = 0.000144;  // sqrt = 1.2%
+    CHECK(one.label() == "pulse candles of 1.2% movement");
+    CHECK(one.shortLabel() == "Pulse 1.2%");
+    CHECK(one.barWord() == "pulse candle");
+    CHECK(one.explanation().find("pulse candles") != std::string::npos);
+    bt::BarSource missing;
+    missing.kind = bt::BarSource::Kind::Pulse;
+    CHECK(!missing.complete());
+    CHECK(bt::makeSignalSeries(c, missing).bars.empty());
+    CHECK(!(missing == one));
+}
+
 TEST(volume_candle_signals_fill_at_real_prices) {
     // 40 busy candles (one volume candle each), then 4 quiet ones that only fill one
     // volume candle together, then busy candles again.
@@ -1641,6 +1872,49 @@ TEST(auto_bar_types_shadows_and_state) {
     cfg.autoTrade.searchVolume = false;
     kinds = scanSettingsFrom(cfg).barKinds;
     CHECK(std::find(kinds.begin(), kinds.end(), bt::BarSource::Kind::Volume) == kinds.end());
+
+    // Pulse candles too: the unit survives a restart, and they are searched unless turned off.
+    slot.source = {};
+    slot.source.kind = bt::BarSource::Kind::Pulse;
+    slot.source.pulseUnit = 0.000144;
+    at.testSetSlots({slot});
+    at.testSave();
+    AutoTrader fourth(paper, "http://127.0.0.1:9", cfg);
+    fourth.testLoad();
+    auto st4 = fourth.status();
+    CHECK(st4.slots.size() == 1);
+    if (!st4.slots.empty()) {
+        CHECK(st4.slots[0].source.kind == bt::BarSource::Kind::Pulse);
+        CHECK_NEAR(st4.slots[0].source.pulseUnit, 0.000144, 1e-15);
+        CHECK(st4.slots[0].source.shortLabel() == "Pulse 1.2%");
+    }
+    CHECK(std::find(kinds.begin(), kinds.end(), bt::BarSource::Kind::Pulse) != kinds.end());
+    cfg.autoTrade.searchPulse = false;
+    kinds = scanSettingsFrom(cfg).barKinds;
+    CHECK(std::find(kinds.begin(), kinds.end(), bt::BarSource::Kind::Pulse) == kinds.end());
+    // The chart type, its size and the search choice are kept in the settings file.
+    char tmpl[] = "/tmp/cw_cfg_XXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    const char* oldHome = std::getenv("XDG_CONFIG_HOME");
+    std::string keep = oldHome ? oldHome : "";
+    setenv("XDG_CONFIG_HOME", dir.c_str(), 1);
+    Config saved;
+    saved.autoTrade.searchPulse = false;
+    saved.chart.pulseSize = 6;
+    saved.chart.type = ChartType::Pulse;
+    saveConfig(saved);
+    Config back = loadConfig();
+    CHECK(!back.autoTrade.searchPulse);
+    CHECK_NEAR(back.chart.pulseSize, 6, 1e-12);
+    CHECK(back.chart.type == ChartType::Pulse);
+    writeFile(dir + "/candlewick/config.json", R"({"chart": {"type": 99, "pulseSize": 500}})");
+    back = loadConfig();
+    CHECK(static_cast<int>(back.chart.type) < static_cast<int>(ChartType::Count));  // a broken file cannot pick a missing type
+    CHECK_NEAR(back.chart.pulseSize, 20, 1e-12);
+    if (oldHome) setenv("XDG_CONFIG_HOME", keep.c_str(), 1);
+    else unsetenv("XDG_CONFIG_HOME");
+    std::filesystem::remove_all(dir);
+    CHECK(chartTypeMenu().front() == ChartType::Pulse);
 }
 
 
@@ -1991,6 +2265,20 @@ TEST(lab_result_survives_a_restart) {
     CHECK(back->entries.size() == 30);
     CHECK(back->source.kind == bt::BarSource::Kind::Volume);
     CHECK_NEAR(back->source.barVolume, 1.5e6, 1e-6);
+    {
+        bt::LabResult P = R;
+        P.source = {};
+        P.source.kind = bt::BarSource::Kind::Pulse;
+        P.source.pulseUnit = 2.5e-4;
+        auto pb = bt::labResultFromJson(nlohmann::json::parse(bt::labResultToJson(P, 3).dump()));
+        CHECK(pb && pb->source.kind == bt::BarSource::Kind::Pulse);
+        if (pb) CHECK_NEAR(pb->source.pulseUnit, 2.5e-4, 1e-15);
+        // Saved before pulse candles existed: three numbers, still read.
+        auto j = bt::labResultToJson(R, 3);
+        j["source"] = nlohmann::json::array({3, 0, 1.5e6});
+        auto old = bt::labResultFromJson(j);
+        CHECK(old && old->source.kind == bt::BarSource::Kind::Volume && old->source.pulseUnit == 0);
+    }
     CHECK_NEAR(back->luckThreshold, 2.25, 1e-12);
     CHECK(back->warnings.size() == 1);
     for (size_t i = 0; i < back->entries.size(); ++i) {

@@ -121,13 +121,15 @@ AutoArgs parseAutoArgs(int argc, char** argv, int from, cw::Config& cfg) {
         } else if (k == "--no-fill") {
             t.fillUniverse = false;
         } else if (k == "--candles-only") {
-            t.searchHeikinAshi = t.searchRenko = t.searchVolume = false;
+            t.searchHeikinAshi = t.searchRenko = t.searchVolume = t.searchPulse = false;
         } else if (k == "--no-renko") {
             t.searchRenko = false;
         } else if (k == "--no-heikin-ashi") {
             t.searchHeikinAshi = false;
         } else if (k == "--no-volume-candles") {
             t.searchVolume = false;
+        } else if (k == "--no-pulse-candles") {
+            t.searchPulse = false;
         } else if (k == "--pairs") t.pairs = std::clamp(std::atoi(val().c_str()), 1, 20);
         else if (k == "--universe") t.universe = std::clamp(std::atoi(val().c_str()), 1, 100);
         else if (k == "--bars") t.bars = std::clamp(std::atoi(val().c_str()), 1000, 20000);
@@ -209,8 +211,9 @@ int runAuto(int argc, char** argv, int from, bool scanOnly) {
                                   : ("symbols " + t.symbols).c_str(),
                 t.cryptoOnly ? " (crypto only)" : "", t.pairs, t.useNews ? "on" : "off",
                 t.aiInScan || (!scanOnly && t.mode != AutoMode::Rules) ? "on" : "off", aiName(cfg).c_str());
-    std::printf("  bars searched: candles%s%s%s\n", t.searchHeikinAshi ? ", Heikin-Ashi" : "", t.searchRenko ? ", Renko (box = ATR 14)" : "",
-                t.searchVolume ? ", volume candles (average candle volume)" : "");
+    std::printf("  bars searched: candles%s%s%s%s\n", t.searchHeikinAshi ? ", Heikin-Ashi" : "", t.searchRenko ? ", Renko (box = ATR 14)" : "",
+                t.searchVolume ? ", volume candles (average candle volume)" : "",
+                t.searchPulse ? ", pulse candles (4 average candles of movement)" : "");
     if (!scanOnly) std::printf("  mode: %s\n", autoModeName(t.mode));
     if (scanOnly) {
         bt::ScanSettings s = scanSettingsFrom(cfg);
@@ -547,6 +550,8 @@ int main(int argc, char** argv) {
                 } else if (a == "--volume-candles") {
                     src.kind = cw::bt::BarSource::Kind::Volume;
                     if (k + 1 < argc && argv[k + 1][0] != '-') src.barVolume = std::atof(argv[++k]);  // 0 = average
+                } else if (a == "--pulse-candles") {
+                    src.kind = cw::bt::BarSource::Kind::Pulse;  // 4 average candles of movement
                 } else {
                     nums.push_back(a);
                 }
@@ -581,15 +586,16 @@ int main(int argc, char** argv) {
                         "                          Strategy Lab without the window: backtest the built-in strategies\n"
                         "                          (and AI proposals if AI_ROUNDS > 0) and print the best;\n"
                         "                          add --renko [BOX] (0 or none = ATR 14), --heikin-ashi or\n"
-                        "                          --volume-candles [VOLUME] (USDT per candle; 0 or none = average candle)\n"
+                        "                          --volume-candles [VOLUME] (USDT per candle; 0 or none = average candle) or\n"
+                        "                          --pulse-candles (each moves as much as 4 average candles)\n"
                         "                          to read signals on those bars, as the Strategy Lab does for such charts\n"
                         "  --scan [options]        backtest the most liquid pairs and suggest which to trade\n"
                         "  --auto [options]        trade automatically from the terminal until Ctrl+C\n"
                         "      --env paper|demo|testnet|live   --mode rules|ai-check|ai\n"
                         "      --all-timeframes (30m-12h, each pair on its best) or --tf 1h (one timeframe)\n"
                         "      --tailor 6 (AI designs strategies for the 6 most promising pairs; 0 = off) --no-fill\n"
-                        "      --candles-only / --no-renko / --no-heikin-ashi / --no-volume-candles\n"
-                        "                          (bar types searched; default: all four)\n"
+                        "      --candles-only / --no-renko / --no-heikin-ashi / --no-volume-candles / --no-pulse-candles\n"
+                        "                          (bar types searched; default: all five)\n"
                         "      --pairs 3 --universe 20 --min-turnover 50 --symbols BTCUSDT,ETHUSDT --bars 4000\n"
                         "      --no-news --no-ai-scan --include-tradfi --rescan 24 --sizing conservative|balanced|aggressive\n"
                         "      --risk 1 --leverage 3 --daily-loss 3 --total-risk 3 --side-risk 2 --drawdown-stop 20\n"

@@ -170,7 +170,8 @@ fun AutoScreen(state: AppState, onStart: () -> Unit) {
                     Column(Modifier.weight(1f)) {
                         Text("How it trades", style = MaterialTheme.typography.titleMedium)
                         val bars = listOfNotNull("candles", "Heikin-Ashi".takeIf { a.optBoolean("heikinAshi", true) },
-                            "Renko".takeIf { a.optBoolean("renko", true) }, "volume candles".takeIf { a.optBoolean("volume", true) })
+                            "Renko".takeIf { a.optBoolean("renko", true) }, "volume candles".takeIf { a.optBoolean("volume", true) },
+                            "pulse candles".takeIf { a.optBoolean("pulse", true) })
                         Text(if (!a.optBoolean("scanPairs", true)) "Your strategies only (no scanning)"
                             else "${a.optInt("pairs", 3)} pairs · ${if (a.optBoolean("allTimeframes", true)) "30m–12h" else TIMEFRAMES.getOrElse(a.optInt("tf", 5)) { "1h" }} · " +
                                 bars.joinToString(", "), color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
@@ -197,9 +198,11 @@ fun AutoScreen(state: AppState, onStart: () -> Unit) {
                             Chip("Heikin-Ashi", a.optBoolean("heikinAshi", true), { setAuto("heikinAshi", !a.optBoolean("heikinAshi", true)) })
                             Chip("Renko", a.optBoolean("renko", true), { setAuto("renko", !a.optBoolean("renko", true)) })
                             Chip("Volume candles", a.optBoolean("volume", true), { setAuto("volume", !a.optBoolean("volume", true)) })
+                            Chip("Pulse candles", a.optBoolean("pulse", true), { setAuto("pulse", !a.optBoolean("pulse", true)) })
                         }
-                        Text("Volume candles: each closes once an average candle's volume (USDT) has traded, so quiet hours merge and " +
-                            "busy hours stand alone. Orders always fill at real prices.", color = Palette.Faint,
+                        Text("Volume candles: each closes once an average candle's volume (USDT) has traded. Pulse candles: each closes " +
+                            "once the price has moved as much as 4 average candles. Quiet hours merge and busy hours stand alone. " +
+                            "Orders always fill at real prices.", color = Palette.Faint,
                             style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
                         SectionTitle("Timeframes")
                         SwitchRow("Search 30m, 1h, 2h, 4h, 6h and 12h", a.optBoolean("allTimeframes", true), { setAuto("allTimeframes", it) },

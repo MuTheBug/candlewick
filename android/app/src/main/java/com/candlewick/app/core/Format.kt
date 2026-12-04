@@ -49,3 +49,16 @@ fun guessDecimals(px: Double): Int = when {
 }
 
 fun floorToStep(v: Double, step: Double): Double = if (step <= 0) v else Math.floor(v / step + 1e-9) * step
+
+/** "45m", "6h 15m", "3d 4h": how long something took (the same words as the desktop chart). */
+fun durationText(seconds: Double): String {
+    if (!(seconds > 0)) return ""
+    var m = maxOf(1L, Math.round(seconds / 60))
+    if (m < 60) return "${m}m"
+    var h = m / 60
+    m %= 60
+    if (h < 48) return "${h}h" + if (m > 0) " ${m}m" else ""
+    val d = h / 24
+    h %= 24
+    return "${d}d" + if (h > 0) " ${h}h" else ""
+}

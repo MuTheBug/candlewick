@@ -179,6 +179,12 @@ void App::drawAutoWindow() {
                               "volume (USDT) has traded, so quiet hours merge and busy hours stand alone, like the\n"
                               "chart's Volume candles with 'Equal volume'. The volume stays fixed while the pair\n"
                               "is traded. Orders always fill at real prices. The luck bar includes this search.");
+        ImGui::SameLine();
+        ImGui::Checkbox("Pulse candles", &a.searchPulse);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Also read signals on pulse candles: each closes once the price has moved as much as\n"
+                              "4 average candles, like the chart's Pulse type. The size stays fixed while the pair\n"
+                              "is traded. Orders always fill at real prices. The luck bar includes this search.");
         if (!a.allTimeframes) {
             ImGui::SameLine(0, 24);
             ImGui::SetNextItemWidth(w);

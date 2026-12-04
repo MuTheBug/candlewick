@@ -27,6 +27,7 @@
 #include "backtest/scanner.hpp"
 #include "core/task_queue.hpp"
 #include "indicators/proof.hpp"
+#include "indicators/pulse.hpp"
 #include "market/market_data.hpp"
 #include "trading/paper_broker.hpp"
 
@@ -201,6 +202,10 @@ private:
     uint64_t overlayHash_ = 0;
     double renkoBox_ = 0, barVolume_ = 0;
     std::string renkoKey_, volumeKey_;
+    double pulseUnit_ = 0, pulseSizeUsed_ = 0;  // pulse candles: movement in one, and the size it came from
+    std::string pulseKey_;                       // series + size the unit was computed for
+    pulse::Quality pulseQuality_;                // pulse vs ordinary candles on this history
+    std::string pulseQualityKey_;
     proof::Luck proofLuck_;        // the Proof chart's rules on shuffled prices
     std::string proofLuckKey_;     // series and bar count it was computed for
     std::map<int, nlohmann::json> otherTickers_;  // markets of categories the chart is not on

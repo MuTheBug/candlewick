@@ -24,11 +24,13 @@ enum class ChartType(val id: Int, val label: String, val hint: String) {
     Baseline(7, "Baseline", "Green above, red below the middle of the range"),
     Volume(8, "Volume candles", "Width follows volume, or equal-volume candles"),
     Renko(9, "Renko", "Bricks of a fixed price size; time is ignored"),
-    Proof(10, "Proof", "Signals graded by their own track record, noise faded, a price cone");
+    Proof(10, "Proof", "Signals graded by their own track record, noise faded, a price cone"),
+    Pulse(11, "Pulse", "Candles on the market's own clock: each one closes once the price has moved a fixed amount, " +
+        "so every candle carries the same weight");
 
     companion object {
         fun of(i: Int) = entries.firstOrNull { it.id == i } ?: Candles
-        val menu = listOf(Proof, Candles, Hollow, Volume, HeikinAshi, Renko, Bars, Line, Step, Area, Baseline)
+        val menu = listOf(Pulse, Proof, Candles, Hollow, Volume, HeikinAshi, Renko, Bars, Line, Step, Area, Baseline)
     }
 }
 
@@ -284,6 +286,35 @@ class ProofData(
     }
 }
 
+/** Pulse candles: where their per-candle arrays are in the frame, and what they say together. */
+class PulseData(
+    val zOff: Int, val effortOff: Int, val fillOff: Int, val countOff: Int, val durOff: Int,
+    val size: Double,        // one candle moves as much as `size` average candles
+    val pct: Double,         // about how far one candle moves, in % of the price
+    val pairs: Int,          // candles compared with the one before
+    val sameRate: Double,    // share that moved the same way as the one before
+    val tendency: Int,       // +1 moves tend to continue, -1 to reverse, 0 no clear tendency
+    val characterText: String,
+    val qualityText: String,
+    val sizeVarPulse: Double, val sizeVarClock: Double,
+    val extremePulse: Double, val extremeClock: Double,
+) {
+    companion object {
+        fun parse(j: JSONObject?): PulseData? {
+            if (j == null) return null
+            val ch = j.optJSONObject("character") ?: JSONObject()
+            val q = j.optJSONObject("quality") ?: JSONObject()
+            return PulseData(
+                j.optInt("z"), j.optInt("effort"), j.optInt("fill"), j.optInt("count"), j.optInt("dur"),
+                j.optDouble("size", 4.0), j.optDouble("pct", 0.0),
+                ch.optInt("n"), ch.optDouble("rate", 0.5), ch.optInt("tendency"), ch.optString("text"),
+                q.optString("text"), q.optDouble("sizeVarPulse", 0.0), q.optDouble("sizeVarClock", 0.0),
+                q.optDouble("extremePulse", 0.0), q.optDouble("extremeClock", 0.0),
+            )
+        }
+    }
+}
+
 class ChartFrame(
     val symbol: String,
     val tf: String,
@@ -309,8 +340,16 @@ class ChartFrame(
     val markers: List<FillMarker>,
     val trades: List<TradeMark>,
     val proof: ProofData? = null,
+    val pulse: PulseData? = null,
 ) {
     fun t(i: Int) = data[i]
+    /** Pulse candles: conviction (how one-way the movement inside was), effort (volume per movement, 1 = usual),
+     *  how full the candle is (1 = closed), and how many real candles and seconds it took. */
+    fun conviction(i: Int) = pulse?.let { data[it.zOff + i] } ?: 0.0
+    fun effort(i: Int) = pulse?.let { data[it.effortOff + i] } ?: 1.0
+    fun fill(i: Int) = pulse?.let { data[it.fillOff + i] } ?: 1.0
+    fun merged(i: Int) = pulse?.let { data[it.countOff + i].toInt() } ?: 1
+    fun took(i: Int) = pulse?.let { data[it.durOff + i] } ?: 0.0
     fun fair(i: Int) = proof?.let { data[it.fairOff + i] } ?: Double.NaN
     fun bandHi(i: Int) = proof?.let { data[it.hiOff + i] } ?: Double.NaN
     fun bandLo(i: Int) = proof?.let { data[it.loOff + i] } ?: Double.NaN
@@ -383,6 +422,7 @@ class ChartFrame(
                         it.optBoolean("ai"), it.optString("label"))
                 },
                 proof = ProofData.parse(j.optJSONObject("proof")),
+                pulse = PulseData.parse(j.optJSONObject("pulse")),
             )
         }
     }

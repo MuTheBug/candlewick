@@ -18,7 +18,7 @@
 namespace cw {
 
 // New types go at the end so saved configs keep their meaning.
-enum class ChartType { Candles, HollowCandles, HeikinAshi, Bars, Line, StepLine, Area, Baseline, VolumeCandles, Renko, Proof, Count };
+enum class ChartType { Candles, HollowCandles, HeikinAshi, Bars, Line, StepLine, Area, Baseline, VolumeCandles, Renko, Proof, Pulse, Count };
 const char* chartTypeName(ChartType t);
 // Menu order (groups the candle-style types together).
 const std::vector<ChartType>& chartTypeMenu();
@@ -49,6 +49,8 @@ struct ChartSettings {
     bool volumeEqual = false;
     bool volumeUseAverage = true;
     double volumePerCandle = 0;  // quote currency (USDT)
+    // Pulse candles: each one moves as much as this many average candles.
+    double pulseSize = 4;
     std::vector<ind::Instance> indicators;
     int nextUid = 1;
 };
@@ -107,6 +109,7 @@ struct AutoSettings {
     bool searchHeikinAshi = true;     // also read signals on Heikin-Ashi candles
     bool searchRenko = true;          // also read signals on Renko bricks (box = ATR 14)
     bool searchVolume = true;         // also read signals on equal-volume candles (average candle volume)
+    bool searchPulse = true;          // also read signals on pulse candles (4 average candles of movement)
     bool scanPairs = true;            // find pairs by scanning; off = trade only the strategies you pinned
 };
 

@@ -19,8 +19,28 @@ same engine and a touch interface: see [android/README.md](android/README.md).
 **Charts**
 - Every Bybit market: Spot, USDT perpetuals and inverse contracts, with symbol search.
 - All 13 Bybit timeframes: 1m, 3m, 5m, 15m, 30m, 1h, 2h, 4h, 6h, 12h, 1D, 1W, 1M.
-- Eleven chart types: **Proof** (below), candles, hollow candles, volume candles, Heikin Ashi,
+- Twelve chart types: **Pulse** and **Proof** (below), candles, hollow candles, volume candles, Heikin Ashi,
   Renko (ATR or fixed box size, set with **Box...**), OHLC bars, line, step line, area, baseline.
+- **Pulse candles**, a new kind of candle: candles on the market's own clock. An ordinary candle
+  lasts a fixed time, so a quiet night gives a row of meaningless dashes and a burst of news is
+  crammed into one giant candle. A pulse candle lasts a fixed amount of **price movement** instead:
+  it closes at the end of the real candle where the movement since it opened reaches one unit. A
+  real candle's movement is its high-low range (Parkinson's variance estimate) plus any gap from the
+  previous close, so a candle that went up and back down counts as movement too; the unit is the
+  movement of 4 average candles (2 to 8 with **Size...**). Quiet stretches merge into one candle,
+  busy ones unfold over several, and every candle carries about the same weight, so shapes compare
+  anywhere on the chart. Prices are exact: a pulse candle is whole real candles merged, never split.
+  Each candle is drawn solid when its movement went one way and faint when it went back and forth
+  (its conviction), and wider when it took more volume than usual to move the price (its effort).
+  The forming candle shows how full it is, the crosshair shows how many candles and how much time
+  each pulse candle took, and the chart says whether moves on this market tend to continue or reverse
+  from one pulse candle to the next, counted on its own history and only claimed when the evidence
+  is clear (2 standard errors over at least 50 candles). It also compares itself with ordinary
+  candles on the same history. Measured on real histories (EURUSD hourly, Google, S&P 500 and
+  Nasdaq daily) against ordinary candles grouped to the same count: candle sizes vary about half as
+  much, moves beyond 3 standard deviations are 4 to 14 times rarer (close to what a bell curve
+  gives), and calm and wild stretches no longer cluster. What it does not do: conviction and effort
+  describe a candle, but on their own they did not predict the next one in those tests.
 - The **Proof chart** shows how much evidence is behind what you see. The candles are the real ones,
   faded when they said little and bold when they moved more than usual; a low-lag fair-value line
   (green in an uptrend, red in a downtrend, gray without a trend) runs inside a band of the market's
@@ -51,6 +71,10 @@ same engine and a touch interface: see [android/README.md](android/README.md).
   price, each indicator, positions, fills, AI drawings and backtest trades, or **Clean chart** in
   one click.
 
+![The Pulse chart on the desktop: solid and faint pulse candles, the forming candle 51% full, and the crosshair showing a pulse candle made of four 1h candles](docs/pulse-chart.png)
+
+<sub>The desktop Pulse chart, rendered from its draw lists with simulated market data.</sub>
+
 **22 indicators** (all parameters editable, any number of copies)
 - On the price chart: SMA, EMA, WMA, Hull MA, VWAP (daily), Bollinger Bands, Keltner Channels,
   Donchian Channels, Supertrend, Parabolic SAR, Ichimoku Cloud.
@@ -77,10 +101,11 @@ same engine and a touch interface: see [android/README.md](android/README.md).
   and weekend effects.
 - **Backtests on the bars the chart shows.** On a Renko chart the Lab reads signals on the same
   Renko bricks (same box size); on a Heikin-Ashi chart on Heikin-Ashi candles; on an equal-volume
-  candles chart on the same volume candles (same volume per candle). Indicators, `shift` and
-  `max_bars` then count bricks or those candles. Those prices are not real trades (a Heikin-Ashi
-  close is an average, several bricks can form inside one candle, and a volume candle closes at an
-  irregular time), so every order fills at a real price: the open of the real candle after the one
+  candles chart on the same volume candles (same volume per candle); on a Pulse chart on the same
+  pulse candles (same size). Indicators, `shift` and `max_bars` then count bricks or those candles.
+  Those prices are not real trades (a Heikin-Ashi close is an average, several bricks can form
+  inside one candle, and a volume or pulse candle closes at an irregular time), so every order fills
+  at a real price: the open of the real candle after the one
   that completed the signal bar, with stops and targets checked on real highs and lows. The luck bar
   is measured on the same kind of bars, and **Trade it** reads its signals on them too. Line, area,
   OHLC-bar, hollow and width-by-volume candles are other drawings of the same candles, so they
@@ -117,11 +142,14 @@ same engine and a touch interface: see [android/README.md](android/README.md).
   built-in strategy on each pair with that pair's funding history and the checks above, and picks
   the validated ones. Pairs are backtested in parallel on all CPU cores.
 - **Searches hard, honestly.** By default every pair is tested on 30m, 1h, 2h, 4h, 6h and 12h, and
-  on each of them with four kinds of bars: ordinary candles, Heikin-Ashi candles, Renko bricks
-  (box = ATR 14 of the history, the chart's default) and equal-volume candles (each holds the
-  history's average candle volume in USDT, the chart's default). The pair trades on the timeframe
-  and bars where its best strategy is; a Renko box or a volume per candle stays fixed while it is
-  traded. Every bar type can be switched off in the window (**Bars:**) or in the terminal. The luck bar is the best
+  on each of them with five kinds of bars: ordinary candles, Heikin-Ashi candles, Renko bricks
+  (box = ATR 14 of the history, the chart's default), equal-volume candles (each holds the
+  history's average candle volume in USDT, the chart's default) and pulse candles (each holds the
+  movement of 4 average candles, the chart's default). The pair trades on the timeframe and bars
+  where its best strategy is; a Renko box, a volume per candle or a pulse size stays fixed while it
+  is traded (the trading window drops its oldest candles as new ones close; pulse candles built from
+  a later start line up with the full history's again within at most 15 candles on the histories
+  above, so the recent ones do not change). Every bar type can be switched off in the window (**Bars:**) or in the terminal. The luck bar is the best
   result the same search reaches on shuffled prices, so searching more does not let more luck
   through: on 150 random-price coins, 6.7% got a "validated" pick with candles alone and 8.0% with
   candles, Heikin-Ashi and Renko together. That also means about 1 pair in 13 can pass by luck, which is what the
@@ -140,7 +168,7 @@ same engine and a touch interface: see [android/README.md](android/README.md).
 - Trades the best pairs at once and rescans every N hours, rotating pairs. A rescan runs beside
   trading, so open positions are still managed while it works (a full scan with the AI takes about
   10 minutes). Each pair trades on its own timeframe and bars (signals on its candles, Heikin-Ashi
-  candles, Renko bricks or equal-volume candles; orders at market prices). Three modes:
+  candles, Renko bricks, equal-volume candles or pulse candles; orders at market prices). Three modes:
   - **Rules**: each pair's backtested rules decide every trade. No AI while trading.
   - **Rules + AI check**: the rules find the trades; the AI looks at each signal with the chart and
     the news first and may skip or shrink it.
@@ -221,8 +249,8 @@ execution result is written to `journal.jsonl`.
 
 ## Android
 
-The `android/` folder holds Candlewick for Android: charts (all eleven chart types, including the
-Proof chart and equal-volume candles), Paper / Demo / Testnet / Live trading, the Strategy Lab and
+The `android/` folder holds Candlewick for Android: charts (all twelve chart types, including
+pulse candles, the Proof chart and equal-volume candles), Paper / Demo / Testnet / Live trading, the Strategy Lab and
 the Auto Trader running in the background, built on the same C++ engine as this app with a Kotlin +
 Jetpack Compose interface. It opens where you left off: the screen, your forms, each chart's
 position, the Lab's results and a Lab run that was interrupted. Claude is used through the Anthropic API with your key, since the Claude Code CLI
@@ -265,8 +293,9 @@ Command-line helpers (no window):
 ```sh
 ./build/candlewick --check                     # test the Bybit connection and find the Claude CLI
 ./build/candlewick --backtest BTCUSDT 1h 4000  # Strategy Lab leaderboard (add 1 for an AI round;
-                                               # --renko [BOX], --heikin-ashi or
-                                               # --volume-candles [USDT] for those bars)
+                                               # --renko [BOX], --heikin-ashi,
+                                               # --volume-candles [USDT] or
+                                               # --pulse-candles for those bars)
 ./build/candlewick --decide ETHUSDT 4h         # dry run: what would the autopilot do right now?
 ./build/candlewick --scan --tf 1h --pairs 3    # suggest the best pairs to trade (no trading)
 ./build/candlewick --auto --env paper --mode rules --tf 1h --pairs 3   # trade until Ctrl+C
@@ -277,7 +306,7 @@ options (`candlewick --help`) default to the Auto Trader settings saved by the a
 `--env paper|demo|testnet|live`, `--mode rules|ai-check|ai`, `--tf 15m..1D` (one timeframe), `--pairs`,
 `--universe`, `--min-turnover`, `--symbols BTCUSDT,ETHUSDT`, `--no-news`, `--no-ai-scan`,
 `--include-tradfi`, `--rescan HOURS`, `--sizing conservative|balanced|aggressive`, `--risk`,
-`--all-timeframes`, `--tailor N`, `--no-fill`, `--candles-only`, `--no-renko`, `--no-heikin-ashi`, `--no-volume-candles`,
+`--all-timeframes`, `--tailor N`, `--no-fill`, `--candles-only`, `--no-renko`, `--no-heikin-ashi`, `--no-volume-candles`, `--no-pulse-candles`,
 `--leverage`, `--daily-loss`, `--total-risk`, `--side-risk`, `--drawdown-stop`, `--no-watchdog`,
 `--resume-paused`, `--reset-high-water`, `--telegram-chat ID`, `--test-alert`, `--balance` (paper).
 The Telegram bot token comes from the app's Alerts settings or `CANDLEWICK_TELEGRAM_TOKEN`. Paper trading from the terminal

@@ -30,14 +30,15 @@ Stats statsFromJson(const json& j) {
     return s;
 }
 
-json sourceToJson(const BarSource& s) { return {static_cast<int>(s.kind), s.renkoBox, s.barVolume}; }
+json sourceToJson(const BarSource& s) { return {static_cast<int>(s.kind), s.renkoBox, s.barVolume, s.pulseUnit}; }
 
 BarSource sourceFromJson(const json& j) {
     BarSource s;
     if (!j.is_array() || j.size() < 3) return s;
-    s.kind = static_cast<BarSource::Kind>(std::clamp(j[0].get<int>(), 0, 3));
+    s.kind = static_cast<BarSource::Kind>(std::clamp(j[0].get<int>(), 0, static_cast<int>(BarSource::Kind::Pulse)));
     s.renkoBox = j[1].get<double>();
     s.barVolume = j[2].get<double>();
+    if (j.size() > 3) s.pulseUnit = j[3].get<double>();  // saved before pulse candles: 3 numbers
     return s;
 }
 

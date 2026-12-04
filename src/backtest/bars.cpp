@@ -5,6 +5,7 @@
 
 #include "core/util.hpp"
 #include "indicators/indicators.hpp"
+#include "indicators/pulse.hpp"
 
 namespace cw::bt {
 
@@ -20,6 +21,12 @@ std::string boxText(double b) {
     }
     return s;
 }
+
+// About how far one pulse candle moves: "1.2%", "0.35%".
+std::string pulseText(double unit) {
+    double pct = pulse::unitPct(unit);
+    return fmt(pct, pct >= 10 ? 0 : pct >= 1 ? 1 : 2) + "%";
+}
 }  // namespace
 
 std::string BarSource::label() const {
@@ -27,6 +34,7 @@ std::string BarSource::label() const {
         case Kind::HeikinAshi: return "Heikin-Ashi candles";
         case Kind::Renko: return "Renko bricks of " + boxText(renkoBox);
         case Kind::Volume: return "volume candles of " + fmtCompact(barVolume);
+        case Kind::Pulse: return "pulse candles of " + pulseText(pulseUnit) + " movement";
         case Kind::Candles: break;
     }
     return "candles";
@@ -37,6 +45,7 @@ std::string BarSource::shortLabel() const {
         case Kind::HeikinAshi: return "Heikin-Ashi";
         case Kind::Renko: return "Renko " + boxText(renkoBox);
         case Kind::Volume: return "Volume " + fmtCompact(barVolume);
+        case Kind::Pulse: return "Pulse " + pulseText(pulseUnit);
         case Kind::Candles: break;
     }
     return "";
@@ -46,6 +55,7 @@ std::string BarSource::barWord() const {
     switch (kind) {
         case Kind::Renko: return "brick";
         case Kind::Volume: return "volume candle";
+        case Kind::Pulse: return "pulse candle";
         default: break;
     }
     return "bar";
@@ -70,6 +80,14 @@ std::string BarSource::explanation() const {
                    "matter. Indicators, 'shift' and max_bars count volume candles, and volume on them is about "
                    "constant. Orders fill at REAL prices: the open of the real candle after the one that completed "
                    "the volume candle, and stops and targets are checked on real highs and lows.";
+        case Kind::Pulse:
+            return "Signals are read on pulse candles: each one closes when the price has moved a fixed amount since "
+                   "the previous one (realized variance from each real candle's high-low range plus gaps; one pulse "
+                   "candle moves about " + pulseText(pulseUnit) + "), so quiet hours merge into one candle and busy "
+                   "hours give more candles (a real candle is never split). Every candle carries about the same amount "
+                   "of movement; time does not matter. Indicators, 'shift' and max_bars count pulse candles, and ATR on "
+                   "them is about constant. Orders fill at REAL prices: the open of the real candle after the one that "
+                   "completed the pulse candle, and stops and targets are checked on real highs and lows.";
         case Kind::Candles: break;
     }
     return "Signals are read on the ordinary candles of the timeframe.";
@@ -80,6 +98,10 @@ SignalSeries makeSignalSeries(const std::vector<Candle>& real, const BarSource& 
     s.source = src;
     if (src.kind == BarSource::Kind::Volume) {
         if (src.barVolume > 0) s.bars = ind::volumeCandles(real, src.barVolume, &s.realIndex);
+        return s;
+    }
+    if (src.kind == BarSource::Kind::Pulse) {
+        if (src.pulseUnit > 0) s.bars = pulse::build(real, src.pulseUnit, &s.realIndex);
         return s;
     }
     if (src.kind == BarSource::Kind::HeikinAshi) {

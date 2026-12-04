@@ -25,6 +25,7 @@ const char* chartTypeName(ChartType t) {
         case ChartType::VolumeCandles: return "Volume candles";
         case ChartType::Renko: return "Renko";
         case ChartType::Proof: return "Proof";
+        case ChartType::Pulse: return "Pulse";
         case ChartType::Count: break;
     }
     return "?";
@@ -32,7 +33,7 @@ const char* chartTypeName(ChartType t) {
 
 const std::vector<ChartType>& chartTypeMenu() {
     static const std::vector<ChartType> order = {
-        ChartType::Proof,  ChartType::Candles,  ChartType::HollowCandles, ChartType::VolumeCandles,
+        ChartType::Pulse,  ChartType::Proof,  ChartType::Candles,  ChartType::HollowCandles, ChartType::VolumeCandles,
         ChartType::HeikinAshi, ChartType::Renko, ChartType::Bars,         ChartType::Line,
         ChartType::StepLine, ChartType::Area,   ChartType::Baseline,
     };
@@ -121,7 +122,7 @@ Config loadConfig() {
         c.fontSize = j.value("fontSize", c.fontSize);
         if (j.contains("chart")) {
             const auto& ch = j["chart"];
-            c.chart.type = static_cast<ChartType>(ch.value("type", 0));
+            c.chart.type = static_cast<ChartType>(std::clamp(ch.value("type", 0), 0, static_cast<int>(ChartType::Count) - 1));
             if (c.chart.type >= ChartType::Count) c.chart.type = ChartType::Candles;
             c.chart.showVolume = ch.value("showVolume", true);
             c.chart.autoScale = ch.value("autoScale", true);
@@ -142,6 +143,7 @@ Config loadConfig() {
             c.chart.volumeEqual = ch.value("volumeEqual", false);
             c.chart.volumeUseAverage = ch.value("volumeUseAverage", true);
             c.chart.volumePerCandle = std::max(0.0, ch.value("volumePerCandle", 0.0));
+            c.chart.pulseSize = std::clamp(ch.value("pulseSize", 4.0), 1.0, 20.0);
             c.chart.nextUid = ch.value("nextUid", 1);
             if (ch.contains("indicators")) {
                 c.chart.indicators.clear();
@@ -204,6 +206,7 @@ Config loadConfig() {
             t.searchHeikinAshi = a.value("searchHeikinAshi", true);
             t.searchRenko = a.value("searchRenko", true);
             t.searchVolume = a.value("searchVolume", true);
+            t.searchPulse = a.value("searchPulse", true);
             t.scanPairs = a.value("scanPairs", true);
         }
         if (j.contains("alerts")) {
@@ -269,6 +272,7 @@ std::string serializeConfig(const Config& c) {
                   {"volumeEqual", c.chart.volumeEqual},
                   {"volumeUseAverage", c.chart.volumeUseAverage},
                   {"volumePerCandle", c.chart.volumePerCandle},
+                  {"pulseSize", c.chart.pulseSize},
                   {"nextUid", c.chart.nextUid},
                   {"indicators", inds}};
     j["useApi"] = c.useApi;
@@ -310,6 +314,7 @@ std::string serializeConfig(const Config& c) {
                       {"searchHeikinAshi", t.searchHeikinAshi},
                       {"searchRenko", t.searchRenko},
                       {"searchVolume", t.searchVolume},
+                      {"searchPulse", t.searchPulse},
                       {"scanPairs", t.scanPairs}};
     j["alerts"] = {{"telegramChatId", c.alerts.telegramChatId},
                    {"trades", c.alerts.trades},

@@ -10,6 +10,7 @@
 #include "backtest/library.hpp"
 #include "bybit/rest.hpp"
 #include "indicators/indicators.hpp"
+#include "indicators/pulse.hpp"
 #include "core/util.hpp"
 
 namespace cw::bt {
@@ -236,10 +237,14 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
                         // The chart's default: each volume candle holds an average candle's volume.
                         ser->src.barVolume = ind::averageCandleVolume(*real);
                         if (!(ser->src.barVolume > 0)) continue;  // no volume reported
+                    } else if (kind == BarSource::Kind::Pulse) {
+                        // The chart's default: each pulse candle moves as much as 4 average candles.
+                        ser->src.pulseUnit = pulse::unitFor(*real, pulse::kDefaultSize);
+                        if (!(ser->src.pulseUnit > 0)) continue;  // no price movement
                     }
                     if (!ser->src.plain()) {
                         ser->sig = makeSignalSeries(*real, ser->src);
-                        if (ser->sig.bars.size() < 150) continue;  // too few bricks / volume candles to judge
+                        if (ser->sig.bars.size() < 150) continue;  // too few bricks / volume or pulse candles to judge
                     }
                     w.series.push_back(std::move(ser));
                 }

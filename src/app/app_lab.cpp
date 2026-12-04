@@ -26,6 +26,9 @@ bt::BarSource App::chartBarSource() const {
     } else if (cfg_.chart.type == ChartType::VolumeCandles && cfg_.chart.volumeEqual) {
         s.kind = bt::BarSource::Kind::Volume;
         s.barVolume = chart_.barVolume();
+    } else if (cfg_.chart.type == ChartType::Pulse) {
+        s.kind = bt::BarSource::Kind::Pulse;
+        s.pulseUnit = chart_.pulseUnit();
     }
     return s;
 }
@@ -40,6 +43,10 @@ void App::startLab() {
     }
     if (req.source.kind == bt::BarSource::Kind::Volume && req.source.barVolume <= 0) {
         labNotice_ = "The volume candles chart has no volume per candle yet: wait until it shows candles.";
+        return;
+    }
+    if (req.source.kind == bt::BarSource::Kind::Pulse && req.source.pulseUnit <= 0) {
+        labNotice_ = "The Pulse chart has no candle size yet: wait until it shows candles.";
         return;
     }
     req.marketRest = bybit::endpointsFor(cfg_.env).marketRest;
@@ -127,6 +134,8 @@ void App::drawLabWindow() {
         ImGui::Text("Backtest bars: %s", src.kind == bt::BarSource::Kind::Renko && src.renkoBox <= 0 ? "Renko (waiting for the chart's box)"
                                          : src.kind == bt::BarSource::Kind::Volume && src.barVolume <= 0
                                              ? "volume candles (waiting for the chart's volume)"
+                                         : src.kind == bt::BarSource::Kind::Pulse && src.pulseUnit <= 0
+                                             ? "pulse candles (waiting for the chart's size)"
                                              : src.label().c_str());
         ImGui::SameLine();
         ImGui::TextDisabled("(%s chart%s)", chartTypeName(cfg_.chart.type),

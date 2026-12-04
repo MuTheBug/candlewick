@@ -598,6 +598,9 @@ bt::BarSource Engine::chartBarSource() const {
     } else if (cfg_.chart.type == ChartType::VolumeCandles && cfg_.chart.volumeEqual) {
         s.kind = bt::BarSource::Kind::Volume;
         s.barVolume = barVolume_;
+    } else if (cfg_.chart.type == ChartType::Pulse) {
+        s.kind = bt::BarSource::Kind::Pulse;
+        s.pulseUnit = pulseUnit_;
     }
     return s;
 }
@@ -739,6 +742,7 @@ json Engine::handle(const json& req) {
         c.renkoUseAtr = req.value("renkoUseAtr", c.renkoUseAtr);
         c.renkoAtrLength = std::clamp(req.value("renkoAtrLength", c.renkoAtrLength), 1, 500);
         c.renkoBox = std::max(0.0, req.value("renkoBox", c.renkoBox));
+        c.pulseSize = std::clamp(req.value("pulseSize", c.pulseSize), 1.0, 20.0);
         return ok();
     }
     if (op == "indicatorDefs") {
@@ -1237,7 +1241,7 @@ json Engine::settingsJson() const {
                   {"maxPositionPctEquity", a.maxPositionPctEquity}, {"ddHalf", a.ddHalfPct}, {"ddQuarter", a.ddQuarterPct},
                   {"ddStop", a.ddStopPct}, {"watchdog", a.watchdog}, {"allTimeframes", a.allTimeframes},
                   {"tailorPairs", a.tailorPairs}, {"fillUniverse", a.fillUniverse}, {"heikinAshi", a.searchHeikinAshi},
-                  {"renko", a.searchRenko}, {"volume", a.searchVolume},
+                  {"renko", a.searchRenko}, {"volume", a.searchVolume}, {"pulse", a.searchPulse},
                   {"scanPairs", auto_ && auto_->running() ? autoScanPairs_ : a.scanPairs}}},
         {"chart", {{"type", static_cast<int>(cfg_.chart.type)}, {"showVolume", cfg_.chart.showVolume},
                    {"showPositions", cfg_.chart.showPositions}, {"showBacktestTrades", cfg_.chart.showBacktestTrades},
@@ -1245,7 +1249,8 @@ json Engine::settingsJson() const {
                    {"volumeEqual", cfg_.chart.volumeEqual}, {"volumeUseAverage", cfg_.chart.volumeUseAverage},
                    {"volumePerCandle", cfg_.chart.volumePerCandle}, {"volumeInUse", barVolume_},
                    {"renkoUseAtr", cfg_.chart.renkoUseAtr}, {"renkoAtrLength", cfg_.chart.renkoAtrLength},
-                   {"renkoBox", cfg_.chart.renkoBox}, {"boxInUse", renkoBox_}, {"indicators", [&] {
+                   {"renkoBox", cfg_.chart.renkoBox}, {"boxInUse", renkoBox_}, {"pulseSize", cfg_.chart.pulseSize},
+                   {"pulsePctInUse", pulse::unitPct(pulseUnit_)}, {"indicators", [&] {
                        json arr = json::array();
                        for (const auto& i : cfg_.chart.indicators)
                            arr.push_back({{"uid", i.uid}, {"id", i.id}, {"label", ind::label(i)}, {"params", i.params},
@@ -1314,6 +1319,7 @@ void Engine::applySettings(const json& j) {
         A.searchHeikinAshi = a.value("heikinAshi", A.searchHeikinAshi);
         A.searchRenko = a.value("renko", A.searchRenko);
         A.searchVolume = a.value("volume", A.searchVolume);
+        A.searchPulse = a.value("pulse", A.searchPulse);
         const bool running = auto_ && auto_->running();
         bool scan = a.value("scanPairs", running ? autoScanPairs_ : A.scanPairs);
         A.scanPairs = scan;
@@ -1395,7 +1401,10 @@ json Engine::startLab(const json& j) {
     bt::LabRequest req;
     req.source = chartBarSource();
     if (!req.source.complete())
-        return {{"error", "The chart has no " + std::string(req.source.kind == bt::BarSource::Kind::Renko ? "Renko box" : "volume per candle") +
+        return {{"error", "The chart has no " +
+                              std::string(req.source.kind == bt::BarSource::Kind::Renko   ? "Renko box"
+                                          : req.source.kind == bt::BarSource::Kind::Pulse ? "pulse size"
+                                                                                          : "volume per candle") +
                               " yet: wait until it shows its bars."}};
     int bars = std::clamp(j.value("bars", 3000), 500, 20000);
     int rounds = std::clamp(j.value("rounds", 0), 0, 2);
@@ -1721,7 +1730,7 @@ std::string Engine::chartKey() const {
                       std::to_string(s.showPositions) + std::to_string(s.showBacktestTrades) + std::to_string(s.showAiTrades) +
                       std::to_string(s.showAiLevels) + std::to_string(s.showFills) + "|" + std::to_string(s.volumeEqual) +
                       std::to_string(s.volumeUseAverage) + std::to_string(s.volumePerCandle) + "|" + std::to_string(s.renkoUseAtr) +
-                      std::to_string(s.renkoAtrLength) + std::to_string(s.renkoBox) + "|";
+                      std::to_string(s.renkoAtrLength) + std::to_string(s.renkoBox) + "|" + std::to_string(s.pulseSize) + "|";
     for (const auto& in : s.indicators) {
         key += in.id + ":" + std::to_string(in.uid) + (in.visible ? "v" : "h");
         for (double p : in.params) key += "," + std::to_string(p);
@@ -1761,6 +1770,7 @@ void Engine::rebuildChart() {
     const Instrument* ins = md_->currentInstrument();
     ChartFrame f;
     std::vector<Candle> disp;
+    std::vector<pulse::Info> pulseInfo;
     bool indexMode = false;
     std::string msg;
     const bool volumeMode = s.type == ChartType::VolumeCandles && s.volumeEqual;
@@ -1797,11 +1807,25 @@ void Engine::rebuildChart() {
         }
         if (renkoBox_ > 0) disp = ind::renko(c, renkoBox_);
         if (disp.empty() && c.size() > 20) msg = "No Renko bricks yet: price has not moved one box";
+    } else if (s.type == ChartType::Pulse) {
+        // The unit is fixed per symbol, timeframe and size, like the Renko box,
+        // so the candles do not shift on every tick.
+        indexMode = true;
+        std::string pk = std::to_string(md_->seriesId()) + "|" + fmt(s.pulseSize, 2);
+        if (pk != pulseKey_ || pulseUnit_ <= 0) {
+            pulseUnit_ = c.size() > 20 ? pulse::unitFor(std::vector<Candle>(c.begin(), c.end() - 1), s.pulseSize) : 0;
+            if (pulseUnit_ > 0) {
+                pulseKey_ = pk;
+                pulseSizeUsed_ = s.pulseSize;
+            }
+        }
+        if (pulseUnit_ > 0) disp = pulse::build(c, pulseUnit_, nullptr, true, &pulseInfo);
+        else if (c.size() > 20) msg = "No pulse candles: the price has not moved in this history";
     } else {
         disp = s.type == ChartType::HeikinAshi ? ind::heikinAshi(c) : c;
     }
     const size_t n = disp.size();
-    // Indicators follow what is drawn for Renko and equal-volume candles, the real candles otherwise.
+    // Indicators follow what is drawn for Renko, equal-volume and pulse candles, the real candles otherwise.
     const std::vector<Candle>& src = indexMode ? disp : c;
 
     f.data.reserve(n * 8);
@@ -1871,6 +1895,38 @@ void Engine::rebuildChart() {
                             {"hi90", pr.cone90Hi}}},
                   {"coneTests", pr.coneTests}, {"cone50", pr.cone50Hit}, {"cone90", pr.cone90Hit},
                   {"verdict", pr.verdict}, {"forming", forming}, {"strongT", ps.strongT}, {"minSamples", ps.minSamples}};
+    }
+
+    // Pulse candles: per candle, how it moved (conviction), the volume it took
+    // (effort), how full it is, and how many real candles and seconds it took.
+    json pulseJ = nullptr;
+    if (s.type == ChartType::Pulse && n > 0 && pulseInfo.size() == n) {
+        size_t zOff = f.data.size();
+        for (const auto& in : pulseInfo) f.data.push_back(in.z);
+        size_t effOff = f.data.size();
+        for (const auto& in : pulseInfo) f.data.push_back(in.effort);
+        size_t fillOff = f.data.size();
+        for (const auto& in : pulseInfo) f.data.push_back(in.move);
+        size_t cntOff = f.data.size();
+        for (const auto& in : pulseInfo) f.data.push_back(static_cast<double>(in.last - in.first + 1));
+        size_t durOff = f.data.size();
+        for (const auto& in : pulseInfo) f.data.push_back(in.last < c.size() ? c[in.last].t + md_->timeframe().seconds - c[in.first].t : 0);
+        pulse::Character ch = n > 1 ? pulse::character(disp, n - 1) : pulse::Character{};
+        // The comparison with ordinary candles: once per closed candle, not per tick.
+        std::string qk = pulseKey_ + "|" + std::to_string(c.size());
+        if (qk != pulseQualityKey_) {
+            pulseQuality_ = pulse::quality(std::vector<Candle>(c.begin(), c.end() - 1), pulseUnit_);
+            pulseQualityKey_ = qk;
+        }
+        const pulse::Quality& q = pulseQuality_;
+        pulseJ = {{"z", zOff}, {"effort", effOff}, {"fill", fillOff}, {"count", cntOff}, {"dur", durOff},
+                  {"size", pulseSizeUsed_}, {"unit", pulseUnit_}, {"pct", pulse::unitPct(pulseUnit_)},
+                  {"character", {{"n", ch.n}, {"rate", ch.rate}, {"t", ch.t}, {"tendency", ch.tendency},
+                                 {"text", pulse::characterText(ch)}}},
+                  {"quality", {{"pulses", q.pulses}, {"clockPer", q.clockPer}, {"sizeVarPulse", q.sizeVarPulse},
+                               {"sizeVarClock", q.sizeVarClock}, {"extremePulse", q.extremePulse},
+                               {"extremeClock", q.extremeClock}, {"kurtPulse", q.kurtPulse}, {"kurtClock", q.kurtClock},
+                               {"text", pulse::qualityText(q)}}}};
     }
 
     json lines = json::array(), bands = json::array(), panes = json::array();
@@ -1993,6 +2049,7 @@ void Engine::rebuildChart() {
                    {"markers", markers},
                    {"trades", trades},
                    {"proof", proofJ},
+                   {"pulse", pulseJ},
                    {"last", md_->lastPrice()}};
     f.header = header.dump(-1, ' ', false, json::error_handler_t::replace);
     {

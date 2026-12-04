@@ -43,6 +43,7 @@ import com.candlewick.app.core.ChartType
 import com.candlewick.app.core.ProofSignal
 import com.candlewick.app.core.Session
 import com.candlewick.app.core.compact
+import com.candlewick.app.core.durationText
 import com.candlewick.app.core.price
 import com.candlewick.app.core.time
 import com.candlewick.app.ui.theme.Palette
@@ -60,6 +61,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 private const val DEFAULT_BARS = 64f
 private const val RIGHT_MARGIN = 4f
@@ -346,7 +348,8 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
     }
     // time axis
     val labelEvery = max(1, ceil(110.dp.toPx() / barW).toInt())
-    val spanSec = view.count * f.tfSec
+    // Renko, equal-volume and pulse candles are not one timeframe apart: measure the span from their times.
+    val spanSec = if (f.indexMode && last > first) (f.t(last) - f.t(first)) / (last - first) * view.count else view.count * f.tfSec.toDouble()
     val pattern = when {
         f.tfSec >= 86400 -> "dd MMM"
         spanSec > 20 * 86400 -> "dd MMM"
@@ -396,6 +399,20 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
 
         // ---- the bars
         drawBars(f, first, last, barW, ::x, ::y, maxVol)
+        // ---- Pulse chart: how full the forming candle is (it closes at 100%)
+        if (f.type == ChartType.Pulse && f.pulse != null && n > 0 && n - 1 in first..last) {
+            val i = n - 1
+            val full = f.fill(i).coerceIn(0.0, 1.0).toFloat()
+            val w = (barW * 0.9f).coerceIn(16.dp.toPx(), 40.dp.toPx())
+            val gh = 4.dp.toPx()
+            val gy = y(f.l(i)) + 8.dp.toPx()
+            val gx = x(i) - w / 2
+            val r = androidx.compose.ui.geometry.CornerRadius(gh / 2)
+            drawRoundRect(Palette.Line, Offset(gx, gy), Size(w, gh), cornerRadius = r)
+            drawRoundRect(Palette.Accent, Offset(gx, gy), Size(max(gh, w * full), gh), cornerRadius = r)
+            text(m, "${(full * 100).roundToInt()}%", x(i), gy + gh + 2.dp.toPx(), TextStyle(color = Palette.Accent, fontSize = 9.5.sp,
+                fontWeight = FontWeight.SemiBold), center = true)
+        }
         // ---- Proof chart: graded signals and the cone
         hits.list.clear()
         if (proof != null) drawProofOver(f, first, last, barW, ::x, ::y, m, hits, selected)
@@ -500,6 +517,7 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
         f.volumeMode -> "  ·  equal-volume ${f.barVolume.compact()}"
         f.type == ChartType.Renko -> "  ·  box ${f.box.price(f.pd)}"
         f.type == ChartType.Proof -> "  ·  Proof"
+        f.type == ChartType.Pulse && f.pulse != null -> "  ·  Pulse ${"%.2f".format(f.pulse.pct)}% per candle"
         else -> ""
     }
     val legendBg = Palette.ChartBg.copy(alpha = 0.75f)
@@ -507,6 +525,17 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
     text(m, "O ${o.price(f.pd)}  H ${h.price(f.pd)}  L ${l.price(f.pd)}  C ${c.price(f.pd)}", 8f, 6f + 15.sp.toPx(),
         TextStyle(color = cc, fontSize = 10.5.sp, fontFeatureSettings = "tnum"), bg = legendBg)
     var ly = 6f + 31.sp.toPx()
+    if (f.type == ChartType.Pulse && f.pulse != null) {
+        // What this pulse candle is made of and how it moved.
+        val z = f.conviction(hi0)
+        val k = f.merged(hi0)
+        val how = when { abs(z) >= 2 -> "moved one way"; abs(z) >= 1 -> "mostly one way"; else -> "back and forth" }
+        val forming = if (hi0 == n - 1) "  ·  forming ${(f.fill(hi0).coerceIn(0.0, 1.0) * 100).roundToInt()}%" else ""
+        text(m, "$k candle${if (k == 1) "" else "s"} · ${durationText(f.took(hi0))} · $how (${"%+.1f".format(z)}) · " +
+            "effort ${"%.1f".format(f.effort(hi0))}x$forming", 8f, ly,
+            TextStyle(color = Palette.Dim, fontSize = 10.sp, fontFeatureSettings = "tnum"), bg = legendBg)
+        ly += 15.sp.toPx()
+    }
     val shownUid = HashSet<Int>()
     for (li in f.lines) if (li.overlay && shownUid.add(li.uid)) {
         text(m, li.label, 8f, ly, TextStyle(color = Color(li.color), fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
@@ -613,7 +642,8 @@ private fun DrawScope.drawBars(f: ChartFrame, first: Int, last: Int, barW: Float
             drawPath(path, Palette.Accent, style = Stroke(3f, cap = StrokeCap.Round))
         }
         else -> {
-            val body = barW * (if (type == ChartType.Renko || f.volumeMode) 0.86f else 0.7f)
+            val body = barW * (if (type == ChartType.Renko || f.volumeMode || type == ChartType.Pulse) 0.86f else 0.7f)
+            val pulse = type == ChartType.Pulse && f.pulse != null
             for (i in first..last) {
                 val o = f.o(i); val c = f.c(i); val h = f.h(i); val l = f.l(i)
                 val up = c >= o
@@ -627,6 +657,13 @@ private fun DrawScope.drawBars(f: ChartFrame, first: Int, last: Int, barW: Float
                     // Width follows volume (equal-volume candles are about equal; the filling one is narrower).
                     val share = (f.v(i) / maxVol).coerceIn(0.12, 1.0)
                     hw = (barW * 0.48f * share.toFloat()).coerceAtLeast(1f)
+                }
+                if (pulse) {
+                    // Every pulse candle holds the same movement. Solid when that movement went one way, faint
+                    // when it went back and forth; wider when it took more volume than usual to move the price.
+                    val oneWay = ((abs(f.conviction(i)) - 0.4) / 1.6).coerceIn(0.0, 1.0).toFloat()
+                    col = col.copy(alpha = 0.25f + 0.75f * oneWay)
+                    hw = (barW * 0.48f * (0.62 * sqrt(max(0.0, f.effort(i)))).coerceIn(0.3, 1.0).toFloat()).coerceAtLeast(1f)
                 }
                 val yo = y(o); val yc = y(c); val yh = y(h); val yl = y(l)
                 val top = min(yo, yc); val bot = max(max(yo, yc), top + 1.5f)

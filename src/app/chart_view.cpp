@@ -120,7 +120,7 @@ void ChartView::rebuild(const MarketData& md, const ChartSettings& s) {
                                 std::to_string(s.renkoBox);
     std::string volumeSettings = std::to_string(s.volumeEqual) + "/" + std::to_string(s.volumeUseAverage) + "/" +
                                  std::to_string(s.volumePerCandle);
-    std::string key = renkoSettings + "|" + volumeSettings + "|";
+    std::string key = renkoSettings + "|" + volumeSettings + "|" + fmt(s.pulseSize, 2) + "|";
     for (const auto& in : s.indicators) {
         key += in.id + ":" + std::to_string(in.color) + (in.visible ? "v" : "h");
         for (double p : in.params) key += "," + std::to_string(p);
@@ -141,8 +141,36 @@ void ChartView::rebuild(const MarketData& md, const ChartSettings& s) {
     cacheFirstRawT_ = c.empty() ? 0 : c.front().t;
 
     volumeMode_ = s.type == ChartType::VolumeCandles && s.volumeEqual;
-    indexMode_ = s.type == ChartType::Renko || volumeMode_;
-    if (volumeMode_) {
+    pulseMode_ = s.type == ChartType::Pulse;
+    indexMode_ = s.type == ChartType::Renko || volumeMode_ || pulseMode_;
+    if (pulseMode_) {
+        // The unit is fixed per symbol, timeframe and size, like the Renko box,
+        // so the candles do not shift on every tick.
+        std::string pk = std::to_string(md.seriesId()) + "|" + fmt(s.pulseSize, 2);
+        if (pk != pulseKey_ || pulseUnit_ <= 0) {
+            pulseUnit_ = 0;
+            if (c.size() > 20) {
+                std::vector<Candle> closed(c.begin(), c.end() - 1);  // skip the forming bar
+                pulseUnit_ = pulse::unitFor(closed, s.pulseSize);
+            }
+            if (pulseUnit_ > 0) {
+                pulseKey_ = pk;
+                pulseSizeUsed_ = s.pulseSize;
+                needsInitialView_ = true;
+            }
+        }
+        // The last one is still filling up, like a forming candle.
+        disp_ = pulseUnit_ > 0 ? pulse::build(c, pulseUnit_, nullptr, true, &pulseInfo_) : std::vector<Candle>{};
+        if (disp_.empty()) pulseInfo_.clear();
+        pulseChar_ = disp_.size() > 1 ? pulse::character(disp_, disp_.size() - 1) : pulse::Character{};
+        // The comparison with ordinary candles: once per closed candle, not per tick.
+        std::string qk = pk + "|" + std::to_string(c.size());
+        if (pulseUnit_ > 0 && qk != pulseQualityKey_) {
+            std::vector<Candle> closed(c.begin(), c.end() - 1);
+            pulseQuality_ = pulse::quality(closed, pulseUnit_);
+            pulseQualityKey_ = qk;
+        }
+    } else if (volumeMode_) {
         // Like the Renko box, the volume per candle is fixed per symbol,
         // timeframe and settings, so the candles do not shift on every tick.
         std::string vk = std::to_string(md.seriesId()) + "|" + volumeSettings;
@@ -220,7 +248,7 @@ void ChartView::rebuild(const MarketData& md, const ChartSettings& s) {
         xMax_ += d;
         lastBarX_ += d;
     }
-    // Indicators follow what is drawn for Renko (bricks) and equal-volume candles, the real candles otherwise.
+    // Indicators follow what is drawn for Renko (bricks), equal-volume and pulse candles, the real candles otherwise.
     const std::vector<Candle>& src = indexMode_ ? disp_ : c;
     inds_.clear();
     for (const auto& in : s.indicators) {
@@ -375,7 +403,11 @@ void ChartView::draw(MarketData& md, ChartSettings& s, const std::vector<PriceLi
     if (disp_.empty()) {
         std::string msg = md.error().empty() ? (md.loading() ? "Loading " + md.symbol() + " ..." : "No data yet")
                                              : md.error();
-        if (volumeMode_ && md.candles().size() > 20)
+        if (pulseMode_ && md.candles().size() > 20)
+            msg = "No pulse candles: the price has not moved in this history";
+        else if (pulseMode_ && !md.candles().empty() && !md.loading() && md.error().empty())
+            msg = "Pulse candles need a little more history";
+        else if (volumeMode_ && md.candles().size() > 20)
             msg = "No volume reported for this market, so there are no volume candles";
         else if (indexMode_ && md.candles().size() > 20)
             msg = "No Renko bricks yet: price has not moved one box (" + fmt(renkoBox_, priceDecimals_) + ")";
@@ -768,6 +800,51 @@ void ChartView::drawProof(bool under, size_t i0, size_t i1) {
     }
 }
 
+void ChartView::drawPulse(const MarketData& md, size_t i0, size_t i1) {
+    if (disp_.empty() || pulseInfo_.size() != disp_.size()) return;
+    ImDrawList* dl = ImPlot::GetPlotDrawList();
+    const auto X = [](double x) { return ImPlot::PlotToPixels(x, 0, ImAxis_X1, ImAxis_Y1).x; };
+    const auto Y = [](double v) { return ImPlot::PlotToPixels(0, v, ImAxis_X1, ImAxis_Y1).y; };
+    const ImVec2 pos = ImPlot::GetPlotPos(), size = ImPlot::GetPlotSize();
+
+    // The forming candle: how full it is. It closes when the bar reaches 100%.
+    const size_t last = disp_.size() - 1;
+    if (last >= i0 && last < i1) {
+        const pulse::Info& in = pulseInfo_[last];
+        const Candle& k = disp_[last];
+        float x = X(xs_[last]);
+        float slot = std::max(6.0f, X(xMin_ + tf_) - X(xMin_));
+        float w = std::clamp(slot * 0.9f, 28.0f, 46.0f);
+        float y = Y(k.l) + 8;
+        double full = std::clamp(in.move, 0.0, 1.0);
+        dl->AddRectFilled(ImVec2(x - w / 2, y), ImVec2(x + w / 2, y + 4), IM_COL32(60, 68, 84, 200), 2);
+        dl->AddRectFilled(ImVec2(x - w / 2, y), ImVec2(x - w / 2 + w * static_cast<float>(full), y + 4), theme::kAccent, 2);
+        std::string t = fmt(full * 100, 0) + "%";
+        ImVec2 ts = ImGui::CalcTextSize(t.c_str());
+        dl->AddText(ImVec2(x - ts.x / 2, y + 6), theme::kTextDim, t.c_str());
+    }
+
+    // What the candles say, bottom left.
+    std::vector<std::pair<std::string, ImU32>> rows;
+    rows.push_back({"Each candle holds the same movement: about " + fmt(pulse::unitPct(pulseUnit_), 2) + "% of the price, as much as " +
+                        fmt(pulseSizeUsed_, 0) + " average " + std::string(md.timeframe().label) + " candles.",
+                    theme::kText});
+    rows.push_back({pulse::characterText(pulseChar_), pulseChar_.tendency ? theme::kAccent : theme::kTextDim});
+    if (std::string q = pulse::qualityText(pulseQuality_); !q.empty()) rows.push_back({q, theme::kTextDim});
+    rows.push_back({"Solid = moved one way, faint = back and forth, wide = took more volume than usual. They describe, not predict.",
+                    theme::kTextDim});
+    float lh = ImGui::GetTextLineHeightWithSpacing();
+    float y = pos.y + size.y - 10 - lh * static_cast<float>(rows.size());
+    float w = 0;
+    for (const auto& r : rows) w = std::max(w, ImGui::CalcTextSize(r.first.c_str()).x);
+    dl->AddRectFilled(ImVec2(pos.x + 6, y - 4), ImVec2(pos.x + 18 + w, y + lh * static_cast<float>(rows.size()) + 2),
+                      IM_COL32(16, 19, 26, 205), 4);
+    for (const auto& r : rows) {
+        dl->AddText(ImVec2(pos.x + 12, y), r.second, r.first.c_str());
+        y += lh;
+    }
+}
+
 void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<PriceLine>& lines,
                          const std::vector<ChartMarker>& markers, const StrategyOverlay* overlay, bool bottom) {
     if (!ImPlot::BeginPlot("##main", ImVec2(-1, 0), kPlotFlags)) return;
@@ -898,8 +975,10 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
         case ChartType::VolumeCandles:
         case ChartType::Renko:
         case ChartType::Proof:
+        case ChartType::Pulse:
         case ChartType::Bars: {
             const bool proofAlpha = s.type == ChartType::Proof && proof_.salience.size() == disp_.size();
+            const bool pulseLook = s.type == ChartType::Pulse && pulseInfo_.size() == disp_.size();
             for (size_t i = i0; i < i1; ++i) {
                 const Candle& c = disp_[i];
                 bool up = c.c >= c.o;
@@ -914,6 +993,15 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
                     // Body width follows volume: the heaviest visible bar gets a full slot.
                     double share = maxVol > 0 ? c.v / maxVol : 1.0;
                     hw = std::max(0.75f, fullHalfW * static_cast<float>(std::clamp(share, 0.1, 1.0)));
+                }
+                if (pulseLook) {
+                    // Every pulse candle holds the same movement. Solid when that movement went
+                    // one way, faint when it went back and forth; wider when it took more
+                    // volume than usual to move the price.
+                    const pulse::Info& in = pulseInfo_[i];
+                    double oneWay = std::clamp((std::fabs(in.z) - 0.4) / 1.6, 0.0, 1.0);
+                    col = withAlpha(col, 60 + static_cast<int>(195 * oneWay));
+                    hw = std::max(0.75f, fullHalfW * static_cast<float>(std::clamp(0.62 * std::sqrt(std::max(0.0, in.effort)), 0.3, 1.0)));
                 }
                 if (s.type == ChartType::Bars) {
                     dl->AddLine(ImVec2(x, yh), ImVec2(x, yl), col, 1.5f);
@@ -980,6 +1068,7 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
     ImPlot::PushPlotClipRect();
     dl = ImPlot::GetPlotDrawList();
     if (s.type == ChartType::Proof) drawProof(false, i0, i1);
+    if (pulseMode_) drawPulse(md, i0, i1);
     if (overlay) drawOverlay(*overlay);
 
     // Position / order / stop lines.
@@ -1040,7 +1129,8 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
     TextRun r{dl, ImVec2(plotPos.x + 8, plotPos.y + 6)};
     r.put(md.symbol(), theme::kText);
     r.put("  " + std::string(md.timeframe().label) + "  " + categoryLabel(md.category()), theme::kTextDim);
-    if (volumeMode_) r.put("  Volume candles of " + fmtCompact(barVolume_), theme::kTextDim);
+    if (pulseMode_) r.put("  Pulse " + fmt(pulse::unitPct(pulseUnit_), 2) + "%", theme::kTextDim);
+    else if (volumeMode_) r.put("  Volume candles of " + fmtCompact(barVolume_), theme::kTextDim);
     else if (indexMode_) r.put("  Renko box " + fmt(renkoBox_, priceDecimals_), theme::kTextDim);
     r.gap(14);
     const int pd = priceDecimals_;
@@ -1067,6 +1157,24 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
         }
     }
     float y = plotPos.y + 6 + lh;
+    if (pulseMode_ && idx < pulseInfo_.size()) {
+        // What this pulse candle is made of and how it moved.
+        const pulse::Info& in = pulseInfo_[idx];
+        const auto& real = md.candles();
+        TextRun t{dl, ImVec2(plotPos.x + 8, y)};
+        if (in.last < real.size()) {
+            size_t n = in.last - in.first + 1;
+            double took = real[in.last].t + md.timeframe().seconds - real[in.first].t;
+            t.put(std::to_string(n) + " " + md.timeframe().label + (n == 1 ? " candle over " : " candles over ") +
+                      pulse::durationText(took),
+                  theme::kTextDim);
+        }
+        t.put("   " + pulse::convictionText(in.z), in.z >= 0 ? theme::kUp : theme::kDown);
+        t.put(" (conviction " + std::string(in.z >= 0 ? "+" : "") + fmt(in.z, 1) + ")", theme::kTextDim);
+        t.put("   " + pulse::effortText(in.effort) + " effort (" + fmt(in.effort, 1) + "x volume per move)", theme::kTextDim);
+        if (idx + 1 == disp_.size()) t.put("   forming, " + fmt(std::min(in.move, 1.0) * 100, 0) + "% full", theme::kAccent);
+        y += lh;
+    }
     for (const auto& in : inds_) {
         if (in.pane != ind::Pane::Overlay) continue;
         TextRun t{dl, ImVec2(plotPos.x + 8, y)};

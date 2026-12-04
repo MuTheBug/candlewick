@@ -24,6 +24,7 @@
 #include "app/config.hpp"
 #include "indicators/indicators.hpp"
 #include "indicators/proof.hpp"
+#include "indicators/pulse.hpp"
 #include "market/market_data.hpp"
 
 namespace cw {
@@ -75,6 +76,8 @@ public:
     double renkoBox() const { return renkoBox_; }
     // Volume in one equal-volume candle (0 unless the chart shows them).
     double barVolume() const { return barVolume_; }
+    // Movement in one pulse candle (0 unless the chart shows them).
+    double pulseUnit() const { return pulseUnit_; }
     std::pair<double, double> viewRange() const { return {xMin_, xMax_}; }
 
 private:
@@ -95,6 +98,8 @@ private:
     // The Proof chart: trend tint, noise band and fair value under the candles
     // (`under`), graded signals, the cone and the verdict over them.
     void drawProof(bool under, size_t i0, size_t i1);
+    // The Pulse chart: the forming candle's progress and what the candles say, bottom left.
+    void drawPulse(const MarketData& md, size_t i0, size_t i1);
     void drawCrosshair(bool hoveredHere, bool bottom, bool pricePane);
     void setupX(bool bottom);
     bool chip(const char* text, float right, float bottom, bool active);
@@ -114,13 +119,21 @@ private:
     std::vector<double> times_;  // real time of each drawn element (bar open / brick completion)
     std::vector<Ind> inds_;
     std::vector<double> shiftBuf_;
-    bool indexMode_ = false;      // Renko, equal-volume candles: x is the bar number, not time
+    bool indexMode_ = false;      // Renko, equal-volume and pulse candles: x is the bar number, not time
     bool volumeMode_ = false;     // equal-volume candles
+    bool pulseMode_ = false;      // pulse candles
     bool dateOnlyLabels_ = false; // Renko axis: dates only when zoomed out
     double renkoBox_ = 0;
     std::string renkoKey_;        // series + Renko settings the box was computed for
     double barVolume_ = 0;        // equal-volume candles: volume in one candle
     std::string volumeKey_;       // series + volume settings it was computed for
+    double pulseUnit_ = 0;        // pulse candles: movement in one candle
+    std::string pulseKey_;        // series + pulse size it was computed for
+    double pulseSizeUsed_ = 0;    // the size it was computed with
+    std::vector<pulse::Info> pulseInfo_;  // one per pulse candle in disp_
+    pulse::Character pulseChar_;  // over the finished pulse candles
+    pulse::Quality pulseQuality_;
+    std::string pulseQualityKey_; // series, size and candle count the comparison is for
     double cacheFirstRawT_ = 0;
     proof::Output proof_;         // Proof chart, for the bars in disp_
     proof::Luck proofLuck_;       // the same rules on shuffled prices

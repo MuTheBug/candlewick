@@ -96,6 +96,7 @@ bt::ScanSettings scanSettingsFrom(const Config& cfg) {
     if (a.searchHeikinAshi) s.barKinds.push_back(bt::BarSource::Kind::HeikinAshi);
     if (a.searchRenko) s.barKinds.push_back(bt::BarSource::Kind::Renko);
     if (a.searchVolume) s.barKinds.push_back(bt::BarSource::Kind::Volume);
+    if (a.searchPulse) s.barKinds.push_back(bt::BarSource::Kind::Pulse);
     s.bars = a.bars;
     s.universe = a.universe;
     s.minTurnoverMillions = a.minTurnoverMillions;
@@ -1087,7 +1088,8 @@ void AutoTrader::saveState() {
             slots.push_back(
                 {{"symbol", s.symbol},
                  {"tfIndex", s.tfIndex},
-                 {"bars", {{"kind", static_cast<int>(s.source.kind)}, {"box", s.source.renkoBox}, {"volume", s.source.barVolume}}},
+                 {"bars", {{"kind", static_cast<int>(s.source.kind)}, {"box", s.source.renkoBox}, {"volume", s.source.barVolume},
+                           {"pulse", s.source.pulseUnit}}},
                  {"ins", insJson(s.ins)},
                  {"spec", bt::toJson(s.spec)},
                  {"source", s.spec.source},
@@ -1147,9 +1149,10 @@ void AutoTrader::loadState() {
             s.symbol = sj.value("symbol", std::string());
             s.tfIndex = std::clamp(sj.value("tfIndex", savedTf), 0, static_cast<int>(kTimeframes.size()) - 1);
             json bars = sj.value("bars", json::object());
-            s.source.kind = static_cast<bt::BarSource::Kind>(std::clamp(bars.value("kind", 0), 0, 3));
+            s.source.kind = static_cast<bt::BarSource::Kind>(std::clamp(bars.value("kind", 0), 0, static_cast<int>(bt::BarSource::Kind::Pulse)));
             s.source.renkoBox = bars.value("box", 0.0);
             s.source.barVolume = bars.value("volume", 0.0);
+            s.source.pulseUnit = bars.value("pulse", 0.0);
             if (!s.source.complete()) s.source = {};
             std::string perr;
             json specJson = sj.value("spec", json::object());
