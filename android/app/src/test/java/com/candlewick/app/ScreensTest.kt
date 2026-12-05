@@ -682,6 +682,30 @@ class ScreensTest {
     }
 
     @Test
+    fun a37_setup_moves_with_the_odds_trader() {
+        // Moving to a VPS of 0.9.1 or later: the Odds trader's on/off and state travel with the setup.
+        assertEquals(true, call("oddsWatchStart", "watchList" to "BTCUSDT, ETHUSDT", "watchTf" to 5).optBoolean("ok"))
+        try {
+            val old = call("exportSetup", "odds" to false)  // an older server refuses its files
+            assertEquals(true, old.optBoolean("oddsTrading"))
+            assertTrue(old.getJSONObject("files").keys().asSequence().none { it.contains("/odds_") })
+            assertEquals(false, call("oddsStatus").optBoolean("running"))
+            // The move failed: trading carries on here as before.
+            call("resumeTrading", "env" to old.optInt("env"), "auto" to false, "odds" to true)
+            assertEquals(true, call("oddsStatus").optBoolean("running"))
+            assertEquals(false, call("autoStatus").optBoolean("running"))
+            val ex = call("exportSetup", "odds" to true)
+            val names = ex.getJSONObject("files").keys().asSequence().toList()
+            assertTrue(names.toString(), "data/candlewick/odds_keep_running.json" in names)
+            assertTrue(names.toString(), "data/candlewick/odds_state_paper.json" in names)
+            assertEquals(false, call("oddsStatus").optBoolean("running"))
+            assertEquals(false, call("state").optJSONObject("odds")?.optBoolean("keepRunning"))
+        } finally {
+            call("oddsStopNow")
+        }
+    }
+
+    @Test
     fun a36_paper_order_from_the_chart() {
         // On Paper, Buy on the chart opens the ticket; the order fills and the sheet closes, or says why not.
         call("env", "env" to com.candlewick.app.core.TradeEnv.Paper.ordinal)
@@ -809,7 +833,7 @@ class ScreensTest {
             // Only the paired key and token get in.
             val (good, err) = runBlocking { VpsSetup.check(cfg) }
             assertNotNull(err, good)
-            assertEquals("0.9.0", good!!.version)
+            assertEquals("0.9.1", good!!.version)
             val wrongPin = runBlocking { VpsSetup.check(cfg.copy(pin = "A".repeat(43))) }
             assertEquals(PinnedTrust.MISMATCH, wrongPin.second)
             val wrongToken = runBlocking { VpsSetup.check(cfg.copy(token = "B".repeat(43))) }
@@ -862,6 +886,24 @@ class ScreensTest {
             val stop1 = c.post("/v1/call", """{"op":"autoStop"}""", "test-stop-1").json()
             val stop2 = c.post("/v1/call", """{"op":"autoStop"}""", "test-stop-1").json()
             assertEquals(stop1.toString(), stop2.toString())
+
+            // The Odds trader running on the server: the phone's notification line says so.
+            assertTrue(c.post("/v1/call", """{"op":"oddsWatchStart","watchList":"BTCUSDT, ETHUSDT","watchTf":5}""", "test-odds-2")
+                .json().optBoolean("ok"))
+            val sum = ServerSummary.parse(org.json.JSONObject(String(c.get("/v1/events?since=-1&wait=0").body)).optJSONObject("summary"))
+            assertTrue(sum.oddsRunning && sum.trading)
+            assertTrue(sum.line(), sum.line().startsWith("Odds trader on PAPER"))
+            // A phone's setup is not pushed over a server whose Odds trader trades, unless the phone says so.
+            val keep = org.json.JSONObject().put("env", 0).put("since", 1.0).toString()
+            val files = org.json.JSONObject().put("data/candlewick/odds_keep_running.json", keep)
+            assertEquals(409, c.post("/v1/import", org.json.JSONObject().put("files", files).toString()).status)
+            // Replacing it: the server restarts with the phone's files, and the Odds trader carries on there.
+            assertTrue(c.post("/v1/import", org.json.JSONObject().put("files", files).put("replace", true).toString(), timeoutSec = 60).ok)
+            assertTrue("the server did not come back", waitFor(60_000) {
+                runCatching { c.post("/v1/call", """{"op":"oddsStatus"}""", "test-odds-${System.nanoTime()}").json().optBoolean("running") }
+                    .getOrDefault(false)
+            })
+            c.post("/v1/call", """{"op":"oddsStopNow"}""", "test-odds-3")
 
             // The app itself, drawn from the server.
             Repo.useServerForTest(cfg)

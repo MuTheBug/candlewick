@@ -428,8 +428,13 @@ data class ServerSummary(
     val equity: Double = 0.0,
     val positions: Int = 0,
     val marketError: String = "",
+    // The Odds trader (server 0.9.1 and later say so).
+    val oddsRunning: Boolean = false,
+    val oddsKeepRunning: Boolean = false,
+    val oddsOpen: Int = 0,
+    val oddsTaking: Boolean = true,
 ) {
-    val trading get() = autoRunning || runnerRunning || keepRunning
+    val trading get() = autoRunning || runnerRunning || keepRunning || oddsRunning || oddsKeepRunning
 
     fun line(): String {
         val what = when {
@@ -438,9 +443,14 @@ data class ServerSummary(
             autoRunning -> "Auto Trader on ${env.short} · $autoPairs pairs"
             runnerRunning -> "$runnerName on $runnerSymbol (${env.short})"
             keepRunning -> "Trading on ${env.short} (starting)"
+            oddsRunning -> "Odds trader on ${env.short} · $oddsOpen trade${if (oddsOpen == 1) "" else "s"} open" +
+                if (oddsTaking) "" else " · no new trades"
+            oddsKeepRunning -> "Odds trader on ${env.short} (starting)"
             else -> "Not trading"
         }
-        return what + (if (trading && equity > 0) " · equity ${equity.price(2)}" else "") +
+        // The Odds trader beside the Auto Trader or a strategy.
+        val odds = if (oddsRunning && (autoRunning || runnerRunning)) " · Odds trader $oddsOpen open" else ""
+        return what + odds + (if (trading && equity > 0) " · equity ${equity.price(2)}" else "") +
             (if (positions > 0) " · $positions open" else "")
     }
 
@@ -449,6 +459,7 @@ data class ServerSummary(
             if (s == null) return ServerSummary()
             val auto = s.optJSONObject("auto") ?: JSONObject()
             val runner = s.optJSONObject("runner") ?: JSONObject()
+            val odds = s.optJSONObject("odds") ?: JSONObject()
             return ServerSummary(
                 env = TradeEnv.of(s.optInt("env")),
                 autoRunning = auto.optBoolean("running"),
@@ -461,6 +472,10 @@ data class ServerSummary(
                 equity = s.optDouble("equity", 0.0),
                 positions = s.optInt("positions"),
                 marketError = s.optString("marketError"),
+                oddsRunning = odds.optBoolean("running"),
+                oddsKeepRunning = odds.optBoolean("keepRunning"),
+                oddsOpen = odds.optInt("open"),
+                oddsTaking = odds.optBoolean("taking", true),
             )
         }
     }

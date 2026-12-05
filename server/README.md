@@ -118,7 +118,13 @@ Settings. The server then sends them to Telegram itself.
 
 Update the server when you update the app: the app says so at the top when the server
 is older, and Settings > Run on my VPS shows this command with a copy button. An older
-server lacks the newer charts and balance checks.
+server lacks the newer charts and balance checks, and the Odds tab needs 0.9.0 (0.9.1
+to take the Odds trader over when your setup moves to the server).
+
+`git pull` updates the branch your copy was cloned from. If the server's code came from
+another branch, fetch and switch to it first, for example
+`git fetch origin <branch> && git checkout <branch> && git pull`, then run the install
+script. Your data, keys and pairing stay as they are.
 
 When you stop or update the server, trading pauses and carries on when it starts
 again. Open positions keep their stop-loss and take-profit orders on Bybit

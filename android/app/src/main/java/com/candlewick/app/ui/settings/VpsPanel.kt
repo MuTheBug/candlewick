@@ -136,7 +136,9 @@ private fun Pairing(state: AppState) {
     }
 
     found?.let { (cfg, info) ->
-        val tradingHere = state.autoRunning || state.runnerRunning || state.keepRunning
+        val tradingHere = state.autoRunning || state.runnerRunning || state.keepRunning || state.oddsRunning || state.oddsKeepRunning
+        val oddsHere = state.oddsRunning || state.oddsKeepRunning
+        val oddsMoves = !com.candlewick.app.core.ServerVersion.older(info.version, com.candlewick.app.core.ServerVersion.MOVE_ODDS)
         var move by remember { mutableStateOf(true) }
         var working by remember { mutableStateOf(false) }
         AlertDialog(
@@ -154,6 +156,8 @@ private fun Pairing(state: AppState) {
                     SwitchRow("Move this phone's setup there", move, { move = it },
                         subtitle = "Settings, API keys, strategies and Lab results" +
                             (if (tradingHere) ". Trading moves too: this phone stops and the server carries on." else ".") +
+                            (if (oddsHere && !oddsMoves) " The Odds trader stops here: this server is older than " +
+                                "${com.candlewick.app.core.ServerVersion.MOVE_ODDS}, so start it there after updating the server." else "") +
                             (if (info.trading) " The server's own setup is replaced and its trading stops." else ""))
                     if (!move) Text(
                         (if (tradingHere) "This phone stops trading, so your account is not traded from two places. " else "") +
@@ -173,7 +177,7 @@ private fun Pairing(state: AppState) {
                         working = true
                         scope.launch {
                             if (move) {
-                                val err = VpsSetup.moveToServer(cfg, replace = info.trading)
+                                val err = VpsSetup.moveToServer(cfg, replace = info.trading, serverVersion = info.version)
                                 if (err.isNotEmpty()) {
                                     working = false
                                     found = null
@@ -183,6 +187,7 @@ private fun Pairing(state: AppState) {
                             } else if (tradingHere) {
                                 Repo.call("autoStop")
                                 Repo.call("runnerStop")
+                                Repo.call("oddsStopNow")
                             }
                             context.activity()?.let { VpsSetup.useServer(it, cfg) }
                         }

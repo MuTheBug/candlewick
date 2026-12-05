@@ -57,6 +57,8 @@ public:
     // The files that make up the user's setup, relative to the init() folder
     // (moved from a phone to the VPS; the server accepts only these).
     static const std::vector<std::string>& setupFiles();
+    // The Odds trader's files among them (a server older than 0.9.1 refuses those).
+    static bool isOddsSetupFile(const std::string& rel);
 
     // Stops for good (the server shuts down or restarts): trading pauses
     // without forgetting that it was on, so the next start carries on, and
@@ -140,7 +142,7 @@ private:
     void saveAiTradeJob();
     void saveSessionIfChanged();
     nlohmann::json scanJson(const bt::ScanResult& scan) const;
-    nlohmann::json exportSetup();
+    nlohmann::json exportSetup(bool withOdds);
     void notice(const std::string& text, bool ok = true);
 
     // Chart (computed on the engine thread).

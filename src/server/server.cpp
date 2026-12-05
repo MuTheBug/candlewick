@@ -351,6 +351,8 @@ std::string Server::summaryJson() {
         o["auto"] = st.value("auto", json::object());
         o["runner"] = st.value("runner", json::object());
         o["keepRunning"] = st.value("keepRunning", false);
+        o["odds"] = st.value("odds", json::object());
+        o["aiEnabled"] = st.value("aiEnabled", true);
         o["equity"] = st.value("account", json::object()).value("equity", 0.0);
         o["positions"] = st.value("positions", json::array()).size();
         o["marketError"] = st.value("marketError", std::string());
@@ -393,8 +395,9 @@ Response Server::importSetup(const Request& r) {
         if (std::find(allowed.begin(), allowed.end(), it.key()) == allowed.end()) return error(400, "unexpected file " + it.key());
         if (!it.value().is_string()) return error(400, "bad file " + it.key());
     }
-    // Never replace a setup that is trading here without the phone saying so.
-    const bool tradingHere = readFile(root_ + "/data/candlewick/keep_running.json").has_value();
+    // Never replace a setup that is trading here (the Auto Trader or the Odds trader) without the phone saying so.
+    const bool tradingHere = readFile(root_ + "/data/candlewick/keep_running.json").has_value() ||
+                             readFile(root_ + "/data/candlewick/odds_keep_running.json").has_value();
     if (tradingHere && !j.value("replace", false))
         return error(409, "the VPS is trading right now; stop it there first, or replace its setup");
 
@@ -410,7 +413,11 @@ Response Server::importSetup(const Request& r) {
             // Restart anyway: the engine starts with what is there.
         }
     }
+    // What was not running on the phone does not run here either. The Odds trader's saved
+    // markets and trades stay: started again, it manages the trades it opened.
     if (!files.contains("data/candlewick/keep_running.json")) std::remove((root_ + "/data/candlewick/keep_running.json").c_str());
+    if (!files.contains("data/candlewick/odds_keep_running.json"))
+        std::remove((root_ + "/data/candlewick/odds_keep_running.json").c_str());
     Response res = jsonResponse(200, {{"ok", true}, {"restarting", true}});
     res.close = true;
     std::vector<std::string> args = argv_;

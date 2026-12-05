@@ -402,8 +402,8 @@ take-profit fills as a market order, a little dearer than the resting limit orde
 counts. Most of a call's high hit rate is chance (the target is five times nearer than the stop), and
 the chart's record of about +0.17% a call after costs (8 coins, 2024-2026) was mixed per coin:
 nothing promises that the next call comes true. An Odds watch started with 0.8.0 carries on as the
-Odds trader. On a VPS the Odds tab needs server 0.9.0 or later; it offers the update command when
-the server is older.
+Odds trader. On a VPS the Odds tab needs server 0.9.0 or later (0.9.1 to move it there with your
+setup); it offers the update command when the server is older.
 
 ## When Buy or Sell says the balance is zero
 
@@ -437,7 +437,9 @@ Isolated-margin accounts are read from the USDT balance, the only margin there.
 **When the VPS server is older than the app**, the bar at the top says so, and Settings > Run on my VPS
 shows the command that updates it (`cd candlewick && git pull && sudo sh server/install.sh`), with a
 copy button. Until then, charts the server does not have yet (Compass needs 0.6.0, Odds 0.7.0) say "update VPS" in
-the chart menu instead of switching to another chart.
+the chart menu instead of switching to another chart, and the Odds tab needs 0.9.0. Server 0.9.1 also
+takes the Odds trader over when the setup moves there (and hands it back), puts it in the VPS
+notification's status line, and stops it with the notification's **Stop trading on the VPS**.
 
 ## Install
 
@@ -468,8 +470,10 @@ signal interrupts nothing; the app catches up when it is back.
    **Connect**. Or scan the QR code with the phone's camera and open the link.
 3. The app shows the server, its version and whether Bybit can be reached from it, and offers to
    move this phone's setup there (settings, API keys, strategies and Lab results). If the phone is
-   trading, the trading moves too: the phone stops at the moment it hands over, so your account is
-   never traded from two places. The app then restarts on the server.
+   trading, the trading moves too, the Odds trader included (server 0.9.1 or later; an older server
+   cannot take it, so it stops on the phone and you start it on the server after updating it): the
+   phone stops at the moment it hands over, so your account is never traded from two places. The
+   app then restarts on the server.
 
 From then on, a line at the top of the screen (and a **VPS** chip) says whether the server is
 online. Every screen works as before, and every command runs on the server. It is built for slow

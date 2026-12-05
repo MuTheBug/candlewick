@@ -40,8 +40,10 @@ object VpsSetup {
      * Sends this phone's setup to the server, which restarts with it. The phone's engine stops
      * trading as it hands over; if the server cannot take it, trading carries on here.
      */
-    suspend fun moveToServer(cfg: VpsConfig, replace: Boolean): String = withContext(Dispatchers.IO) {
-        val export = Repo.call("exportSetup")
+    suspend fun moveToServer(cfg: VpsConfig, replace: Boolean, serverVersion: String = ""): String = withContext(Dispatchers.IO) {
+        // A server older than 0.9.1 refuses the Odds trader's files: then it stops here, to be started there after an update.
+        val oddsMoves = !ServerVersion.older(serverVersion, ServerVersion.MOVE_ODDS)
+        val export = Repo.call("exportSetup", "odds" to oddsMoves)
         if (export.has("error")) return@withContext "This phone could not pack its setup: ${export.optString("error")}"
         val body = JSONObject().put("files", export.getJSONObject("files")).put("replace", replace)
         val r = RemoteClient(cfg).post("/v1/import", body.toString(), timeoutSec = 120)
@@ -49,7 +51,10 @@ object VpsSetup {
         val error = if (r.status == 409) "The server is trading right now" else r.error
         if (!export.optBoolean("trading")) return@withContext error
         suspend fun tradeHereAgain(): String {
-            Repo.call("resumeTrading", "env" to export.optInt("env"), "scanPairs" to export.optInt("scanPairs"))
+            // What was trading here before the move (an older engine says only "trading": the Auto Trader).
+            val auto = if (export.has("autoTrading")) export.optBoolean("autoTrading") else export.optBoolean("trading")
+            Repo.call("resumeTrading", "env" to export.optInt("env"), "scanPairs" to export.optBoolean("scanPairs", true),
+                "auto" to auto, "odds" to export.optBoolean("oddsTrading"))
             return "$error. Trading carries on on this phone."
         }
         // The request never left the phone, or the server said no: trading goes on here as before.

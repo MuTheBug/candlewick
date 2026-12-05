@@ -1311,12 +1311,14 @@ json Engine::handle(const json& req) {
         forgetKeepRunning();
         return ok();
     }
-    if (op == "exportSetup") return exportSetup();
+    // "odds": false when the other side is older than 0.9.1 and would refuse the Odds trader's files.
+    if (op == "exportSetup") return exportSetup(req.value("odds", true));
     if (op == "resumeTrading") {
         // Undoes exportSetup when the move to the VPS did not go through.
         TradeEnv env = static_cast<TradeEnv>(std::clamp(req.value("env", static_cast<int>(cfg_.env)), 0, 3));
         if (env != cfg_.env) switchEnv(env);
-        startAuto(req.value("scanPairs", true));
+        if (req.value("auto", true)) startAuto(req.value("scanPairs", true));
+        if (req.value("odds", false)) startOdds();
         return ok();
     }
     if (op == "aiTradePrepare") return aiTradePrepare(req.value("index", -1));
@@ -2125,21 +2127,34 @@ const std::vector<std::string>& Engine::setupFiles() {
         "data/candlewick/engine_session.json",   "data/candlewick/ai_trade.json",
         "data/candlewick/ai_history.json",       "data/candlewick/lab_result.json",
         "data/candlewick/scan_last.json",        "data/candlewick/journal.jsonl",
+        // The Odds trader (server 0.9.1 and later): on or off, and its markets and open trades.
+        "data/candlewick/odds_keep_running.json",
+        "data/candlewick/odds_state_paper.json", "data/candlewick/odds_state_demo.json",
+        "data/candlewick/odds_state_testnet.json", "data/candlewick/odds_state_live.json",
     };
     return files;
 }
 
-json Engine::exportSetup() {
-    // Hands trading over to the VPS: stop here first (without forgetting that it was on, which
-    // travels in keep_running.json), save everything, then return the files.
+bool Engine::isOddsSetupFile(const std::string& rel) {
+    return rel.find("/odds_") != std::string::npos;
+}
+
+json Engine::exportSetup(bool withOdds) {
+    // Hands trading over (to the VPS, or from it back to a phone): stop here first (without
+    // forgetting that it was on, which travels in keep_running.json and odds_keep_running.json),
+    // save everything, then return the files.
+    const char* where = platform_ == "server" ? "moved to the phone" : "moved to the VPS";
     std::optional<std::string> keep = readFile(keepRunningPath());
+    std::optional<std::string> oddsKeep = readFile(oddsKeepRunningPath());
     const bool trading = keepRunning_ || (auto_ && auto_->running());
-    stopAuto("moved to the VPS");
+    const bool oddsTrading = oddsKeepRunning_ || (odds_ && odds_->running());
+    stopAuto(where);
     if (odds_ || oddsKeepRunning_) {
-        // Its state does not travel to the VPS: it stops here (open trades keep their target and stop).
-        stopOdds("trading moved to the VPS");
+        // Its open trades keep their target and stop on the exchange meanwhile.
+        stopOdds(std::string("trading ") + where);
         forgetOddsKeepRunning();
-        logWarn("the Odds trader stopped: trading moved to the VPS; start it there");
+        if (!withOdds) logWarn(std::string("the Odds trader stopped: trading ") + where + "; the other side is too old to take it over, " +
+                               "start it there after updating");
     }
     runner_.stop("moved to the VPS");
     forgetKeepRunning();  // this phone must not resume: the VPS trades from now on
@@ -2150,19 +2165,24 @@ json Engine::exportSetup() {
     json files = json::object();
     size_t total = 0;
     for (const auto& rel : setupFiles()) {
-        std::optional<std::string> text = rel == "data/candlewick/keep_running.json" ? keep : readFile(filesDir_ + "/" + rel);
+        if (!withOdds && isOddsSetupFile(rel)) continue;
+        std::optional<std::string> text = rel == "data/candlewick/keep_running.json"        ? keep
+                                          : rel == "data/candlewick/odds_keep_running.json" ? oddsKeep
+                                                                                             : readFile(filesDir_ + "/" + rel);
         if (!text) continue;
         // Big extras (a Lab run on many bars, a long journal) stay behind on slow connections.
         const bool essential = rel.find("config/") == 0 || rel.find("auto_state_") != std::string::npos ||
-                               rel.find("keep_running") != std::string::npos || rel.find("paper_account") != std::string::npos;
+                               rel.find("odds_state_") != std::string::npos || rel.find("keep_running") != std::string::npos ||
+                               rel.find("paper_account") != std::string::npos;
         if (!essential && text->size() > 1'000'000) continue;
         total += text->size();
         files[rel] = *text;
     }
-    logInfo("setup exported for the VPS (" + std::to_string(files.size()) + " files, " + std::to_string(total / 1024) +
-            " KB" + (trading ? ", trading moves along" : "") + ")");
-    return {{"ok", true}, {"files", files}, {"trading", trading}, {"env", static_cast<int>(cfg_.env)},
-            {"scanPairs", autoScanPairs_}};
+    const bool oddsMoves = oddsTrading && withOdds;
+    logInfo(std::string("setup exported (") + where + ", " + std::to_string(files.size()) + " files, " + std::to_string(total / 1024) +
+            " KB" + (trading ? ", the Auto Trader moves along" : "") + (oddsMoves ? ", the Odds trader moves along" : "") + ")");
+    return {{"ok", true}, {"files", files}, {"trading", trading || oddsTrading}, {"autoTrading", trading},
+            {"oddsTrading", oddsTrading}, {"env", static_cast<int>(cfg_.env)}, {"scanPairs", autoScanPairs_}};
 }
 
 void Engine::saveLabResult() const {

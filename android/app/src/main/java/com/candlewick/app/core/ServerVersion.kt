@@ -16,6 +16,9 @@ object ServerVersion {
     /** The first server with the Odds trader as a trader of its own (its own tab, caps, risk up to 100%, AI off). */
     const val ODDS = "0.9.0"
 
+    /** The first server that takes over the Odds trader when the phone's setup moves there (and hands it back). */
+    const val MOVE_ODDS = "0.9.1"
+
     val app: String get() = BuildConfig.VERSION_NAME
 
     /** Dotted versions compared number by number: 0.5.0 < 0.6.0 < 0.10.0; missing parts count as 0. */

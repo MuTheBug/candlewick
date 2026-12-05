@@ -55,9 +55,10 @@ class TradingService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (Repo.remote) return startRemote(intent)
         if (intent?.action == ACTION_STOP) {
-            // The user ends trading: the engine forgets to resume it.
+            // The user ends trading: the engine forgets to resume it (the Odds trader too).
             Repo.send("autoStop")
             Repo.send("runnerStop")
+            Repo.send("oddsStopNow")
             Background.cancelKeepAlive(this)
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -119,9 +120,10 @@ class TradingService : Service() {
             }
         Background.scheduleKeepAlive(this)
         if (intent?.action == ACTION_STOP) {
-            // Stop trading on the server; the phone keeps listening for its updates.
+            // Stop trading on the server (the Odds trader too); the phone keeps listening for its updates.
             Repo.send("autoStop")
             Repo.send("runnerStop")
+            Repo.send("oddsStopNow")
             remoteText = "Stopping trading on your VPS..."
             refreshRemote()
         }

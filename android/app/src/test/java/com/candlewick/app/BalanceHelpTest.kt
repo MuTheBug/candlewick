@@ -88,6 +88,9 @@ class BalanceHelpTest {
         // The Odds trader on its own came with 0.9.0.
         assertTrue(ServerVersion.older("0.8.0", ServerVersion.ODDS))
         assertTrue(!ServerVersion.older("0.9.0", ServerVersion.ODDS))
+        // Moving the Odds trader to the VPS and back came with 0.9.1.
+        assertTrue(ServerVersion.older("0.9.0", ServerVersion.MOVE_ODDS))
+        assertTrue(!ServerVersion.older("0.9.1", ServerVersion.MOVE_ODDS))
     }
 
     @Test
