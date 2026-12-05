@@ -59,7 +59,7 @@ private val RISKS = listOf(0.25, 0.5, 1.0, 2.0)
 /**
  * An AI strategy -> rules the engine can run -> backtest with the Lab's
  * checks -> traded in the background by the Auto Trader until you stop it.
- * With [index] -1, the open chart's own calls (Compass, Tide or Proof): no AI,
+ * With [index] -1, the open chart's own calls (Odds, Compass, Tide or Proof): no AI,
  * just the backtest on this market and the same checks.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -160,6 +160,9 @@ fun AiTradeSheet(index: Int, state: AppState, beforeTrading: (() -> Unit) -> Uni
                 if (j.optString("chart") == "Compass") Text("It holds each call until the trend fades, days to weeks: few trades, " +
                     "mostly small losses and a few big wins. The stop is a wide safety net (8 ATR).", color = Palette.Dim,
                     style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+                if (j.optString("chart") == "Odds") Text("Each call aims at a near target with a far stop: most come true " +
+                    "within hours, and one broken call costs about five kept ones. It needs about 85% right to break even.",
+                    color = Palette.Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
                 val notes = j.optString("notes")
                 if (notes.isNotBlank()) {
                     SectionTitle("What the AI had to approximate")

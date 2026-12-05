@@ -507,6 +507,12 @@ void App::drawToolbar() {
                                       "the color of the call; each call's lane fills green or red against its entry.\n"
                                       "It follows the trend over 4 to 30 days, and a side only calls while its own\n"
                                       "past calls on this market paid (after fees and funding)");
+                if (t == ChartType::Odds)
+                    ImGui::SetTooltip("Calls that very likely come true: price touches a near target before a far\n"
+                                      "stop. A glow shows where price could reach within a day of each bar; each\n"
+                                      "call is a box from its target (green) to its stop (red) with how it ended.\n"
+                                      "It also shows how often the same call came true at every bar (chance)\n"
+                                      "and what its calls made after fees: a broken call costs about five kept ones");
                 if (t == ChartType::Proof)
                     ImGui::SetTooltip("Real candles read by evidence: fair value, a noise band, the trend state,\n"
                                       "candles faded by how little they say, signals graded by their own\n"

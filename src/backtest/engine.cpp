@@ -5,6 +5,7 @@
 #include <numeric>
 
 #include "core/util.hpp"
+#include "indicators/odds.hpp"
 
 namespace cw::bt {
 
@@ -91,6 +92,11 @@ double Evaluator::realAtr(size_t realBar) {
     return realBar < realAtr_.size() ? realAtr_[realBar] : kNaN;
 }
 
+double Evaluator::dayMove(size_t bar) {
+    if (dayMove_.size() != c_.size()) dayMove_ = odds::dayMoves(c_);
+    return bar < dayMove_.size() ? dayMove_[bar] : kNaN;
+}
+
 double Evaluator::atr(int period, size_t bar) {
     const ind::OutLine* l = line("atr", {static_cast<double>(period)}, 0);
     if (!l || bar >= l->v.size()) return kNaN;
@@ -117,6 +123,11 @@ bool tradeLevels(const Spec& s, Evaluator& ev, size_t i, bool isLong, double ent
             st = ext * (1 - dir * s.stop.value / 100.0);
             break;
         }
+        case StopRule::Type::Move: {
+            double m = ev.dayMove(i);
+            if (isNum(m) && m > 0) st = entry * std::exp(-dir * s.stop.value * m);
+            break;
+        }
     }
     if (!isNum(st) || (isLong ? st >= entry : st <= entry)) return false;
     double risk = std::fabs(entry - st);
@@ -131,6 +142,11 @@ bool tradeLevels(const Spec& s, Evaluator& ev, size_t i, bool isLong, double ent
             break;
         }
         case TargetRule::Type::Percent: tg = entry * (1 + dir * s.target.value / 100.0); break;
+        case TargetRule::Type::Move: {
+            double m = ev.dayMove(i);
+            if (isNum(m) && m > 0) tg = entry * std::exp(dir * s.target.value * m);
+            break;
+        }
     }
     if (tg != 0 && (isLong ? tg <= entry : tg >= entry)) tg = 0;
     if (tg < 0) tg = 0;

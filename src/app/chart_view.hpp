@@ -25,6 +25,7 @@
 #include "indicators/indicators.hpp"
 #include "indicators/proof.hpp"
 #include "indicators/compass.hpp"
+#include "indicators/odds.hpp"
 #include "indicators/pulse.hpp"
 #include "indicators/tide.hpp"
 #include "market/market_data.hpp"
@@ -112,6 +113,12 @@ private:
     // then the results, the call now and its record over them.
     void drawCompass(size_t i0, size_t i1, float halfW);
     void drawCompassMarks(size_t i0, size_t i1);
+    // The Odds chart: where price could reach within a day of each bar (a glow, brightest
+    // at the close, as wide as the typical day move), each call as a box from its target
+    // (green) to its stop (red), and the reach ahead of the last bar; then each call's
+    // chance and result, the call now and its record over them.
+    void drawOdds(size_t i0, size_t i1, float halfW);
+    void drawOddsMarks(size_t i0, size_t i1);
     void drawCrosshair(bool hoveredHere, bool bottom, bool pricePane);
     void setupX(bool bottom);
     bool chip(const char* text, float right, float bottom, bool active);
@@ -156,6 +163,7 @@ private:
     compass::Output compass_;     // Compass chart, for the bars in disp_
     compass::Luck compassLuck_;   // the same calls on shuffled moves
     std::string compassLuckKey_;  // series and bar count the luck baseline is for
+    odds::Output odds_;           // Odds chart, for the bars in disp_
 
     // View state shared by all panes.
     double xMin_ = 0, xMax_ = 1;

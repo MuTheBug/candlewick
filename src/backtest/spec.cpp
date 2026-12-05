@@ -125,6 +125,15 @@ std::string num(double v) {
     return fmt(v, std::fabs(v) < 1 ? 3 : 2);
 }
 
+// Like num, without trailing zeros: 1.5, 0.3.
+std::string numShort(double v) {
+    std::string s = num(v);
+    if (s.find('.') == std::string::npos) return s;
+    while (!s.empty() && s.back() == '0') s.pop_back();
+    if (!s.empty() && s.back() == '.') s.pop_back();
+    return s;
+}
+
 std::string operandText(const Operand& o) {
     std::string base;
     switch (o.kind) {
@@ -198,7 +207,10 @@ std::optional<Spec> parseSpec(const json& j, std::string* err) {
     if (j.contains("stop") && j["stop"].is_object()) {
         const auto& st = j["stop"];
         std::string t = st.value("type", std::string("atr"));
-        s.stop.type = t == "percent" ? StopRule::Type::Percent : t == "swing" ? StopRule::Type::Swing : StopRule::Type::Atr;
+        s.stop.type = t == "percent" ? StopRule::Type::Percent
+                      : t == "swing" ? StopRule::Type::Swing
+                      : t == "move"  ? StopRule::Type::Move
+                                     : StopRule::Type::Atr;
         s.stop.value = std::max(0.0, st.value("value", 2.0));
         s.stop.period = std::clamp(st.value("period", 14), 1, 500);
     }
@@ -208,6 +220,7 @@ std::optional<Spec> parseSpec(const json& j, std::string* err) {
         s.target.type = t == "none"      ? TargetRule::Type::None
                         : t == "atr"     ? TargetRule::Type::Atr
                         : t == "percent" ? TargetRule::Type::Percent
+                        : t == "move"    ? TargetRule::Type::Move
                                          : TargetRule::Type::R;
         s.target.value = std::max(0.0, tg.value("value", 2.0));
         s.target.period = std::clamp(tg.value("period", 14), 1, 500);
@@ -234,10 +247,14 @@ std::optional<Spec> parseSpec(const json& j, std::string* err) {
 }
 
 json toJson(const Spec& s) {
-    auto stopType = s.stop.type == StopRule::Type::Percent ? "percent" : s.stop.type == StopRule::Type::Swing ? "swing" : "atr";
+    auto stopType = s.stop.type == StopRule::Type::Percent ? "percent"
+                    : s.stop.type == StopRule::Type::Swing ? "swing"
+                    : s.stop.type == StopRule::Type::Move  ? "move"
+                                                           : "atr";
     auto tgType = s.target.type == TargetRule::Type::None      ? "none"
                   : s.target.type == TargetRule::Type::Atr     ? "atr"
                   : s.target.type == TargetRule::Type::Percent ? "percent"
+                  : s.target.type == TargetRule::Type::Move    ? "move"
                                                                : "r";
     return {{"name", s.name},
             {"direction", s.allowLong && s.allowShort ? "both" : s.allowLong ? "long" : "short"},
@@ -267,6 +284,7 @@ std::string describe(const Spec& s, bool withRisk) {
             out += "beyond the lowest low (long) / highest high (short) of the last " + std::to_string(s.stop.period) +
                    " bars" + (s.stop.value > 0 ? ", plus " + num(s.stop.value) + "%" : "");
             break;
+        case StopRule::Type::Move: out += numShort(s.stop.value) + " typical day moves from the entry"; break;
     }
     out += ".\nTake-profit: ";
     switch (s.target.type) {
@@ -274,6 +292,7 @@ std::string describe(const Spec& s, bool withRisk) {
         case TargetRule::Type::R: out += num(s.target.value) + " times the stop distance"; break;
         case TargetRule::Type::Atr: out += num(s.target.value) + " x ATR(" + std::to_string(s.target.period) + ")"; break;
         case TargetRule::Type::Percent: out += num(s.target.value) + "% from the entry"; break;
+        case TargetRule::Type::Move: out += numShort(s.target.value) + " typical day moves from the entry"; break;
     }
     out += ".\n";
     if (!s.exitLong.empty()) out += "Close a long early when " + groupText(s.exitLong) + ".\n";

@@ -28,6 +28,7 @@ const char* chartTypeName(ChartType t) {
         case ChartType::Pulse: return "Pulse";
         case ChartType::Tide: return "Tide";
         case ChartType::Compass: return "Compass";
+        case ChartType::Odds: return "Odds";
         case ChartType::Count: break;
     }
     return "?";
@@ -35,7 +36,7 @@ const char* chartTypeName(ChartType t) {
 
 const std::vector<ChartType>& chartTypeMenu() {
     static const std::vector<ChartType> order = {
-        ChartType::Compass, ChartType::Tide, ChartType::Pulse, ChartType::Proof,  ChartType::Candles,  ChartType::HollowCandles, ChartType::VolumeCandles,
+        ChartType::Odds,       ChartType::Compass, ChartType::Tide, ChartType::Pulse, ChartType::Proof,  ChartType::Candles,  ChartType::HollowCandles, ChartType::VolumeCandles,
         ChartType::HeikinAshi, ChartType::Renko, ChartType::Bars,         ChartType::Line,
         ChartType::StepLine, ChartType::Area,   ChartType::Baseline,
     };
@@ -213,6 +214,7 @@ Config loadConfig() {
             t.searchCompass = a.value("searchCompass", true);
             t.searchTide = a.value("searchTide", true);
             t.searchProof = a.value("searchProof", true);
+            t.searchOdds = a.value("searchOdds", true);
             t.scanPairs = a.value("scanPairs", true);
         }
         if (j.contains("alerts")) {
@@ -325,6 +327,7 @@ std::string serializeConfig(const Config& c) {
                       {"searchCompass", t.searchCompass},
                       {"searchTide", t.searchTide},
                       {"searchProof", t.searchProof},
+                      {"searchOdds", t.searchOdds},
                       {"scanPairs", t.scanPairs}};
     j["alerts"] = {{"telegramChatId", c.alerts.telegramChatId},
                    {"trades", c.alerts.trades},

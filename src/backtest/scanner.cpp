@@ -200,7 +200,7 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
     for (auto& spec : libraryStrategies()) {
         const std::string chart = chartSignalOf(spec);
         if ((chart == "compass" && !s.searchCompass) || (chart == "tide" && !s.searchTide) ||
-            (chart == "proof" && !s.searchProof))
+            (chart == "proof" && !s.searchProof) || (chart == "odds" && !s.searchOdds))
             continue;
         lib.push_back(std::move(spec));
     }

@@ -8,6 +8,7 @@
 #include "indicators/proof.hpp"
 #include "indicators/tide.hpp"
 #include "indicators/compass.hpp"
+#include "indicators/odds.hpp"
 
 namespace cw::ind {
 
@@ -815,6 +816,32 @@ std::vector<IndicatorDef> buildRegistry() {
                      o.fixedMax = 2.5;
                      return o;
                  }});
+    r.push_back({"odds", "Odds chances",
+                 "The chance (%) that a LONG or a SHORT call made at this bar's close comes true: price touches a target "
+                 "0.3 typical day moves away before a stop 1.5 day moves the other way. A side calls above its line "
+                 "(LONG 85.1%, SHORT 87.2%), only while its own paper record on these bars allows it (SHORT on and LONG "
+                 "off until 30 answered calls say otherwise), one call at a time. Call is +1 or -1 at the bar a call is "
+                 "made, 0 elsewhere.",
+                 Pane::Separate, {},
+                 [](const auto& c, const auto&, uint32_t col) {
+                     odds::Output oo = odds::compute(c);
+                     Output o;
+                     Series lo(oo.chanceLong.size()), sh(oo.chanceShort.size());
+                     for (size_t i = 0; i < lo.size(); ++i) {
+                         lo[i] = std::isfinite(oo.chanceLong[i]) ? oo.chanceLong[i] * 100.0 : kNaN;
+                         sh[i] = std::isfinite(oo.chanceShort[i]) ? oo.chanceShort[i] * 100.0 : kNaN;
+                     }
+                     o.lines.push_back(line("LONG chance", lo, col, 1.4f));
+                     o.lines.push_back(line("SHORT chance", sh, rgba(235, 95, 95), 1.4f));
+                     auto hidden = line("Call", odds::callSeries(oo), kGray);
+                     hidden.hidden = true;
+                     o.lines.push_back(std::move(hidden));
+                     const odds::Settings st;
+                     o.levels = {st.callLong * 100, st.callShort * 100};
+                     o.fixedMin = 60;
+                     o.fixedMax = 100;
+                     return o;
+                 }});
     r.push_back({"rsi", "Relative Strength Index", "Momentum oscillator 0-100; >70 overbought, <30 oversold.",
                  Pane::Separate, {{"Length", 14, 2, 500, true}},
                  [](const auto& c, const auto& p, uint32_t col) {
@@ -951,6 +978,7 @@ std::string label(const Instance& inst) {
         {"adx", "ADX"}, {"cci", "CCI"}, {"obv", "OBV"}, {"mfi", "MFI"}, {"willr", "%R"},
         {"psar", "SAR"}, {"vwap", "VWAP"}, {"ichimoku", "Ichimoku"}, {"supertrend", "Supertrend"},
         {"macd", "MACD"}, {"volume", "Vol"}, {"proof", "Proof"}, {"tide", "Tide"}, {"compass", "Compass"},
+        {"odds", "Odds"},
     };
     for (const auto& [id, name] : shortNames)
         if (inst.id == id) s = name;

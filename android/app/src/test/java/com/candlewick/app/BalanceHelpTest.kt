@@ -80,6 +80,8 @@ class BalanceHelpTest {
         assertTrue(!ServerVersion.hasChart("0.5.0", ChartType.Compass))
         assertTrue(ServerVersion.hasChart("0.6.0", ChartType.Compass))
         assertTrue(ServerVersion.hasChart("0.5.0", ChartType.Tide))
+        assertTrue(!ServerVersion.hasChart("0.6.1", ChartType.Odds))
+        assertTrue(ServerVersion.hasChart("0.7.0", ChartType.Odds))
     }
 
     @Test

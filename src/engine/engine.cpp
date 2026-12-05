@@ -554,19 +554,23 @@ json Engine::aiTradeStart(const json& j) {
     return pinStrategy(std::move(s));
 }
 
-// Auto-trade the open chart: the Compass chart's calls, the Tide chart's strong
-// turns or the Proof chart's strong signals, backtested with the Lab's checks on
-// this market and timeframe, then traded like an AI strategy (aiTradeStart).
+// Auto-trade the open chart: the Odds or Compass chart's calls, the Tide chart's
+// strong turns or the Proof chart's strong signals, backtested with the Lab's checks
+// on this market and timeframe, then traded like an AI strategy (aiTradeStart).
 json Engine::chartTradePrepare() {
     const ChartType type = cfg_.chart.type;
     const char* spec = type == ChartType::Compass ? bt::kCompassStrategy
                        : type == ChartType::Tide  ? bt::kTideStrategy
                        : type == ChartType::Proof ? bt::kProofStrategy
+                       : type == ChartType::Odds  ? bt::kOddsStrategy
                                                   : nullptr;
     if (!spec)
-        return {{"error", "Auto-trading a chart works on the Compass, Tide and Proof charts, which make their own calls. "
+        return {{"error", "Auto-trading a chart works on the Odds, Compass, Tide and Proof charts, which make their own calls. "
                           "For the other charts, the Lab tab backtests every built-in strategy on their bars."}};
-    const std::string chart = type == ChartType::Compass ? "Compass" : type == ChartType::Tide ? "Tide" : "Proof";
+    const std::string chart = type == ChartType::Compass ? "Compass"
+                              : type == ChartType::Tide  ? "Tide"
+                              : type == ChartType::Odds  ? "Odds"
+                                                         : "Proof";
     const std::string sym = md_->symbol();
     const int tf = md_->tfIndex();
     if (md_->category() != Category::Linear || !tradeInstrument(sym))
@@ -579,13 +583,17 @@ json Engine::chartTradePrepare() {
     }
     auto s = bt::libraryStrategy(spec);
     if (!s) return {{"error", std::string("missing built-in strategy: ") + spec}};
-    // Compass reads 30 days and switches each side by its own record: two years of bars.
+    // Compass and Odds read 30 days and switch each side by its own record: two years of bars.
     const double sec = kTimeframes[static_cast<size_t>(tf)].seconds;
     if (type == ChartType::Compass && sec < 900)
         return {{"error", "Compass calls last days to weeks: under 15 minutes a bar there is not enough history to "
                           "backtest them. Switch the chart to 15m or longer."}};
-    const int bars = type == ChartType::Compass ? static_cast<int>(std::clamp(2 * 365 * 86400.0 / sec, 3000.0, 20000.0))
-                                                : std::max(3000, cfg_.autoTrade.bars);
+    if (type == ChartType::Odds && sec < 900)
+        return {{"error", "Odds calls read the last 30 days: under 15 minutes a bar there is not enough history to "
+                          "backtest them. Switch the chart to 15m or longer (they were measured on 15m and 1h)."}};
+    const bool longHistory = type == ChartType::Compass || type == ChartType::Odds;
+    const int bars = longHistory ? static_cast<int>(std::clamp(2 * 365 * 86400.0 / sec, 3000.0, 20000.0))
+                                 : std::max(3000, cfg_.autoTrade.bars);
     const std::string marketRest = bybit::endpointsFor(cfg_.env).marketRest;
     if (aiTrade_.th.joinable()) aiTrade_.th.join();
     {
@@ -1393,6 +1401,7 @@ json Engine::settingsJson() const {
                   {"tailorPairs", a.tailorPairs}, {"fillUniverse", a.fillUniverse}, {"heikinAshi", a.searchHeikinAshi},
                   {"renko", a.searchRenko}, {"volume", a.searchVolume}, {"pulse", a.searchPulse},
                   {"compass", a.searchCompass}, {"tide", a.searchTide}, {"proof", a.searchProof},
+                  {"odds", a.searchOdds},
                   {"scanPairs", auto_ && auto_->running() ? autoScanPairs_ : a.scanPairs}}},
         {"chart", {{"type", static_cast<int>(cfg_.chart.type)}, {"showVolume", cfg_.chart.showVolume},
                    {"showPositions", cfg_.chart.showPositions}, {"showBacktestTrades", cfg_.chart.showBacktestTrades},
@@ -1474,6 +1483,7 @@ void Engine::applySettings(const json& j) {
         A.searchCompass = a.value("compass", A.searchCompass);
         A.searchTide = a.value("tide", A.searchTide);
         A.searchProof = a.value("proof", A.searchProof);
+        A.searchOdds = a.value("odds", A.searchOdds);
         const bool running = auto_ && auto_->running();
         bool scan = a.value("scanPairs", running ? autoScanPairs_ : A.scanPairs);
         A.scanPairs = scan;
@@ -2185,6 +2195,52 @@ void Engine::rebuildChart() {
                     {"forming", forming}};
     }
 
+    // The Odds chart: calls very likely to come true (a near target before a far stop),
+    // how often they did, and how often the same call came true at every bar.
+    json oddsJ = nullptr;
+    if (s.type == ChartType::Odds && n > 0) {
+        const double barSec = md_->timeframe().seconds;
+        // It reads 30 days and judges each side on its calls before now: up to a year of bars.
+        const double want = std::clamp(86400.0 / barSec * 365, 3000.0, 12000.0);
+        if (static_cast<double>(c.size()) < want && !md_->loading() && !md_->historyExhausted()) md_->loadOlder();
+        const bool forming = disp.back().t + barSec > nowSeconds();
+        odds::Settings os;
+        if (md_->category() == Category::Spot) os.fundingPct8h = 0;
+        odds::Output oo = odds::compute(disp, barSec, os, forming);
+        size_t moveOff = f.data.size();
+        for (float v : oo.move) f.data.push_back(std::isfinite(v) ? std::round(v * 1e5) / 1e5 : NAN);
+        size_t longOff = f.data.size();
+        for (float v : oo.chanceLong) f.data.push_back(std::isfinite(v) ? std::round(v * 1000.0) / 1000.0 : NAN);
+        size_t shortOff = f.data.size();
+        for (float v : oo.chanceShort) f.data.push_back(std::isfinite(v) ? std::round(v * 1000.0) / 1000.0 : NAN);
+        auto r2 = [](double v) { return std::round(v * 100.0) / 100.0; };
+        auto r3 = [](double v) { return std::round(v * 1000.0) / 1000.0; };
+        json calls = json::array();
+        int nowIdx = -1;
+        for (size_t j = 0; j < oo.calls.size(); ++j) {
+            const auto& k = oo.calls[j];
+            if (!k.shown) continue;
+            if (static_cast<int>(j) == oo.nowCall) nowIdx = static_cast<int>(calls.size());
+            calls.push_back({{"side", k.side}, {"start", k.start}, {"end", k.end}, {"entry", k.entry}, {"target", k.target},
+                             {"stop", k.stop}, {"chance", r3(k.chance)}, {"result", k.result}, {"open", k.open},
+                             {"exit", k.exit}, {"pct", r2(k.pnlPct)}});
+        }
+        auto rec = [&](const odds::Record& r) {
+            return json{{"calls", r.calls}, {"kept", r.kept}, {"broken", r.broken}, {"ended", r.ended}, {"avg", r2(r.avgPct)},
+                        {"sum", r2(r.sumPct)}, {"t", r2(r.t)}, {"chance", r3(r.avgChance)}};
+        };
+        oddsJ = {{"move", moveOff}, {"long", longOff}, {"short", shortOff}, {"calls", calls}, {"now", oo.now},
+                 {"nowCall", nowIdx}, {"record", rec(oo.record)}, {"longs", rec(oo.longs)}, {"shorts", rec(oo.shorts)},
+                 {"longOn", oo.longOn}, {"shortOn", oo.shortOn},
+                 {"chanceAll", {{"long", r3(oo.chanceAllLong)}, {"short", r3(oo.chanceAllShort)},
+                                {"racesLong", oo.racesLong}, {"racesShort", oo.racesShort}}},
+                 {"verdict", oo.verdict}, {"reason", oo.reason}, {"warm", oo.warmBars},
+                 {"targetMoves", os.targetMoves}, {"stopMoves", os.stopMoves}, {"callLong", os.callLong},
+                 {"callShort", os.callShort}, {"taker", os.takerPct}, {"maker", os.makerPct}, {"slip", os.slipPct},
+                 {"funding", os.fundingPct8h}, {"maxDays", os.maxDays}, {"minCalls", os.minCalls},
+                 {"proveT", os.proveT}, {"forming", forming}};
+    }
+
     // Pulse candles: per candle, how it moved (conviction), the volume it took
     // (effort), how full it is, and how many real candles and seconds it took.
     json pulseJ = nullptr;
@@ -2340,6 +2396,7 @@ void Engine::rebuildChart() {
                    {"pulse", pulseJ},
                    {"tide", tideJ},
                    {"compass", compassJ},
+                   {"odds", oddsJ},
                    {"last", md_->lastPrice()}};
     f.header = header.dump(-1, ' ', false, json::error_handler_t::replace);
     {

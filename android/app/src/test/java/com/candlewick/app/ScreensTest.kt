@@ -460,6 +460,123 @@ class ScreensTest {
     }
 
     @Test
+    fun a31_odds_chart() {
+        // A clean picture: the indicators earlier tests added are hidden until a33 shows them again.
+        setIndicatorsVisible(false)
+        call("setChart", "type" to 14)
+        runBlocking { Repo.loadSettings() }
+        show(Tab.Chart)
+        // Odds reads 30 days and judges each side on up to a year of its calls: it loads that much history.
+        compose.waitUntil(120_000) { Repo.chart.value?.let { it.odds != null && it.n >= 8000 && !it.loading } == true }
+        settle(3000)
+        val f = Repo.chart.value!!
+        val o = f.odds!!
+        assertTrue("warm-up ${o.warm} bars", o.warm in 300 until f.n)
+        assertTrue(f.chanceLong(f.n - 1).isFinite() && f.chanceShort(f.n - 1).isFinite() && f.oddsMove(f.n - 1) > 0)
+        assertTrue((0 until o.warm).all { f.chanceLong(it).isNaN() && f.chanceShort(it).isNaN() })
+        // One call at a time, each a near target before a far stop on its side, answered where it says.
+        assertTrue(o.calls.isNotEmpty())
+        assertTrue(o.calls.all { it.side == 1 || it.side == -1 })
+        assertTrue(o.calls.zipWithNext().all { (a, b) -> a.end <= b.start })
+        assertTrue(o.calls.dropLast(1).none { it.open })
+        for (k in o.calls) {
+            assertTrue(k.side * (k.target - k.entry) > 0 && k.side * (k.entry - k.stop) > 0)
+            assertTrue(kotlin.math.abs(k.stop - k.entry) > 4 * kotlin.math.abs(k.target - k.entry))
+            assertTrue(k.chance >= (if (k.side > 0) o.callLong else o.callShort) - 1e-3)
+            if (k.result > 0) assertEquals(k.target, k.exit, k.entry * 1e-6)
+            if (k.result < 0) assertEquals(k.stop, k.exit, k.entry * 1e-6)
+        }
+        assertEquals(o.now, o.calls.lastOrNull()?.takeIf { it.open }?.side ?: 0)
+        assertEquals(o.now != 0, o.open != null)
+        assertTrue(o.verdict.isNotEmpty() && o.reason.isNotEmpty())
+        assertTrue(o.chanceAllShort in 0.5..1.0 && o.chanceAllLong in 0.5..1.0)
+        assertEquals(o.record.calls, o.calls.count { !it.open })
+        assertEquals(o.record.kept, o.calls.count { !it.open && it.result > 0 })
+        println("odds: ${o.calls.size} calls, record ${o.record}, longs ${o.longs} on=${o.longOn}, shorts ${o.shorts} " +
+            "on=${o.shortOn}, chance alone long ${o.chanceAllLong} short ${o.chanceAllShort}; ${o.verdict}: ${o.reason}")
+        compose.onAllNodesWithText("calls ·", substring = true).onFirst().assertExists()
+        compose.onRoot().captureRoboImage("screens/34_odds_chart.png")
+        compose.onAllNodesWithText("How it works").onFirst().performClick()
+        settle(2500)
+        compose.onAllNodesWithText("CHANCE ALONE").onFirst().assertExists()
+        compose.onAllNodesWithText("needs no skill", substring = true).onFirst().assertExists()
+        captureScreenRoboImage("screens/35_odds_explained.png")
+    }
+
+    @Test
+    fun a32_odds_call() {
+        val f = Repo.chart.value
+        val o = f?.odds
+        assumeTrue("no Odds chart", f != null && o != null)
+        assumeTrue("no call on the Odds chart", o!!.calls.isNotEmpty())
+        // Tap a call's result mark the way a finger does: its card opens.
+        val pick = androidx.compose.runtime.mutableStateOf<Pair<Double, Boolean>?>(null)
+        compose.setContent {
+            CandlewickTheme {
+                androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides
+                    com.candlewick.app.ui.theme.Palette.Text) {
+                    com.candlewick.app.ui.chart.ChartScreen(Repo.state.value, {}, {}, {}, {}, {}, pick = pick)
+                }
+            }
+        }
+        settle(3000)
+        fun marks() = com.candlewick.app.ui.chart.ChartTaps.last?.list.orEmpty()
+            .filter { it.second is com.candlewick.app.core.OddsCall }
+        if (marks().isEmpty()) compose.onRoot().captureRoboImage("screens/36_odds_call.png")  // makes sure it has drawn
+        // A finished call whose mark is clear of the others, so the finger lands on it.
+        val all = marks()
+        val target = all.lastOrNull { (at, k) ->
+            !(k as com.candlewick.app.core.OddsCall).open && all.none { (b, g) -> g != k && (b - at).getDistance() < 70f }
+        } ?: all.lastOrNull()
+        assertNotNull("the Odds chart drew no call to tap", target)
+        compose.onNodeWithTag("chart").performTouchInput { click(target!!.first) }
+        settle(1500)
+        val tapped = target!!.second as com.candlewick.app.core.OddsCall
+        assertEquals(f!!.t(tapped.start) to (tapped.side > 0), pick.value)
+        compose.onAllNodesWithText("Made", substring = true).onFirst().assertExists()
+        compose.onAllNodesWithText("before the stop", substring = true).onFirst().assertExists()
+        compose.onRoot().captureRoboImage("screens/36_odds_call.png")
+    }
+
+    @Test
+    fun a33_odds_auto_trade() {
+        assumeTrue("no Odds chart", Repo.chart.value?.odds != null)
+        // Auto-trade this chart: its calls backtested on this market with the Lab's checks, no AI involved.
+        compose.setContent { CandlewickTheme { AiTradeSheet(-1, Repo.state.value, beforeTrading = { it() }, onOpenAuto = {}) {} } }
+        settle(1000)
+        assertTrue(waitFor(300_000) { call("aiTrade").let { !it.optBoolean("busy") && (it.has("result") || it.optString("error").isNotEmpty()) } })
+        val j = call("aiTrade")
+        assertEquals("Odds", j.optString("chart"))
+        assertEquals("", j.optString("error"))
+        assertEquals("Odds calls (target 0.3, stop 1.5 day moves)", j.optJSONObject("result")?.optString("name"))
+        println("odds auto-trade: ${j.optJSONObject("result")?.optString("verdict")}")
+        settle(3000)
+        compose.onAllNodesWithText("Auto-trade the Odds chart").onFirst().assertExists()
+        captureScreenRoboImage("screens/37_odds_auto_trade.png")
+        call("setChart", "type" to 0)  // back to ordinary candles for the next run
+        setIndicatorsVisible(true)
+    }
+
+    private fun setIndicatorsVisible(on: Boolean) {
+        val list = call("settings").optJSONObject("chart")?.optJSONArray("indicators") ?: return
+        for (i in 0 until list.length()) call("updateIndicator", "uid" to list.getJSONObject(i).optInt("uid"), "visible" to on)
+        runBlocking { Repo.loadSettings() }
+    }
+
+    @Test
+    fun a34_odds_menu_with_an_older_vps() {
+        // A VPS on 0.6.1 has Compass but not Odds: only the Odds tile says "update VPS".
+        compose.setContent {
+            CandlewickTheme { ChartTypeSheet(Repo.settings.value?.optJSONObject("chart"), remote = true, serverVersion = "0.6.1") {} }
+        }
+        settle(1500)
+        assertEquals(1, compose.onAllNodesWithText("update VPS").fetchSemanticsNodes().size)
+        compose.onAllNodesWithText("Odds").onFirst().performClick()
+        settle(1500)
+        compose.onAllNodesWithText("Update the server on your VPS").onFirst().assertExists()
+    }
+
+    @Test
     fun a29_balance_help() {
         // Buy or Sell with no money to trade with: the ticket says why and offers the fix.
         val s = Repo.state.value
@@ -548,7 +665,7 @@ class ScreensTest {
             // Only the paired key and token get in.
             val (good, err) = runBlocking { VpsSetup.check(cfg) }
             assertNotNull(err, good)
-            assertEquals("0.6.1", good!!.version)
+            assertEquals("0.7.0", good!!.version)
             val wrongPin = runBlocking { VpsSetup.check(cfg.copy(pin = "A".repeat(43))) }
             assertEquals(PinnedTrust.MISMATCH, wrongPin.second)
             val wrongToken = runBlocking { VpsSetup.check(cfg.copy(token = "B".repeat(43))) }

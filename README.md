@@ -19,11 +19,46 @@ same engine and a touch interface: see [android/README.md](android/README.md).
 **Charts**
 - Every Bybit market: Spot, USDT perpetuals and inverse contracts, with symbol search.
 - All 13 Bybit timeframes: 1m, 3m, 5m, 15m, 30m, 1h, 2h, 4h, 6h, 12h, 1D, 1W, 1M.
-- Fourteen chart types: **Compass**, **Tide**, **Pulse** and **Proof** (below), candles, hollow candles, volume candles,
+- Fifteen chart types: **Odds**, **Compass**, **Tide**, **Pulse** and **Proof** (below), candles, hollow candles, volume candles,
   Heikin Ashi, Renko (ATR or fixed box size, set with **Box...**), OHLC bars, line, step line, area,
   baseline.
 - **Full screen** (toolbar button or F11): the chart alone, with the window in full screen. Esc
   leaves.
+- The **Odds chart** makes calls that are very likely to come true and says how likely, in big
+  letters: **SHORT 88%**, **LONG 86%**, or **NEUTRAL** with the reason. A call is a promise made at
+  a bar's close: price touches a near target (0.3 of a typical day's move from the entry) before a
+  far stop (1.5 day moves the other way). The typical day move is the standard deviation of the
+  bar-to-bar moves over the last 7 days, scaled to a day. The chart has no candles. Around each close
+  a glow is as bright as the chance that price touches that level within a day, and past the last
+  bar the glow shows where price can reach next. Each call is drawn as a green box from its entry to
+  its target and a faint red one to its stop, with its chance where it was made. Where it ended, a
+  tick means it came true, a cross that the stop came first, and a dash that neither happened
+  within 7 days. Each call's chance comes from seven readings in units of the market's own noise:
+  the trend over 4 to 30 days, where price sits in its 7-day range, the moves over the last bar, 4
+  bars and a day, the volume, and the last day's noise. A model fitted on 2020-2023 turns them into a
+  chance, and a side calls when its chance is in the top tenth (86% for LONG, 88% for SHORT). One
+  call is shown at a time. It is **strict** like Compass: every candidate call is paper-traded,
+  with the target as a resting limit order, the stop as a market order with 0.05% slippage,
+  0.055% taker fees, and funding. After 30 answered paper calls a side switches on at an evidence of
+  +1 and off at -1; until then SHORT is on and LONG is off. The box above the chart compares its
+  record with **chance alone**: how often the same target and stop came true at every bar.
+  It was measured on 8 coins (Binance futures 1h, 2024-2026, which played no part in the fitting;
+  its record started fresh on 1 January 2024). Its calls came true 86% of the time (3,105 calls),
+  against 84% for the same SHORT call at any bar and 82% for LONG. After fees they made about +0.17%
+  a call: +0.06% in 2024, +0.19% in 2025 and +0.24% in 2026. Per coin it was mixed: it lost on XRP
+  and BNB. On 15m bars (5 coins), 86% came true against 84.5% by chance, +0.15% a call. On 4h bars
+  it barely paid. Half the calls were answered within about 8 hours and 9 in 10 within 2 days. Any
+  start from January 2024 onwards gave the same result. A record started in late 2023, inside the
+  fitting years, was worse: LONG calls looked good there, switched on, and then lost in 2024 (85%
+  came true, about +0.11% a call). In the app the record starts within the last year of history.
+  **Most of that hit rate is chance**: the target is five times closer than the stop, so a call
+  that comes true earns about a fifth of what a broken one costs, and the chart must be right about
+  85% of the time just to break even. Nothing promises that the next call comes true.
+
+  ![The Odds chart on the desktop: a blue glow around each close, green target boxes and faint red stop boxes for each call, the chance of each call, ticks and crosses where calls ended, and the summary with the call now, the chart's record and chance alone](docs/odds-chart.png)
+
+  <sub>The desktop Odds chart on real BTCUSDT 1h history (Binance futures), shifted in time so that the last bar is today, rendered from its draw lists.</sub>
+
 - The **Compass chart** says one word in big letters, **LONG**, **SHORT** or **NEUTRAL**, with what the
   call has made so far. For every bar it takes the move over the last 4, 7, 14 and 30 days, each
   divided by the market's normal noise over that span (an EWMA of squared returns, known at that
@@ -120,7 +155,7 @@ same engine and a touch interface: see [android/README.md](android/README.md).
 - Your positions, stop-loss / take-profit, liquidation estimate, open orders and fills drawn on the chart.
 - A **Show...** menu hides anything you do not want to see: volume, legend, grid, crosshair, last
   price, each indicator, positions, fills, AI drawings and backtest trades, the summary box of the
-  Compass, Tide, Pulse and Proof charts, or **Clean chart** in one click.
+  Odds, Compass, Tide, Pulse and Proof charts, or **Clean chart** in one click.
 
 ![The Tide chart on the desktop: Tide bars, gray unless the bar's own move beat noise, under the tide line, turn markers, the plain-words summary with the turns' record against the luck check, and the spectrum of 15 time scales from 2h to 11 days](docs/tide-chart.png)
 
@@ -133,7 +168,7 @@ same engine and a touch interface: see [android/README.md](android/README.md).
 **25 indicators** (all parameters editable, any number of copies)
 - On the price chart: SMA, EMA, WMA, Hull MA, VWAP (daily), Bollinger Bands, Keltner Channels,
   Donchian Channels, Supertrend, Parabolic SAR, the Proof chart's fair value and noise band, Ichimoku Cloud.
-- In their own pane: Volume, Tide strength, Compass reading, RSI, MACD, Stochastic, Stochastic RSI, ATR, ADX/DMI, CCI,
+- In their own pane: Volume, Tide strength, Compass reading, Odds chances, RSI, MACD, Stochastic, Stochastic RSI, ATR, ADX/DMI, CCI,
   OBV, Money Flow Index, Williams %R.
 
 **Trading** (USDT perpetuals, one-way position mode)
@@ -156,7 +191,7 @@ same engine and a touch interface: see [android/README.md](android/README.md).
 **Strategy Lab** (toolbar button)
 - Backtests 100 built-in strategy variants (moving-average crosses, trend pullbacks, Supertrend,
   Donchian breakouts, RSI and Bollinger reversals, MACD, failed breakouts, the Proof chart's strong
-  signals, Tide turns (followed, faded, or strong ones only), the Compass chart's calls, trailing-stop and break-even
+  signals, Tide turns (followed, faded, or strong ones only), the Compass and Odds charts' calls, trailing-stop and break-even
   versions...) on up to 10,000 bars of the chart's symbol and timeframe.
 - Costs are charged like the exchange would: 0.055% taker fee per side, 0.02% slippage on every
   market fill (0.05% on pairs trading under 100M a day), extra slippage on stop-loss fills in
@@ -215,10 +250,10 @@ same engine and a touch interface: see [android/README.md](android/README.md).
   a later start line up with the full history's again within at most 15 candles on the histories
   above, so the recent ones do not change). Every bar type can be switched off in the window (**Bars:**) or in the terminal.
   The charts that make their own calls are searched too, as strategies on every timeframe and bar
-  type: the Compass chart's calls, the Tide chart's turns and the Proof chart's strong signals (the
+  type: the Odds and Compass charts' calls, the Tide chart's turns and the Proof chart's strong signals (the
   window's **Charts:** switches; line, area and the other candle styles draw the same candles, so
   every chart type is covered). Compass calls last days to weeks, so on short timeframes the scan's
-  history may hold too few of them to pass the checks. The luck bar is the best
+  history may hold too few of them to pass the checks. Odds calls need 15m bars or longer. The luck bar is the best
   result the same search reaches on shuffled prices, so searching more does not let more luck
   through: on 150 random-price coins, 6.7% got a "validated" pick with candles alone and 8.0% with
   candles, Heikin-Ashi and Renko together. That also means about 1 pair in 13 can pass by luck, which is what the
@@ -318,9 +353,9 @@ execution result is written to `journal.jsonl`.
 
 ## Android
 
-The `android/` folder holds Candlewick for Android: charts (all thirteen chart types, including
-the Tide chart, pulse candles, the Proof chart and equal-volume candles, in full screen and
-landscape if you like), Paper / Demo / Testnet / Live trading, the Strategy Lab and
+The `android/` folder holds Candlewick for Android: charts (all fifteen chart types, including
+the Odds, Compass and Tide charts, pulse candles, the Proof chart and equal-volume candles, in full
+screen and landscape if you like), Paper / Demo / Testnet / Live trading, the Strategy Lab and
 the Auto Trader running in the background, built on the same C++ engine as this app with a Kotlin +
 Jetpack Compose interface. It opens where you left off: the screen, your forms, each chart's
 position, the Lab's results and a Lab run that was interrupted. Claude is used through the Anthropic API with your key, since the Claude Code CLI

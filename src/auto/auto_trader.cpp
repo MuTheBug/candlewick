@@ -102,6 +102,7 @@ bt::ScanSettings scanSettingsFrom(const Config& cfg) {
     s.searchCompass = a.searchCompass;
     s.searchTide = a.searchTide;
     s.searchProof = a.searchProof;
+    s.searchOdds = a.searchOdds;
     s.bars = a.bars;
     s.universe = a.universe;
     s.minTurnoverMillions = a.minTurnoverMillions;

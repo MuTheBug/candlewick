@@ -14,15 +14,17 @@ namespace cw::bt {
 std::vector<Spec> libraryStrategies();
 
 // The strategies that trade a signal chart's own calls: the Compass chart's
-// calls, the Tide chart's strong turns and the Proof chart's strong signals.
+// calls, the Tide chart's strong turns, the Proof chart's strong signals and
+// the Odds chart's calls.
 inline constexpr const char* kCompassStrategy = "Compass calls (LONG, SHORT or out)";
 inline constexpr const char* kTideStrategy = "Tide strong turns (evidence 2, out after 10 bars)";
 inline constexpr const char* kProofStrategy = "Proof chart strong signals (evidence 2)";
+inline constexpr const char* kOddsStrategy = "Odds calls (target 0.3, stop 1.5 day moves)";
 
 // A library strategy by its name (nullopt if there is none).
 std::optional<Spec> libraryStrategy(const std::string& name);
 
-// The signal chart a strategy reads: "compass", "tide", "proof" (its
+// The signal chart a strategy reads: "compass", "tide", "proof", "odds" (its
 // indicator id) or "" when it reads none of them.
 std::string chartSignalOf(const Spec& s);
 

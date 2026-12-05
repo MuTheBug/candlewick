@@ -30,14 +30,18 @@ enum class ChartType(val id: Int, val label: String, val hint: String) {
     Tide(12, "Tide", "Tide bars instead of candles: grey unless the bar's own move beat noise. Under them, the trend at " +
         "every time scale at once, from minutes to months"),
     Compass(13, "Compass", "LONG, SHORT or NEUTRAL and what its calls made: a pearl at every close in the color of the " +
-        "call. A side only calls while its own past calls on this market paid");
+        "call. A side only calls while its own past calls on this market paid"),
+    Odds(14, "Odds", "Calls made at a close that are very likely to come true: price touches a near target before a far " +
+        "stop. No candles: a glow shows where price can reach within a day, each call shows its chance, and a tick or a " +
+        "cross shows how it ended");
 
-    /** Compass, Tide, Pulse and Proof have a summary box above the chart. */
-    val hasSummary get() = this == Proof || this == Pulse || this == Tide || this == Compass
+    /** Odds, Compass, Tide, Pulse and Proof have a summary box above the chart. */
+    val hasSummary get() = this == Proof || this == Pulse || this == Tide || this == Compass || this == Odds
 
     companion object {
         fun of(i: Int) = entries.firstOrNull { it.id == i } ?: Candles
-        val menu = listOf(Compass, Tide, Pulse, Proof, Candles, Hollow, Volume, HeikinAshi, Renko, Bars, Line, Step, Area, Baseline)
+        val menu = listOf(Odds, Compass, Tide, Pulse, Proof, Candles, Hollow, Volume, HeikinAshi, Renko, Bars, Line, Step, Area,
+            Baseline)
     }
 }
 
@@ -454,6 +458,65 @@ class CompassData(
     }
 }
 
+/** What a set of Odds calls did: answered or ended ones, how many came true, broke or ran out of time, after costs. */
+data class OddsRecord(val calls: Int = 0, val kept: Int = 0, val broken: Int = 0, val ended: Int = 0, val avg: Double = 0.0,
+                      val sum: Double = 0.0, val t: Double = 0.0, val chance: Double = 0.0) {
+    val rate get() = if (calls > 0) kept.toDouble() / calls else 0.0
+}
+
+/**
+ * One Odds call: made at the close of [start] at [entry], "price touches [target] before [stop]", with the [chance] it
+ * was given (0-1). [result] +1 kept, -1 broken, 0 ended unanswered (or still [open]); [end] is the bar it was answered
+ * in (the last bar while open), [exit] the price, [pct] what it made after costs.
+ */
+data class OddsCall(val side: Int, val start: Int, val end: Int, val entry: Double, val target: Double, val stop: Double,
+                    val chance: Double, val result: Int, val open: Boolean, val exit: Double, val pct: Double)
+
+/** The Odds chart: calls very likely to come true, how often they did, and how often the same call came true anyway. */
+class OddsData(
+    val moveOff: Int, val longOff: Int, val shortOff: Int,
+    val calls: List<OddsCall>,                // the chart's calls, in bar order
+    val now: Int, val nowCall: Int,           // the side of the call open now (0: none) and its index in calls
+    val record: OddsRecord,                   // the chart's answered calls
+    val longs: OddsRecord, val shorts: OddsRecord,  // every candidate call per side, on paper
+    val longOn: Boolean, val shortOn: Boolean,
+    val chanceAllLong: Double, val chanceAllShort: Double,  // the same call at every bar: how often it came true (-1: too few)
+    val racesLong: Int, val racesShort: Int,
+    val verdict: String, val reason: String, val warm: Int,
+    val targetMoves: Double, val stopMoves: Double, val callLong: Double, val callShort: Double,
+    val taker: Double, val maker: Double, val slip: Double, val funding: Double, val maxDays: Double,
+    val minCalls: Int, val proveT: Double, val forming: Boolean,
+) {
+    val open get() = calls.getOrNull(nowCall)?.takeIf { it.open }
+
+    companion object {
+        fun parse(j: JSONObject?): OddsData? {
+            if (j == null) return null
+            fun rec(o: JSONObject?) = if (o == null) OddsRecord() else
+                OddsRecord(o.optInt("calls"), o.optInt("kept"), o.optInt("broken"), o.optInt("ended"), o.optDouble("avg", 0.0),
+                    o.optDouble("sum", 0.0), o.optDouble("t", 0.0), o.optDouble("chance", 0.0))
+            val a = j.optJSONObject("chanceAll") ?: JSONObject()
+            return OddsData(
+                j.optInt("move", -1), j.optInt("long", -1), j.optInt("short", -1),
+                j.optJSONArray("calls").objects().map {
+                    OddsCall(it.optInt("side"), it.optInt("start"), it.optInt("end"), it.optDouble("entry", 0.0),
+                        it.optDouble("target", 0.0), it.optDouble("stop", 0.0), it.optDouble("chance", 0.0), it.optInt("result"),
+                        it.optBoolean("open"), it.optDouble("exit", 0.0), it.optDouble("pct", 0.0))
+                },
+                j.optInt("now"), j.optInt("nowCall", -1),
+                rec(j.optJSONObject("record")), rec(j.optJSONObject("longs")), rec(j.optJSONObject("shorts")),
+                j.optBoolean("longOn"), j.optBoolean("shortOn", true),
+                a.optDouble("long", -1.0), a.optDouble("short", -1.0), a.optInt("racesLong"), a.optInt("racesShort"),
+                j.optString("verdict", "NEUTRAL"), j.optString("reason"), j.optInt("warm"),
+                j.optDouble("targetMoves", 0.3), j.optDouble("stopMoves", 1.5), j.optDouble("callLong", 0.851),
+                j.optDouble("callShort", 0.872), j.optDouble("taker", 0.055), j.optDouble("maker", 0.02),
+                j.optDouble("slip", 0.05), j.optDouble("funding", 0.01), j.optDouble("maxDays", 7.0),
+                j.optInt("minCalls", 30), j.optDouble("proveT", 1.0), j.optBoolean("forming"),
+            )
+        }
+    }
+}
+
 class ChartFrame(
     val symbol: String,
     val tf: String,
@@ -482,8 +545,14 @@ class ChartFrame(
     val pulse: PulseData? = null,
     val tide: TideData? = null,
     val compass: CompassData? = null,
+    val odds: OddsData? = null,
 ) {
     fun t(i: Int) = data[i]
+    /** Odds: the typical day move at bar [i] as a fraction of the price, and the chance a LONG or SHORT call made
+     *  there comes true (0-1); NaN while warming up. */
+    fun oddsMove(i: Int) = odds?.takeIf { it.moveOff >= 0 }?.let { data[it.moveOff + i] } ?: Double.NaN
+    fun chanceLong(i: Int) = odds?.takeIf { it.longOff >= 0 }?.let { data[it.longOff + i] } ?: Double.NaN
+    fun chanceShort(i: Int) = odds?.takeIf { it.shortOff >= 0 }?.let { data[it.shortOff + i] } ?: Double.NaN
     /** Compass: the trend over 4 to 30 days in noise units (NaN while warming up). */
     fun compassReading(i: Int) = compass?.takeIf { it.readingOff >= 0 }?.let { data[it.readingOff + i] } ?: Double.NaN
     /** Compass: the call held after each bar's close, +1 LONG, -1 SHORT, 0 NEUTRAL. */
@@ -582,6 +651,7 @@ class ChartFrame(
                 pulse = PulseData.parse(j.optJSONObject("pulse")),
                 tide = TideData.parse(j.optJSONObject("tide")),
                 compass = CompassData.parse(j.optJSONObject("compass")),
+                odds = OddsData.parse(j.optJSONObject("odds")),
             )
         }
     }

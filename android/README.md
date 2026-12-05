@@ -18,8 +18,8 @@ also run everything on your own VPS, with the phone as its screen and remote con
 
 Five tabs at the bottom, settings behind the gear on the chart:
 
-- **Chart**: every Bybit market, all 13 timeframes and the fourteen chart types of the desktop app:
-  the **Compass chart**, the **Tide chart**, **pulse candles** and the **Proof chart** (all below), candles, hollow candles,
+- **Chart**: every Bybit market, all 13 timeframes and the fifteen chart types of the desktop app:
+  the **Odds chart**, the **Compass chart**, the **Tide chart**, **pulse candles** and the **Proof chart** (all below), candles, hollow candles,
   **volume candles**, Heikin Ashi, Renko, OHLC bars, line, step line, area and baseline. The
   full-screen button turns any of them into a landscape chart (below). Volume candles are either time candles whose width follows volume, or
   **equal-volume candles** that close each time the same USDT volume has traded (the average candle
@@ -48,7 +48,7 @@ Five tabs at the bottom, settings behind the gear on the chart:
   and trades; **Trade it** runs it on the chart's market through your risk limits.
 - **Auto** (Auto Trader): scans the most liquid USDT perpetuals on 30m to 12h and on five kinds of
   bars (candles, Heikin-Ashi, Renko, **volume candles** and **pulse candles**), and tries the calls of
-  the three charts that make their own (**Compass**, **Tide** and **Proof**) as strategies too; each
+  the four charts that make their own (**Odds**, **Compass**, **Tide** and **Proof**) as strategies too; each
   can be switched off. It keeps only validated strategies and trades the best pairs, with Kelly-based sizing, portfolio and drawdown
   limits, the watchdog and the three modes (Rules, Rules + AI check, AI decides). It keeps running
   with the screen off: a notification shows what it is doing and has a **Stop** button.
@@ -56,10 +56,64 @@ Five tabs at the bottom, settings behind the gear on the chart:
   are checked against the real candles and can be drawn on the chart. A suggested strategy has an
   **Auto-trade this strategy** button (see below).
 
+## The Odds chart
+
+Calls that are very likely to come true, with how likely, in big letters above the chart: **SHORT 88%**,
+**LONG 86%**, or **NEUTRAL** with the reason. Pick **Odds** in the chart-type menu (it is first).
+
+![The Odds chart on the desktop: a blue glow around each close, green target boxes and faint red stop boxes, the chance of each call, ticks and crosses where calls ended, and the summary with the call now, the chart's record and chance alone](../docs/odds-chart.png)
+
+A call is one promise, made at a bar's close: **price touches the target before the stop**. The target
+is near (0.3 of a typical day's move from the entry), the stop is far (1.5 day moves the other way), so
+most calls are answered within hours. The typical day move is how much the price moved bar to bar over
+the last 7 days, scaled to a day.
+
+- **No candles.** Around each close, a glow is as bright as the chance that price touches that level
+  within a day. Past the last bar, the glow shows where price can reach next.
+- **Each call**: a green box from its entry to its target, a faint red box to its stop, and its chance
+  (such as **88%**) where it was made. Where it ended: **✓** the target came first, **✗** the stop
+  came first, **–** neither within 7 days. The call that is still open has its word at the right edge,
+  by its target, such as **SHORT 88%**.
+- **Tap a chance or a mark** for the call's card: when and where it was made, its target and stop, how
+  long it took and what it made after fees and funding. The open call has **Trade this call** (the order
+  ticket with the call's own target and stop), and the box above the chart has **Auto-trade** (below).
+- **The box above the chart**: the call now with its chance and its target and stop (or why it is
+  NEUTRAL), then the chart's record on this market: how many calls came true, the average call after
+  costs, and **by chance**, how often the same call came true at any bar. Press and hold the chart to
+  read the chance of each side at any bar.
+
+**Its chance.** Seven readings, all in units of the market's own noise: the trend over 4 to 30 days,
+where price sits in its 7-day range, the moves over the last bar, 4 bars and a day, the last bar's volume
+against its average, and the last day's noise against the week's. A model fitted on 2020 to 2023 turns
+them into a chance; a side calls when its chance is in the top tenth (86% for LONG, 88% for SHORT). One
+call is shown at a time, and the chart never looks ahead.
+
+**Strict.** Every candidate call of each side is also traded on paper: in at the close, the target as a
+resting limit order, the stop as a market order with slippage, taker fees and funding. After 30 answered
+paper calls a side switches on when their evidence (average over standard error) reaches +1 and off at
+-1. Until then SHORT is on and LONG is off, because LONG calls lost money after fees when it was tested.
+
+**What it did before it was built.** On 8 coins (BTC, ETH, SOL, BNB, XRP, DOGE, ADA, LINK; Binance
+futures 1h bars) the chances were fitted on 2020 to 2023 and judged on 2024 to 2026, which played no
+part in fitting them; its record started fresh on 1 January 2024. Its calls came true 86% of the time
+(3,105 calls), against 84% for the same SHORT call at any bar and 82% for LONG. After fees they made
+about +0.17% a call: +0.06% in 2024, +0.19% in 2025 and +0.24% in 2026. Per coin it was mixed: it lost
+on XRP and BNB. On 15m bars (5 coins) 86% came true against 84.5% by chance, +0.15% a call; on 4h bars
+it barely paid. Half the calls were answered within about 8 hours, 9 in 10 within 2 days. Any start
+from January 2024 onwards gave the same result. A record started in late 2023, inside the fitting
+years, was worse: LONG calls looked good there, switched on, and then lost in 2024 (85% came true,
+about +0.11% a call).
+
+**Be careful.** Most of that hit rate is chance: the target is five times closer than the stop, so a
+call that comes true earns about a fifth of what a broken one costs, and the chart has to be right about
+85% of the time just to break even. The edge over chance is small, and a few broken calls in a row can
+wipe out weeks of kept ones. It needs a 15m chart or longer. Nothing promises that the next call comes
+true.
+
 ## The Compass chart
 
 One word, in big letters above the chart: **LONG**, **SHORT** or **NEUTRAL**, with what the call has
-made so far. Pick **Compass** in the chart-type menu (it is first).
+made so far. Pick **Compass** in the chart-type menu (second, after Odds).
 
 ![The Compass chart on the desktop: a pearl path colored by the call, call arrows, result tags, green and red lanes against each entry, and the summary with the call, its record and the luck check](../docs/compass-chart.png)
 
@@ -104,7 +158,7 @@ as a reason to trade the other way.
 
 ## The Tide chart
 
-A chart with no candles. Pick **Tide** in the chart-type menu (second, after Compass).
+A chart with no candles. Pick **Tide** in the chart-type menu (third, after Odds and Compass).
 
 A candle chart gives every wiggle the same weight, and a moving average or a trend line looks at one
 time scale chosen in advance. Tide asks one question for every bar and every time scale from 2 to
@@ -157,7 +211,7 @@ faded or strong only), with the same luck checks as every other strategy.
 ## Pulse candles
 
 A new kind of candle: candles on the market's own clock. Pick **Pulse** in the chart-type menu
-(third, after Compass and Tide).
+(fourth, after Odds, Compass and Tide).
 
 An ordinary candle lasts a fixed time, so a quiet night gives a row of meaningless dashes and a burst
 of news is crammed into one giant candle. A pulse candle lasts a fixed amount of **price movement**
@@ -278,11 +332,12 @@ never replace a pinned strategy. If the Auto Trader was not running, it starts w
 trades only your strategies (switch **Find pairs by scanning** on in the Auto tab to add scanned
 pairs). The Strategy Lab's **Trade it** pins its strategy the same way.
 
-**Auto-trade** in the box above the **Compass**, **Tide** and **Proof** charts does the same with the
-chart's own calls on that market and timeframe: the Compass chart's calls (LONG, SHORT or out), the
-Tide chart's strong turns or the Proof chart's strong signals. There is no AI step: the calls are
-backtested with the same costs and four checks (Compass on two years of bars, because its calls last
-days to weeks; it needs a 15m chart or longer), and once you start it they are traded on as much history as the backtest used, so
+**Auto-trade** in the box above the **Odds**, **Compass**, **Tide** and **Proof** charts does the same with the
+chart's own calls on that market and timeframe: the Odds chart's calls (each with its target and stop),
+the Compass chart's calls (LONG, SHORT or out), the Tide chart's strong turns or the Proof chart's strong
+signals. There is no AI step: the calls are backtested with the same costs and four checks (Odds and
+Compass on two years of bars, because each side is switched by its own record; they need a 15m chart or
+longer), and once you start it they are traded on as much history as the backtest used, so
 the live calls are the chart's calls. For the other chart types the Strategy Lab backtests every
 built-in strategy on their bars, and the Auto tab's switches say which bars and charts the scan
 searches. The Auto tab lists them under
@@ -320,7 +375,7 @@ Isolated-margin accounts are read from the USDT balance, the only margin there.
 
 **When the VPS server is older than the app**, the bar at the top says so, and Settings > Run on my VPS
 shows the command that updates it (`cd candlewick && git pull && sudo sh server/install.sh`), with a
-copy button. Until then, charts the server does not have yet (Compass needs 0.6.0) say "update VPS" in
+copy button. Until then, charts the server does not have yet (Compass needs 0.6.0, Odds 0.7.0) say "update VPS" in
 the chart menu instead of switching to another chart.
 
 ## Install

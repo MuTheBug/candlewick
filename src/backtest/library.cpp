@@ -258,6 +258,18 @@ std::vector<Spec> libraryStrategies() {
         s.exitShort = all({C(call, Op::Gt, V(-0.5))});
         out.push_back(s);
     }
+    // 18. Odds calls: at the bar the Odds chart makes a call, in on its side with its
+    // target (0.3 typical day moves) and stop (1.5 day moves), out at either. SHORT
+    // calls only, unless LONG calls have paid on these bars.
+    {
+        Spec s = base("Odds calls (target 0.3, stop 1.5 day moves)", 2.0, 0);
+        s.stop = {StopRule::Type::Move, 1.5, 14};
+        s.target = {TargetRule::Type::Move, 0.3, 14};
+        Operand call = I("odds", {}, 2);
+        s.entryLong = all({C(call, Op::Gt, V(0.5))});
+        s.entryShort = all({C(call, Op::Lt, V(-0.5))});
+        out.push_back(s);
+    }
     return out;
 }
 
@@ -271,7 +283,7 @@ std::string chartSignalOf(const Spec& s) {
     for (const Group* g : {&s.entryLong, &s.entryShort, &s.exitLong, &s.exitShort})
         for (const Condition& c : g->conditions)
             for (const Operand* o : {&c.left, &c.right})
-                if (o->kind == Operand::Kind::Indicator && (o->id == "compass" || o->id == "tide" || o->id == "proof"))
+                if (o->kind == Operand::Kind::Indicator && (o->id == "compass" || o->id == "tide" || o->id == "proof" || o->id == "odds"))
                     return o->id;
     return "";
 }

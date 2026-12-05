@@ -203,6 +203,12 @@ void App::drawAutoWindow() {
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Also try the Proof chart's strong signals as strategies (stop 1.5 ATR, target 2R).");
         ImGui::SameLine();
+        ImGui::Checkbox("Odds calls", &a.searchOdds);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Also try the Odds chart's calls as a strategy: in at each call with its target (0.3 typical\n"
+                              "day moves) and stop (1.5 day moves). Most come true, but a broken one costs about five\n"
+                              "kept ones: it pays only where they come true more often than that.");
+        ImGui::SameLine();
         ImGui::TextDisabled("(?)");
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Every chart is in the search: candles and the bar charts above, and the signal charts\n"

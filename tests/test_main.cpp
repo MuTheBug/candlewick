@@ -40,6 +40,7 @@
 #include "core/util.hpp"
 #include "indicators/indicators.hpp"
 #include "indicators/compass.hpp"
+#include "indicators/odds.hpp"
 #include "indicators/proof.hpp"
 #include "indicators/pulse.hpp"
 #include "indicators/tide.hpp"
@@ -2025,7 +2026,7 @@ TEST(auto_bar_types_shadows_and_state) {
     if (oldHome) setenv("XDG_CONFIG_HOME", keep.c_str(), 1);
     else unsetenv("XDG_CONFIG_HOME");
     std::filesystem::remove_all(dir);
-    CHECK(chartTypeMenu().front() == ChartType::Compass);  // the newest chart type comes first
+    CHECK(chartTypeMenu().front() == ChartType::Odds);  // the newest chart type comes first
     CHECK(chartTypeMenu().size() == static_cast<size_t>(ChartType::Count));  // every type is in the menu
 }
 
@@ -2477,7 +2478,8 @@ TEST(chart_strategies_by_name_and_signal) {
         const char* name;
         const char* chart;
     };
-    for (const Want& w : {Want{bt::kCompassStrategy, "compass"}, Want{bt::kTideStrategy, "tide"}, Want{bt::kProofStrategy, "proof"}}) {
+    for (const Want& w : {Want{bt::kCompassStrategy, "compass"}, Want{bt::kTideStrategy, "tide"}, Want{bt::kProofStrategy, "proof"},
+                          Want{bt::kOddsStrategy, "odds"}}) {
         auto sp = bt::libraryStrategy(w.name);
         CHECK(sp.has_value());
         if (sp) CHECK(bt::chartSignalOf(*sp) == w.chart);
@@ -2485,11 +2487,271 @@ TEST(chart_strategies_by_name_and_signal) {
     CHECK(!bt::libraryStrategy("no such strategy").has_value());
     int charts = 0, plain = 0;
     for (const auto& sp : bt::libraryStrategies()) (bt::chartSignalOf(sp).empty() ? plain : charts)++;
-    CHECK(charts >= 5);   // Compass, three Tide and three Proof strategies
+    CHECK(charts >= 6);   // Odds, Compass, three Tide and three Proof strategies
     CHECK(plain >= 10);   // the classic strategies read none of the charts
     // The scan searches the charts unless they are switched off.
     bt::ScanSettings s;
-    CHECK(s.searchCompass && s.searchTide && s.searchProof);
+    CHECK(s.searchCompass && s.searchTide && s.searchProof && s.searchOdds);
+}
+
+// ---- The Odds chart ----------------------------------------------------------------------
+
+namespace {
+// Hourly bars, a random walk with real volume, long enough for the 30 days the chances read.
+std::vector<Candle> oddsBars(size_t n, unsigned seed, double vol = 0.006) {
+    std::mt19937 rng(seed);
+    std::normal_distribution<double> nd(0, 1);
+    std::vector<Candle> c;
+    double px = 100;
+    for (size_t i = 0; i < n; ++i) {
+        Candle k;
+        k.t = 1.6e9 + 3600.0 * static_cast<double>(i);
+        k.o = px;
+        px *= std::exp(vol * nd(rng));
+        k.c = px;
+        k.h = std::max(k.o, k.c) * std::exp(std::fabs(nd(rng)) * vol * 0.4);
+        k.l = std::min(k.o, k.c) * std::exp(-std::fabs(nd(rng)) * vol * 0.4);
+        k.v = 50 + 30 * std::fabs(nd(rng));
+        c.push_back(k);
+    }
+    return c;
+}
+}  // namespace
+
+TEST(odds_warms_up_and_reads_in_days) {
+    auto c = oddsBars(500, 3);
+    auto o = odds::compute(c, 3600);
+    CHECK(o.warmBars == 720);  // 30 days of hourly bars
+    for (float v : o.chanceLong) CHECK(std::isnan(v));
+    CHECK(o.calls.empty() && o.now == 0);
+    CHECK(o.verdict == "NEUTRAL");
+    CHECK(o.reason.find("Warming up") == 0);
+    CHECK(o.chanceAllLong < 0 && o.chanceAllShort < 0);  // nothing to count yet
+    // The typical day move: the 7-day noise of the log moves, times the square root of 24 bars.
+    CHECK(std::isnan(o.move[166]) && std::isfinite(o.move[167]));
+    double s = 0, s2 = 0;
+    for (size_t i = 300 - 167; i <= 300; ++i) {
+        double r = std::log(c[i].c / c[i - 1].c);
+        s += r;
+        s2 += r * r;
+    }
+    const double mean = s / 168, sd = std::sqrt(s2 / 168 - mean * mean);
+    CHECK_NEAR(o.move[300], sd * std::sqrt(24.0), 1e-5);
+    // Other timeframes read the same days: 15m bars need four times as many, daily bars 30.
+    CHECK(odds::compute(c, 900).warmBars == 2880);
+    CHECK(odds::compute(oddsBars(40, 3), 86400).warmBars == 30);
+}
+
+TEST(odds_chance_model) {
+    // Every reading in its lowest tenth: only the bias counts.
+    odds::Features low;
+    low.trend = low.pos7d = low.z4 = low.zDay = low.volRel = low.noiseRatio = low.z1 = -100;
+    CHECK_NEAR(odds::chanceOf(1, low), 1 / (1 + std::exp(-1.43245)), 1e-9);
+    CHECK_NEAR(odds::chanceOf(-1, low), 1 / (1 + std::exp(-2.05333)), 1e-9);
+    // A quiet market drifting down (weak trend, low volume, calm last day) favours a small dip.
+    odds::Features quiet = low;
+    quiet.trend = -2;
+    quiet.noiseRatio = 0.3;
+    quiet.volRel = 0.2;
+    quiet.pos7d = 0.95;
+    odds::Features stormy = quiet;
+    stormy.trend = 3;
+    stormy.volRel = 4;
+    stormy.noiseRatio = 2;
+    CHECK(odds::chanceOf(-1, quiet) > odds::chanceOf(-1, stormy));
+    // A missing reading counts as a middling one.
+    odds::Features nan = low;
+    nan.volRel = NAN;
+    CHECK(std::isfinite(odds::chanceOf(1, nan)) && odds::chanceOf(1, nan) != odds::chanceOf(1, low));
+    CHECK(odds::callText(-1, 0.889) == "SHORT 88%");
+    CHECK(odds::callText(1, 0.851) == "LONG 85%");
+    CHECK(odds::callText(0, 0.9) == "NEUTRAL");
+}
+
+TEST(odds_calls_are_answered_by_the_first_touch) {
+    for (unsigned seed : {1u, 2u, 5u}) {
+        auto c = oddsBars(4000, seed, 0.008);
+        odds::Settings st;
+        st.callLong = st.callShort = 0.80;   // plenty of calls on a random walk
+        st.longPrior = st.shortPrior = true;
+        st.minCalls = 1000000;                // and no gating
+        auto o = odds::compute(c, 3600, st);
+        CHECK(o.calls.size() > 50);
+        int shownOpen = 0;
+        size_t lastShownEnd = 0;
+        size_t lastEnd[2] = {0, 0};
+        for (const auto& k : o.calls) {
+            const double m = o.move[k.start];
+            CHECK(k.start >= o.warmBars && k.chance >= 0.80);
+            CHECK_NEAR(k.entry, c[k.start].c, 1e-12);
+            CHECK_NEAR(k.target, k.entry * std::exp(k.side * 0.3 * m), 1e-6 * k.entry);  // move is sent as a float
+            CHECK_NEAR(k.stop, k.entry * std::exp(-k.side * 1.5 * m), 1e-6 * k.entry);
+            // One at a time per side.
+            const int s = k.side > 0 ? 0 : 1;
+            CHECK(k.start >= lastEnd[s]);
+            lastEnd[s] = k.end;
+            // Brute force: the first bar after the call that touches either level.
+            int want = 0;
+            size_t at = c.size() - 1;
+            bool open = true;
+            for (size_t j = k.start + 1; j < c.size(); ++j) {
+                const bool hs = k.side > 0 ? c[j].l <= k.stop : c[j].h >= k.stop;
+                const bool ht = k.side > 0 ? c[j].h >= k.target : c[j].l <= k.target;
+                if (hs || ht) {
+                    want = hs ? -1 : 1;
+                    at = j;
+                    open = false;
+                    break;
+                }
+                if (j - k.start >= 168) {
+                    at = j;
+                    open = false;
+                    break;
+                }
+            }
+            CHECK(k.result == want && k.end == at && k.open == open);
+            // Money: the target as a resting order, the stop with slippage, fees and funding.
+            const double hours = static_cast<double>(k.end - k.start);
+            const double fund = k.side * 0.01 * hours / 8;
+            double wantPct = 0;
+            if (k.result > 0) wantPct = 100 * k.side * (k.target / k.entry - 1) - 0.055 - 0.02 - fund;
+            else if (k.result < 0) wantPct = 100 * k.side * (k.stop / k.entry - 1) - 0.11 - 0.05 - fund;
+            else wantPct = 100 * k.side * (c[k.end].c / k.entry - 1) - 0.11 - fund;
+            CHECK_NEAR(k.pnlPct, wantPct, 1e-9);
+            if (k.result > 0) CHECK(k.pnlPct > 0);
+            if (k.result < 0) CHECK(k.pnlPct < -4 * 0.3 * m * 100);  // a broken call costs several kept ones
+            // The chart shows one call at a time.
+            if (k.shown) {
+                CHECK(k.start >= lastShownEnd);
+                lastShownEnd = k.open ? SIZE_MAX : k.end;
+                shownOpen += k.open;
+            }
+        }
+        CHECK(shownOpen <= 1);
+        // The same race at every bar: most come true, because the target is five times closer.
+        CHECK(o.racesLong > 1000 && o.racesShort > 1000);
+        CHECK(o.chanceAllLong > 0.7 && o.chanceAllLong < 0.95);
+        CHECK(o.chanceAllShort > 0.7 && o.chanceAllShort < 0.95);
+        // The record adds up.
+        const auto& r = o.record;
+        CHECK(r.kept + r.broken + r.ended == r.calls);
+        CHECK(r.calls == 0 || (r.avgChance >= 0.80 && r.avgChance < 1));
+    }
+}
+
+TEST(odds_sides_prove_themselves) {
+    auto c = oddsBars(6000, 11, 0.008);
+    odds::Settings st;
+    st.callLong = st.callShort = 0.80;
+    // Defaults: SHORT on, LONG off until 30 answered paper calls say otherwise.
+    auto o = odds::compute(c, 3600, st);
+    int earlyLongShown = 0, longs = 0;
+    for (const auto& k : o.calls) {
+        if (k.side > 0) {
+            if (longs < 30 && k.shown) ++earlyLongShown;
+            ++longs;
+        }
+    }
+    CHECK(earlyLongShown == 0);
+    CHECK(o.longs.calls >= 30 && o.shorts.calls >= 30);
+    // A side whose record can never count stays at its default.
+    st.minCalls = 1000000;
+    st.longPrior = false;
+    st.shortPrior = false;
+    auto none = odds::compute(c, 3600, st);
+    for (const auto& k : none.calls) CHECK(!k.shown);
+    CHECK(none.record.calls == 0 && none.now == 0);
+    CHECK(none.longs.calls > 0);  // still traded on paper
+    auto series = odds::callSeries(o);
+    CHECK(series.size() == c.size());
+    int marks = 0;
+    for (const auto& k : o.calls)
+        if (k.shown) {
+            CHECK(series[k.start] == k.side);
+            ++marks;
+        }
+    int nonzero = 0;
+    for (double v : series) nonzero += v != 0;
+    CHECK(nonzero == marks);
+}
+
+TEST(odds_never_looks_ahead) {
+    auto c = oddsBars(3000, 21, 0.008);
+    odds::Settings st;
+    st.callLong = st.callShort = 0.80;
+    auto full = odds::compute(c, 3600, st);
+    for (size_t m : {c.size() / 2, c.size() * 3 / 4, c.size() - 5}) {
+        std::vector<Candle> part(c.begin(), c.begin() + static_cast<long>(m));
+        auto p = odds::compute(part, 3600, st);
+        for (size_t i = 0; i < m; ++i) {
+            CHECK((std::isnan(p.chanceLong[i]) && std::isnan(full.chanceLong[i])) || p.chanceLong[i] == full.chanceLong[i]);
+            CHECK((std::isnan(p.move[i]) && std::isnan(full.move[i])) || p.move[i] == full.move[i]);
+        }
+        // Every call made and answered before the cut is the same call in the full history.
+        for (const auto& k : p.calls) {
+            if (k.open) continue;
+            bool found = false;
+            for (const auto& f : full.calls)
+                if (f.side == k.side && f.start == k.start) {
+                    found = true;
+                    CHECK(f.end == k.end && f.result == k.result && f.shown == k.shown);
+                    CHECK_NEAR(f.pnlPct, k.pnlPct, 1e-9);
+                }
+            CHECK(found);
+        }
+    }
+    // A still-open last bar gets chances, but no call starts on it.
+    auto f = odds::compute(c, 3600, st, true);
+    for (const auto& k : f.calls) CHECK(k.start < c.size() - 1);
+    CHECK(std::isfinite(f.chanceShort.back()));
+}
+
+TEST(odds_indicator_and_strategy_levels) {
+    auto c = oddsBars(2500, 8, 0.008);
+    const auto* def = ind::find("odds");
+    CHECK(def != nullptr);
+    if (def) {
+        auto out = def->compute(c, {}, 0);
+        CHECK(out.lines.size() == 3);
+        if (out.lines.size() == 3) {
+            CHECK(!out.lines[0].hidden && !out.lines[1].hidden && out.lines[2].hidden);
+            auto o = odds::compute(c);
+            auto series = odds::callSeries(o);
+            for (size_t i = 0; i < c.size(); ++i) {
+                CHECK(out.lines[2].v[i] == series[i]);
+                if (std::isfinite(o.chanceLong[i])) CHECK_NEAR(out.lines[0].v[i], o.chanceLong[i] * 100.0, 1e-4);
+            }
+        }
+    }
+    // The strategy trades the calls with the chart's own target and stop.
+    auto sp = bt::libraryStrategy(bt::kOddsStrategy);
+    CHECK(sp.has_value());
+    if (!sp) return;
+    CHECK(sp->stop.type == bt::StopRule::Type::Move && sp->target.type == bt::TargetRule::Type::Move);
+    CHECK_NEAR(sp->stop.value, 1.5, 1e-12);
+    CHECK_NEAR(sp->target.value, 0.3, 1e-12);
+    bt::Evaluator ev(c);
+    const auto moves = odds::dayMoves(c);
+    const size_t i = 2000;
+    double st = 0, tg = 0;
+    CHECK(bt::tradeLevels(*sp, ev, i, true, 100.0, &st, &tg));
+    CHECK_NEAR(st, 100.0 * std::exp(-1.5 * moves[i]), 1e-9);
+    CHECK_NEAR(tg, 100.0 * std::exp(0.3 * moves[i]), 1e-9);
+    CHECK(bt::tradeLevels(*sp, ev, i, false, 100.0, &st, &tg));
+    CHECK_NEAR(st, 100.0 * std::exp(1.5 * moves[i]), 1e-9);
+    CHECK_NEAR(tg, 100.0 * std::exp(-0.3 * moves[i]), 1e-9);
+    CHECK(!bt::tradeLevels(*sp, ev, 10, true, 100.0, &st, &tg));  // no day move yet: no trade
+    // "move" survives the strategy's JSON and reads in plain words.
+    std::string err;
+    auto back = bt::parseSpec(bt::toJson(*sp), &err);
+    CHECK(back.has_value());
+    if (back) {
+        CHECK(back->stop.type == bt::StopRule::Type::Move && back->target.type == bt::TargetRule::Type::Move);
+        CHECK_NEAR(back->target.value, 0.3, 1e-12);
+    }
+    const std::string words = bt::describe(*sp, false);
+    CHECK(words.find("1.5 typical day moves") != std::string::npos);
+    CHECK(words.find("0.3 typical day moves") != std::string::npos);
 }
 
 // ---- Claude through the Anthropic Messages API (local fake server) -----------------------

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
 
 #include "app/theme.hpp"
 #include "core/util.hpp"
@@ -258,6 +259,14 @@ void ChartView::rebuild(const MarketData& md, const ChartSettings& s) {
         compass_ = {};
         compassLuckKey_.clear();
     }
+    if (s.type == ChartType::Odds && !disp_.empty()) {
+        const double barSec = md.timeframe().seconds;
+        odds::Settings os;
+        if (md.category() == Category::Spot) os.fundingPct8h = 0;
+        odds_ = odds::compute(disp_, barSec, os, disp_.back().t + barSec > nowSeconds());
+    } else if (!odds_.move.empty()) {
+        odds_ = {};
+    }
     xs_.resize(disp_.size());
     times_.resize(disp_.size());
     closes_.resize(disp_.size());
@@ -453,9 +462,12 @@ void ChartView::draw(MarketData& md, ChartSettings& s, const std::vector<PriceLi
     }
     const double lastX = xs_.back();
     if (needsInitialView_) {
-        // Compass calls last days to weeks: show about six weeks of them.
+        // Compass calls last days to weeks: show about six weeks of them. Odds calls last hours
+        // to days: about ten days.
         const double back = s.type == ChartType::Compass && !indexMode_
                                 ? std::clamp(45 * 86400.0 / std::max(60, md.timeframe().seconds), 140.0, 1500.0)
+                            : s.type == ChartType::Odds && !indexMode_
+                                ? std::clamp(10 * 86400.0 / std::max(60, md.timeframe().seconds), 140.0, 1000.0)
                                 : 140.0;
         xMin_ = lastX - tf_ * back;
         xMax_ = lastX + tf_ * 12;
@@ -489,7 +501,7 @@ void ChartView::draw(MarketData& md, ChartSettings& s, const std::vector<PriceLi
     const bool tide = s.type == ChartType::Tide && tide_.strength.size() == disp_.size();
     if (s.type == ChartType::Tide && md.candles().size() < 3000 && !md.historyExhausted() && !md.loading()) md.loadOlder();
     // Compass reads 30 days and judges each side by its calls before now: up to a year of bars.
-    if (s.type == ChartType::Compass && !md.historyExhausted() && !md.loading() &&
+    if ((s.type == ChartType::Compass || s.type == ChartType::Odds) && !md.historyExhausted() && !md.loading() &&
         static_cast<double>(md.candles().size()) < std::clamp(86400.0 / md.timeframe().seconds * 365, 3000.0, 12000.0))
         md.loadOlder();
 
@@ -1262,6 +1274,218 @@ void ChartView::drawCompassMarks(size_t i0, size_t i1) {
     }
 }
 
+namespace {
+
+constexpr ImU32 kReach = IM_COL32(150, 185, 255, 255);
+
+// The chance that price touches a level `d` day moves away within a day (a random walk's
+// touch chance: twice the chance of ending beyond it).
+double touchChance(double d) { return std::erfc(std::fabs(d) / std::sqrt(2.0)); }
+
+// How bright the reach is where price touches a level with this chance: the likely levels
+// glow, the long shots fade out (a cube keeps the glow about as wide as the calls' targets).
+int reachAlpha(double chance, float strength) { return static_cast<int>(strength * 175 * chance * chance * chance); }
+
+// A column of reach around `close`: as bright as the chance price touches each level within the
+// horizon `m` is the move for (log units).
+void reachColumn(ImDrawList* dl, float xl, float xr, double close, double m, float strength) {
+    static constexpr double kSteps[] = {0, 0.05, 0.12, 0.2, 0.3, 0.42, 0.56, 0.72, 0.9, 1.15, 1.5};
+    const auto Y = [](double v) { return ImPlot::PlotToPixels(0, v, ImAxis_X1, ImAxis_Y1).y; };
+    for (size_t k = 0; k + 1 < std::size(kSteps); ++k) {
+        const int a0 = reachAlpha(touchChance(kSteps[k]), strength);
+        const int a1 = reachAlpha(touchChance(kSteps[k + 1]), strength);
+        const ImU32 c0 = withAlpha(kReach, a0), c1 = withAlpha(kReach, a1);
+        const float yUp0 = Y(close * std::exp(kSteps[k] * m)), yUp1 = Y(close * std::exp(kSteps[k + 1] * m));
+        const float yDn0 = Y(close * std::exp(-kSteps[k] * m)), yDn1 = Y(close * std::exp(-kSteps[k + 1] * m));
+        dl->AddRectFilledMultiColor(ImVec2(xl, yUp1), ImVec2(xr, yUp0), c1, c1, c0, c0);
+        dl->AddRectFilledMultiColor(ImVec2(xl, yDn0), ImVec2(xr, yDn1), c0, c0, c1, c1);
+    }
+}
+
+// A tick in a circle (kept), a cross (broken) or a dash (ended unanswered).
+void resultBadge(ImDrawList* dl, ImVec2 c, int result, float r) {
+    const ImU32 col = result > 0 ? theme::kUp : result < 0 ? theme::kDown : IM_COL32(128, 137, 152, 255);
+    dl->AddCircleFilled(c, r, col);
+    const ImU32 ink = IM_COL32(12, 14, 18, 255);
+    const float t = std::max(1.5f, r * 0.28f);
+    if (result > 0) {
+        dl->AddLine(ImVec2(c.x - r * 0.5f, c.y), ImVec2(c.x - r * 0.12f, c.y + r * 0.4f), ink, t);
+        dl->AddLine(ImVec2(c.x - r * 0.12f, c.y + r * 0.4f), ImVec2(c.x + r * 0.52f, c.y - r * 0.42f), ink, t);
+    } else if (result < 0) {
+        dl->AddLine(ImVec2(c.x - r * 0.42f, c.y - r * 0.42f), ImVec2(c.x + r * 0.42f, c.y + r * 0.42f), ink, t);
+        dl->AddLine(ImVec2(c.x - r * 0.42f, c.y + r * 0.42f), ImVec2(c.x + r * 0.42f, c.y - r * 0.42f), ink, t);
+    } else {
+        dl->AddLine(ImVec2(c.x - r * 0.45f, c.y), ImVec2(c.x + r * 0.45f, c.y), ink, t);
+    }
+}
+
+}  // namespace
+
+void ChartView::drawOdds(size_t i0, size_t i1, float halfW) {
+    const size_t n = disp_.size();
+    if (odds_.move.size() != n || n == 0 || i1 <= i0) return;
+    ImDrawList* dl = ImPlot::GetPlotDrawList();
+    const auto X = [](double x) { return ImPlot::PlotToPixels(x, 0, ImAxis_X1, ImAxis_Y1).x; };
+    const auto Y = [](double v) { return ImPlot::PlotToPixels(0, v, ImAxis_X1, ImAxis_Y1).y; };
+    const ImVec2 pos = ImPlot::GetPlotPos(), size = ImPlot::GetPlotSize();
+    const size_t to = std::min(n, i1 + 1);
+    const size_t from = i0 > 0 ? i0 - 1 : 0;
+    const float half = halfW / 0.72f;  // half the bar spacing
+
+    // Each call: green from the entry to its target, red (fainter) from the entry to its stop.
+    for (const auto& k : odds_.calls) {
+        if (!k.shown) continue;
+        const size_t end = k.open ? n - 1 : k.end;
+        if (end < from || k.start >= to) continue;
+        const float x0 = X(xs_[k.start]), x1 = k.open ? pos.x + size.x : X(xs_[end]);
+        const float ye = Y(k.entry), yt = Y(k.target), ys = Y(k.stop);
+        dl->AddRectFilled(ImVec2(x0, std::min(ye, yt)), ImVec2(x1, std::max(ye, yt)), withAlpha(theme::kUp, k.open ? 60 : 42));
+        dl->AddRectFilled(ImVec2(x0, std::min(ye, ys)), ImVec2(x1, std::max(ye, ys)), withAlpha(theme::kDown, k.open ? 26 : 16));
+        dl->AddLine(ImVec2(x0, yt), ImVec2(x1, yt), withAlpha(theme::kUp, 235), 2.2f);
+        dl->AddLine(ImVec2(x0, ys), ImVec2(x1, ys), withAlpha(theme::kDown, 190), 1.3f);
+        dashedH(dl, x0, x1, ye, withAlpha(kReach, 130), 4, 4, 1.0f);
+    }
+
+    // The reach: around each close, as bright as the chance price touches that level within a day.
+    // Each column runs from halfway to the bar before to halfway to the next, so they meet edge to edge.
+    for (size_t j = from; j < to; ++j) {
+        const double m = odds_.move[j];
+        if (!std::isfinite(m) || m <= 0) continue;
+        const float xc = X(xs_[j]);
+        const float xl = j > 0 ? std::floor((X(xs_[j - 1]) + xc) / 2) : xc - half;
+        const float xr = j + 1 < n ? std::floor((xc + X(xs_[j + 1])) / 2) : xc + half;
+        reachColumn(dl, xl, xr, disp_[j].c, m, 1.0f);
+    }
+    // Ahead of the last bar: where price could reach by then, widening with time.
+    const double mLast = odds_.move[n - 1];
+    if (std::isfinite(mLast) && mLast > 0 && !indexMode_) {
+        const double perDay = 86400.0 / std::max(60.0, tf_);
+        for (int j = 1; j <= 48; ++j) {
+            const float xc = X(xs_[n - 1] + tf_ * j);
+            if (xc - half > pos.x + size.x) break;
+            reachColumn(dl, std::floor(xc - half), std::floor(xc + half), disp_[n - 1].c, mLast * std::sqrt(j / perDay), 0.6f);
+        }
+    }
+    // The close itself: a bright ember on each bar.
+    const float ew = std::max(1.0f, half * 0.7f);
+    for (size_t j = std::max(i0, from); j < to; ++j) {
+        const float xc = X(xs_[j]), yc = Y(disp_[j].c);
+        dl->AddRectFilled(ImVec2(xc - ew, yc - 1.2f), ImVec2(xc + ew, yc + 1.2f), IM_COL32(236, 243, 255, 255), 1.0f);
+    }
+}
+
+void ChartView::drawOddsMarks(size_t i0, size_t i1) {
+    const size_t n = disp_.size();
+    if (odds_.move.size() != n || n == 0) return;
+    ImDrawList* dl = ImPlot::GetPlotDrawList();
+    const auto X = [](double x) { return ImPlot::PlotToPixels(x, 0, ImAxis_X1, ImAxis_Y1).x; };
+    const auto Y = [](double v) { return ImPlot::PlotToPixels(0, v, ImAxis_X1, ImAxis_Y1).y; };
+    const ImVec2 pos = ImPlot::GetPlotPos(), size = ImPlot::GetPlotSize();
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const odds::Call* hot = nullptr;
+    const float r = 7.0f;
+
+    for (const auto& k : odds_.calls) {
+        if (!k.shown) continue;
+        const size_t end = k.open ? n - 1 : k.end;
+        if (end < i0 || k.start > i1 || k.start >= n) continue;
+        // Its chance, where it was made, on the stop side of the entry (the target side stays clear).
+        const float x0 = X(xs_[k.start]), ye = Y(k.entry);
+        const std::string ch = fmt(std::floor(k.chance * 100), 0) + "%";
+        const ImVec2 ts = ImGui::CalcTextSize(ch.c_str());
+        const ImVec2 a(x0 + 2, k.side < 0 ? ye - ts.y - 6 : ye + 4);
+        dl->AddRectFilled(a, ImVec2(a.x + ts.x + 8, a.y + ts.y + 2), withAlpha(k.side > 0 ? theme::kUp : theme::kDown, 225), 3);
+        dl->AddText(ImVec2(a.x + 4, a.y + 1), IM_COL32(12, 14, 18, 255), ch.c_str());
+        // How it ended: at the target, at the stop or at the last close.
+        if (!k.open) {
+            const ImVec2 c(X(xs_[end]), Y(k.exit));
+            resultBadge(dl, c, k.result, r);
+            const float dx = mouse.x - c.x, dy = mouse.y - c.y;
+            if (dx * dx + dy * dy < 12 * 12) hot = &k;
+        }
+        const float dx = mouse.x - (a.x + ts.x / 2), dy = mouse.y - (a.y + ts.y / 2);
+        if (dx * dx + dy * dy < 14 * 14) hot = &k;
+        if (mouse.x >= x0 && mouse.x <= (k.open ? pos.x + size.x : X(xs_[end])) &&
+            mouse.y >= std::min(Y(k.target), Y(k.stop)) && mouse.y <= std::max(Y(k.target), Y(k.stop)) && !hot)
+            hot = &k;
+    }
+    // The call open now: its word and chance at the right edge, by its target.
+    if (odds_.now != 0 && odds_.nowCall >= 0) {
+        const odds::Call& k = odds_.calls[static_cast<size_t>(odds_.nowCall)];
+        const std::string t = odds::callText(k.side, k.chance);
+        const ImVec2 ts = ImGui::CalcTextSize(t.c_str());
+        const float yt = Y(k.target);
+        const ImVec2 a(pos.x + size.x - ts.x - 18, k.side < 0 ? yt + 4 : yt - ts.y - 8);
+        dl->AddRectFilled(a, ImVec2(a.x + ts.x + 10, a.y + ts.y + 4), withAlpha(k.side > 0 ? theme::kUp : theme::kDown, 240), 4);
+        dl->AddText(ImVec2(a.x + 5, a.y + 2), IM_COL32(12, 14, 18, 255), t.c_str());
+    }
+    if (hot && ImPlot::IsPlotHovered()) {
+        const odds::Call& k = *hot;
+        const size_t end = k.open ? n - 1 : k.end;
+        const bool local = ImPlot::GetStyle().UseLocalTime;
+        auto away = [&](double p) { return pctText((p / k.entry - 1) * 100, 1); };
+        std::string tip = odds::callText(k.side, k.chance) + " call, made " + fmtTime(times_[k.start], local) + " at " +
+                          fmt(k.entry, priceDecimals_) + "\n" + "Target " + fmt(k.target, priceDecimals_) + " (" +
+                          away(k.target) + ") before the stop " + fmt(k.stop, priceDecimals_) + " (" + away(k.stop) + ")\n";
+        const std::string took = compass::durationText(static_cast<double>(end - k.start) * tf_);
+        if (k.open)
+            tip += "Waiting: " + took + " so far, " + pctText(k.pnlPct, 2) + " now after costs.";
+        else if (k.result > 0)
+            tip += "Came true in " + took + ": " + pctText(k.pnlPct, 2) + " after fees.";
+        else if (k.result < 0)
+            tip += "Broken: the stop came first, after " + took + ": " + pctText(k.pnlPct, 2) + " after fees.";
+        else
+            tip += "Neither in " + took + ": ended at " + fmt(k.exit, priceDecimals_) + ", " + pctText(k.pnlPct, 2) + ".";
+        ImGui::SetTooltip("%s", tip.c_str());
+    }
+
+    // The call now, big, and its record, bottom left (the Show menu can hide it).
+    if (!showSummary_) return;
+    const odds::Output& o = odds_;
+    ImFont* font = ImGui::GetFont();
+    const float big = ImGui::GetFontSize() * 1.9f;
+    std::vector<std::pair<std::string, ImU32>> rows;
+    if (o.now != 0 && o.nowCall >= 0) {
+        const odds::Call& k = o.calls[static_cast<size_t>(o.nowCall)];
+        rows.push_back({"Target " + fmt(k.target, priceDecimals_) + " before stop " + fmt(k.stop, priceDecimals_) + ". " +
+                            o.reason,
+                        theme::kTextDim});
+    } else if (!o.reason.empty()) {
+        rows.push_back({o.reason, theme::kTextDim});
+    }
+    const odds::Record& rec = o.record;
+    if (rec.calls > 0)
+        rows.push_back({"Its calls here: " + std::to_string(rec.calls) + ", came true " + std::to_string(rec.kept) + " (" +
+                            fmt(100.0 * rec.kept / rec.calls, 0) + "%), " + pctText(rec.avgPct, 2) + " a call after costs",
+                        rec.avgPct > 0 ? theme::kText : theme::kWarn});
+    else
+        rows.push_back({"No call has been answered here yet.", theme::kTextDim});
+    if (o.chanceAllShort >= 0 && o.chanceAllLong >= 0)
+        rows.push_back({"The same call at every bar came true " + fmt(o.chanceAllShort * 100, 0) + "% (SHORT), " +
+                            fmt(o.chanceAllLong * 100, 0) + "% (LONG): that much is chance.",
+                        theme::kTextDim});
+    rows.push_back({std::string("LONG ") + (o.longOn ? "on" : "off") + ", SHORT " + (o.shortOn ? "on" : "off") +
+                        ": a side only calls while its own past calls here paid.",
+                    theme::kTextDim});
+    const std::string word = o.verdict;
+    const float lh = ImGui::GetTextLineHeightWithSpacing();
+    const ImVec2 bigSize = font->CalcTextSizeA(big, FLT_MAX, 0, word.c_str());
+    float w = bigSize.x;
+    for (const auto& row : rows) w = std::max(w, ImGui::CalcTextSize(row.first.c_str()).x);
+    const float hgt = bigSize.y + 4 + lh * static_cast<float>(rows.size());
+    float y = pos.y + size.y - 10 - hgt;
+    ImVec2 b0(pos.x + 6, y - 6), b1(pos.x + 20 + w, y + hgt + 2);
+    const bool faded = mouse.x >= b0.x && mouse.x <= b1.x && mouse.y >= b0.y && mouse.y <= b1.y;
+    auto fade = [&](ImU32 c) { return faded ? withAlpha(c, 70) : c; };
+    dl->AddRectFilled(b0, b1, IM_COL32(16, 19, 26, faded ? 40 : 215), 5);
+    dl->AddText(font, big, ImVec2(pos.x + 12, y), fade(callColor(o.now)), word.c_str());
+    y += bigSize.y + 4;
+    for (const auto& row : rows) {
+        dl->AddText(ImVec2(pos.x + 12, y), fade(row.second), row.first.c_str());
+        y += lh;
+    }
+}
+
 void ChartView::drawTideTurns(size_t i0, size_t i1) {
     if (tide_.strength.size() != disp_.size()) return;
     ImDrawList* dl = ImPlot::GetPlotDrawList();
@@ -1448,10 +1672,12 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
     auto [i0, i1] = visibleRange();
     dateOnlyLabels_ = i1 > i0 && times_[i1 - 1] - times_[i0] > 3 * 86400.0;
     const bool compassOn = s.type == ChartType::Compass && compass_.call.size() == disp_.size();
+    const bool oddsOn = s.type == ChartType::Odds && odds_.move.size() == disp_.size();
     const bool lineType = s.type == ChartType::Line || s.type == ChartType::StepLine || s.type == ChartType::Area ||
-                          s.type == ChartType::Baseline || s.type == ChartType::Tide || s.type == ChartType::Compass;
-    // Tide: just the bars and its spectrum. Compass: just the pearls and the calls.
-    const bool showVolume = s.showVolume && s.type != ChartType::Tide && s.type != ChartType::Compass;
+                          s.type == ChartType::Baseline || s.type == ChartType::Tide || s.type == ChartType::Compass ||
+                          s.type == ChartType::Odds;
+    // Tide: just the bars and its spectrum. Compass: just the pearls and the calls. Odds: the reach and the calls.
+    const bool showVolume = s.showVolume && s.type != ChartType::Tide && s.type != ChartType::Compass && s.type != ChartType::Odds;
 
     // Visible price range for auto-scaling.
     double lo = INFINITY, hi = -INFINITY, maxVol = 0;
@@ -1482,6 +1708,19 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
             if (!k.shown || k.start < i0 || k.start >= i1) continue;
             lo = std::min(lo, k.entry);
             hi = std::max(hi, k.entry);
+        }
+    }
+    if (oddsOn) {
+        // Every target on screen, and both levels of the call open now: its box is the point.
+        for (const auto& k : odds_.calls) {
+            const size_t end = k.open ? disp_.size() - 1 : k.end;
+            if (!k.shown || end < i0 || k.start >= i1) continue;
+            lo = std::min(lo, k.target);
+            hi = std::max(hi, k.target);
+            if (k.open || k.result < 0) {
+                lo = std::min(lo, k.stop);
+                hi = std::max(hi, k.stop);
+            }
         }
     }
     if (s.type == ChartType::Proof && proof_.fair.size() == disp_.size()) {
@@ -1653,6 +1892,7 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
         }
         case ChartType::Tide: drawTideLine(i0, i1, halfW); break;
         case ChartType::Compass: drawCompass(i0, i1, halfW); break;
+        case ChartType::Odds: drawOdds(i0, i1, halfW); break;
         default: break;
     }
     ImPlot::PopPlotClipRect();
@@ -1682,6 +1922,7 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
     if (pulseMode_) drawPulse(md, i0, i1);
     if (s.type == ChartType::Tide) drawTideTurns(i0, i1);
     if (compassOn) drawCompassMarks(i0, i1);
+    if (oddsOn) drawOddsMarks(i0, i1);
     if (overlay) drawOverlay(*overlay);
 
     // Position / order / stop lines.
@@ -1815,6 +2056,26 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
             t.put(rd > 0.5f ? "  up" : rd < -0.5f ? "  down" : "  no clear trend", col);
         } else {
             t.put("warming up", theme::kTextDim);
+        }
+        y += lh;
+    }
+    if (s.type == ChartType::Odds && idx < odds_.move.size()) {
+        // The chances a call made at this bar's close would have had, and the day move.
+        const float pl = odds_.chanceLong[idx], ps = odds_.chanceShort[idx], m = odds_.move[idx];
+        TextRun t{dl, ImVec2(plotPos.x + 8, y)};
+        if (std::isfinite(pl) && std::isfinite(ps)) {
+            const odds::Settings os;
+            // The bar still forming makes no call: its chances are what a call would get if it closed now.
+            const bool forming = idx + 1 == odds_.move.size() && times_[idx] + tf_ > nowSeconds();
+            t.put(forming ? "If it closed now: LONG " : "Chance LONG ", theme::kTextDim);
+            t.put(fmt(std::floor(pl * 100), 0) + "%", pl >= os.callLong ? theme::kUp : theme::kText);
+            t.gap(12);
+            t.put("SHORT ", theme::kTextDim);
+            t.put(fmt(std::floor(ps * 100), 0) + "%", ps >= os.callShort ? theme::kDown : theme::kText);
+            t.gap(18);
+            t.put("Typical day move " + fmt(m * 100, 1) + "%", theme::kTextDim);
+        } else {
+            t.put("Warming up: the chances read the last 30 days", theme::kTextDim);
         }
         y += lh;
     }

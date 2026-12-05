@@ -22,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -45,6 +46,8 @@ import com.candlewick.app.core.ChartFrame
 import com.candlewick.app.core.ChartType
 import com.candlewick.app.core.CompassCall
 import com.candlewick.app.core.CompassData
+import com.candlewick.app.core.OddsCall
+import com.candlewick.app.core.OddsData
 import com.candlewick.app.core.ProofSignal
 import com.candlewick.app.core.Session
 import com.candlewick.app.core.TideSignal
@@ -72,15 +75,28 @@ import kotlin.math.sqrt
 
 private const val DEFAULT_BARS = 64f
 
-/** Compass calls last days to weeks: it opens wider and zooms out further. */
-private fun defaultBars(t: ChartType?) = if (t == ChartType.Compass) 220f else DEFAULT_BARS
-private fun maxBars(t: ChartType?) = if (t == ChartType.Compass) 1500f else 420f
+/** Compass calls last days to weeks: it opens wider and zooms out further. Odds calls last hours to days. */
+private fun defaultBars(t: ChartType?) = when (t) {
+    ChartType.Compass -> 220f
+    ChartType.Odds -> 110f
+    else -> DEFAULT_BARS
+}
+private fun maxBars(t: ChartType?) = when (t) {
+    ChartType.Compass -> 1500f
+    ChartType.Odds -> 700f
+    else -> 420f
+}
 private const val RIGHT_MARGIN = 4f
 private const val PROOF_MARGIN = 15f  // room for the Proof chart's cone
+private const val ODDS_MARGIN = 12f   // room for where price can reach next
 
-private fun rightMargin(t: ChartType?) = if (t == ChartType.Proof) PROOF_MARGIN else RIGHT_MARGIN
+private fun rightMargin(t: ChartType?) = when (t) {
+    ChartType.Proof -> PROOF_MARGIN
+    ChartType.Odds -> ODDS_MARGIN
+    else -> RIGHT_MARGIN
+}
 
-/** Where signal markers were drawn (Proof signals, Tide turns, Compass calls), so a tap can find them. */
+/** Where signal markers were drawn (Proof signals, Tide turns, Compass and Odds calls), so a tap can find them. */
 internal class SignalHits {
     val list = ArrayList<Pair<Offset, Any>>()
 }
@@ -256,7 +272,7 @@ fun CandleChart(frame: ChartFrame?, modifier: Modifier = Modifier, onNeedOlder: 
                         },
                         onTap = { at ->
                             cross = null
-                            // A tap on a Proof signal, a Tide turn or a Compass call opens its card; anywhere else closes it.
+                            // A tap on a Proof signal, a Tide turn, or a Compass or Odds call opens its card; anywhere else closes it.
                             val r = 30.dp.toPx()
                             val hit = hits.list.minByOrNull { (o, _) -> (o - at).getDistance() }
                             onSignal(hit?.takeIf { (it.first - at).getDistance() < r }?.second)
@@ -327,7 +343,9 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
     val mainH = size.height - timeH - paneH * panes.size - specH
     // Compass: no candles or volume; pearls at the closes and the calls.
     val compass = if (f.type == ChartType.Compass) f.compass else null
-    val showVol = f.showVolume && tide == null && compass == null
+    // Odds: no candles or volume either; where price can reach, the calls and how they ended.
+    val odds = if (f.type == ChartType.Odds) f.odds?.takeIf { it.moveOff >= 0 } else null
+    val showVol = f.showVolume && tide == null && compass == null && odds == null
     val barW = plotW / view.count
     val n = f.n
     val first = max(0, floor(view.right - view.count).toInt() - 1)
@@ -340,12 +358,19 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
     var hi = -Double.MAX_VALUE
     var maxVol = 0.0
     for (i in first..last) {
-        if (compass != null) { lo = min(lo, f.c(i)); hi = max(hi, f.c(i)) }
+        if (compass != null || odds != null) { lo = min(lo, f.c(i)); hi = max(hi, f.c(i)) }
         else { lo = min(lo, f.l(i)); hi = max(hi, f.h(i)) }
         maxVol = max(maxVol, f.v(i))
     }
     // Compass: the entry of every call made on screen stays in view (its lane is drawn against it).
     if (compass != null) for (k in compass.calls) if (k.start in first..last) { lo = min(lo, k.entry); hi = max(hi, k.entry) }
+    // Odds: every target on screen, and both levels of the call open now and of broken calls: their boxes are the point.
+    if (odds != null) for (k in odds.calls) {
+        val end = if (k.open) n - 1 else k.end
+        if (end < first || k.start > last) continue
+        lo = min(lo, k.target); hi = max(hi, k.target)
+        if (k.open || k.result < 0) { lo = min(lo, k.stop); hi = max(hi, k.stop) }
+    }
     for (li in f.lines) if (li.overlay) for (i in first..last) {
         val v = f.line(li, i)
         if (!v.isNaN()) { lo = min(lo, v); hi = max(hi, v) }
@@ -434,6 +459,7 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
         if (tide != null) drawTidePrice(f, first, last, barW, ::x, ::y, mainTop, mainTop + mainH)
         else if (compass != null) drawCompass(f, compass, first, last, barW, ::x, ::y, mainTop, mainH, m, hits,
             selected as? CompassCall, labels || cross != null)
+        else if (odds != null) drawOdds(f, odds, first, last, barW, plotW, ::x, ::y, mainTop, mainH, m, hits, selected as? OddsCall)
         else drawBars(f, first, last, barW, ::x, ::y, maxVol)
         // ---- Pulse chart: how full the forming candle is (it closes at 100%)
         if (f.type == ChartType.Pulse && f.pulse != null && n > 0 && n - 1 in first..last) {
@@ -562,6 +588,7 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
         f.type == ChartType.Proof -> "  ·  Proof"
         tide != null -> "  ·  Tide"
         compass != null -> "  ·  Compass"
+        odds != null -> "  ·  Odds"
         f.type == ChartType.Pulse && f.pulse != null -> "  ·  Pulse ${"%.2f".format(f.pulse.pct)}% per candle"
         else -> ""
     }
@@ -602,6 +629,32 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
             val ww = m.measure(word, callStyle).size.width
             val trend = if (rd.isNaN()) "warming up" else "%+.2f".format(rd) + when { rd > 0.5 -> " up"; rd < -0.5 -> " down"; else -> " no clear trend" }
             text(m, "Trend 4–30 days $trend", 8f + ww + 14f, ly, small.copy(color = Palette.Dim, fontWeight = FontWeight.Normal), bg = legendBg)
+            ly += 15.sp.toPx()
+        } else if (odds != null) {
+            // The close, then the chance a call made at it comes true, each side, and the typical day move.
+            val chg = if (hi0 > 0) (c / f.c(hi0 - 1) - 1) * 100 else 0.0
+            text(m, "C ${c.price(f.pd)}  ${if (chg >= 0) "+" else "−"}${"%.2f".format(abs(chg))}%", 8f, ly,
+                TextStyle(color = if (chg >= 0) Palette.Up else Palette.Down, fontSize = 10.5.sp, fontFeatureSettings = "tnum"), bg = legendBg)
+            ly += 15.sp.toPx()
+            val pl = f.chanceLong(hi0); val ps = f.chanceShort(hi0); val mv = f.oddsMove(hi0)
+            val small = TextStyle(fontSize = 10.sp, fontFeatureSettings = "tnum")
+            if (pl.isNaN() || ps.isNaN()) text(m, "Chance: warming up", 8f, ly, small.copy(color = Palette.Dim), bg = legendBg)
+            else {
+                // A side's chance is bright where it clears the bar a call needs.
+                val ls = small.copy(color = if (pl >= odds.callLong) Palette.Up else Palette.Dim, fontWeight = FontWeight.SemiBold)
+                val ss = small.copy(color = if (ps >= odds.callShort) Palette.Down else Palette.Dim, fontWeight = FontWeight.SemiBold)
+                val lt = "LONG ${floor(pl * 100).toInt()}%"
+                val st = "SHORT ${floor(ps * 100).toInt()}%"
+                // The bar still forming makes no call: its chances are what a call would get if it closed now.
+                val head = if (hi0 == n - 1 && odds.forming) "If it closed now:" else "Chance"
+                text(m, head, 8f, ly, small.copy(color = Palette.Dim), bg = legendBg)
+                var lx = 8f + m.measure(head, small).size.width + 8f
+                text(m, lt, lx, ly, ls, bg = legendBg)
+                lx += m.measure(lt, ls).size.width + 8f
+                text(m, st, lx, ly, ss, bg = legendBg)
+                lx += m.measure(st, ss).size.width + 12f
+                if (!mv.isNaN()) text(m, "Day move ${"%.1f".format(mv * 100)}%", lx, ly, small.copy(color = Palette.Dim), bg = legendBg)
+            }
             ly += 15.sp.toPx()
         } else {
             text(m, "O ${o.price(f.pd)}  H ${h.price(f.pd)}  L ${l.price(f.pd)}  C ${c.price(f.pd)}", 8f, ly,
@@ -1276,3 +1329,152 @@ private fun DrawScope.drawCompass(f: ChartFrame, cp: CompassData, first: Int, la
     }
 }
 
+
+// ---- Odds ---------------------------------------------------------------------------------
+
+private val Reach = Color(0xFF96B9FF)
+private val OddsInk = Color(0xFF0C0E12)
+private val OddsEnded = Color(0xFF808998)
+
+/** The levels of the reach, in typical day moves from the close. */
+private val ReachSteps = doubleArrayOf(0.0, 0.05, 0.12, 0.2, 0.3, 0.42, 0.56, 0.72, 0.9, 1.15, 1.5)
+
+/**
+ * How bright the reach is at each level: the chance price touches a level that many day moves away within a day (a
+ * random walk's touch chance, twice the chance of ending beyond it), cubed so the likely levels glow and the long
+ * shots fade out.
+ */
+private val ReachAlpha = FloatArray(ReachSteps.size) {
+    val c = erfc(ReachSteps[it] / sqrt(2.0))
+    (175.0 / 255.0 * c * c * c).toFloat()
+}
+
+/** A column of reach around [close]: as bright as the chance price touches each level, [m] the move (log units). */
+private fun DrawScope.reachColumn(xl: Float, xr: Float, close: Double, m: Double, strength: Float, y: (Double) -> Float) {
+    val k = ReachSteps.size - 1
+    val top = y(close * exp(ReachSteps[k] * m))
+    val bottom = y(close * exp(-ReachSteps[k] * m))
+    if (bottom - top < 1f || xr <= xl) return
+    val stops = ArrayList<Pair<Float, Color>>(2 * k + 1)
+    for (j in k downTo 0) stops.add(((y(close * exp(ReachSteps[j] * m)) - top) / (bottom - top)).coerceIn(0f, 1f) to
+        Reach.copy(alpha = ReachAlpha[j] * strength))
+    for (j in 1..k) stops.add(((y(close * exp(-ReachSteps[j] * m)) - top) / (bottom - top)).coerceIn(0f, 1f) to
+        Reach.copy(alpha = ReachAlpha[j] * strength))
+    drawRect(Brush.verticalGradient(*stops.toTypedArray(), startY = top, endY = bottom), Offset(xl, top), Size(xr - xl, bottom - top))
+}
+
+internal fun oddsColor(side: Int) = if (side > 0) Palette.Up else Palette.Down
+
+/** A tick in a circle (kept), a cross (broken) or a dash (ended unanswered). */
+private fun DrawScope.resultBadge(c: Offset, result: Int, r: Float) {
+    drawCircle(when { result > 0 -> Palette.Up; result < 0 -> Palette.Down; else -> OddsEnded }, r, c)
+    val w = max(1.5f, r * 0.28f)
+    val ink = OddsInk
+    when {
+        result > 0 -> {
+            drawLine(ink, Offset(c.x - r * 0.5f, c.y), Offset(c.x - r * 0.12f, c.y + r * 0.4f), w, cap = StrokeCap.Round)
+            drawLine(ink, Offset(c.x - r * 0.12f, c.y + r * 0.4f), Offset(c.x + r * 0.52f, c.y - r * 0.42f), w, cap = StrokeCap.Round)
+        }
+        result < 0 -> {
+            drawLine(ink, Offset(c.x - r * 0.42f, c.y - r * 0.42f), Offset(c.x + r * 0.42f, c.y + r * 0.42f), w, cap = StrokeCap.Round)
+            drawLine(ink, Offset(c.x - r * 0.42f, c.y + r * 0.42f), Offset(c.x + r * 0.42f, c.y - r * 0.42f), w, cap = StrokeCap.Round)
+        }
+        else -> drawLine(ink, Offset(c.x - r * 0.45f, c.y), Offset(c.x + r * 0.45f, c.y), w, cap = StrokeCap.Round)
+    }
+}
+
+/** "SHORT 88%": a side and the chance it was given, rounded down. */
+internal fun oddsCallText(side: Int, chance: Double) =
+    if (side == 0) "NEUTRAL" else "${if (side > 0) "LONG" else "SHORT"} ${floor(chance * 100).toInt()}%"
+
+/**
+ * Odds: no candles. Around each close, a glow as bright as the chance price touches that level within a day; ahead of
+ * the last bar, where it can reach by then. Each call: green from its entry to the target, faint red to the stop, its
+ * chance where it was made and a tick (came true), a cross (the stop came first) or a dash (neither) where it ended.
+ * Tapping a chance or a result opens the call's card.
+ */
+private fun DrawScope.drawOdds(f: ChartFrame, od: OddsData, first: Int, last: Int, barW: Float, plotW: Float, x: (Int) -> Float,
+                               y: (Double) -> Float, top: Float, height: Float, m: TextMeasurer, hits: SignalHits,
+                               selected: OddsCall?) {
+    val n = f.n
+    if (n == 0) return
+    val from = max(0, first - 1)
+    val to = min(n - 1, last + 1)
+    val half = barW / 2
+    // A tapped call: its bars.
+    if (selected != null && selected.start in 0 until n) {
+        val x0 = x(selected.start)
+        val x1 = if (selected.open) plotW else max(x(selected.end.coerceIn(0, n - 1)), x0 + 2f)
+        drawRect(oddsColor(selected.side).copy(alpha = 0.10f), Offset(x0, top), Size(x1 - x0, height))
+    }
+    // Each call: green from the entry to its target, red (fainter) from the entry to its stop.
+    val dash = PathEffect.dashPathEffect(floatArrayOf(4f * density, 4f * density))
+    for (k in od.calls) {
+        val end = if (k.open) n - 1 else k.end
+        if (end < from || k.start > to || k.start !in 0 until n) continue
+        val x0 = x(k.start)
+        val x1 = if (k.open) plotW else max(x(end.coerceIn(0, n - 1)), x0 + 1f)
+        val ye = y(k.entry); val yt = y(k.target); val ys = y(k.stop)
+        drawRect(Palette.Up.copy(alpha = if (k.open) 0.24f else 0.16f), Offset(x0, min(ye, yt)), Size(x1 - x0, abs(yt - ye)))
+        drawRect(Palette.Down.copy(alpha = if (k.open) 0.10f else 0.06f), Offset(x0, min(ye, ys)), Size(x1 - x0, abs(ys - ye)))
+        drawLine(Palette.Up.copy(alpha = 0.92f), Offset(x0, yt), Offset(x1, yt), 1.6f * density)
+        drawLine(Palette.Down.copy(alpha = 0.75f), Offset(x0, ys), Offset(x1, ys), 1f * density)
+        drawLine(Reach.copy(alpha = 0.5f), Offset(x0, ye), Offset(x1, ye), 0.8f * density, pathEffect = dash)
+    }
+    // The reach: around each close, columns that meet edge to edge halfway between bars.
+    for (j in from..to) {
+        val mv = f.oddsMove(j)
+        if (mv.isNaN() || mv <= 0) continue
+        val xc = x(j)
+        reachColumn(floor(xc - half), floor(xc + half), f.c(j), mv, 1f, y)
+    }
+    // Ahead of the last bar: where price could reach by then, widening with time.
+    val mLast = f.oddsMove(n - 1)
+    if (!mLast.isNaN() && mLast > 0 && !f.indexMode && last >= n - 1) {
+        val perDay = 86400.0 / max(60, f.tfSec)
+        for (j in 1..48) {
+            val xc = x(n - 1 + j)
+            if (xc - half > plotW) break
+            reachColumn(floor(xc - half), floor(xc + half), f.c(n - 1), mLast * sqrt(j / perDay), 0.6f, y)
+        }
+    }
+    // The close itself: a bright ember on each bar.
+    val ew = max(1f, half * 0.7f)
+    val eh = max(1.2f, 0.9f * density)
+    for (j in first..min(last, n - 1)) {
+        val yc = y(f.c(j))
+        drawRect(Color(0xFFECF3FF), Offset(x(j) - ew, yc - eh), Size(2 * ew, 2 * eh))
+    }
+
+    // Each call's chance where it was made, on the stop side of the entry (the target side stays clear), and how it ended.
+    val chip = TextStyle(color = OddsInk, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum")
+    val r = 6.5f * density
+    for (k in od.calls) {
+        val end = if (k.open) n - 1 else k.end
+        if (end < first || k.start > last || k.start !in 0 until n) continue
+        val x0 = x(k.start); val ye = y(k.entry)
+        val t = "${floor(k.chance * 100).toInt()}%"
+        val ts = m.measure(t, chip).size
+        val cy = if (k.side < 0) ye - ts.height - 6f * density else ye + 4f * density
+        if (k == selected) drawCircle(oddsColor(k.side).copy(alpha = 0.3f), max(ts.width.toFloat(), ts.height.toFloat()) * 0.95f,
+            Offset(x0 + 2f * density + ts.width / 2f + 4f, cy + ts.height / 2f))
+        text(m, t, x0 + 2f * density + 4f, cy, chip, bg = oddsColor(k.side).copy(alpha = 0.9f))
+        hits.list.add(Offset(x0 + 2f * density + ts.width / 2f + 4f, cy + ts.height / 2f) to k)
+        if (!k.open && end < n) {
+            val c = Offset(x(end), y(k.exit))
+            resultBadge(c, k.result, r)
+            hits.list.add(c to k)
+        }
+    }
+    // The call open now: its word and chance at the right edge, by its target.
+    od.open?.let { k ->
+        val t = oddsCallText(k.side, k.chance)
+        val st = chip.copy(fontSize = 10.5.sp)
+        val ts = m.measure(t, st).size
+        val yt = y(k.target)
+        val ax = plotW - ts.width - 12f * density
+        val ay = if (k.side < 0) yt + 5f * density else yt - ts.height - 7f * density
+        text(m, t, ax, ay, st, bg = oddsColor(k.side))
+        hits.list.add(Offset(ax + ts.width / 2f, ay + ts.height / 2f) to k)
+    }
+}

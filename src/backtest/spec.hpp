@@ -5,8 +5,8 @@
 //   {"name": "...", "direction": "long" | "short" | "both",
 //    "entry_long":  {"mode": "all" | "any", "conditions": [condition...]},
 //    "entry_short": {...}, "exit_long": {...}, "exit_short": {...},
-//    "stop":   {"type": "atr" | "percent" | "swing", "value": n, "period": n},
-//    "target": {"type": "r" | "atr" | "percent" | "none", "value": n, "period": n},
+//    "stop":   {"type": "atr" | "percent" | "swing" | "move", "value": n, "period": n},
+//    "target": {"type": "r" | "atr" | "percent" | "move" | "none", "value": n, "period": n},
 //    "trail":  {"type": "none" | "atr" | "breakeven", "value": n, "period": n},
 //    "max_bars": n, "risk_pct": n}
 //
@@ -20,7 +20,9 @@
 // Conditions are checked on CLOSED bars. "shift": 1 means the previous bar.
 // Stops: atr = value x ATR(period) from entry; percent = value % from entry;
 // swing = beyond the lowest low / highest high of the last `period` bars,
-// plus a `value` % buffer. Targets: r = value x the stop distance.
+// plus a `value` % buffer; move = value x the typical day move (the standard
+// deviation of the bar-to-bar log moves over the last 7 days, scaled to a day)
+// from entry. Targets: r = value x the stop distance; move as for stops.
 // Trailing: atr = after each closed bar, pull the stop to value x ATR(period)
 // behind the close (never loosen it); breakeven = move the stop to the entry
 // once price has gone `value` R in your favour.
@@ -59,14 +61,14 @@ struct Group {
 };
 
 struct StopRule {
-    enum class Type { Atr, Percent, Swing };
+    enum class Type { Atr, Percent, Swing, Move };
     Type type = Type::Atr;
     double value = 2.0;
     int period = 14;
 };
 
 struct TargetRule {
-    enum class Type { None, R, Atr, Percent };
+    enum class Type { None, R, Atr, Percent, Move };
     Type type = Type::R;
     double value = 2.0;
     int period = 14;

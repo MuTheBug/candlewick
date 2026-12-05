@@ -32,6 +32,7 @@
 #include "indicators/pulse.hpp"
 #include "indicators/tide.hpp"
 #include "indicators/compass.hpp"
+#include "indicators/odds.hpp"
 #include "market/market_data.hpp"
 #include "trading/paper_broker.hpp"
 

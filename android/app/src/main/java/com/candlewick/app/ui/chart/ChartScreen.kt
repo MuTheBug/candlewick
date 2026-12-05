@@ -57,6 +57,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -69,6 +70,8 @@ import com.candlewick.app.core.ChartFrame
 import com.candlewick.app.core.ChartType
 import com.candlewick.app.core.CompassCall
 import com.candlewick.app.core.CompassData
+import com.candlewick.app.core.OddsCall
+import com.candlewick.app.core.OddsData
 import com.candlewick.app.core.ProofSignal
 import com.candlewick.app.core.Repo
 import com.candlewick.app.core.TIMEFRAMES
@@ -104,7 +107,7 @@ fun ChartScreen(
     onTrade: (OrderPreset) -> Unit,
     onOpenAi: () -> Unit,
     onOpenPosition: () -> Unit,
-    // Auto-trade the open chart's own calls (Compass, Tide, Proof).
+    // Auto-trade the open chart's own calls (Odds, Compass, Tide, Proof).
     onAutoTrade: () -> Unit = {},
     // The Proof signal or Tide turn whose card is open, by its bar's time and side (so it survives new frames).
     pick: androidx.compose.runtime.MutableState<Pair<Double, Boolean>?> = remember { mutableStateOf(null) },
@@ -143,11 +146,14 @@ fun ChartScreen(
     val pickedCall = if (f != null && f.type == ChartType.Compass) pickedKey?.let { (t, long) ->
         f.compass?.calls?.firstOrNull { it.start < f.n && f.t(it.start) == t && (it.side > 0) == long }
     } else null
+    val pickedOdds = if (f != null && f.type == ChartType.Odds) pickedKey?.let { (t, long) ->
+        f.odds?.calls?.firstOrNull { it.start < f.n && f.t(it.start) == t && (it.side > 0) == long }
+    } else null
 
     // ---- the chart, and the card of a tapped signal or turn
     val chartArea: @Composable (Modifier) -> Unit = { mod ->
         Box(mod) {
-            CandleChart(frame, Modifier.fillMaxSize(), onNeedOlder = { Repo.send("loadOlder") }, selected = picked ?: pickedTurn ?: pickedCall,
+            CandleChart(frame, Modifier.fillMaxSize(), onNeedOlder = { Repo.send("loadOlder") }, selected = picked ?: pickedTurn ?: pickedCall ?: pickedOdds,
                 labels = showLabels,
                 onSignal = { g ->
                     pickedKey = when {
@@ -155,6 +161,7 @@ fun ChartScreen(
                         g is ProofSignal && g.bar < f.n -> f.t(g.bar) to g.long
                         g is TideSignal && g.bar < f.n -> f.t(g.bar) to g.up
                         g is CompassCall && g.start < f.n -> f.t(g.start) to (g.side > 0)
+                        g is OddsCall && g.start < f.n -> f.t(g.start) to (g.side > 0)
                         else -> null
                     }
                 })
@@ -190,6 +197,22 @@ fun ChartScreen(
                             "From the Compass chart: ${if (g.side > 0) "LONG" else "SHORT"} since ${f.t(g.start).time()}. " +
                                 "Compass ends a call when its trend fades, so watch the chart; the stop is only a safety net " +
                                 "about two typical 4-day moves away."))
+                        pickedKey = null
+                    },
+                    onClose = { pickedKey = null })
+            }
+            if (pickedOdds != null && f?.odds != null) {
+                OddsCallCard(pickedOdds, f, f.odds, Modifier.align(Alignment.BottomCenter).padding(10.dp),
+                    onTrade = {
+                        val k = pickedOdds
+                        // The call's own levels, as distances from the price now (it is still between them while open).
+                        val px = if (state.last > 0) state.last else f.c(f.n - 1)
+                        val sl = (kotlin.math.abs(k.stop - px) / px * 100).takeIf { it > 0 }
+                        val tp = (kotlin.math.abs(k.target - px) / px * 100).takeIf { it > 0 }
+                        onTrade(OrderPreset(k.side > 0, sl, tp,
+                            "From the Odds chart: ${oddsCallText(k.side, k.chance)}, made ${f.t(k.start).time()} at " +
+                                "${k.entry.price(f.pd)}. Target ${k.target.price(f.pd)}, stop ${k.stop.price(f.pd)}: a broken " +
+                                "call costs about five kept ones."))
                         pickedKey = null
                     },
                     onClose = { pickedKey = null })
@@ -266,6 +289,8 @@ fun ChartScreen(
         if (type == ChartType.Tide && showSummary) TideStrip(frame, onHide = hideSummary, onAuto = onAutoTrade) { sheet = "tide" }
         // ---- Compass chart: LONG, SHORT or NEUTRAL, and what its calls made here
         if (type == ChartType.Compass && showSummary) CompassStrip(frame, onHide = hideSummary, onAuto = onAutoTrade) { sheet = "compass" }
+        // ---- Odds chart: the call now and its chance, and how often its calls here came true
+        if (type == ChartType.Odds && showSummary) OddsStrip(frame, onHide = hideSummary, onAuto = onAutoTrade) { sheet = "odds" }
         // ---- the chart
         chartArea(Modifier.weight(1f).fillMaxWidth())
         // ---- your position here
@@ -295,6 +320,7 @@ fun ChartScreen(
         "pulse" -> PulseSheet(frame) { sheet = null }
         "tide" -> TideSheet(frame) { sheet = null }
         "compass" -> CompassSheet(frame) { sheet = null }
+        "odds" -> OddsSheet(frame) { sheet = null }
     }
 }
 
@@ -769,6 +795,206 @@ private fun CompassSheet(frame: ChartFrame?, onClose: () -> Unit) {
     }
 }
 
+// ---- Odds chart -------------------------------------------------------------------------
+
+private fun pct2(v: Double) = (if (v >= 0) "+" else "−") + "%.2f".format(kotlin.math.abs(v)) + "%"
+
+/** How far a level is from a call's entry, in % ("−1.1%"). */
+private fun awayText(k: OddsCall, level: Double) = pct1((level / k.entry - 1) * 100)
+
+/** How often the same calls would have come true at any bar of their sides: chance alone (0-1, -1 unknown). */
+private fun oddsChanceAlone(o: OddsData): Double {
+    var nl = 0; var ns = 0
+    for (k in o.calls) if (!k.open) { if (k.side > 0) nl++ else ns++ }
+    if (nl == 0 && ns == 0) {  // no answered call yet: the sides that are on
+        if (o.longOn) nl = 1
+        if (o.shortOn) ns = 1
+    }
+    if ((nl > 0 && o.chanceAllLong < 0) || (ns > 0 && o.chanceAllShort < 0) || nl + ns == 0) return -1.0
+    return (nl * o.chanceAllLong.coerceAtLeast(0.0) + ns * o.chanceAllShort.coerceAtLeast(0.0)) / (nl + ns)
+}
+
+/** One glance: the call now with its chance (or NEUTRAL and why), and how often its calls here came true. */
+@Composable
+private fun OddsStrip(frame: ChartFrame?, onHide: () -> Unit = {}, onAuto: () -> Unit = {}, onMore: () -> Unit) {
+    val f = frame ?: return
+    val o = f.odds ?: return
+    if (f.n == 0) return
+    val k = o.open
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp).clip(RoundedCornerShape(12.dp))
+        .background(Palette.Surface).clickable(onClick = onMore).padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val arrow = if (o.now > 0) "▲ " else if (o.now < 0) "▼ " else ""
+            Text(arrow + o.verdict, color = callColor(o.now), style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold)
+            if (k != null) {
+                Spacer(Modifier.width(10.dp))
+                Text(pct2(k.pct), color = if (k.pct >= 0) Palette.Up else Palette.Down,
+                    style = MaterialTheme.typography.titleMedium.merge(Numbers), fontWeight = FontWeight.SemiBold)
+            }
+            Spacer(Modifier.weight(1f))
+            Text("How it works", color = Palette.Accent, style = MaterialTheme.typography.labelSmall)
+            HideButton(onHide)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (k != null) "Target ${k.target.price(f.pd)} (${awayText(k, k.target)}) before stop ${k.stop.price(f.pd)} " +
+                    "(${awayText(k, k.stop)}) · ${durationText((f.n - 1 - k.start).coerceAtLeast(0).toDouble() * f.tfSec)} so far"
+                else o.reason,
+                color = Palette.Dim, style = MaterialTheme.typography.bodySmall.merge(Numbers), maxLines = 2,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            AutoTradeChip(onAuto)
+        }
+        val r = o.record
+        val alone = oddsChanceAlone(o)
+        Text(
+            (if (r.calls > 0) "${r.calls} calls · ${(r.rate * 100).roundToInt()}% came true · ${pct2(r.avg)} a call"
+            else "No call answered here yet") +
+                (if (alone >= 0) "  ·  by chance ${(alone * 100).roundToInt()}%" else ""),
+            color = if (r.calls > 0 && r.avg <= 0) Palette.Warn else Palette.Text,
+            style = MaterialTheme.typography.bodySmall.merge(Numbers), maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** A tapped call: its chance, its target and stop, how it ended, and a ticket while it is still open. */
+@Composable
+private fun OddsCallCard(k: OddsCall, f: ChartFrame, o: OddsData, modifier: Modifier, onTrade: () -> Unit, onClose: () -> Unit) {
+    val col = oddsColor(k.side)
+    val end = if (k.open) f.n - 1 else k.end.coerceIn(0, f.n - 1)
+    val took = durationText((end - k.start).coerceAtLeast(0).toDouble() * f.tfSec)
+    val (word, wordColor) = when {
+        k.open -> "Waiting" to col
+        k.result > 0 -> "✓ Came true" to Palette.Up
+        k.result < 0 -> "✗ Broken" to Palette.Down
+        else -> "Ran out of time" to Palette.Dim
+    }
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Palette.Raised)
+        .border(1.dp, col.copy(alpha = 0.5f), RoundedCornerShape(16.dp)).padding(14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text((if (k.side > 0) "▲ " else "▼ ") + oddsCallText(k.side, k.chance), color = col,
+                style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.width(10.dp))
+            Text(word, color = wordColor, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f))
+            IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Rounded.Close, "close", tint = Palette.Dim)
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text("Made ${f.t(k.start).time()} at ${k.entry.price(f.pd)}", style = MaterialTheme.typography.bodySmall.merge(Numbers),
+            color = Palette.Text)
+        Text("Target ${k.target.price(f.pd)} (${awayText(k, k.target)}) before the stop ${k.stop.price(f.pd)} " +
+            "(${awayText(k, k.stop)})", style = MaterialTheme.typography.bodySmall.merge(Numbers), color = Palette.Text)
+        val costs = if (o.funding > 0) "fees and funding" else "fees"
+        Text(
+            when {
+                k.open -> "$took so far, ${pct2(k.pct)} now after $costs."
+                k.result > 0 -> "Came true in $took: ${pct2(k.pct)} after $costs."
+                k.result < 0 -> "The stop came first, after $took: ${pct2(k.pct)} after $costs."
+                else -> "Neither in $took: ended at ${k.exit.price(f.pd)}, ${pct2(k.pct)} after $costs."
+            },
+            style = MaterialTheme.typography.bodySmall.merge(Numbers), color = if (k.open) Palette.Dim else wordColor)
+        if (k.open) {
+            Spacer(Modifier.height(10.dp))
+            Box(Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(12.dp)).background(col).clickable(onClick = onTrade),
+                contentAlignment = Alignment.Center) {
+                Text("Trade this call", color = Color(0xFF07090D), fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+/** What the Odds chart shows, its rule, its record here against chance, and what was measured before it was built. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun OddsSheet(frame: ChartFrame?, onClose: () -> Unit) {
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val o = frame?.odds
+    val tm = o?.targetMoves ?: 0.3
+    val sm = o?.stopMoves ?: 1.5
+    ModalBottomSheet(onDismissRequest = onClose, sheetState = sheet, containerColor = Palette.Raised, contentColor = Palette.Text) {
+        Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp).navigationBarsPadding().verticalScroll(rememberScrollState())) {
+            Text("Odds chart", style = MaterialTheme.typography.titleLarge)
+            Spacer(Modifier.height(6.dp))
+            Text("Calls that are very likely to come true: LONG or SHORT with their chance, like SHORT 88%.",
+                style = MaterialTheme.typography.bodyMedium)
+            for (line in listOf(
+                "No candles. Around each close, a glow as bright as the chance price touches that level within a day. " +
+                    "Ahead of the last bar, the glow shows where price can reach next.",
+                "Each call: a green box from its entry to its target, a faint red one to its stop, and its chance where it " +
+                    "was made.",
+                "Where it ended: ✓ the target came first, ✗ the stop came first, – neither within ${"%.0f".format(o?.maxDays ?: 7.0)} days. " +
+                    "Tap a chance or a mark for the call.",
+            )) {
+                Row(Modifier.padding(vertical = 3.dp)) {
+                    Text("•  ", color = Palette.Accent)
+                    Text(line, style = MaterialTheme.typography.bodySmall, color = Palette.Dim)
+                }
+            }
+            SectionTitle("The call")
+            Text("A call is made at a bar's close and promises one thing: price touches the target before the stop. The " +
+                "target is close, ${"%.1f".format(tm)} of a typical day's move from the entry; the stop is far, " +
+                "${"%.1f".format(sm)} day moves the other way. So most calls come true within hours, usually long before the " +
+                "chart has drawn many bars. The chart never looks ahead: each call uses only what was known at its close.",
+                style = MaterialTheme.typography.bodySmall)
+            SectionTitle("Its chance")
+            Text("Each call's chance comes from seven readings, all in units of the market's own noise: the trend over 4 to 30 " +
+                "days, where price sits in its 7-day range, the move over the last bar, 4 bars and a day, the last bar's " +
+                "volume and the last day's noise. A LONG call needs ${"%.0f".format(kotlin.math.ceil((o?.callLong ?: 0.851) * 100))}% " +
+                "or more, a SHORT call ${"%.0f".format(kotlin.math.ceil((o?.callShort ?: 0.872) * 100))}%: the most likely " +
+                "tenth of the bars when it was fitted. One call is shown at a time.", style = MaterialTheme.typography.bodySmall)
+            SectionTitle("Strict")
+            Text("Every candidate call of each side is also traded on paper: in at the close, the target as a resting " +
+                "order, the stop as a market order with slippage, ${if ((o?.funding ?: 0.01) > 0) "fees and funding" else "fees"} " +
+                "charged. After ${o?.minCalls ?: 30} answered paper calls a side turns on when their evidence reaches " +
+                "+${"%.0f".format(o?.proveT ?: 1.0)} and off at −${"%.0f".format(o?.proveT ?: 1.0)}. Until then SHORT is on " +
+                "and LONG is off, because LONG calls lost money after fees when it was tested.",
+                style = MaterialTheme.typography.bodySmall)
+            if (o != null && frame.n > 0) {
+                SectionTitle("Its record on ${frame.symbol} ${frame.tf}")
+                fun side(name: String, r: com.candlewick.app.core.OddsRecord, on: Boolean) =
+                    "$name ${if (on) "on" else "off"}: " + (if (r.calls == 0) "no answered paper call yet."
+                    else "${r.calls} paper calls, ${(r.rate * 100).roundToInt()}% came true, ${pct2(r.avg)} a call, " +
+                        "evidence ${"%.1f".format(r.t)}.")
+                val r = o.record
+                for (line in listOf(
+                    if (r.calls == 0) "No call of the chart has been answered yet."
+                    else "The chart's calls: ${r.calls} answered, ${r.kept} came true (${(r.rate * 100).roundToInt()}%), " +
+                        "${r.broken} broken, ${r.ended} ran out of time. ${pct2(r.avg)} a call on average after costs " +
+                        "(${pct1(r.sum)} in all, one call at a time). They were given ${(r.chance * 100).roundToInt()}% on average.",
+                    side("LONG", o.longs, o.longOn),
+                    side("SHORT", o.shorts, o.shortOn),
+                )) Text(line, style = MaterialTheme.typography.bodySmall.merge(Numbers), color = Palette.Text,
+                    modifier = Modifier.padding(vertical = 2.dp))
+                SectionTitle("Chance alone")
+                Text(
+                    if (o.chanceAllShort < 0 || o.chanceAllLong < 0) "Not enough bars to say how often a call at any bar comes true yet."
+                    else "The same target and stop at every bar here came true ${(o.chanceAllShort * 100).roundToInt()}% of " +
+                        "the time for SHORT and ${(o.chanceAllLong * 100).roundToInt()}% for LONG (${"%,d".format(o.racesShort)} " +
+                        "and ${"%,d".format(o.racesLong)} bars). That much needs no skill: the target is five times closer " +
+                        "than the stop. The calls have to beat it to mean something.",
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            SectionTitle("Tested before it was built")
+            Text("On 8 coins (BTC, ETH, SOL, BNB, XRP, DOGE, ADA, LINK), Binance 1h bars. The chances were fitted on 2020 to " +
+                "2023 and judged on 2024 to 2026, which played no part in fitting them; its record started fresh in January " +
+                "2024. Its calls came true 86% of the time (3,105 calls), against 84% for the same SHORT call at any bar and " +
+                "82% for LONG. After fees they made about +0.17% a call: +0.06% in 2024, +0.19% in 2025 and +0.24% in 2026. " +
+                "Per coin it was mixed: it lost on XRP and BNB. On 15m bars (5 coins) 86% came true against 84.5% by chance, " +
+                "+0.15% a call. Half the calls were answered within about 8 hours, 9 in 10 within 2 days. A record started " +
+                "in late 2023, inside the fitting years, did worse: LONG calls looked good there, switched on and then lost " +
+                "(85% came true, +0.11% a call).",
+                style = MaterialTheme.typography.bodySmall)
+            SectionTitle("Be careful")
+            Text("A call that comes true earns about a fifth of what a broken one costs, so it has to be right about 85% of " +
+                "the time just to break even. Most of its high hit rate is chance, and the edge over chance is small: a few " +
+                "broken calls in a row can wipe out weeks of kept ones. 1m to 5m charts do not have the history it needs. " +
+                "Nothing here promises that the next call comes true.",
+                style = MaterialTheme.typography.bodySmall, color = Palette.Dim)
+        }
+    }
+}
+
 // ---- Pulse chart ------------------------------------------------------------------------
 
 private fun tendencyPill(p: com.candlewick.app.core.PulseData): Pair<String, Color> = when {
@@ -1050,7 +1276,7 @@ private fun ShowMenuButton(hasSummary: Boolean, summary: Boolean, labels: Boolea
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
             ShowItem("Summary above the chart",
                 if (hasSummary) "What the chart says now and its record. Tap it for how it works."
-                else "Compass, Tide, Pulse and Proof charts have one.", summary) { onSummary(!summary) }
+                else "Odds, Compass, Tide, Pulse and Proof charts have one.", summary) { onSummary(!summary) }
             ShowItem("Text on the chart", "Symbol, prices and readings at the top left. Touching the chart still shows them.",
                 labels) { onLabels(!labels) }
         }
@@ -1301,6 +1527,42 @@ fun ChartGlyph(t: ChartType, modifier: Modifier) {
                         drawRect(c, Offset(cw * i, top + rh * r), Size(cw + 0.5f, rh + 0.5f))
                     }
                 }
+            }
+            ChartType.Odds -> {
+                // Closes as embers in a soft glow; a call's green box up to its target, ended by a tick.
+                val cy = floatArrayOf(0.62f, 0.55f, 0.60f, 0.50f, 0.44f, 0.40f, 0.30f, 0.26f)
+                val cw = size.width / cy.size
+                val glow = Color(0xFF96B9FF)
+                cy.forEachIndexed { i, v ->
+                    drawRect(Brush.verticalGradient(listOf(glow.copy(alpha = 0f), glow.copy(alpha = 0.55f), glow.copy(alpha = 0f)),
+                        startY = y(v - 0.30f), endY = y(v + 0.30f)), Offset(cw * i, y(v - 0.30f)), Size(cw + 0.5f, y(0.60f)))
+                }
+                val x0 = cw * 1.5f; val x1 = cw * 6.5f
+                drawRect(Palette.Up.copy(alpha = 0.22f), Offset(x0, y(0.30f)), Size(x1 - x0, y(0.25f)))
+                drawLine(Palette.Up, Offset(x0, y(0.30f)), Offset(x1, y(0.30f)), 2.5f)
+                cy.forEachIndexed { i, v -> drawRect(Color(0xFFECF3FF), Offset(cw * (i + 0.5f) - cw * 0.3f, y(v) - 1.5f), Size(cw * 0.6f, 3f)) }
+                val r = size.height * 0.11f
+                val c = Offset(x1, y(0.30f))
+                drawCircle(Palette.Up, r, c)
+                drawLine(Color(0xFF0C0E12), Offset(c.x - r * 0.5f, c.y), Offset(c.x - r * 0.12f, c.y + r * 0.4f), 2f)
+                drawLine(Color(0xFF0C0E12), Offset(c.x - r * 0.12f, c.y + r * 0.4f), Offset(c.x + r * 0.52f, c.y - r * 0.42f), 2f)
+            }
+            ChartType.Compass -> {
+                // Pearls on a path, grey while NEUTRAL and green once a LONG call is on, with its arrow.
+                val cy = floatArrayOf(0.66f, 0.60f, 0.64f, 0.52f, 0.42f, 0.36f, 0.24f)
+                val cw = size.width / cy.size
+                for (i in 1 until cy.size) drawLine(if (i > 3) Palette.Up else Color(0xFF808998),
+                    Offset(cw * (i - 0.5f), y(cy[i - 1])), Offset(cw * (i + 0.5f), y(cy[i])), 2f)
+                cy.forEachIndexed { i, v ->
+                    val c = Offset(cw * (i + 0.5f), y(v))
+                    if (i >= 3) drawCircle(Palette.Up, size.height * 0.07f, c)
+                    else {
+                        drawCircle(Palette.Surface, size.height * 0.06f, c)
+                        drawCircle(Color(0xFF808998), size.height * 0.06f, c, style = Stroke(1.5f))
+                    }
+                }
+                val tx = cw * 3.5f; val ty = y(cy[3]) + size.height * 0.12f
+                drawPath(Path().apply { moveTo(tx, ty); lineTo(tx - 5f, ty + 8f); lineTo(tx + 5f, ty + 8f); close() }, Palette.Up)
             }
             ChartType.Renko -> {
                 val steps = intArrayOf(0, 1, 2, 3, 2, 3)

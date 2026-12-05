@@ -31,6 +31,7 @@ object ServerVersion {
     /** The first server version with a chart type, for types added after the VPS server came out. */
     fun since(type: ChartType): String? = when (type) {
         ChartType.Compass -> "0.6.0"
+        ChartType.Odds -> "0.7.0"
         else -> null
     }
 
