@@ -57,7 +57,11 @@ import com.candlewick.app.ui.components.ConfirmDialog
 import com.candlewick.app.ui.components.EmptyState
 import com.candlewick.app.ui.components.EnvBadge
 import com.candlewick.app.ui.components.GhostButton
+import com.candlewick.app.ui.components.CAP_STEPS
 import com.candlewick.app.ui.components.Panel
+import com.candlewick.app.ui.components.PctStepper
+import com.candlewick.app.ui.components.RISK_STEPS
+import com.candlewick.app.ui.components.RiskWarning
 import com.candlewick.app.ui.components.Pill
 import com.candlewick.app.ui.components.SectionTitle
 import com.candlewick.app.ui.components.Segmented
@@ -81,7 +85,6 @@ private val MODE_HELP = mapOf(
 fun AutoScreen(state: AppState, onStart: () -> Unit, beforeTrading: (() -> Unit) -> Unit = { it() }) {
     var auto by remember { mutableStateOf<JSONObject?>(null) }
     val settings by Repo.settings.collectAsState()
-    val remoteStatus by com.candlewick.app.core.RemoteLink.status.collectAsState()
     var showSettings by com.candlewick.app.core.rememberSaved("auto.settings", false)
     var confirmStart by remember { mutableStateOf(false) }
     var confirmStop by remember { mutableStateOf(false) }
@@ -99,12 +102,10 @@ fun AutoScreen(state: AppState, onStart: () -> Unit, beforeTrading: (() -> Unit)
     val running = auto?.optBoolean("running") == true
     val st = auto?.optJSONObject("status")
     val scan = auto?.optJSONObject("scan")
-    val watch = auto?.optJSONObject("watch")
-    val watching = watch?.optBoolean("on") == true
-    val watchWords = if (watching) "the Odds watch on ${watch?.optJSONArray("markets").objects().count { !it.optBoolean("retiring") }} " +
-        "markets" else ""
+    val aiOn = state.aiEnabled
 
-    LazyColumn(Modifier.fillMaxSize().background(Palette.Bg), contentPadding = PaddingValues(16.dp),
+    LazyColumn(Modifier.fillMaxSize().background(Palette.Bg), state = com.candlewick.app.core.rememberSavedListState("auto.scroll"),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Text("Auto Trader", style = MaterialTheme.typography.titleLarge)
@@ -118,11 +119,12 @@ fun AutoScreen(state: AppState, onStart: () -> Unit, beforeTrading: (() -> Unit)
                     Spacer(Modifier.width(8.dp))
                     EnvBadge(state.env)
                     Spacer(Modifier.weight(1f))
-                    Text(MODE_LABEL[a.optString("mode", "rules")] ?: "", color = Palette.Dim, style = MaterialTheme.typography.labelLarge)
+                    Text(if (aiOn) MODE_LABEL[a.optString("mode", "rules")] ?: "" else "Rules (AI off)", color = Palette.Dim,
+                        style = MaterialTheme.typography.labelLarge)
                 }
                 if (running) {
                     Text((if (auto?.optBoolean("scanning") == true) "Finds pairs by scanning and trades your strategies"
-                        else "Trades your strategies (no scanning)") + (if (watching) ", and runs $watchWords" else ""),
+                        else "Trades your strategies (no scanning)"),
                         style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
                     Text((if (Repo.remote) "Keeps running on your VPS, whatever this phone does, until you press Stop."
                         else "Keeps running in the background, after the app closes or the phone restarts, until you press Stop.") +
@@ -190,15 +192,17 @@ fun AutoScreen(state: AppState, onStart: () -> Unit, beforeTrading: (() -> Unit)
                 }
                 AnimatedVisibility(showSettings) {
                     Column {
-                        if (running) Text("Changes apply the next time you start it.", color = Palette.Warn, style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(top = 8.dp))
+                        if (running) Text("Risk changes apply at once; the rest the next time you start it.", color = Palette.Warn,
+                            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
                         SwitchRow("Find pairs by scanning", a.optBoolean("scanPairs", true), { setAuto("scanPairs", it) },
                             subtitle = "Off: trade only the strategies you started from the AI or the Lab")
-                        SectionTitle("Mode")
-                        val mode = a.optString("mode", "rules")
-                        Segmented(MODES, mode, { MODE_LABEL[it] ?: it }, { setAuto("mode", it) }, Modifier.fillMaxWidth(),
-                            colorOf = { if (it == "rules") Palette.Accent else Palette.Violet })
-                        Text(MODE_HELP[mode] ?: "", color = Palette.Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+                        if (aiOn) {
+                            SectionTitle("Mode")
+                            val mode = a.optString("mode", "rules")
+                            Segmented(MODES, mode, { MODE_LABEL[it] ?: it }, { setAuto("mode", it) }, Modifier.fillMaxWidth(),
+                                colorOf = { if (it == "rules") Palette.Accent else Palette.Violet })
+                            Text(MODE_HELP[mode] ?: "", color = Palette.Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+                        }
                         SectionTitle("Bars to search")
                         Text("Each pair is tested on every kind of bar below; it trades on the one where its best strategy is.",
                             color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
@@ -248,23 +252,39 @@ fun AutoScreen(state: AppState, onStart: () -> Unit, beforeTrading: (() -> Unit)
                             { setAuto("sizing", it) }, Modifier.fillMaxWidth())
                         Text("Risk per trade = 1/4, 1/2 or full Kelly of the backtest, always capped below.", color = Palette.Dim,
                             style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
-                        Stepper("Max risk per trade", (limits.optDouble("maxRiskPerTradePct", 1.0) * 4).toInt(), 1..12,
-                            { setLimit("maxRiskPerTradePct", it / 4.0) }, format = { "${(it / 4.0).fixed(2)}%" })
-                        Stepper("Max leverage", limits.optInt("maxLeverage", 3), 1..20, { setLimit("maxLeverage", it) }, format = { "${it}x" })
-                        Stepper("Daily loss limit", limits.optDouble("maxDailyLossPct", 3.0).toInt(), 1..20, { setLimit("maxDailyLossPct", it.toDouble()) },
-                            format = { "$it%" })
-                        Stepper("Open risk, all pairs", a.optDouble("maxTotalRiskPct", 3.0).toInt(), 1..20, { setAuto("maxTotalRiskPct", it.toDouble()) },
-                            format = { "$it%" })
+                        val maxRisk = limits.optDouble("maxRiskPerTradePct", 1.0)
+                        PctStepper("Max risk per trade", maxRisk, RISK_STEPS, { setLimit("maxRiskPerTradePct", it) },
+                            subtitle = "Loss at a trade's stop, % of equity")
+                        if (maxRisk > 5) RiskWarning(maxRisk)
+                        Stepper("Max leverage", limits.optInt("maxLeverage", 3), 1..100, { setLimit("maxLeverage", it) }, format = { "${it}x" })
+                        val caps = a.optBoolean("capsOn", true)
+                        SwitchRow("Caps", caps, { setAuto("capsOn", it) },
+                            subtitle = if (caps) "Open risk and daily loss are capped" else "OFF: no cap on open risk, no daily loss limit")
+                        if (caps) {
+                            PctStepper("Open risk, all pairs", a.optDouble("maxTotalRiskPct", 3.0), CAP_STEPS, { setAuto("maxTotalRiskPct", it) })
+                            PctStepper("Open risk, one side", a.optDouble("maxSameSideRiskPct", 2.0), CAP_STEPS, { setAuto("maxSameSideRiskPct", it) },
+                                subtitle = "All longs (or all shorts) together")
+                            PctStepper("Daily loss limit", limits.optDouble("maxDailyLossPct", 3.0), CAP_STEPS, { setLimit("maxDailyLossPct", it) },
+                                subtitle = "No new trades until 00:00 UTC after losing this much")
+                        } else {
+                            Text("Caps are off: every signal is traded at its full risk, however many are open, and losing days do not stop it.",
+                                color = Palette.Down, style = MaterialTheme.typography.bodySmall)
+                        }
                         Stepper("Stop at drawdown", a.optDouble("ddStop", 20.0).toInt(), 5..60, { setAuto("ddStop", it.toDouble()) }, format = { "$it%" })
                         SwitchRow("Watchdog", a.optBoolean("watchdog", true), { setAuto("watchdog", it) },
                             subtitle = "Pause a pair that does clearly worse than its backtest")
-                        SectionTitle("AI (${state.aiName})")
-                        SwitchRow("AI reviews the scan with the news", a.optBoolean("aiInScan", true), { setAuto("aiInScan", it) })
-                        Stepper("AI designs strategies for", a.optInt("tailorPairs", 6), 0..12, { setAuto("tailorPairs", it) },
-                            format = { if (it == 0) "off" else "$it pairs" })
-                        SwitchRow("Use news headlines", a.optBoolean("useNews", true), { setAuto("useNews", it) })
-                        if (!state.aiHasKey) Text("Add your AI key in Settings to use these; without it the scan runs on rules only.",
-                            color = Palette.Warn, style = MaterialTheme.typography.bodySmall)
+                        if (aiOn) {
+                            SectionTitle("AI (${state.aiName})")
+                            SwitchRow("AI reviews the scan with the news", a.optBoolean("aiInScan", true), { setAuto("aiInScan", it) })
+                            Stepper("AI designs strategies for", a.optInt("tailorPairs", 6), 0..12, { setAuto("tailorPairs", it) },
+                                format = { if (it == 0) "off" else "$it pairs" })
+                            SwitchRow("Use news headlines", a.optBoolean("useNews", true), { setAuto("useNews", it) })
+                            if (!state.aiHasKey) Text("Add your AI key in Settings to use these; without it the scan runs on rules only.",
+                                color = Palette.Warn, style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            Text("AI is off (Settings): the rules decide every trade and scans run without the AI.", color = Palette.Dim,
+                                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 10.dp))
+                        }
                     }
                 }
             }
@@ -272,7 +292,6 @@ fun AutoScreen(state: AppState, onStart: () -> Unit, beforeTrading: (() -> Unit)
 
         // ---- traded pairs
         val slots = st?.optJSONArray("slots").objects()
-        // The Odds watch's markets are listed with the watch.
         val mine = slots.filter { it.optBoolean("pinned") && !it.optBoolean("watch") }
         val scanned = slots.filter { !it.optBoolean("pinned") && !it.optBoolean("watch") }
         if (mine.isNotEmpty()) {
@@ -280,19 +299,19 @@ fun AutoScreen(state: AppState, onStart: () -> Unit, beforeTrading: (() -> Unit)
             items(mine, key = { "m" + it.optString("symbol") }) { s -> SlotCard(s, onStop = { unpin = s.optString("symbol") }) }
         }
         val scanning = if (running) auto?.optBoolean("scanning") == true else a.optBoolean("scanPairs", true)
-        // Only the Odds watch trading: its markets are listed below, no empty "Pairs" here.
-        val watchOnly = watching && !scanning && mine.isEmpty() && scanned.isEmpty()
-        if (!watchOnly && (mine.isEmpty() || scanned.isNotEmpty() || scanning))
+        if (mine.isEmpty() || scanned.isNotEmpty() || scanning)
             item { SectionTitle(if (mine.isEmpty()) "Pairs" else "Pairs from the scan") }
-        if (!watchOnly && scanned.isEmpty() && (mine.isEmpty() || scanning)) item {
+        if (scanned.isEmpty() && (mine.isEmpty() || scanning)) item {
             EmptyState(Icons.Rounded.SmartToy, if (mine.isEmpty()) "No pairs yet" else "No scanned pairs",
                 "Start it (or scan) to find the pairs worth trading, or auto-trade a strategy from Ask AI or the Strategy Lab. " +
                     "A scan takes a few minutes; with the AI, about ten.")
         }
         items(scanned, key = { "s" + it.optString("symbol") }) { s -> SlotCard(s) }
 
-        // ---- the Odds watch, its markets and its last scan
-        oddsWatchItems(auto, a, limits, state, remoteStatus.version, beforeTrading)
+        item(key = "oddsHint") {
+            Text("The Odds trader, which trades the Odds chart's calls on many markets, runs on its own in the Odds tab.",
+                color = Palette.Faint, style = MaterialTheme.typography.bodySmall)
+        }
 
         // ---- last scan
         if (scan != null) {
@@ -350,7 +369,6 @@ fun AutoScreen(state: AppState, onStart: () -> Unit, beforeTrading: (() -> Unit)
         ConfirmDialog(
             "Start the Auto Trader?",
             (if (a.optBoolean("scanPairs", true)) "It finds and trades up to ${a.optInt("pairs", 3)} pairs" else "It trades your strategies") +
-                (if (a.optBoolean("watchOn")) " and runs the Odds watch" else "") +
                 " on your ${state.env.label} account " + (if (Repo.remote) "on your VPS, whatever this phone does," else
                     "in the background, also after the app closes or the phone restarts,") + " until you press Stop." +
                 if (live) " This is REAL money." else "",

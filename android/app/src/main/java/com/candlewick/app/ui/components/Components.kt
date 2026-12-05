@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.candlewick.app.core.TradeEnv
+import com.candlewick.app.core.fixed
 import com.candlewick.app.core.pct
 import com.candlewick.app.ui.theme.Numbers
 import com.candlewick.app.ui.theme.Palette
@@ -265,6 +266,29 @@ fun Stepper(title: String, value: Int, range: IntRange, onChange: (Int) -> Unit,
             }
         }
     }
+}
+
+/** Percent steps for risk per trade, up to all of it. */
+val RISK_STEPS = listOf(0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 7.5, 10.0, 15.0, 20.0, 25.0, 30.0, 40.0, 50.0, 60.0, 75.0, 100.0)
+
+/** Percent steps for caps (open risk, daily loss), up to 100%. */
+val CAP_STEPS = listOf(0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 15.0, 20.0, 25.0, 30.0, 40.0, 50.0, 60.0, 75.0, 100.0)
+
+/** "0.25%", "1.5%", "40%". */
+fun pctStep(v: Double) = (if (v < 1) v.fixed(2) else if (v % 1.0 == 0.0) v.fixed(0) else v.fixed(1)) + "%"
+
+/** A stepper over percent [steps] (the value snaps to the nearest step). */
+@Composable
+fun PctStepper(title: String, value: Double, steps: List<Double>, onChange: (Double) -> Unit, subtitle: String? = null) {
+    val i = steps.indices.minByOrNull { kotlin.math.abs(steps[it] - value) } ?: 0
+    Stepper(title, i, steps.indices, { onChange(steps[it]) }, subtitle = subtitle, format = { pctStep(steps[it]) })
+}
+
+/** Said under a risk per trade above 5%. */
+@Composable
+fun RiskWarning(pct: Double, modifier: Modifier = Modifier) {
+    Text("Risking ${pctStep(pct)} of equity per trade: one loss costs that much, and a few in a row can wipe out most of the account.",
+        color = Palette.Down, style = MaterialTheme.typography.bodySmall, modifier = modifier.padding(top = 2.dp, bottom = 4.dp))
 }
 
 @Composable

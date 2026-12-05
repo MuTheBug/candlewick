@@ -57,7 +57,7 @@ void App::startLab() {
     // Reuse the chart's candles when there are enough (closed bars only).
     const auto& c = md_.candles();
     if (c.size() > static_cast<size_t>(labBars_)) req.candles.assign(c.end() - labBars_ - 1, c.end() - 1);
-    req.aiRounds = labRounds_;
+    req.aiRounds = cfg_.aiEnabled ? labRounds_ : 0;  // AI off: built-in strategies only
     req.ai = aiRequest(cfg_);
     req.aiName = aiName(cfg_);
     req.snapshot = marketSnapshot();
@@ -159,7 +159,15 @@ void App::drawLabWindow() {
     ImGui::SameLine();
     const char* rounds[] = {"Built-in strategies only", "+ 1 round of AI ideas", "+ 2 rounds (AI refines its ideas)"};
     ImGui::SetNextItemWidth(260);
-    ImGui::Combo("##rounds", &labRounds_, rounds, 3);
+    ImGui::BeginDisabled(!cfg_.aiEnabled);
+    if (!cfg_.aiEnabled) {
+        int none = 0;
+        const char* off[] = {"Built-in strategies only (AI is off)"};
+        ImGui::Combo("##rounds", &none, off, 1);
+    } else {
+        ImGui::Combo("##rounds", &labRounds_, rounds, 3);
+    }
+    ImGui::EndDisabled();
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("The AI (%s) sees the best built-in results and proposes strategies to beat them.\n"
                           "Each round is one AI request and can take a few minutes.",

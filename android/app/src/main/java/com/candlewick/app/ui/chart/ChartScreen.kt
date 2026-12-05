@@ -117,8 +117,10 @@ fun ChartScreen(
 ) {
     val frame by Repo.chart.collectAsState()
     val settings by Repo.settings.collectAsState()
-    var sheet by remember { mutableStateOf<String?>(null) }
-    var moreTf by remember { mutableStateOf(false) }
+    // The chart's own sheets (chart type, indicators, more timeframes) come back after a restart too.
+    var sheet by com.candlewick.app.core.MappedState(com.candlewick.app.core.rememberSaved("chart.sheet", ""),
+        { it.ifEmpty { null } }, { it ?: "" })
+    var moreTf by com.candlewick.app.core.rememberSaved("chart.moreTf", false)
     // What the user chose to see: the summary box above the chart, and the text on the chart.
     var showSummary by com.candlewick.app.core.rememberSaved("chart.summary", true)
     var showLabels by com.candlewick.app.core.rememberSaved("chart.labels", true)
@@ -205,14 +207,11 @@ fun ChartScreen(
                 OddsCallCard(pickedOdds, f, f.odds, Modifier.align(Alignment.BottomCenter).padding(10.dp),
                     onTrade = {
                         val k = pickedOdds
-                        // The call's own levels, as distances from the price now (it is still between them while open).
-                        val px = if (state.last > 0) state.last else f.c(f.n - 1)
-                        val sl = (kotlin.math.abs(k.stop - px) / px * 100).takeIf { it > 0 }
-                        val tp = (kotlin.math.abs(k.target - px) / px * 100).takeIf { it > 0 }
-                        onTrade(OrderPreset(k.side > 0, sl, tp,
+                        // The call's own target and stop prices (the price is still between them while it is open).
+                        onTrade(OrderPreset(k.side > 0, note =
                             "From the Odds chart: ${oddsCallText(k.side, k.chance)}, made ${f.t(k.start).time()} at " +
                                 "${k.entry.price(f.pd)}. Target ${k.target.price(f.pd)}, stop ${k.stop.price(f.pd)}: a broken " +
-                                "call costs about five kept ones."))
+                                "call costs about five kept ones.", slPrice = k.stop, tpPrice = k.target))
                         pickedKey = null
                     },
                     onClose = { pickedKey = null })
@@ -271,7 +270,8 @@ fun ChartScreen(
             ToolButton(Icons.Rounded.CandlestickChart, if (type == ChartType.Volume && volumeEqual) "Equal volume" else type.label,
                 Modifier.weight(1.2f)) { sheet = "type" }
             ToolButton(Icons.Rounded.Functions, if (indicatorCount > 0) "Indicators" else "Add indicator", Modifier.weight(1.1f)) { sheet = "ind" }
-            ToolButton(Icons.Rounded.AutoAwesome, "Ask AI", Modifier.weight(0.9f), tint = Palette.Violet, busy = state.aiBusy, onClick = onOpenAi)
+            if (state.aiEnabled)
+                ToolButton(Icons.Rounded.AutoAwesome, "Ask AI", Modifier.weight(0.9f), tint = Palette.Violet, busy = state.aiBusy, onClick = onOpenAi)
             ShowMenuButton(type.hasSummary, showSummary, showLabels, onSummary = { showSummary = it }, onLabels = { showLabels = it })
         }
         Spacer(Modifier.height(8.dp))

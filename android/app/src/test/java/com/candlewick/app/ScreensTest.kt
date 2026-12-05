@@ -19,6 +19,7 @@ import com.candlewick.app.core.SyncCodec
 import com.candlewick.app.core.VpsConfig
 import com.candlewick.app.core.VpsSetup
 import com.candlewick.app.core.objects
+import com.candlewick.app.core.strings
 import com.candlewick.app.ui.AppRoot
 import com.candlewick.app.ui.Tab
 import com.candlewick.app.ui.ai.AiSheet
@@ -615,51 +616,108 @@ class ScreensTest {
         assertTrue(rows.drop(open.size).none { it.optJSONObject("call")?.optBoolean("open") == true })
         assertEquals(open.sortedByDescending { it.getJSONObject("call").optDouble("chance") }, open)
         println("odds scan: " + rows.joinToString { it.optString("symbol") + " " + it.optString("verdict") })
-        // Watching: the Auto Trader reads each market, then trades new calls at bar closes.
-        // A market one of your own pinned strategies trades (an earlier test may have left
-        // one) is left out of the watch.
+        // The Odds trader, a trader of its own: it reads each market, then trades their calls at bar closes,
+        // joining calls still open while most of their move is left. Markets the Auto Trader trades are left out.
         val symbols = list.split(", ")
-        var mine = emptyList<String>()
         try {
             assertEquals(true, call("oddsWatchStart", *args).optBoolean("ok"))
             assertTrue(waitFor(300_000) {
-                val a = call("autoStatus")
-                val w = a.optJSONObject("watch")
-                val m = w?.optJSONArray("markets").objects()
-                mine = a.optJSONObject("status")?.optJSONArray("slots").objects()
-                    .filter { it.optBoolean("pinned") && !it.optBoolean("watch") && it.optString("symbol") in symbols }
-                    .map { it.optString("symbol") }
-                w?.optBoolean("on") == true && m.isNotEmpty() && m.size == symbols.size - mine.size && m.all { !it.isNull("odds") }
+                val o = call("oddsStatus")
+                val m = o.optJSONArray("markets").objects()
+                o.optBoolean("running") && o.optBoolean("taking") && m.size == symbols.size && m.all { !it.isNull("odds") }
             })
-            val watch = call("autoStatus").getJSONObject("watch")
-            assertEquals(3, watch.optInt("maxTrades"))
-            assertEquals("1h", watch.optString("tf"))
-            for (sym in mine) assertTrue(watch.optString("note"), watch.optString("note").contains("$sym (your own strategy trades it)"))
+            val odds = call("oddsStatus")
+            assertEquals(3, odds.getJSONObject("settings").optInt("maxTrades"))
+            assertEquals("1h", odds.getJSONObject("settings").optString("tf"))
+            assertEquals(true, odds.getJSONObject("settings").optBoolean("capsOn"))
+            // The Auto Trader is not running: the Odds trader is on its own.
+            assertEquals(false, call("autoStatus").optBoolean("running"))
+            assertEquals(true, call("state").optJSONObject("odds")?.optBoolean("running"))
+            // Open calls with most of their move left are joined (paper orders placed), up to 3 at once.
+            val joinable = odds.optJSONArray("markets").objects().count { m ->
+                m.optJSONObject("odds")?.optJSONObject("call")?.optBoolean("open") == true
+            }
+            if (joinable > 0) waitFor(60_000) { call("oddsStatus").optJSONObject("status")?.optInt("open", 0)?.let { it > 0 } == true }
+            val st = call("oddsStatus").getJSONObject("status")
+            println("odds trader: ${st.optInt("open")} open of $joinable markets with an open call; " +
+                st.optJSONArray("log").strings().take(8).joinToString(" | "))
+            assertTrue(st.optInt("open") <= 3)
+            for (m in call("oddsStatus").optJSONArray("markets").objects().filter { it.optBoolean("open") })
+                assertTrue(Repo.state.value.positions.isEmpty() || waitFor(10_000) {
+                    runBlocking { Repo.refreshState() }
+                    Repo.state.value.positions.any { it.symbol == m.optString("symbol") } || Repo.state.value.symbol != m.optString("symbol")
+                })
             runBlocking { Repo.refreshState(); Repo.loadSettings() }
-            show(Tab.Auto)
+            show(Tab.Odds)
             settle(3000)
-            compose.onNode(hasScrollAction()).performScrollToKey("oddsWatch")  // the panel at the top
+            compose.onAllNodesWithText("RUNNING").onFirst().assertExists()
+            compose.onAllNodesWithText("Stop taking trades").onFirst().assertExists()
+            compose.onRoot().captureRoboImage("screens/38_odds_trader.png")
+            compose.onNode(hasScrollAction()).performScrollToKey("oddsSetup")
             settle(1500)
-            compose.onAllNodesWithText("WATCHING").onFirst().assertExists()
-            compose.onRoot().captureRoboImage("screens/38_odds_watch.png")
+            compose.onAllNodesWithText("Join open calls").onFirst().assertExists()
+            compose.onRoot().captureRoboImage("screens/39_odds_trader_settings.png")
             compose.onNode(hasScrollAction()).performScrollToKey("oddsWatchTitle")
             settle(1500)
             compose.onAllNodesWithText("Watched markets", substring = true, ignoreCase = true).onFirst().assertExists()
-            compose.onRoot().captureRoboImage("screens/39_odds_watch_markets.png")
-            // Stopping: no new trades, and its markets wind down.
+            compose.onRoot().captureRoboImage("screens/40_odds_trader_markets.png")
+            // Stopping: no new trades, and its markets wind down; with nothing open it ends by itself.
             call("oddsWatchStop")
             assertTrue(waitFor(30_000) {
-                call("autoStatus").optJSONObject("watch")?.let { w ->
-                    !w.optBoolean("on") && w.optJSONArray("markets").objects().all { it.optBoolean("retiring") }
-                } == true
+                call("oddsStatus").let { o ->
+                    !o.optBoolean("taking") && o.optJSONArray("markets").objects().all { it.optBoolean("retiring") || it.optBoolean("open") }
+                }
             })
         } finally {
-            call("oddsWatchStop")
-            call("autoStop")
+            call("oddsStopNow")
+            // Close what it opened, for the next tests.
+            for (p in call("state").optJSONArray("positions").objects()) if (p.optString("symbol") in symbols && p.optString("symbol") != "BTCUSDT")
+                call("close", "symbol" to p.optString("symbol"))
             com.candlewick.app.core.Session.put("oddsWatch.listMode", null)
             com.candlewick.app.core.Session.put("oddsWatch.list", null)
             com.candlewick.app.core.Session.put("oddsWatch.setup", null)
+            com.candlewick.app.core.Session.put("odds.scroll.i", null)
+            com.candlewick.app.core.Session.put("odds.scroll.o", null)
         }
+    }
+
+    @Test
+    fun a36_paper_order_from_the_chart() {
+        // On Paper, Buy on the chart opens the ticket; the order fills and the sheet closes, or says why not.
+        call("env", "env" to com.candlewick.app.core.TradeEnv.Paper.ordinal)
+        runBlocking { Repo.refreshState() }
+        assumeTrue("not on paper", Repo.state.value.env == com.candlewick.app.core.TradeEnv.Paper)
+        val sym = Repo.state.value.symbol
+        val before = Repo.state.value.positions.firstOrNull { it.symbol == sym }?.size ?: 0.0
+        com.candlewick.app.core.Session.put("order.usdt", "500")
+        com.candlewick.app.core.Session.put("order.useTp", false)
+        com.candlewick.app.core.Session.put("order.useSl", true)
+        com.candlewick.app.core.Session.put("order.slPct", 2.0)
+        show(Tab.Chart)
+        compose.waitUntil(30_000) { (Repo.chart.value?.n ?: 0) > 0 }
+        settle(1500)
+        compose.onAllNodesWithText("Buy / Long").onFirst().performClick()
+        settle(1500)
+        compose.onAllNodesWithText("Buy / Long 500 USDT").onFirst().performClick()
+        // The ticket waits for the fill, then closes.
+        compose.waitUntil(20_000) { compose.onAllNodesWithText("Buy / Long 500 USDT").fetchSemanticsNodes().isEmpty() }
+        assertTrue(compose.onAllNodesWithText("Not placed", substring = true).fetchSemanticsNodes().isEmpty())
+        assertTrue("no paper position after Buy", waitFor(20_000) {
+            runBlocking { Repo.refreshState() }
+            (Repo.state.value.positions.firstOrNull { it.symbol == sym }?.size ?: 0.0) > before + 1e-12
+        })
+        settle(1500)
+        // A refused order keeps the ticket open and says why: far more than the paper account holds.
+        com.candlewick.app.core.Session.put("order.usdt", "100000000")
+        settle(3000)
+        compose.onAllNodesWithText("Buy / Long").onFirst().performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Buy / Long 100000000 USDT").fetchSemanticsNodes().isNotEmpty() }
+        compose.onAllNodesWithText("Buy / Long 100000000 USDT").onFirst().performClick()
+        compose.waitUntil(20_000) { compose.onAllNodesWithText("Not placed", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onAllNodesWithText("insufficient margin", substring = true).onFirst().assertExists()
+        captureScreenRoboImage("screens/41_order_refused.png")
+        com.candlewick.app.core.Session.put("order.usdt", null)
+        com.candlewick.app.core.Session.put("open.order", null)
     }
 
     @Test
@@ -751,7 +809,7 @@ class ScreensTest {
             // Only the paired key and token get in.
             val (good, err) = runBlocking { VpsSetup.check(cfg) }
             assertNotNull(err, good)
-            assertEquals("0.8.0", good!!.version)
+            assertEquals("0.9.0", good!!.version)
             val wrongPin = runBlocking { VpsSetup.check(cfg.copy(pin = "A".repeat(43))) }
             assertEquals(PinnedTrust.MISMATCH, wrongPin.second)
             val wrongToken = runBlocking { VpsSetup.check(cfg.copy(token = "B".repeat(43))) }
@@ -795,9 +853,11 @@ class ScreensTest {
             val items = RemoteLink.items(ev)
             assertTrue("no alert in $ev", items.any { it.text.contains("Auto Trader started") })
             assertTrue(ServerSummary.parse(ev.optJSONObject("summary")).autoRunning)
-            // The server has the Odds watch.
+            // The server has the Odds trader of its own.
             val remoteAuto = c.post("/v1/call", """{"op":"settings"}""", "test-settings-1").json().optJSONObject("auto")
             assertEquals(3, remoteAuto?.optInt("watchMaxTrades"))
+            val remoteOdds = c.post("/v1/call", """{"op":"oddsStatus"}""", "test-odds-1").json()
+            assertEquals(false, remoteOdds.optBoolean("running", true))
             // The same request id runs once: a retry gets the first answer back.
             val stop1 = c.post("/v1/call", """{"op":"autoStop"}""", "test-stop-1").json()
             val stop2 = c.post("/v1/call", """{"op":"autoStop"}""", "test-stop-1").json()

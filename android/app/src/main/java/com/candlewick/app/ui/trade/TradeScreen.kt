@@ -69,7 +69,8 @@ fun TradeScreen(state: AppState, onOpenSettings: () -> Unit) {
     var stopAll by remember { mutableStateOf(false) }
     var resetPaper by remember { mutableStateOf(false) }
 
-    LazyColumn(Modifier.fillMaxSize().background(Palette.Bg), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+    LazyColumn(Modifier.fillMaxSize().background(Palette.Bg), state = com.candlewick.app.core.rememberSavedListState("trade.scroll"),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Text("Trade", style = MaterialTheme.typography.titleLarge)

@@ -96,7 +96,8 @@ fun LabScreen(state: AppState, onShowChart: () -> Unit, beforeTrading: (() -> Un
     val result = l?.optJSONObject("result")
     val runner = l?.optJSONObject("runner")
 
-    LazyColumn(Modifier.fillMaxSize().background(Palette.Bg), contentPadding = PaddingValues(16.dp),
+    LazyColumn(Modifier.fillMaxSize().background(Palette.Bg), state = com.candlewick.app.core.rememberSavedListState("lab.scroll"),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Text("Strategy Lab", style = MaterialTheme.typography.titleLarge)
@@ -118,10 +119,12 @@ fun LabScreen(state: AppState, onShowChart: () -> Unit, beforeTrading: (() -> Un
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     for (b in HISTORY) Chip(if (b >= 1000) "${b / 1000}k" else "$b", b == bars, { bars = b }, Modifier.weight(1f))
                 }
-                SectionTitle("AI ideas (${state.aiName})")
-                Segmented(listOf(0, 1, 2), rounds, { when (it) { 0 -> "None"; 1 -> "1 round"; else -> "2 rounds" } }, { rounds = it },
-                    Modifier.fillMaxWidth(), colorOf = { if (it > 0) Palette.Violet else Palette.Accent })
-                if (rounds > 0) {
+                if (state.aiEnabled) {
+                    SectionTitle("AI ideas (${state.aiName})")
+                    Segmented(listOf(0, 1, 2), rounds, { when (it) { 0 -> "None"; 1 -> "1 round"; else -> "2 rounds" } }, { rounds = it },
+                        Modifier.fillMaxWidth(), colorOf = { if (it > 0) Palette.Violet else Palette.Accent })
+                }
+                if (rounds > 0 && state.aiEnabled) {
                     Spacer(Modifier.height(8.dp))
                     Field("Your idea (optional)", idea, { idea = it }, placeholder = "e.g. trend following, only longs")
                 }
@@ -135,7 +138,9 @@ fun LabScreen(state: AppState, onShowChart: () -> Unit, beforeTrading: (() -> Un
                     GhostButton("Cancel", { Repo.send("labCancel") }, Modifier.fillMaxWidth())
                 } else {
                     BigButton("Find the best strategy", {
-                        Repo.send("labStart", "bars" to bars, "rounds" to rounds, "idea" to idea) { r -> error = r.optString("error") }
+                        Repo.send("labStart", "bars" to bars, "rounds" to (if (state.aiEnabled) rounds else 0), "idea" to idea) { r ->
+                            error = r.optString("error")
+                        }
                     }, Modifier.fillMaxWidth(), icon = Icons.Rounded.Science)
                 }
                 if (error.isNotEmpty()) Text(error, color = Palette.Warn, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))

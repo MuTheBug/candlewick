@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CandlestickChart
+import androidx.compose.material.icons.rounded.Percent
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.SwapVert
@@ -46,6 +47,7 @@ import com.candlewick.app.core.rememberSavedIndex
 import com.candlewick.app.ui.ai.AiSheet
 import com.candlewick.app.ui.ai.AiTradeSheet
 import com.candlewick.app.ui.auto.AutoScreen
+import com.candlewick.app.ui.auto.OddsScreen
 import com.candlewick.app.ui.chart.ChartScreen
 import com.candlewick.app.ui.lab.LabScreen
 import com.candlewick.app.ui.markets.MarketsScreen
@@ -54,7 +56,7 @@ import com.candlewick.app.ui.theme.Palette
 import com.candlewick.app.ui.trade.OrderSheet
 import com.candlewick.app.ui.trade.TradeScreen
 
-enum class Tab(val label: String) { Markets("Markets"), Chart("Chart"), Trade("Trade"), Lab("Lab"), Auto("Auto") }
+enum class Tab(val label: String) { Markets("Markets"), Chart("Chart"), Trade("Trade"), Lab("Lab"), Auto("Auto"), Odds("Odds") }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -110,14 +112,15 @@ fun AppRoot(initialTab: Tab? = null, beforeTrading: (start: () -> Unit) -> Unit 
                                     Tab.Trade -> Icons.Rounded.SwapVert
                                     Tab.Lab -> Icons.Rounded.Science
                                     Tab.Auto -> Icons.Rounded.SmartToy
+                                    Tab.Odds -> Icons.Rounded.Percent
                                 }
-                                val dot = (t == Tab.Auto && state.autoRunning) || (t == Tab.Lab && (state.runnerRunning || state.labBusy)) ||
+                                val dot = (t == Tab.Auto && state.autoRunning) || (t == Tab.Odds && state.oddsRunning) || (t == Tab.Lab && (state.runnerRunning || state.labBusy)) ||
                                     (t == Tab.Trade && state.positions.isNotEmpty())
                                 BadgedBox(badge = { if (dot) Badge(containerColor = if (t == Tab.Trade) Palette.Accent else Palette.Up) }) {
                                     Icon(icon, t.label)
                                 }
                             },
-                            label = { Text(t.label) },
+                            label = { Text(t.label, maxLines = 1, softWrap = false) },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = Palette.Accent, selectedTextColor = Palette.Accent,
                                 indicatorColor = Palette.Accent.copy(alpha = 0.14f),
@@ -141,6 +144,7 @@ fun AppRoot(initialTab: Tab? = null, beforeTrading: (start: () -> Unit) -> Unit 
                     Tab.Lab -> LabScreen(state, onShowChart = { tab = Tab.Chart }, beforeTrading = beforeTrading,
                         onOpenAuto = { tab = Tab.Auto })
                     Tab.Auto -> AutoScreen(state, onStart = { beforeTrading { Repo.send("autoStart") } }, beforeTrading = beforeTrading)
+                    Tab.Odds -> OddsScreen(state, beforeTrading = beforeTrading)
                 }
             }
         }
@@ -150,8 +154,8 @@ fun AppRoot(initialTab: Tab? = null, beforeTrading: (start: () -> Unit) -> Unit 
     }
 
     order?.let { preset -> OrderSheet(state, preset, onOpenSettings = { order = null; settings = true }) { order = null } }
-    if (ai) AiSheet(state, onOpenSettings = { settings = true }, onAutoTrade = { aiTrade = it; ai = false }) { ai = false }
-    aiTrade?.let { index ->
+    if (ai && state.aiEnabled) AiSheet(state, onOpenSettings = { settings = true }, onAutoTrade = { aiTrade = it; ai = false }) { ai = false }
+    aiTrade?.takeIf { state.aiEnabled }?.let { index ->
         AiTradeSheet(index, state, beforeTrading = beforeTrading, onOpenAuto = { aiTrade = null; tab = Tab.Auto }) { aiTrade = null }
     }
     if (chartTrade) AiTradeSheet(-1, state, beforeTrading = beforeTrading, onOpenAuto = { chartTrade = false; tab = Tab.Auto }) {

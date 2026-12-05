@@ -2,10 +2,18 @@ package com.candlewick.app.core
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * What you were doing, kept across app restarts: the tab and sub-tabs, the sheet that was open, what
@@ -97,4 +105,47 @@ inline fun <reified E : Enum<E>> rememberSavedEnum(key: String, def: E): Mutable
 fun rememberSavedIndex(key: String): MutableState<Int?> {
     val raw = rememberSaved(key, -1)
     return remember(raw) { MappedState(raw, { if (it < 0) null else it }, { it ?: -1 }) }
+}
+
+/**
+ * A list's scroll position remembered across app restarts. Its rows may come later (from the engine), so the
+ * position is put back once the list has the row it was at, unless you scroll first; it is saved whenever a
+ * scroll ends.
+ */
+@Composable
+fun rememberSavedListState(key: String): LazyListState {
+    val st = rememberLazyListState()
+    LaunchedEffect(st, key) {
+        val i = Session.get("$key.i", 0)
+        val o = Session.get("$key.o", 0)
+        if ((i > 0 || o > 0) && st.firstVisibleItemIndex == 0 && st.firstVisibleItemScrollOffset == 0) {
+            val ready = withTimeoutOrNull(8000) {
+                snapshotFlow { st.isScrollInProgress to st.layoutInfo.totalItemsCount }.first { (busy, n) -> busy || n > i }
+            }
+            if (ready != null && !ready.first) st.scrollToItem(i, o)
+        }
+        snapshotFlow { if (st.isScrollInProgress) null else st.firstVisibleItemIndex to st.firstVisibleItemScrollOffset }
+            .collect { p ->
+                if (p != null) {
+                    Session.put("$key.i", p.first)
+                    Session.put("$key.o", p.second)
+                }
+            }
+    }
+    return st
+}
+
+/** A column's scroll position remembered across app restarts (put back once it is long enough). */
+@Composable
+fun rememberSavedScrollState(key: String): ScrollState {
+    val st = rememberScrollState()
+    LaunchedEffect(st, key) {
+        val v = Session.get("$key.v", 0)
+        if (v > 0 && st.value == 0) {
+            val ready = withTimeoutOrNull(8000) { snapshotFlow { st.isScrollInProgress to st.maxValue }.first { (busy, m) -> busy || m >= v } }
+            if (ready != null && !ready.first) st.scrollTo(v)
+        }
+        snapshotFlow { if (st.isScrollInProgress) null else st.value }.collect { if (it != null) Session.put("$key.v", it) }
+    }
+    return st
 }

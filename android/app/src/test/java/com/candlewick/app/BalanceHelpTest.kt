@@ -85,6 +85,9 @@ class BalanceHelpTest {
         // The Odds watch came with 0.8.0.
         assertTrue(ServerVersion.older("0.7.0", ServerVersion.WATCH))
         assertTrue(!ServerVersion.older("0.8.0", ServerVersion.WATCH))
+        // The Odds trader on its own came with 0.9.0.
+        assertTrue(ServerVersion.older("0.8.0", ServerVersion.ODDS))
+        assertTrue(!ServerVersion.older("0.9.0", ServerVersion.ODDS))
     }
 
     @Test

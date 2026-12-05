@@ -278,27 +278,34 @@ same engine and a touch interface: see [android/README.md](android/README.md).
     the news first and may skip or shrink it.
   - **AI decides**: the AI decides for each pair on every bar close, guided by that pair's
     backtested rules and the news.
-- **Odds watch**: the Odds chart on many markets at once, and every new call traded. Choose the N
-  most traded USDT perpetuals (crypto only, at least 5M USDT a day; looked up again once a day) or
-  your own list, a timeframe from 15m to 4h (the calls were measured on 15m and 1h; on 4h they
-  barely paid), how many trades may be open at once, and the risk per trade. At every bar close it
-  reads each market's Odds chart. When one makes a call at that close, the call becomes a trade: in
-  at market, the call's own target as the take-profit and its own stop as the stop-loss, closed at
-  market after 7 days if neither is touched, like the chart's calls. When more calls come at one
-  close than there are free trades, the most likely go first; a call is traded only at the close
-  that made it, never later (after a restart, for example). **Scan now** reads every market once
-  and lists them, open calls first, without trading. The watch runs inside the Auto Trader, beside
-  your own strategies and the scan's pairs: a market that another strategy trades is left to it,
-  and every trade goes through the same risk manager, portfolio caps, drawdown guard, daily loss
-  limit and watchdog. Odds calls are mostly SHORT (LONG switches on only where LONG calls have
-  paid), so they share one side, and the 2% cap on one side holds four trades of 0.5% (the window
-  says so when your numbers do not fit). On Bybit the take-profit fills as a market order, a
-  little dearer than the resting limit order the chart's record counts (0.035% more on each call
-  that comes true). The record behind the calls is the Odds chart's above: about +0.17% a call
-  after costs on 8 coins in 2024-2026, mixed per coin, with a broken call costing several kept
-  ones. Nothing promises that the next call comes true. In a terminal: `--auto --odds-watch 10`
+- **Odds trader** (a trader of its own since 0.9.0, beside the Auto Trader, with its own start and
+  stop, settings, caps, log and state file `odds_state_<env>.json`): the Odds chart on many markets
+  at once, and their calls traded. Choose the N most traded USDT perpetuals (crypto only, at least
+  5M USDT a day; looked up again once a day) or your own list, a timeframe from 15m to 4h (the calls
+  were measured on 15m and 1h; on 4h they barely paid), how many trades may be open at once, the
+  risk per trade (up to 100% of equity, with a warning above 5%) and the max leverage. At every bar
+  close it reads each market's Odds chart. A call made at that close becomes a trade: in at market,
+  the call's own target as the take-profit and its own stop as the stop-loss, closed at market after
+  7 days if neither is touched, like the chart's calls. With **Join open calls** (on by default) it
+  also enters a call made earlier that is still open, while at least 70% of its move to the target
+  is left, so a market that shows **SHORT 87%** on its chart is traded without waiting for the next
+  call; each call is traded once. When more calls come than there are free trades, new calls go
+  before joins and the most likely first. **Caps** (on by default) limit its open risk in total and
+  on one side and stop new trades for the day after its daily loss limit; turned off, every call is
+  traded at its full risk. It manages only the trades it opened: your own positions and the Auto
+  Trader's are left alone, and the Auto Trader leaves its trades alone. It uses no AI, no scan, no
+  drawdown scaling and no watchdog. **Stop taking trades** opens nothing new and lets open trades
+  run to their target, stop or 7 days, then the trader ends by itself; **Stop now** ends it at once
+  (open trades keep their stops on the exchange). **Scan now** reads every market once and lists
+  them, open calls first, without trading. Odds calls are mostly SHORT (LONG switches on only where
+  LONG calls have paid). On Bybit the take-profit fills as a market order, a little dearer than the
+  resting limit order the chart's record counts (0.035% more on each call that comes true). The
+  record behind the calls is the Odds chart's above: about +0.17% a call after costs on 8 coins in
+  2024-2026, mixed per coin, with a broken call costing several kept ones. Nothing promises that the
+  next call comes true. In a terminal: `--auto --odds-watch 10` runs it beside the Auto Trader
   (or `--odds-watch-symbols BTCUSDT,ETHUSDT`, `--odds-watch-tf 1h`, `--odds-watch-trades 3`,
-  `--odds-watch-risk 0.5`, and `--no-scan` to run only the watch and your own strategies).
+  `--odds-watch-risk 0.5`, and `--no-scan` to run only the Odds trader and your own strategies).
+  Odds watch slots saved by 0.8.0 move to the Odds trader's state file on the first start.
 - Sizing from your real balance: every loop reads the account (equity, positions). Risk per trade is
   a fraction of the Kelly size from the pair's backtest (1/4, 1/2 or full Kelly), always capped by
   your max risk per trade, by the max open risk across all pairs and by the max position size; it
@@ -308,6 +315,13 @@ same engine and a touch interface: see [android/README.md](android/README.md).
   and it is usually smaller live, so the default is 1/4 Kelly.
 - Portfolio limits: open risk is capped across all pairs (3%) and per side (2%: most coins follow
   Bitcoin, so three longs are close to one bet). A stop moved past the entry counts as no risk.
+  The **Caps** switch turns these caps and the daily loss limit off (then only the risk per trade
+  and the max position size limit a trade). Risk per trade, the caps and the daily loss limit can
+  each be set up to 100% of equity; above 5% a trade the window warns that a few losses in a row
+  can wipe out most of the account.
+- **Use AI** (Settings > AI, on by default): turned off, nothing uses the AI: no Ask, no AI rounds
+  in the Lab, no autopilot, scans without the AI's review, and the Auto Trader trades by its rules
+  (the AI modes wait until AI is on again). Auto-trading a chart's own calls needs no AI and still works.
 - Drawdown guard: measured from the highest equity it has seen, risk per trade is halved at 5%
   down, quartered at 10%, and at 20% it opens nothing new until you press **Reset high-water mark**
   (levels configurable).
@@ -367,9 +381,11 @@ from the Strategy Lab:
 | Daily loss limit | 3%, then the autopilot switches itself off |
 
 The Auto Trader sizes the position cap from your equity, and allows at least two new trades a day
-per pair it trades (and four per trade the Odds watch may have open). The Odds chart's calls, as a
-strategy or in the Odds watch, skip the reward/risk minimum: their target is five times nearer than
-their stop by design (before 0.8.0 that minimum quietly refused every Odds trade in the Auto Trader).
+per pair it trades. The Odds chart's calls, as a strategy or in the Odds trader, skip the
+reward/risk minimum: their target is five times nearer than their stop by design (before 0.8.0 that
+minimum quietly refused every Odds trade in the Auto Trader). The Odds trader uses its own risk per
+trade, max leverage and caps instead of these limits. Risk per trade and the daily loss limit go up
+to 100% of equity.
 
 It also refuses to pyramid or flip (an opposite position must be closed first), refuses
 stops on the wrong side of the price, switches off after three failed AI calls in a row,
@@ -382,10 +398,11 @@ execution result is written to `journal.jsonl`.
 The `android/` folder holds Candlewick for Android: charts (all fifteen chart types, including
 the Odds, Compass and Tide charts, pulse candles, the Proof chart and equal-volume candles, in full
 screen and landscape if you like), Paper / Demo / Testnet / Live trading, the Strategy Lab and
-the Auto Trader running in the background (with the Odds watch: many markets' Odds calls traded
-automatically, a set number at once), built on the same C++ engine as this app with a Kotlin +
-Jetpack Compose interface. It opens where you left off: the screen, your forms, each chart's
-position, the Lab's results and a Lab run that was interrupted. Claude is used through the Anthropic API with your key, since the Claude Code CLI
+the Auto Trader and the Odds trader (many markets' Odds calls traded automatically, a set number
+at once, in a tab of its own) running in the background, built on the same C++ engine as this app
+with a Kotlin + Jetpack Compose interface. It opens where you left off, also after the phone
+restarts: the tab, the sheet or ticket that was open, how far each screen was scrolled, your forms,
+each chart's position, the Lab's results and a Lab run that was interrupted. Claude is used through the Anthropic API with your key, since the Claude Code CLI
 does not run on phones. A strategy the AI suggests can be auto-traded: it is turned into rules,
 backtested with the Lab's checks, then pinned in the Auto Trader, which keeps trading in the
 background (also after a restart) until you stop it. Or everything runs on your own VPS, with the

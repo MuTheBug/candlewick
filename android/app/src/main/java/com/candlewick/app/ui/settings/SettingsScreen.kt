@@ -91,7 +91,8 @@ fun SettingsScreen(state: AppState, onClose: () -> Unit) {
             IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "back") }
             Text("Settings", style = MaterialTheme.typography.titleLarge)
         }
-        LazyColumn(Modifier.fillMaxSize().imePadding(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyColumn(Modifier.fillMaxSize().imePadding(), state = com.candlewick.app.core.rememberSavedListState("settings.scroll"),
+            contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             // ---- The user's own server
             item { VpsPanel(state) }
             // ---- Bybit
@@ -138,6 +139,11 @@ fun SettingsScreen(state: AppState, onClose: () -> Unit) {
                     Text("AI", style = MaterialTheme.typography.titleMedium)
                     Text("Reads the chart for Ask, designs strategies in the Lab and reviews the Auto Trader's scans.",
                         color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
+                    val aiOn = s.optBoolean("aiEnabled", true)
+                    SwitchRow("Use AI", aiOn, { Repo.send("setSettings", "aiEnabled" to it, reloadSettings = true) },
+                        subtitle = if (aiOn) "Ask AI, AI ideas in the Lab and the Auto Trader's AI modes"
+                            else "OFF: no AI anywhere. The Auto Trader trades by its rules; the Odds trader never uses AI.")
+                    if (aiOn) {
                     SectionTitle("Provider")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         for (p in PRESETS) Chip(p.label, baseUrl == p.url, {
@@ -182,6 +188,7 @@ fun SettingsScreen(state: AppState, onClose: () -> Unit) {
                         style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
                     Stepper("Candles sent with a question", ai.optInt("candles", 150) / 10, 3..50, { setAi("candles" to it * 10) },
                         format = { "${it * 10}" })
+                    }
                 }
             }
             // ---- risk limits
@@ -192,12 +199,15 @@ fun SettingsScreen(state: AppState, onClose: () -> Unit) {
                         style = MaterialTheme.typography.bodySmall)
                     Stepper("Max position", (limits.optDouble("maxPositionUsdt", 500.0) / 50).toInt(), 1..400,
                         { setLimit("maxPositionUsdt", it * 50.0) }, format = { "${it * 50} $" })
-                    Stepper("Max leverage", limits.optInt("maxLeverage", 3), 1..50, { setLimit("maxLeverage", it) }, format = { "${it}x" })
-                    Stepper("Max loss per trade", (limits.optDouble("maxRiskPerTradePct", 1.0) * 4).toInt(), 1..20,
-                        { setLimit("maxRiskPerTradePct", it / 4.0) }, format = { "${(it / 4.0).fixed(2)}%" })
+                    Stepper("Max leverage", limits.optInt("maxLeverage", 3), 1..100, { setLimit("maxLeverage", it) }, format = { "${it}x" })
+                    val riskPct = limits.optDouble("maxRiskPerTradePct", 1.0)
+                    com.candlewick.app.ui.components.PctStepper("Max loss per trade", riskPct, com.candlewick.app.ui.components.RISK_STEPS,
+                        { setLimit("maxRiskPerTradePct", it) }, subtitle = "% of equity")
+                    if (riskPct > 5) com.candlewick.app.ui.components.RiskWarning(riskPct)
                     Stepper("Trades per day", limits.optInt("maxTradesPerDay", 6), 1..50, { setLimit("maxTradesPerDay", it) })
-                    Stepper("Daily loss limit", limits.optDouble("maxDailyLossPct", 3.0).toInt(), 1..20, { setLimit("maxDailyLossPct", it.toDouble()) },
-                        format = { "$it%" })
+                    com.candlewick.app.ui.components.PctStepper("Daily loss limit", limits.optDouble("maxDailyLossPct", 3.0),
+                        com.candlewick.app.ui.components.CAP_STEPS, { setLimit("maxDailyLossPct", it) },
+                        subtitle = "The Auto Trader's caps switch turns this off for it")
                     SwitchRow("Stop-loss required", limits.optBoolean("requireStopLoss", true), { setLimit("requireStopLoss", it) })
                     SwitchRow("Allow shorts", limits.optBoolean("allowShorts", true), { setLimit("allowShorts", it) })
                     SwitchRow("Confirm real-money orders", s.optBoolean("confirmReal", true),

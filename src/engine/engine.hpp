@@ -13,6 +13,7 @@
 #include <deque>
 #include <functional>
 #include <future>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -82,6 +83,7 @@ private:
     nlohmann::json settingsJson() const;
     void applySettings(const nlohmann::json& j);
     nlohmann::json placeOrder(const nlohmann::json& j);
+    nlohmann::json orderResult(const nlohmann::json& j) const;
     nlohmann::json labJson() const;
     nlohmann::json labDetail(int index) const;
     nlohmann::json autoJson() const;
@@ -171,6 +173,13 @@ private:
     std::string notice_;
     bool noticeOk_ = true;
     int64_t noticeId_ = 0;
+    // Manual orders by ticket, so the order sheet can show whether one filled or why not.
+    struct OrderOutcome {
+        bool done = false, ok = false;
+        std::string message;
+    };
+    std::map<int64_t, OrderOutcome> orders_;
+    int64_t nextTicket_ = 1;
     std::shared_ptr<std::string> keyTest_ = std::make_shared<std::string>();
     std::shared_ptr<std::string> aiTest_ = std::make_shared<std::string>();
     std::shared_ptr<std::string> alertTest_ = std::make_shared<std::string>();

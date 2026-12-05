@@ -994,8 +994,15 @@ json Engine::handle(const json& req) {
     auto ok = [] { return json{{"ok", true}}; };
 
     if (op == "state") return state();
-    if (!cfg_.aiEnabled && (op == "aiAsk" || op == "aiTradePrepare" || op == "aiTradeStart" || op == "testAi" || op == "aiAddIndicators"))
-        return {{"error", "AI is turned off. Turn it on in Settings to use it."}};
+    if (!cfg_.aiEnabled && (op == "aiAsk" || op == "aiTradePrepare" || op == "aiTradeStart" || op == "testAi" || op == "aiAddIndicators")) {
+        // Auto-trading the open chart's own calls goes through aiTradeStart too, and needs no AI.
+        bool chartTrade = false;
+        if (op == "aiTradeStart") {
+            std::lock_guard lock(aiTrade_.mu);
+            chartTrade = !aiTrade_.chart.empty();
+        }
+        if (!chartTrade) return {{"error", "AI is turned off. Turn it on in Settings to use it."}};
+    }
     if (op == "setSeries") {
         int cat = req.value("cat", static_cast<int>(cfg_.category));
         changeSeries(static_cast<Category>(std::clamp(cat, 0, 2)), toUpper(req.value("symbol", cfg_.symbol)),
@@ -1093,6 +1100,7 @@ json Engine::handle(const json& req) {
     }
     if (op == "book") return book();
     if (op == "order") return placeOrder(req);
+    if (op == "orderResult") return orderResult(req);
     if (op == "close") {
         std::string symbol = req.value("symbol", "");
         const Instrument* ins = tradeInstrument(symbol);
@@ -1564,12 +1572,25 @@ json Engine::placeOrder(const json& j) {
     req.tag = "manual";
     auto b = broker_;
     Instrument insCopy = *ins;
-    exec_->post([this, b, req, insCopy] {
+    int64_t ticket = nextTicket_++;
+    orders_[ticket] = {};
+    while (orders_.size() > 50) orders_.erase(orders_.begin());
+    exec_->post([this, b, req, insCopy, ticket] {
         ActionResult r = b->placeOrder(req, insCopy);
         b->refresh();
-        postToMain([this, r] { notice(r.message.empty() ? (r.ok ? "Order sent" : "Order failed") : r.message, r.ok); });
+        postToMain([this, r, ticket] {
+            std::string text = r.message.empty() ? (r.ok ? "Order sent" : "Order failed") : r.message;
+            if (auto it = orders_.find(ticket); it != orders_.end()) it->second = {true, r.ok, text};
+            notice(r.ok ? text : "Order failed: " + text, r.ok);
+        });
     });
-    return {{"ok", true}, {"qty", qty}};
+    return {{"ok", true}, {"qty", qty}, {"ticket", ticket}};
+}
+
+json Engine::orderResult(const json& j) const {
+    auto it = orders_.find(j.value("ticket", int64_t{0}));
+    if (it == orders_.end()) return {{"error", "no such order"}};
+    return {{"done", it->second.done}, {"ok", it->second.ok}, {"message", it->second.message}};
 }
 
 json Engine::settingsJson() const {
@@ -1782,6 +1803,7 @@ json Engine::startLab(const json& j) {
                               " yet: wait until it shows its bars."}};
     int bars = std::clamp(j.value("bars", 3000), 500, 20000);
     int rounds = std::clamp(j.value("rounds", 0), 0, 2);
+    if (rounds > 0 && !cfg_.aiEnabled) return {{"error", "AI is turned off: run the Lab without AI rounds, or turn AI on in Settings."}};
     if (rounds > 0 && cfg_.aiApiKey.empty()) return {{"error", "AI rounds need your AI API key (Settings > AI)."}};
     req.marketRest = bybit::endpointsFor(cfg_.env).marketRest;
     req.category = md_->category();

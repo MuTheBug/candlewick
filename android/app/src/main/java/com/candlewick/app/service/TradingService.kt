@@ -85,7 +85,12 @@ class TradingService : Service() {
             scope.launch {
                 while (isActive) {
                     val s = Repo.state.value
+                    val odds = if (s.oddsRunning) "Odds trader · ${s.oddsOpen} open" else ""
                     val text = when {
+                        s.oddsRunning && !s.autoRunning && !s.runnerRunning ->
+                            "Odds trader on ${s.env.short} · ${s.oddsOpen} trade${if (s.oddsOpen == 1) "" else "s"} open" +
+                                if (s.oddsTaking) "" else " · no new trades"
+                        s.autoRunning && odds.isNotEmpty() -> "Auto Trader on ${s.env.short} · ${s.autoPairs} pairs · $odds"
                         s.autoRunning && s.autoPinned > 0 && s.autoPairs > s.autoPinned ->
                             "${s.autoPinned} of your strategies + ${s.autoPairs - s.autoPinned} scanned pairs on ${s.env.short} · equity ${s.autoEquity.price(2)}"
                         s.autoRunning && s.autoPinned > 0 ->

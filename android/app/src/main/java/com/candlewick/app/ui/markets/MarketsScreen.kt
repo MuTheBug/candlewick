@@ -64,7 +64,9 @@ private enum class Sort(val label: String) { Volume("Volume"), Gainers("Gainers"
 @Composable
 fun MarketsScreen(currentSymbol: String, onOpen: (category: Int, symbol: String) -> Unit, title: String = "Markets") {
     var category by com.candlewick.app.core.rememberSaved("markets.category", -1)  // -1 = favourites
-    var query by remember { mutableStateOf("") }
+    // The search and the scroll position come back too (the picker on the chart keeps its own).
+    val key = if (title == "Markets") "markets" else "picker"
+    var query by com.candlewick.app.core.rememberSaved("$key.query", "")
     var sort by com.candlewick.app.core.rememberSavedEnum("markets.sort", Sort.Volume)
     var tickers by remember { mutableStateOf<List<Ticker>>(emptyList()) }
     var watch by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -122,7 +124,7 @@ fun MarketsScreen(currentSymbol: String, onOpen: (category: Int, symbol: String)
                 if (category < 0 && q.isEmpty()) "No favorites yet" else "Nothing found",
                 if (category < 0 && q.isEmpty()) "Tap the star next to a market to keep it here." else "Try another name, or another market type.")
         }
-        LazyColumn(Modifier.weight(1f)) {
+        LazyColumn(Modifier.weight(1f), state = com.candlewick.app.core.rememberSavedListState("$key.scroll")) {
             items(list, key = { it.symbol }) { t ->
                 val fav = t.symbol in watch
                 Row(

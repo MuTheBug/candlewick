@@ -29,7 +29,8 @@ object Background {
      * True while the service must run: trading here that the user has not stopped (the engine
      * writes keep_running.json), or a VPS this phone listens to for updates and alerts.
      */
-    fun wanted(context: Context) = Vps.active(context) || File(context.filesDir, "data/candlewick/keep_running.json").exists()
+    fun wanted(context: Context) = Vps.active(context) || File(context.filesDir, "data/candlewick/keep_running.json").exists() ||
+        File(context.filesDir, "data/candlewick/odds_keep_running.json").exists()
 
     fun ignoringBatteryOptimizations(context: Context): Boolean =
         (context.getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(context.packageName)
