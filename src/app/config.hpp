@@ -82,6 +82,20 @@ enum class Cadence { OnCandleClose, EveryNMinutes };
 enum class AutoMode { Rules, RulesAiCheck, AiDecides };
 const char* autoModeName(AutoMode m);
 
+// The Odds watch: the Odds chart on many USDT perpetuals at once. At every bar close it
+// reads each of them, and when one makes a call it opens that call as a trade (the call's
+// own target and stop, closed after 7 days at the latest), at most `maxTrades` at a time,
+// the most likely calls first.
+struct OddsWatchSettings {
+    bool on = false;              // watching and trading now (kept across restarts)
+    int count = 10;               // the most traded USDT perpetuals (when `list` is empty)
+    std::string list;             // or these symbols (comma separated)
+    int tfIndex = 5;              // their timeframe, 15m to 4h (1h; it was measured on 15m and 1h)
+    int maxTrades = 3;            // trades open at once
+    double riskPct = 0.5;         // loss at a trade's stop, % of equity
+    bool operator==(const OddsWatchSettings&) const = default;
+};
+
 struct AutoSettings {
     AutoMode mode = AutoMode::Rules;
     int tfIndex = 5;                  // 1h (15m .. 1D allowed)
@@ -116,6 +130,7 @@ struct AutoSettings {
     bool searchProof = true;          // also try the Proof chart's signals as strategies
     bool searchOdds = true;           // also try the Odds chart's calls as a strategy
     bool scanPairs = true;            // find pairs by scanning; off = trade only the strategies you pinned
+    OddsWatchSettings watch;          // the Odds watch
 };
 
 // Optional Telegram alerts. The bot token is a secret and lives with the

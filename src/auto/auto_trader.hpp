@@ -46,6 +46,7 @@
 #include <vector>
 
 #include "app/config.hpp"
+#include "auto/odds_watch.hpp"
 #include "auto/watchdog.hpp"
 #include "backtest/scanner.hpp"
 #include "bybit/rest.hpp"
@@ -81,6 +82,8 @@ struct AutoSlot {
     int historyBars = 0;      // bars its signals are read on, as in its backtest (0: the scan's); a chart's calls need more
     bool retiring = false;    // dropped by the last scan; manage until flat
     bool pinned = false;      // a strategy you chose (AI suggestion, Strategy Lab): scans never replace it
+    bool watch = false;       // one of the Odds watch's markets (pinned too)
+    std::optional<oddswatch::Reading> odds;  // the Odds watch: its Odds chart at the last bar read
     double lastBar = 0;       // open time of the last closed bar handled
     double entryBarTime = 0;
     int trades = 0;
@@ -125,6 +128,9 @@ struct AutoStatus {
     long aiTokens = 0;
     AiValue aiValue;
     bool alertsOn = false;
+    OddsWatchSettings watch;  // the Odds watch as it runs now
+    int watchOpen = 0;        // its trades open now
+    std::string watchNote;    // markets it left out, and why
 };
 
 class AutoTrader {
@@ -151,6 +157,11 @@ public:
     void unpin(const std::string& symbol);
     // The same on a stopped trader's saved state. Returns false when nothing changed.
     static bool unpinSaved(TradeEnv env, const std::string& symbol);
+    // Starts, changes or (with `on` false) stops the Odds watch. Markets it stops watching
+    // open no new trades; their open trades are managed until they close.
+    void setWatch(OddsWatchSettings w);
+    // Stops the Odds watch in a stopped trader's saved state. Returns false when nothing changed.
+    static bool stopWatchSaved(TradeEnv env);
     void resetHighWater() { resetHwm_ = true; }
     void setLogSink(LogSink sink) { sink_ = std::move(sink); }
     AutoStatus status() const;
@@ -166,6 +177,12 @@ public:
     void testLoad() { loadState(); }
     void testApplyRequests() { applyRequests(); }
     void testApplyScan(bt::ScanResult r) { applyScan(std::move(r)); }
+    void testApplyWatch(const OddsWatchSettings& w, const std::vector<Ticker>& tickers, const std::vector<Instrument>& instruments) {
+        applyWatch(w, tickers, instruments);
+    }
+    // For tests: the watched markets' closed bars at one bar close (no network); calls are traded.
+    void testWatchBars(const std::map<std::string, std::vector<Candle>>& bars);
+    int testOpenWatchTrades() const { return openWatchTrades(); }
 
 private:
     void loop();
@@ -182,6 +199,20 @@ private:
     void manageOpen(AutoSlot& slot, const Position& pos, bt::Evaluator& ev, const std::vector<Candle>& closed);
     void advanceShadows(AutoSlot& slot, bt::Evaluator& ev);
     void ruleEntry(AutoSlot& slot, bt::Evaluator& ev, const std::vector<Candle>& closed, int signal, size_t signalBar);
+    // The Odds watch.
+    struct WatchCall {
+        std::string symbol;
+        int side = 0;
+        double chance = 0, target = 0, stop = 0, close = 0, barTime = 0;
+    };
+    void applyWatch(const OddsWatchSettings& w, const std::vector<Ticker>& tickers, const std::vector<Instrument>& instruments);
+    void refreshWatch(const OddsWatchSettings& w);  // looks up the markets, then applyWatch
+    void handleWatchBar(AutoSlot& slot, const std::vector<Candle>& closed, std::vector<WatchCall>* calls);
+    void manageWatchOpen(AutoSlot& slot, const Position& pos, const std::vector<Candle>& closed);
+    void enterWatchCalls(std::vector<WatchCall> calls);
+    bool watchEntry(AutoSlot& slot, const WatchCall& k, int* openNow);
+    int openWatchTrades() const;
+    void readUnreadWatch();  // a first reading of markets just added, before their next bar close
     // Closed candles of a pair with enough history for its indicators, Renko
     // bricks and volume candles: downloaded once, then topped up with the latest bars.
     std::vector<Candle> closedHistory(const std::string& symbol, int tfIndex, int bars = 0);
@@ -212,6 +243,8 @@ private:
     std::set<std::string> resumeRequests_;  // guarded by mu_
     std::vector<AutoSlot> pinRequests_;     // guarded by mu_
     std::set<std::string> unpinRequests_;   // guarded by mu_
+    std::optional<OddsWatchSettings> watchRequest_;  // guarded by mu_
+    double watchRefreshAt_ = 0;             // when to look up the most traded markets again (trading thread)
     std::future<bt::ScanResult> scanFuture_;
     std::string scanStatus_;                // guarded by mu_
     std::map<std::string, Ticker> tickers_;

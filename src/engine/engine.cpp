@@ -651,6 +651,53 @@ json Engine::labPin(const json& j) {
     return pinStrategy(std::move(s));
 }
 
+void Engine::setWatchSettings(const json& a) {
+    if (!a.is_object()) return;
+    auto& w = cfg_.autoTrade.watch;
+    const OddsWatchSettings was = w;
+    w.count = std::clamp(a.value("watchCount", w.count), 1, 50);
+    w.list = a.value("watchList", w.list);
+    if (a.contains("watchTf") && a["watchTf"].is_number_integer() && oddswatch::timeframeAllowed(a["watchTf"].get<int>()))
+        w.tfIndex = a["watchTf"].get<int>();
+    w.maxTrades = std::clamp(a.value("watchMaxTrades", w.maxTrades), 1, 20);
+    w.riskPct = std::clamp(a.value("watchRiskPct", w.riskPct), 0.05, 5.0);
+    // A watch that runs follows its new settings at once.
+    if (w.on && !(w == was) && auto_ && auto_->running()) auto_->setWatch(w);
+}
+
+json Engine::oddsWatchStart(const json& j) {
+    setWatchSettings(j);
+    auto& w = cfg_.autoTrade.watch;
+    if (!oddswatch::timeframeAllowed(w.tfIndex)) return {{"error", "The Odds watch reads 15m to 4h bars."}};
+    if (!w.list.empty() && oddswatch::parseList(w.list).empty()) return {{"error", "List the markets to watch, like BTCUSDT, ETHUSDT."}};
+    const bool wasOn = w.on;
+    w.on = true;
+    // Saved at once: a restart in the next seconds must not find the watch off and wind it down.
+    saveConfig(cfg_);
+    savedConfig_ = serializeConfig(cfg_);
+    if (auto_ && auto_->running()) auto_->setWatch(w);
+    else startAuto(false);  // it reads the watch from the settings
+    const std::string tf = kTimeframes[static_cast<size_t>(w.tfIndex)].label;
+    if (!wasOn)
+        notice("The Odds watch now trades new Odds calls on " +
+               (w.list.empty() ? "the " + std::to_string(w.count) + " most traded USDT perpetuals" : std::string("your markets")) + " (" +
+               tf + "), at most " + std::to_string(w.maxTrades) + " at a time, on " + envLabel(cfg_.env) + ". Stop it in the Auto tab.");
+    return {{"ok", true}};
+}
+
+json Engine::oddsWatchStop() {
+    auto& w = cfg_.autoTrade.watch;
+    w.on = false;
+    saveConfig(cfg_);
+    savedConfig_ = serializeConfig(cfg_);
+    const bool running = auto_ && auto_->running();
+    if (running) auto_->setWatch(w);
+    else AutoTrader::stopWatchSaved(cfg_.env);
+    notice(std::string("The Odds watch stopped: no new trades. Open trades keep their target and stop") +
+           (running ? " and are managed until they close." : "."));
+    return {{"ok", true}};
+}
+
 void Engine::stopAll() {
     runner_.stop("stop-all pressed");
     stopAuto("stop-all pressed");
@@ -1159,6 +1206,18 @@ json Engine::handle(const json& req) {
         notice("Your strategy on " + sym + " stopped; an open position keeps its stop and is managed until it closes");
         return ok();
     }
+    if (op == "oddsScan") {
+        setWatchSettings(req);
+        const auto& w = cfg_.autoTrade.watch;
+        if (!oddsScan_.busy()) oddsScan_.start(bybit::endpointsFor(cfg_.env).marketRest, w.count, w.list, w.tfIndex);
+        return ok();
+    }
+    if (op == "oddsScanCancel") {
+        oddsScan_.cancel();
+        return ok();
+    }
+    if (op == "oddsWatchStart") return oddsWatchStart(req);
+    if (op == "oddsWatchStop") return oddsWatchStop();
     if (op == "autoStatus") return autoJson();
     if (op == "autoScan") {
         if (!scanner_.busy()) {
@@ -1402,7 +1461,9 @@ json Engine::settingsJson() const {
                   {"renko", a.searchRenko}, {"volume", a.searchVolume}, {"pulse", a.searchPulse},
                   {"compass", a.searchCompass}, {"tide", a.searchTide}, {"proof", a.searchProof},
                   {"odds", a.searchOdds},
-                  {"scanPairs", auto_ && auto_->running() ? autoScanPairs_ : a.scanPairs}}},
+                  {"scanPairs", auto_ && auto_->running() ? autoScanPairs_ : a.scanPairs},
+                  {"watchOn", a.watch.on}, {"watchCount", a.watch.count}, {"watchList", a.watch.list},
+                  {"watchTf", a.watch.tfIndex}, {"watchMaxTrades", a.watch.maxTrades}, {"watchRiskPct", a.watch.riskPct}}},
         {"chart", {{"type", static_cast<int>(cfg_.chart.type)}, {"showVolume", cfg_.chart.showVolume},
                    {"showPositions", cfg_.chart.showPositions}, {"showBacktestTrades", cfg_.chart.showBacktestTrades},
                    {"showAiTrades", cfg_.chart.showAiTrades}, {"showAiLevels", cfg_.chart.showAiLevels}, {"showFills", cfg_.chart.showFills},
@@ -1484,6 +1545,7 @@ void Engine::applySettings(const json& j) {
         A.searchTide = a.value("tide", A.searchTide);
         A.searchProof = a.value("proof", A.searchProof);
         A.searchOdds = a.value("odds", A.searchOdds);
+        setWatchSettings(a);
         const bool running = auto_ && auto_->running();
         bool scan = a.value("scanPairs", running ? autoScanPairs_ : A.scanPairs);
         A.scanPairs = scan;
@@ -1695,6 +1757,7 @@ json Engine::autoJson() const {
                              {"riskPct", s.riskPct},
                              {"retiring", s.retiring},
                              {"pinned", s.pinned},
+                             {"watch", s.watch},
                              {"paused", s.paused},
                              {"pauseReason", s.pauseReason},
                              {"trades", s.live.trades},
@@ -1733,6 +1796,46 @@ json Engine::autoJson() const {
     o["scanBusy"] = scanner_.busy();
     o["scanProgress"] = scanner_.progress();
     o["scanStatus"] = scanner_.status();
+    // The Odds watch: its settings, its markets as it read them, its open trades.
+    const auto& w = cfg_.autoTrade.watch;
+    json markets = json::array();
+    if (st)
+        for (const auto& s : st->slots) {
+            if (!s.watch) continue;
+            markets.push_back({{"symbol", s.symbol},
+                               {"state", s.state},
+                               {"retiring", s.retiring},
+                               {"paused", s.paused},
+                               {"pauseReason", s.pauseReason},
+                               {"open", s.open.active},
+                               {"long", s.open.isLong},
+                               {"entry", s.open.entry},
+                               {"trades", s.live.trades},
+                               {"wins", s.live.wins},
+                               {"liveR", s.live.sumR},
+                               {"odds", s.odds ? oddswatch::toJson(*s.odds) : json(nullptr)}});
+        }
+    o["watch"] = {{"on", w.on},
+                  {"count", w.count},
+                  {"list", w.list},
+                  {"tfIndex", w.tfIndex},
+                  {"tf", kTimeframes[static_cast<size_t>(w.tfIndex)].label},
+                  {"maxTrades", w.maxTrades},
+                  {"riskPct", w.riskPct},
+                  {"open", st ? st->watchOpen : 0},
+                  {"note", st ? st->watchNote : std::string()},
+                  {"markets", markets}};
+    json scanRows = json::array();
+    json oddsScan = {{"busy", oddsScan_.busy()}, {"progress", oddsScan_.progress()}, {"status", oddsScan_.status()}};
+    if (auto r = oddsScan_.result()) {
+        for (const auto& row : r->rows) scanRows.push_back(oddswatch::toJson(row));
+        oddsScan["tf"] = kTimeframes[static_cast<size_t>(r->tfIndex)].label;
+        oddsScan["rows"] = scanRows;
+        oddsScan["note"] = r->note;
+        oddsScan["error"] = r->error;
+        oddsScan["finishedAt"] = r->finishedAt;
+    }
+    o["oddsScan"] = oddsScan;
     return o;
 }
 

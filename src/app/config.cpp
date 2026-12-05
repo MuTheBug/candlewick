@@ -216,6 +216,15 @@ Config loadConfig() {
             t.searchProof = a.value("searchProof", true);
             t.searchOdds = a.value("searchOdds", true);
             t.scanPairs = a.value("scanPairs", true);
+            if (a.contains("watch") && a["watch"].is_object()) {
+                const auto& w = a["watch"];
+                t.watch.on = w.value("on", false);
+                t.watch.count = std::clamp(w.value("count", 10), 1, 50);
+                t.watch.list = w.value("list", std::string());
+                t.watch.tfIndex = std::clamp(w.value("tfIndex", 5), 3, 7);
+                t.watch.maxTrades = std::clamp(w.value("maxTrades", 3), 1, 20);
+                t.watch.riskPct = std::clamp(w.value("riskPct", 0.5), 0.05, 5.0);
+            }
         }
         if (j.contains("alerts")) {
             const auto& al = j["alerts"];
@@ -328,7 +337,14 @@ std::string serializeConfig(const Config& c) {
                       {"searchTide", t.searchTide},
                       {"searchProof", t.searchProof},
                       {"searchOdds", t.searchOdds},
-                      {"scanPairs", t.scanPairs}};
+                      {"scanPairs", t.scanPairs},
+                      {"watch",
+                       {{"on", t.watch.on},
+                        {"count", t.watch.count},
+                        {"list", t.watch.list},
+                        {"tfIndex", t.watch.tfIndex},
+                        {"maxTrades", t.watch.maxTrades},
+                        {"riskPct", t.watch.riskPct}}}};
     j["alerts"] = {{"telegramChatId", c.alerts.telegramChatId},
                    {"trades", c.alerts.trades},
                    {"problems", c.alerts.problems},

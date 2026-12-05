@@ -78,9 +78,10 @@ private val MODE_HELP = mapOf(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun AutoScreen(state: AppState, onStart: () -> Unit) {
+fun AutoScreen(state: AppState, onStart: () -> Unit, beforeTrading: (() -> Unit) -> Unit = { it() }) {
     var auto by remember { mutableStateOf<JSONObject?>(null) }
     val settings by Repo.settings.collectAsState()
+    val remoteStatus by com.candlewick.app.core.RemoteLink.status.collectAsState()
     var showSettings by com.candlewick.app.core.rememberSaved("auto.settings", false)
     var confirmStart by remember { mutableStateOf(false) }
     var confirmStop by remember { mutableStateOf(false) }
@@ -98,6 +99,10 @@ fun AutoScreen(state: AppState, onStart: () -> Unit) {
     val running = auto?.optBoolean("running") == true
     val st = auto?.optJSONObject("status")
     val scan = auto?.optJSONObject("scan")
+    val watch = auto?.optJSONObject("watch")
+    val watching = watch?.optBoolean("on") == true
+    val watchWords = if (watching) "the Odds watch on ${watch?.optJSONArray("markets").objects().count { !it.optBoolean("retiring") }} " +
+        "markets" else ""
 
     LazyColumn(Modifier.fillMaxSize().background(Palette.Bg), contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -116,8 +121,9 @@ fun AutoScreen(state: AppState, onStart: () -> Unit) {
                     Text(MODE_LABEL[a.optString("mode", "rules")] ?: "", color = Palette.Dim, style = MaterialTheme.typography.labelLarge)
                 }
                 if (running) {
-                    Text(if (auto?.optBoolean("scanning") == true) "Finds pairs by scanning and trades your strategies"
-                        else "Trades your strategies (no scanning)", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
+                    Text((if (auto?.optBoolean("scanning") == true) "Finds pairs by scanning and trades your strategies"
+                        else "Trades your strategies (no scanning)") + (if (watching) ", and runs $watchWords" else ""),
+                        style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
                     Text((if (Repo.remote) "Keeps running on your VPS, whatever this phone does, until you press Stop."
                         else "Keeps running in the background, after the app closes or the phone restarts, until you press Stop.") +
                         (if (state.resumed) (if (Repo.remote) " Resumed after the server restarted." else " Resumed after the app restarted.") else ""),
@@ -266,20 +272,27 @@ fun AutoScreen(state: AppState, onStart: () -> Unit) {
 
         // ---- traded pairs
         val slots = st?.optJSONArray("slots").objects()
-        val mine = slots.filter { it.optBoolean("pinned") }
-        val scanned = slots.filter { !it.optBoolean("pinned") }
+        // The Odds watch's markets are listed with the watch.
+        val mine = slots.filter { it.optBoolean("pinned") && !it.optBoolean("watch") }
+        val scanned = slots.filter { !it.optBoolean("pinned") && !it.optBoolean("watch") }
         if (mine.isNotEmpty()) {
             item { SectionTitle("Your strategies") }
             items(mine, key = { "m" + it.optString("symbol") }) { s -> SlotCard(s, onStop = { unpin = s.optString("symbol") }) }
         }
         val scanning = if (running) auto?.optBoolean("scanning") == true else a.optBoolean("scanPairs", true)
-        if (mine.isEmpty() || scanned.isNotEmpty() || scanning) item { SectionTitle(if (mine.isEmpty()) "Pairs" else "Pairs from the scan") }
-        if (scanned.isEmpty() && (mine.isEmpty() || scanning)) item {
+        // Only the Odds watch trading: its markets are listed below, no empty "Pairs" here.
+        val watchOnly = watching && !scanning && mine.isEmpty() && scanned.isEmpty()
+        if (!watchOnly && (mine.isEmpty() || scanned.isNotEmpty() || scanning))
+            item { SectionTitle(if (mine.isEmpty()) "Pairs" else "Pairs from the scan") }
+        if (!watchOnly && scanned.isEmpty() && (mine.isEmpty() || scanning)) item {
             EmptyState(Icons.Rounded.SmartToy, if (mine.isEmpty()) "No pairs yet" else "No scanned pairs",
                 "Start it (or scan) to find the pairs worth trading, or auto-trade a strategy from Ask AI or the Strategy Lab. " +
                     "A scan takes a few minutes; with the AI, about ten.")
         }
         items(scanned, key = { "s" + it.optString("symbol") }) { s -> SlotCard(s) }
+
+        // ---- the Odds watch, its markets and its last scan
+        oddsWatchItems(auto, a, limits, state, remoteStatus.version, beforeTrading)
 
         // ---- last scan
         if (scan != null) {
@@ -337,6 +350,7 @@ fun AutoScreen(state: AppState, onStart: () -> Unit) {
         ConfirmDialog(
             "Start the Auto Trader?",
             (if (a.optBoolean("scanPairs", true)) "It finds and trades up to ${a.optInt("pairs", 3)} pairs" else "It trades your strategies") +
+                (if (a.optBoolean("watchOn")) " and runs the Odds watch" else "") +
                 " on your ${state.env.label} account " + (if (Repo.remote) "on your VPS, whatever this phone does," else
                     "in the background, also after the app closes or the phone restarts,") + " until you press Stop." +
                 if (live) " This is REAL money." else "",

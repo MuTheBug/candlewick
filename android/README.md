@@ -5,9 +5,9 @@ the same C++ trading engine as the desktop app (backtester, luck checks, risk ma
 Bybit brokers, watchdog) and a native Kotlin + Jetpack Compose interface designed for touch. It can
 also run everything on your own VPS, with the phone as its screen and remote control (below).
 
-![The Odds chart: no candles, a glow of where price can reach around each close, each call's chance and a tick where it came true; a tapped call and how it came true; how the Odds chart works; auto-trading the Odds chart after its backtest; and the chart menu with Odds first](docs/screenshots.png)
+![The Odds watch in the Auto tab: ten markets on 1h, at most 3 trades at once at 0.5% risk each; its watched markets, each with its call now (LONG 87%, NEUTRAL) and its chances, and the Odds scan; the Odds chart with a glow of where price can reach and each call's chance; a tapped call and how it came true; and auto-trading the Odds chart after its backtest](docs/screenshots.png)
 
-<sub>Rendered by the screenshot test. The 1h charts are real BTCUSDT history (Binance futures), shifted in time so that the last bar is today; everything else is simulated market data.</sub>
+<sub>Rendered by the screenshot test. The 1h Odds charts are real BTCUSDT history (Binance futures), shifted in time so that the last bar is today; everything else, the Odds watch's ten markets included, is simulated market data.</sub>
 
 > **Read this first.** Candlewick can place real orders with real money. Crypto futures are
 > leveraged and volatile, and no backtest or AI can predict markets. Start on **Paper**, then Bybit
@@ -51,7 +51,8 @@ Five tabs at the bottom, settings behind the gear on the chart:
   the four charts that make their own (**Odds**, **Compass**, **Tide** and **Proof**) as strategies too; each
   can be switched off. It keeps only validated strategies and trades the best pairs, with Kelly-based sizing, portfolio and drawdown
   limits, the watchdog and the three modes (Rules, Rules + AI check, AI decides). It keeps running
-  with the screen off: a notification shows what it is doing and has a **Stop** button.
+  with the screen off: a notification shows what it is doing and has a **Stop** button. The
+  **Odds watch** (below) reads the Odds chart of many markets and trades each new call.
 - **Ask AI** (on the chart): an analysis of the chart, or a strategy with past example trades that
   are checked against the real candles and can be drawn on the chart. A suggested strategy has an
   **Auto-trade this strategy** button (see below).
@@ -343,6 +344,44 @@ built-in strategy on their bars, and the Auto tab's switches say which bars and 
 searches. The Auto tab lists them under
 **Your strategies**, each with **Stop this strategy**; an open position then keeps its stop and is
 managed until it closes.
+
+## The Odds watch
+
+The **Odds watch** panel in the Auto tab (below your traded pairs) watches many markets with the
+Odds chart and trades each new call by itself. One line under its title says what it is set to; tap
+the title to change it:
+
+- **Markets**: the N most traded USDT perpetuals (crypto only, at least 5M USDT a day; looked up
+  again once a day), or **My list** (type the symbols, like `BTCUSDT, ETHUSDT, SOLUSDT`).
+- **Timeframe**: 15m, 30m, 1h, 2h or 4h. The calls were measured on 15m and 1h bars; on 4h they
+  barely paid.
+- **Trades at once** and **Risk per trade** (the loss at a trade's stop, % of equity).
+
+**Scan now** reads every market's Odds chart once and lists them without trading: the markets with
+a call open now first (the most likely first, with its target, stop and when it was made), then the
+rest, each with its call now (**SHORT 87%**, **LONG 86%** or **NEUTRAL**) and how many of its calls
+came true.
+
+**Start watching** runs it inside the Auto Trader, in the background or on your VPS, until you stop
+it. At every bar close it reads each market. When one makes a call at that close, it opens the call
+as a trade: in at market, the call's own target as the take-profit and its own stop as the
+stop-loss, closed at market after 7 days if neither is touched, like the chart's calls. It never
+holds more than your **Trades at once**; when more calls come at one close, the most likely go first,
+and a call that found no room is not traded later (a call is a promise made at a close). The
+panel shows the trades open, and **Watched markets** lists each market with its call now, its
+chances (L for LONG, S for SHORT), its trade and its live record. **Stop watching** opens no new
+trades; open ones keep their target and stop and are managed until they close.
+
+The Auto Trader's own limits still apply to every trade: the risk manager, the daily loss limit,
+the drawdown guard, the watchdog and the open-risk caps (3% in total, 2% on one side). Odds calls
+are mostly SHORT (LONG switches on only on markets where LONG calls have paid), so they share one
+side: at 0.5% each, four trades fit the 2% cap, and the panel says so when your numbers do not fit.
+A market that another strategy already trades is left to it. On Bybit the take-profit fills as a
+market order, a little dearer than the resting limit order the chart's record counts. Most of a
+call's high hit rate is chance (the target is five times nearer than the stop), and the chart's
+record of about +0.17% a call after costs (8 coins, 2024-2026) was mixed per coin: nothing promises
+that the next call comes true. On a VPS the watch needs server 0.8.0 or later; the panel offers the
+update command when the server is older.
 
 ## When Buy or Sell says the balance is zero
 

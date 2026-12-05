@@ -142,7 +142,9 @@ private:
 
     // ---- Auto Trader (app_auto.cpp)
     void drawAutoWindow();
+    void drawOddsWatch(bool running, const AutoStatus& st);
     void startAutoTrader();
+    void startOddsWatch();  // starts the watch, and the Auto Trader (without scanning) if it is stopped
     void stopAuto(const std::string& reason);
     bt::ScanSettings scanSettingsFromConfig() const;
 
@@ -257,6 +259,12 @@ private:
     std::optional<bt::ScanResult> scanResult_;
     bool showAuto_ = false;
     bool armAutoOpen_ = false;
+    // The Odds watch: its one-off scan, the symbols being typed, the LIVE confirmation.
+    oddswatch::Scanner oddsScan_;
+    std::string watchListEdit_;
+    bool watchUseList_ = false;
+    bool watchListLoaded_ = false;
+    bool armWatchOpen_ = false;
 
     // Declared last: destroyed first, so queued jobs finish before the
     // objects they reference go away.

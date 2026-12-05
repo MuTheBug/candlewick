@@ -2754,6 +2754,320 @@ TEST(odds_indicator_and_strategy_levels) {
     CHECK(words.find("0.3 typical day moves") != std::string::npos);
 }
 
+// ---- The Odds watch ------------------------------------------------------------------------
+
+namespace {
+// A market whose Odds chart makes a call at the close of its last bar (the chart's first
+// call on `seed`), shifted in time so that bar closed a few seconds ago: the watch trades a
+// call only at its close.
+struct CallMarket {
+    std::vector<Candle> bars;
+    odds::Call call;
+};
+std::optional<CallMarket> callMarket(unsigned seed) {
+    auto c = oddsBars(3000, seed, 0.008);
+    auto o = odds::compute(c, 3600);
+    for (const auto& k : o.calls) {
+        if (!k.shown) continue;
+        std::vector<Candle> part(c.begin(), c.begin() + static_cast<long>(k.start) + 1);
+        const double shift = std::floor(nowSeconds()) - 3600 - 5 - part.back().t;
+        for (auto& b : part) b.t += shift;
+        return CallMarket{std::move(part), k};
+    }
+    return std::nullopt;
+}
+Instrument watchInstrument(const std::string& sym) {
+    Instrument i = btcInstrument();
+    i.symbol = sym;
+    i.base = sym.substr(0, sym.size() - 4);
+    i.tickSizeStr = "0.0001";
+    i.tickSize = 0.0001;
+    return i;
+}
+}  // namespace
+
+TEST(odds_watch_reads_and_picks_markets) {
+    using namespace oddswatch;
+    CHECK(timeframeAllowed(3) && timeframeAllowed(5) && timeframeAllowed(7));
+    CHECK(!timeframeAllowed(2) && !timeframeAllowed(8));
+    CHECK(historyBars(5) == 8760);   // a year of 1h bars
+    CHECK(historyBars(3) == 12000);  // 15m: at most 12,000
+    CHECK(historyBars(7) == 3000);   // 4h: at least 3,000
+    CHECK((parseList(" solusdt, BTCUSDT btcusdt;\nfoo ") == std::vector<std::string>{"SOLUSDT", "BTCUSDT", "FOO"}));
+    CHECK(parseList(" , ").empty());
+
+    // The most traded USDT perpetuals, crypto only, at least 5M USDT a day.
+    std::vector<Instrument> ins;
+    std::vector<Ticker> tk;
+    auto add = [&](const std::string& sym, double turnover, const std::string& type = "", const std::string& status = "Trading") {
+        Instrument i = watchInstrument(sym);
+        i.symbolType = type;
+        i.status = status;
+        ins.push_back(i);
+        Ticker t;
+        t.symbol = sym;
+        t.turnover24h = turnover;
+        tk.push_back(t);
+    };
+    add("SOLUSDT", 3e8);
+    add("BTCUSDT", 2e9);
+    add("XAUUSDT", 5e8, "commodity");     // TradFi
+    add("ETHUSDT", 1e9);
+    add("DOGEUSDT", 4e6);                 // too little trading
+    add("NEWUSDT", 9e8, "", "PreLaunch"); // not trading yet
+    add("BTCPERP", 1e9);                  // USDC
+    std::string note;
+    CHECK((pickSymbols(tk, ins, 2, "", &note) == std::vector<std::string>{"BTCUSDT", "ETHUSDT"}));
+    CHECK(note.empty());
+    CHECK((pickSymbols(tk, ins, 10, "", &note) == std::vector<std::string>{"BTCUSDT", "ETHUSDT", "SOLUSDT"}));
+    CHECK(note.rfind("only 3 USDT perpetuals", 0) == 0);
+    // Your own list: in your order, whatever their turnover or type; the rest is named.
+    note.clear();
+    CHECK((pickSymbols(tk, ins, 1, "xauusdt dogeusdt, ETHUSDT, BTCPERP, NEWUSDT, NOPEUSDT", &note) ==
+           std::vector<std::string>{"XAUUSDT", "DOGEUSDT", "ETHUSDT"}));
+    CHECK(note.find("BTCPERP, NEWUSDT, NOPEUSDT") != std::string::npos);
+
+    // A call made at the last close is new; at the next close it is the same call, still open.
+    auto m = callMarket(4);
+    CHECK(m.has_value());
+    if (!m) return;
+    Reading r = read("AAAUSDT", 5, m->bars);
+    CHECK(r.error.empty());
+    CHECK(r.newCall && r.call.open);
+    CHECK(r.call.side == m->call.side);
+    CHECK_NEAR(r.call.chance, m->call.chance, 1e-12);
+    CHECK_NEAR(r.call.target, m->call.target, 1e-9);
+    CHECK_NEAR(r.call.stop, m->call.stop, 1e-9);
+    CHECK(r.call.madeAt == m->bars.back().t && r.barTime == m->bars.back().t);
+    CHECK(r.verdict == odds::callText(m->call.side, m->call.chance));
+    CHECK(r.price == m->bars.back().c && r.movePct > 0);
+    auto next = m->bars;
+    Candle flat = next.back();
+    flat.t += 3600;
+    flat.o = flat.h = flat.l = flat.c = next.back().c;
+    next.push_back(flat);
+    Reading later = read("AAAUSDT", 5, next);
+    CHECK(!later.newCall && later.call.open && later.call.madeAt == r.call.madeAt);
+    // Too little history to read.
+    Reading few = read("AAAUSDT", 5, std::vector<Candle>(m->bars.end() - 200, m->bars.end()));
+    CHECK(!few.error.empty());
+    CHECK(!read("AAAUSDT", 5, {}).error.empty());
+    // What the scan and the Auto tab get.
+    json j = toJson(r);
+    CHECK(j["symbol"] == "AAAUSDT" && j["tf"] == "1h" && j["newCall"] == true);
+    CHECK(j["call"]["side"] == m->call.side && j["call"]["open"] == true);
+    CHECK(toJson(Reading{})["call"].is_null());
+    // The scan's order: open calls first, the most likely first, then the rest by symbol.
+    std::vector<Reading> rows(4);
+    rows[0].symbol = "ZZZUSDT";
+    rows[1].symbol = "BBBUSDT";
+    rows[1].call = {-1, 0.86, 1, 1, 1, 0, 0, 0, true, 0};
+    rows[2].symbol = "AAAUSDT";
+    rows[3].symbol = "CCCUSDT";
+    rows[3].call = {-1, 0.88, 1, 1, 1, 0, 0, 0, true, 0};
+    sortRows(rows);
+    CHECK(rows[0].symbol == "CCCUSDT" && rows[1].symbol == "BBBUSDT" && rows[2].symbol == "AAAUSDT" && rows[3].symbol == "ZZZUSDT");
+}
+
+TEST(odds_watch_trades_the_most_likely_calls) {
+    auto paper = std::make_shared<PaperBroker>("", 10000);
+    Config cfg;
+    AutoTrader at(paper, "http://127.0.0.1:9", cfg);
+    // Three markets whose charts make a call at the same close, and one your own strategy trades.
+    std::map<std::string, std::vector<Candle>> bars;
+    std::map<std::string, odds::Call> calls;
+    std::vector<Instrument> ins;
+    std::vector<Ticker> tk;
+    const std::vector<std::pair<std::string, unsigned>> markets = {{"AAAUSDT", 7}, {"BBBUSDT", 4}, {"CCCUSDT", 9}};
+    for (const auto& [sym, seed] : markets) {
+        auto m = callMarket(seed);
+        CHECK(m.has_value());
+        if (!m) return;
+        bars[sym] = m->bars;
+        calls[sym] = m->call;
+    }
+    for (const char* sym : {"AAAUSDT", "BBBUSDT", "CCCUSDT", "DDDUSDT"}) {
+        ins.push_back(watchInstrument(sym));
+        Ticker t;
+        t.symbol = sym;
+        t.turnover24h = 1e8;
+        tk.push_back(t);
+    }
+    AutoSlot mine;
+    mine.symbol = "DDDUSDT";
+    mine.ins = watchInstrument("DDDUSDT");
+    mine.spec = btLongAbove105();
+    mine.tfIndex = 5;
+    mine.riskPct = 0.5;
+    mine.pinned = true;
+    at.testSetSlots({mine});
+
+    OddsWatchSettings w;
+    w.on = true;
+    w.count = 10;
+    w.tfIndex = 5;
+    w.maxTrades = 2;
+    w.riskPct = 0.5;
+    at.testApplyWatch(w, tk, ins);
+    auto st = at.status();
+    CHECK(st.watch == w);
+    CHECK(st.watchNote.find("DDDUSDT (your own strategy trades it)") != std::string::npos);
+    CHECK(st.slots.size() == 4);
+    for (const auto& s : st.slots) {
+        if (s.symbol == "DDDUSDT") {
+            CHECK(!s.watch && s.pinned && s.spec.name == mine.spec.name);  // left to your strategy
+            continue;
+        }
+        CHECK(s.watch && s.pinned && !s.retiring);
+        CHECK(s.tfIndex == 5 && s.historyBars == 8760 && s.riskPct == 0.5);
+        CHECK(s.spec.maxBars == 168);  // 7 days of 1h bars
+        CHECK(s.ins.tickSizeStr == "0.0001");
+    }
+
+    // All three call at once; there is room for two: the two most likely go.
+    std::vector<std::string> order = {"AAAUSDT", "BBBUSDT", "CCCUSDT"};
+    std::stable_sort(order.begin(), order.end(), [&](const std::string& a, const std::string& b) { return calls[a].chance > calls[b].chance; });
+    CHECK(calls[order[0]].chance > calls[order[1]].chance && calls[order[1]].chance > calls[order[2]].chance);
+    at.testWatchBars(bars);
+    st = at.status();
+    for (int k = 0; k < 2; ++k) {
+        auto pos = paper->positionsFor(order[static_cast<size_t>(k)]);
+        CHECK(pos.size() == 1);
+        if (pos.empty()) continue;
+        const auto& call = calls[order[static_cast<size_t>(k)]];
+        CHECK((pos[0].size > 0) == (call.side > 0));
+        CHECK_NEAR(pos[0].stopLoss, call.stop, 1e-4);      // the call's own stop
+        CHECK_NEAR(pos[0].takeProfit, call.target, 1e-4);  // and its own target
+        // Its loss at the stop is the risk asked for: 0.5% of equity.
+        CHECK_NEAR(std::fabs(pos[0].size) * std::fabs(call.stop - pos[0].entry), 50.0, 2.0);
+    }
+    CHECK(paper->positionsFor(order[2]).empty());
+    CHECK(at.testOpenWatchTrades() == 2 && st.watchOpen == 2);
+    for (const auto& s : st.slots) {
+        if (s.symbol == order[2]) CHECK(s.state.find("not traded: 2 of 2 trades already open") != std::string::npos);
+        if (s.symbol == order[0] || s.symbol == order[1]) CHECK(s.open.active && s.entryBarTime == bars[s.symbol].back().t);
+    }
+    // At the next close: no new call, the trades stay, and nothing more opens.
+    std::map<std::string, std::vector<Candle>> next = bars;
+    for (auto& [sym, b] : next) {
+        Candle flat = b.back();
+        flat.t += 3600;
+        flat.o = flat.h = flat.l = flat.c = b.back().c;
+        b.push_back(flat);
+    }
+    at.testWatchBars(next);
+    CHECK(paper->positions().size() == 2 && paper->positionsFor(order[2]).empty());
+    for (const auto& s : at.status().slots)
+        if (s.symbol == order[0]) CHECK(s.state.rfind("in a ", 0) == 0);
+
+    // A call that touches neither its target nor its stop within 7 days is closed at market.
+    const std::string first = order[0];
+    std::vector<Candle> week = bars[first];
+    const Candle last = week.back();
+    for (int k = 1; k <= 168; ++k) {
+        Candle b = last;
+        b.t = last.t + 3600.0 * k;
+        b.o = b.h = b.l = b.c = last.c;
+        week.push_back(b);
+    }
+    at.testWatchBars({{first, std::vector<Candle>(week.begin(), week.end() - 1)}});
+    CHECK(paper->positionsFor(first).size() == 1);  // 167 bars: not yet
+    at.testWatchBars({{first, week}});
+    CHECK(paper->positionsFor(first).empty());
+    at.testTrackClosed();
+    for (const auto& s : at.status().slots)
+        if (s.symbol == first) {
+            CHECK(s.state.find("ran out of time") != std::string::npos);
+            CHECK(!s.open.active && s.live.trades == 1);
+        }
+    CHECK(at.testOpenWatchTrades() == 1);
+
+    // A restart keeps the watched markets; stopping the watch in a stopped trader winds them down.
+    at.testSave();
+    AutoTrader again(paper, "http://127.0.0.1:9", cfg);
+    again.testLoad();
+    int watched = 0;
+    for (const auto& s : again.status().slots) {
+        watched += s.watch && s.pinned && !s.retiring;
+        if (s.watch) CHECK(s.state.find("restored: reading its Odds chart") == 0 && s.spec.maxBars == 168);
+    }
+    CHECK(watched == 3);
+    CHECK(AutoTrader::stopWatchSaved(TradeEnv::Paper));
+    CHECK(!AutoTrader::stopWatchSaved(TradeEnv::Paper));  // already stopped
+    AutoTrader third(paper, "http://127.0.0.1:9", cfg);
+    third.testLoad();
+    for (const auto& s : third.status().slots) {
+        if (s.watch) CHECK(!s.pinned && s.retiring);
+        if (s.symbol == "DDDUSDT") CHECK(s.pinned && !s.retiring);  // your own strategy is not the watch's
+    }
+    // Stopping a running watch: no new trades; an open one keeps its target and stop until it closes.
+    OddsWatchSettings off = w;
+    off.on = false;
+    at.testApplyWatch(off, {}, {});
+    st = at.status();
+    CHECK(!st.watch.on);
+    for (const auto& s : st.slots) {
+        if (s.watch) CHECK(!s.pinned && s.retiring);
+        if (s.symbol == "DDDUSDT") CHECK(s.pinned && !s.retiring);
+    }
+    CHECK(paper->positionsFor(order[1]).size() == 1);
+    // Watching again picks the markets back up.
+    at.testApplyWatch(w, tk, ins);
+    int back = 0;
+    for (const auto& s : at.status().slots) back += s.watch && s.pinned && !s.retiring;
+    CHECK(back == 3);
+
+    // A scan may pick a market the watch has let go of: the scan's strategy takes it over, open trade included.
+    at.testApplyWatch(off, {}, {});
+    bt::ScanResult scan;
+    scan.picks = {order[1]};
+    bt::PairResult pick;
+    pick.symbol = order[1];
+    pick.ins = watchInstrument(order[1]);
+    pick.best.spec = btLongAbove105();
+    pick.best.spec.name = "scan pick";
+    pick.tfIndex = 7;
+    pick.riskPct = 0.3;
+    scan.pairs.push_back(pick);
+    at.testApplyScan(scan);
+    for (const auto& s : at.status().slots)
+        if (s.symbol == order[1]) CHECK(!s.watch && !s.retiring && s.spec.name == "scan pick" && s.open.active && !s.odds);
+
+    // The settings are kept.
+    cfg.autoTrade.watch = w;
+    cfg.autoTrade.watch.list = "BTCUSDT, ETHUSDT";
+    auto saved = json::parse(serializeConfig(cfg));
+    CHECK(saved["autoTrade"]["watch"]["on"] == true && saved["autoTrade"]["watch"]["maxTrades"] == 2);
+    CHECK(saved["autoTrade"]["watch"]["list"] == "BTCUSDT, ETHUSDT" && saved["autoTrade"]["watch"]["tfIndex"] == 5);
+}
+
+TEST(auto_trades_odds_calls_despite_the_reward_risk_floor) {
+    // The Odds strategy's target is five times nearer than its stop by design; the floor
+    // meant for the AI's own trades (reward at least the risk) must not block it.
+    auto paper = std::make_shared<PaperBroker>("", 10000);
+    Config cfg;
+    AutoTrader at(paper, "http://127.0.0.1:9", cfg);
+    auto m = callMarket(6);
+    CHECK(m.has_value());
+    if (!m) return;
+    auto sp = bt::libraryStrategy(bt::kOddsStrategy);
+    CHECK(sp.has_value());
+    if (!sp) return;
+    AutoSlot slot;
+    slot.symbol = "OOOUSDT";
+    slot.ins = watchInstrument("OOOUSDT");
+    slot.spec = *sp;
+    slot.tfIndex = 5;
+    slot.riskPct = 0.5;
+    slot.pinned = true;
+    at.testSetSlots({slot});
+    paper->onPrice("OOOUSDT", m->bars.back().c);
+    at.testHandleBar(slot, m->bars);
+    auto pos = paper->positionsFor("OOOUSDT");
+    CHECK(pos.size() == 1);
+    if (!pos.empty()) CHECK((pos[0].size > 0) == (m->call.side > 0) && pos[0].takeProfit > 0 && pos[0].stopLoss > 0);
+}
+
 // ---- Claude through the Anthropic Messages API (local fake server) -----------------------
 
 namespace {

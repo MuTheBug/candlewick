@@ -18,6 +18,7 @@ import com.candlewick.app.core.ServerSummary
 import com.candlewick.app.core.SyncCodec
 import com.candlewick.app.core.VpsConfig
 import com.candlewick.app.core.VpsSetup
+import com.candlewick.app.core.objects
 import com.candlewick.app.ui.AppRoot
 import com.candlewick.app.ui.Tab
 import com.candlewick.app.ui.ai.AiSheet
@@ -27,6 +28,7 @@ import com.candlewick.app.ui.settings.SettingsScreen
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performScrollToKey
 import com.candlewick.app.ui.chart.ChartTypeSheet
 import com.candlewick.app.ui.theme.CandlewickTheme
 import com.candlewick.app.ui.trade.OrderSheet
@@ -517,6 +519,11 @@ class ScreensTest {
         val o = f?.odds
         assumeTrue("no Odds chart", f != null && o != null)
         assumeTrue("no call on the Odds chart", o!!.calls.isNotEmpty())
+        // The latest bars may hold no call: open the chart at its last finished one, as if scrolled back to it.
+        val viewOffset = com.candlewick.app.ui.chart.viewKey(f!!) + ".offset"
+        o.calls.lastOrNull { !it.open && it.end < f.n }?.let { k ->
+            if (f.n - 1 - k.end > 60) com.candlewick.app.core.Session.put(viewOffset, (k.end + 30 - (f.n - 1)).toFloat())
+        }
         // Tap a call's result mark the way a finger does: its card opens.
         val pick = androidx.compose.runtime.mutableStateOf<Pair<Double, Boolean>?>(null)
         compose.setContent {
@@ -544,6 +551,7 @@ class ScreensTest {
         compose.onAllNodesWithText("Made", substring = true).onFirst().assertExists()
         compose.onAllNodesWithText("before the stop", substring = true).onFirst().assertExists()
         compose.onRoot().captureRoboImage("screens/36_odds_call.png")
+        com.candlewick.app.core.Session.put(viewOffset, null)
     }
 
     @Test
@@ -584,6 +592,74 @@ class ScreensTest {
         compose.onAllNodesWithText("Odds").onFirst().performClick()
         settle(1500)
         compose.onAllNodesWithText("Update the server on your VPS").onFirst().assertExists()
+    }
+
+    @Test
+    fun a35_odds_watch() {
+        // Ten markets of the test server, read on 1h (its turnover is too small for "the most traded").
+        val list = "BTCUSDT, ETHUSDT, SOLUSDT, XRPUSDT, DOGEUSDT, BNBUSDT, ADAUSDT, AVAXUSDT, LINKUSDT, SUIUSDT"
+        val args = arrayOf<Pair<String, Any?>>("watchList" to list, "watchTf" to 5, "watchMaxTrades" to 3, "watchRiskPct" to 0.5)
+        com.candlewick.app.core.Session.put("oddsWatch.listMode", true)
+        com.candlewick.app.core.Session.put("oddsWatch.list", list)
+        com.candlewick.app.core.Session.put("oddsWatch.setup", true)  // its settings unfolded
+        // A scan reads every market's Odds chart once, without trading.
+        call("oddsScan", *args)
+        assertTrue(waitFor(600_000) { call("autoStatus").optJSONObject("oddsScan")?.let { !it.optBoolean("busy") && it.has("rows") } == true })
+        val scan = call("autoStatus").getJSONObject("oddsScan")
+        assertEquals("", scan.optString("error"))
+        val rows = scan.getJSONArray("rows").objects()
+        assertEquals(10, rows.size)
+        for (r in rows) assertEquals(r.optString("symbol"), "", r.optString("error"))
+        // Open calls first, the most likely first.
+        val open = rows.takeWhile { it.optJSONObject("call")?.optBoolean("open") == true }
+        assertTrue(rows.drop(open.size).none { it.optJSONObject("call")?.optBoolean("open") == true })
+        assertEquals(open.sortedByDescending { it.getJSONObject("call").optDouble("chance") }, open)
+        println("odds scan: " + rows.joinToString { it.optString("symbol") + " " + it.optString("verdict") })
+        // Watching: the Auto Trader reads each market, then trades new calls at bar closes.
+        // A market one of your own pinned strategies trades (an earlier test may have left
+        // one) is left out of the watch.
+        val symbols = list.split(", ")
+        var mine = emptyList<String>()
+        try {
+            assertEquals(true, call("oddsWatchStart", *args).optBoolean("ok"))
+            assertTrue(waitFor(300_000) {
+                val a = call("autoStatus")
+                val w = a.optJSONObject("watch")
+                val m = w?.optJSONArray("markets").objects()
+                mine = a.optJSONObject("status")?.optJSONArray("slots").objects()
+                    .filter { it.optBoolean("pinned") && !it.optBoolean("watch") && it.optString("symbol") in symbols }
+                    .map { it.optString("symbol") }
+                w?.optBoolean("on") == true && m.isNotEmpty() && m.size == symbols.size - mine.size && m.all { !it.isNull("odds") }
+            })
+            val watch = call("autoStatus").getJSONObject("watch")
+            assertEquals(3, watch.optInt("maxTrades"))
+            assertEquals("1h", watch.optString("tf"))
+            for (sym in mine) assertTrue(watch.optString("note"), watch.optString("note").contains("$sym (your own strategy trades it)"))
+            runBlocking { Repo.refreshState(); Repo.loadSettings() }
+            show(Tab.Auto)
+            settle(3000)
+            compose.onNode(hasScrollAction()).performScrollToKey("oddsWatch")  // the panel at the top
+            settle(1500)
+            compose.onAllNodesWithText("WATCHING").onFirst().assertExists()
+            compose.onRoot().captureRoboImage("screens/38_odds_watch.png")
+            compose.onNode(hasScrollAction()).performScrollToKey("oddsWatchTitle")
+            settle(1500)
+            compose.onAllNodesWithText("Watched markets", substring = true, ignoreCase = true).onFirst().assertExists()
+            compose.onRoot().captureRoboImage("screens/39_odds_watch_markets.png")
+            // Stopping: no new trades, and its markets wind down.
+            call("oddsWatchStop")
+            assertTrue(waitFor(30_000) {
+                call("autoStatus").optJSONObject("watch")?.let { w ->
+                    !w.optBoolean("on") && w.optJSONArray("markets").objects().all { it.optBoolean("retiring") }
+                } == true
+            })
+        } finally {
+            call("oddsWatchStop")
+            call("autoStop")
+            com.candlewick.app.core.Session.put("oddsWatch.listMode", null)
+            com.candlewick.app.core.Session.put("oddsWatch.list", null)
+            com.candlewick.app.core.Session.put("oddsWatch.setup", null)
+        }
     }
 
     @Test
@@ -675,7 +751,7 @@ class ScreensTest {
             // Only the paired key and token get in.
             val (good, err) = runBlocking { VpsSetup.check(cfg) }
             assertNotNull(err, good)
-            assertEquals("0.7.0", good!!.version)
+            assertEquals("0.8.0", good!!.version)
             val wrongPin = runBlocking { VpsSetup.check(cfg.copy(pin = "A".repeat(43))) }
             assertEquals(PinnedTrust.MISMATCH, wrongPin.second)
             val wrongToken = runBlocking { VpsSetup.check(cfg.copy(token = "B".repeat(43))) }
@@ -719,6 +795,9 @@ class ScreensTest {
             val items = RemoteLink.items(ev)
             assertTrue("no alert in $ev", items.any { it.text.contains("Auto Trader started") })
             assertTrue(ServerSummary.parse(ev.optJSONObject("summary")).autoRunning)
+            // The server has the Odds watch.
+            val remoteAuto = c.post("/v1/call", """{"op":"settings"}""", "test-settings-1").json().optJSONObject("auto")
+            assertEquals(3, remoteAuto?.optInt("watchMaxTrades"))
             // The same request id runs once: a retry gets the first answer back.
             val stop1 = c.post("/v1/call", """{"op":"autoStop"}""", "test-stop-1").json()
             val stop2 = c.post("/v1/call", """{"op":"autoStop"}""", "test-stop-1").json()

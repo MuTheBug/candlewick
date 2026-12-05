@@ -237,10 +237,10 @@ fun CandleChart(frame: ChartFrame?, modifier: Modifier = Modifier, onNeedOlder: 
                             if (abs(v) > 300f) {
                                 fling = scope.launch {
                                     var vel = v
-                                    var last = System.nanoTime()
+                                    var last = 0L  // frame times have their own clock: start from the first frame
                                     while (isActive && abs(vel) > 40f) {
                                         androidx.compose.runtime.withFrameNanos { now ->
-                                            val dt = (now - last) / 1e9f
+                                            val dt = if (last == 0L) 1f / 60f else ((now - last) / 1e9f).coerceIn(0f, 0.1f)
                                             last = now
                                             val plotW = size.width - axisW
                                             view.right -= vel * dt / (plotW / view.count)
@@ -295,7 +295,7 @@ fun CandleChart(frame: ChartFrame?, modifier: Modifier = Modifier, onNeedOlder: 
     }
 }
 
-private fun viewKey(f: ChartFrame) = "view.${f.symbol}|${f.tf}|${f.type.id}|${if (f.volumeMode) 1 else 0}"
+internal fun viewKey(f: ChartFrame) = "view.${f.symbol}|${f.tf}|${f.type.id}|${if (f.volumeMode) 1 else 0}"
 
 private fun clampView(v: ViewState) {
     if (v.n <= 0) return

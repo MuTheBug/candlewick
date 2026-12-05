@@ -278,6 +278,27 @@ same engine and a touch interface: see [android/README.md](android/README.md).
     the news first and may skip or shrink it.
   - **AI decides**: the AI decides for each pair on every bar close, guided by that pair's
     backtested rules and the news.
+- **Odds watch**: the Odds chart on many markets at once, and every new call traded. Choose the N
+  most traded USDT perpetuals (crypto only, at least 5M USDT a day; looked up again once a day) or
+  your own list, a timeframe from 15m to 4h (the calls were measured on 15m and 1h; on 4h they
+  barely paid), how many trades may be open at once, and the risk per trade. At every bar close it
+  reads each market's Odds chart. When one makes a call at that close, the call becomes a trade: in
+  at market, the call's own target as the take-profit and its own stop as the stop-loss, closed at
+  market after 7 days if neither is touched, like the chart's calls. When more calls come at one
+  close than there are free trades, the most likely go first; a call is traded only at the close
+  that made it, never later (after a restart, for example). **Scan now** reads every market once
+  and lists them, open calls first, without trading. The watch runs inside the Auto Trader, beside
+  your own strategies and the scan's pairs: a market that another strategy trades is left to it,
+  and every trade goes through the same risk manager, portfolio caps, drawdown guard, daily loss
+  limit and watchdog. Odds calls are mostly SHORT (LONG switches on only where LONG calls have
+  paid), so they share one side, and the 2% cap on one side holds four trades of 0.5% (the window
+  says so when your numbers do not fit). On Bybit the take-profit fills as a market order, a
+  little dearer than the resting limit order the chart's record counts (0.035% more on each call
+  that comes true). The record behind the calls is the Odds chart's above: about +0.17% a call
+  after costs on 8 coins in 2024-2026, mixed per coin, with a broken call costing several kept
+  ones. Nothing promises that the next call comes true. In a terminal: `--auto --odds-watch 10`
+  (or `--odds-watch-symbols BTCUSDT,ETHUSDT`, `--odds-watch-tf 1h`, `--odds-watch-trades 3`,
+  `--odds-watch-risk 0.5`, and `--no-scan` to run only the watch and your own strategies).
 - Sizing from your real balance: every loop reads the account (equity, positions). Risk per trade is
   a fraction of the Kelly size from the pair's backtest (1/4, 1/2 or full Kelly), always capped by
   your max risk per trade, by the max open risk across all pairs and by the max position size; it
@@ -345,6 +366,11 @@ from the Strategy Lab:
 | Max new trades per day | 6 |
 | Daily loss limit | 3%, then the autopilot switches itself off |
 
+The Auto Trader sizes the position cap from your equity, and allows at least two new trades a day
+per pair it trades (and four per trade the Odds watch may have open). The Odds chart's calls, as a
+strategy or in the Odds watch, skip the reward/risk minimum: their target is five times nearer than
+their stop by design (before 0.8.0 that minimum quietly refused every Odds trade in the Auto Trader).
+
 It also refuses to pyramid or flip (an opposite position must be closed first), refuses
 stops on the wrong side of the price, switches off after three failed AI calls in a row,
 and stops if you change the chart's symbol or timeframe. On a Live account it asks for one
@@ -356,7 +382,8 @@ execution result is written to `journal.jsonl`.
 The `android/` folder holds Candlewick for Android: charts (all fifteen chart types, including
 the Odds, Compass and Tide charts, pulse candles, the Proof chart and equal-volume candles, in full
 screen and landscape if you like), Paper / Demo / Testnet / Live trading, the Strategy Lab and
-the Auto Trader running in the background, built on the same C++ engine as this app with a Kotlin +
+the Auto Trader running in the background (with the Odds watch: many markets' Odds calls traded
+automatically, a set number at once), built on the same C++ engine as this app with a Kotlin +
 Jetpack Compose interface. It opens where you left off: the screen, your forms, each chart's
 position, the Lab's results and a Lab run that was interrupted. Claude is used through the Anthropic API with your key, since the Claude Code CLI
 does not run on phones. A strategy the AI suggests can be auto-traded: it is turned into rules,

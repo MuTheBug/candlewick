@@ -1196,6 +1196,10 @@ void App::drawModals() {
         ImGui::OpenPopup("Start the Auto Trader with REAL money?");
         armAutoOpen_ = false;
     }
+    if (armWatchOpen_) {
+        ImGui::OpenPopup("Start the Odds watch with REAL money?");
+        armWatchOpen_ = false;
+    }
     if (confirmOrderOpen_) {
         ImGui::OpenPopup("Confirm LIVE order");
         confirmOrderOpen_ = false;
@@ -1293,6 +1297,29 @@ void App::drawModals() {
         ImGui::BulletText("No new trades for the day after a %s%% loss", fmt(l.maxDailyLossPct, 2).c_str());
         if (ImGui::Button("Start LIVE auto trading", ImVec2(240, 0))) {
             startAutoTrader();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Start the Odds watch with REAL money?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        const auto& w = cfg_.autoTrade.watch;
+        ImGui::TextColored(theme::v4(theme::kDown), "The Odds watch will trade your LIVE account by itself.");
+        ImGui::TextWrapped(
+            "Every new Odds call on the markets it watches becomes a trade, until you stop it. A call's target is about five "
+            "times nearer than its stop: most calls come true, and a broken one costs several of them. Only risk money you can "
+            "afford to lose. Limits that apply:");
+        ImGui::BulletText("%s on %s, at most %d trades at once", w.list.empty() ? ("the " + std::to_string(w.count) + " most traded USDT perpetuals").c_str()
+                                                                               : w.list.c_str(),
+                          kTimeframes[static_cast<size_t>(w.tfIndex)].label, w.maxTrades);
+        ImGui::BulletText("%s%% of equity at risk per trade, %s%% across all trades", fmt(std::min(w.riskPct, cfg_.autopilot.limits.maxRiskPerTradePct), 2).c_str(),
+                          fmt(cfg_.autoTrade.maxTotalRiskPct, 2).c_str());
+        ImGui::BulletText("No new trades for the day after a %s%% loss", fmt(cfg_.autopilot.limits.maxDailyLossPct, 2).c_str());
+        if (ImGui::Button("Start watching with real money", ImVec2(260, 0))) {
+            startOddsWatch();
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();

@@ -43,6 +43,7 @@ add_library(candlewick SHARED
     ${CW_SRC}/backtest/scanner.cpp
     ${CW_SRC}/news/news.cpp
     ${CW_SRC}/auto/auto_trader.cpp
+    ${CW_SRC}/auto/odds_watch.cpp
     ${CW_SRC}/auto/watchdog.cpp
     ${CW_SRC}/notify/notifier.cpp
     ${CW_SRC}/notify/feed.cpp

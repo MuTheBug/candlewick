@@ -140,7 +140,7 @@ fun AppRoot(initialTab: Tab? = null, beforeTrading: (start: () -> Unit) -> Unit 
                     Tab.Trade -> TradeScreen(state, onOpenSettings = { settings = true })
                     Tab.Lab -> LabScreen(state, onShowChart = { tab = Tab.Chart }, beforeTrading = beforeTrading,
                         onOpenAuto = { tab = Tab.Auto })
-                    Tab.Auto -> AutoScreen(state, onStart = { beforeTrading { Repo.send("autoStart") } })
+                    Tab.Auto -> AutoScreen(state, onStart = { beforeTrading { Repo.send("autoStart") } }, beforeTrading = beforeTrading)
                 }
             }
         }

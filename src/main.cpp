@@ -152,7 +152,26 @@ AutoArgs parseAutoArgs(int argc, char** argv, int from, cw::Config& cfg) {
             t.ddStopPct = std::clamp(std::atof(val().c_str()), 1.0, 99.0);
             t.ddQuarterPct = std::min(t.ddQuarterPct, t.ddStopPct);
             t.ddHalfPct = std::min(t.ddHalfPct, t.ddQuarterPct);
-        } else if (k == "--no-watchdog") t.watchdog = false;
+        } else if (k == "--odds-watch") {
+            t.watch.on = true;
+            t.watch.count = std::clamp(std::atoi(val().c_str()), 1, 50);
+            t.watch.list.clear();
+        } else if (k == "--odds-watch-symbols") {
+            t.watch.on = true;
+            t.watch.list = val();
+            if (oddswatch::parseList(t.watch.list).empty()) a.error = "--odds-watch-symbols needs symbols, like BTCUSDT,ETHUSDT";
+        } else if (k == "--odds-watch-tf") {
+            std::string v = val();
+            int found = -1;
+            for (int j = oddswatch::kMinTf; j <= oddswatch::kMaxTf; ++j)
+                if (v == kTimeframes[static_cast<size_t>(j)].label) found = j;
+            if (found < 0) a.error = "--odds-watch-tf must be one of 15m 30m 1h 2h 4h";
+            else t.watch.tfIndex = found;
+        } else if (k == "--odds-watch-trades") t.watch.maxTrades = std::clamp(std::atoi(val().c_str()), 1, 20);
+        else if (k == "--odds-watch-risk") t.watch.riskPct = std::clamp(std::atof(val().c_str()), 0.05, 5.0);
+        else if (k == "--no-odds-watch") t.watch.on = false;
+        else if (k == "--no-scan") t.scanPairs = false;
+        else if (k == "--no-watchdog") t.watchdog = false;
         else if (k == "--resume-paused") a.resumePaused = true;
         else if (k == "--reset-high-water") a.resetHighWater = true;
         else if (k == "--telegram-chat") cfg.alerts.telegramChatId = val();
@@ -234,6 +253,14 @@ int runAuto(int argc, char** argv, int from, bool scanOnly) {
                 fmt(l.maxRiskPerTradePct, 2).c_str(), t.sizing == 2 ? "full" : t.sizing == 1 ? "1/2" : "1/4",
                 fmt(t.maxTotalRiskPct, 2).c_str(), fmt(t.maxSameSideRiskPct, 2).c_str(), l.maxLeverage,
                 fmt(l.maxDailyLossPct, 2).c_str());
+    if (t.watch.on)
+        std::printf("  Odds watch: %s on %s, at most %d trades at once, %s%% risk each%s\n",
+                    t.watch.list.empty() ? ("the " + std::to_string(t.watch.count) + " most traded USDT perpetuals").c_str()
+                                         : t.watch.list.c_str(),
+                    kTimeframes[static_cast<size_t>(t.watch.tfIndex)].label, t.watch.maxTrades, fmt(t.watch.riskPct, 2).c_str(),
+                    t.scanPairs ? "" : " (no pair scanning)");
+    else if (!t.scanPairs)
+        std::printf("  no pair scanning: only the strategies you pinned in the app\n");
     std::printf("  drawdown from the high: risk x0.5 at %s%%, x0.25 at %s%%, no new trades at %s%%; watchdog %s; Telegram %s\n",
                 fmt(t.ddHalfPct, 0).c_str(), fmt(t.ddQuarterPct, 0).c_str(), fmt(t.ddStopPct, 0).c_str(),
                 t.watchdog ? "on" : "off",
@@ -600,6 +627,10 @@ int main(int argc, char** argv) {
                         "      --no-news --no-ai-scan --include-tradfi --rescan 24 --sizing conservative|balanced|aggressive\n"
                         "      --risk 1 --leverage 3 --daily-loss 3 --total-risk 3 --side-risk 2 --drawdown-stop 20\n"
                         "      --balance 10000 (paper) --yes-live --no-watchdog --resume-paused --reset-high-water\n"
+                        "      --odds-watch 10 (trade new Odds calls on the 10 most traded USDT perpetuals)\n"
+                        "        or --odds-watch-symbols BTCUSDT,ETHUSDT; --odds-watch-tf 1h (15m-4h) --odds-watch-trades 3\n"
+                        "        (open at once) --odds-watch-risk 0.5 (%% of equity at each stop); --no-odds-watch\n"
+                        "      --no-scan (no pair scanning: the Odds watch and the strategies you pinned only)\n"
                         "      --telegram-chat ID --test-alert   (bot token: CANDLEWICK_TELEGRAM_TOKEN or the app's Alerts settings)\n"
                         "      (defaults come from the app's Auto Trader settings)\n"
                         "  --decide SYMBOL [TF]    dry-run one autopilot decision (e.g. --decide ETHUSDT 4h);\n"

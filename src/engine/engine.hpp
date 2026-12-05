@@ -110,6 +110,10 @@ private:
     nlohmann::json aiTradeStart(const nlohmann::json& j);
     nlohmann::json chartTradePrepare();
     nlohmann::json labPin(const nlohmann::json& j);
+    // The Odds watch: the Odds chart on many markets, a trade on each new call.
+    nlohmann::json oddsWatchStart(const nlohmann::json& j);
+    nlohmann::json oddsWatchStop();
+    void setWatchSettings(const nlohmann::json& a);
     double defaultRiskPct(const bt::Result& r) const;
     void stopAll();
     MarketSnapshot marketSnapshot() const;
@@ -191,6 +195,7 @@ private:
     std::unique_ptr<AutoTrader> auto_;
     std::optional<AutoStatus> autoLast_;
     bt::Scanner scanner_;
+    oddswatch::Scanner oddsScan_;  // the Odds scan: many markets read once, no trading
     std::optional<bt::ScanResult> scanResult_;
     bool keepRunning_ = false;   // keep_running.json exists
     bool autoScanPairs_ = true;  // the running Auto Trader also finds pairs by scanning
