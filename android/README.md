@@ -5,9 +5,9 @@ the same C++ trading engine as the desktop app (backtester, luck checks, risk ma
 Bybit brokers, watchdog) and a native Kotlin + Jetpack Compose interface designed for touch. It can
 also run everything on your own VPS, with the phone as its screen and remote control (below).
 
-![The Compass chart saying LONG with the call's result so far, how Compass works, a tapped call and what it made, auto-trading the Compass chart after its backtest, the Tide chart with Tide bars, and the order ticket explaining an empty balance](docs/screenshots.png)
+![The Odds chart: no candles, a glow of where price can reach around each close, each call's chance and a tick where it came true; a tapped call and how it came true; how the Odds chart works; auto-trading the Odds chart after its backtest; and the chart menu with Odds first](docs/screenshots.png)
 
-<sub>Rendered by the screenshot test with simulated market data.</sub>
+<sub>Rendered by the screenshot test. The 1h charts are real BTCUSDT history (Binance futures), shifted in time so that the last bar is today; everything else is simulated market data.</sub>
 
 > **Read this first.** Candlewick can place real orders with real money. Crypto futures are
 > leveraged and volatile, and no backtest or AI can predict markets. Start on **Paper**, then Bybit

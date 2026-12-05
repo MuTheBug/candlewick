@@ -397,6 +397,12 @@ class ScreensTest {
         val c = f?.compass
         assumeTrue("no Compass chart", f != null && c != null)
         assumeTrue("no call on the Compass chart", c!!.calls.isNotEmpty())
+        // Open the chart where its last finished call was made, so that call's arrow is on screen
+        // (on real history the latest days can be all NEUTRAL).
+        val made = c.calls.lastOrNull { !it.open } ?: c.calls.last()
+        val view = "view.${f!!.symbol}|${f.tf}|${f.type.id}|${if (f.volumeMode) 1 else 0}"
+        com.candlewick.app.core.Session.put("$view.count", 220f)
+        com.candlewick.app.core.Session.put("$view.offset", (made.start + 60 - (f.n - 1)).toFloat())
         // Tap a call's arrow on the chart the way a finger does: its card opens.
         val pick = androidx.compose.runtime.mutableStateOf<Pair<Double, Boolean>?>(null)
         compose.setContent {
@@ -461,9 +467,11 @@ class ScreensTest {
 
     @Test
     fun a31_odds_chart() {
-        // A clean picture: the indicators earlier tests added are hidden until a33 shows them again.
+        // A clean picture: the indicators, position lines and backtest trades earlier tests left are hidden
+        // until a33 shows them again.
         setIndicatorsVisible(false)
-        call("setChart", "type" to 14)
+        call("setChart", "type" to 14, "showPositions" to false, "showBacktestTrades" to false, "showFills" to false,
+            "showAiTrades" to false, "showAiLevels" to false)
         runBlocking { Repo.loadSettings() }
         show(Tab.Chart)
         // Odds reads 30 days and judges each side on up to a year of its calls: it loads that much history.
@@ -553,7 +561,9 @@ class ScreensTest {
         settle(3000)
         compose.onAllNodesWithText("Auto-trade the Odds chart").onFirst().assertExists()
         captureScreenRoboImage("screens/37_odds_auto_trade.png")
-        call("setChart", "type" to 0)  // back to ordinary candles for the next run
+        // Back to ordinary candles, with everything shown, for the next run.
+        call("setChart", "type" to 0, "showPositions" to true, "showBacktestTrades" to true, "showFills" to true,
+            "showAiTrades" to true, "showAiLevels" to true)
         setIndicatorsVisible(true)
     }
 
