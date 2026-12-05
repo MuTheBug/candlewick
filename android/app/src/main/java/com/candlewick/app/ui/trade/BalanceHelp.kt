@@ -6,28 +6,33 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import com.candlewick.app.core.AppState
+import com.candlewick.app.core.RemoteLink
 import com.candlewick.app.core.Repo
+import com.candlewick.app.core.ServerVersion
 import com.candlewick.app.core.TradeEnv
 import com.candlewick.app.core.price
 import com.candlewick.app.ui.components.GhostButton
 import com.candlewick.app.ui.components.Panel
 import com.candlewick.app.ui.theme.Palette
 
-/** What fixes an empty balance: nothing in the app, the keys, or a button that does it. */
-enum class BalanceFix { None, Keys, ResetPaper, DemoMoney, MoveFunding, OpenTestnet }
+/** What fixes an empty balance: nothing in the app, the keys, the VPS server, or a button that does it. */
+enum class BalanceFix { None, Keys, ResetPaper, DemoMoney, MoveFunding, OpenTestnet, UpdateVps }
 
 data class BalanceProblem(val title: String, val text: String, val fix: BalanceFix = BalanceFix.None, val fixLabel: String = "",
                           val detail: String = "")
 
 /**
  * Why there is no money to trade with, or null when there is. [remote]: the app runs on a VPS
- * (its IP address, not the phone's, is the one Bybit sees).
+ * (its IP address, not the phone's, is the one Bybit sees), whose server is [serverVersion].
  */
-fun balanceProblem(s: AppState, remote: Boolean = false): BalanceProblem? {
+fun balanceProblem(s: AppState, remote: Boolean = Repo.remote,
+                   serverVersion: String = RemoteLink.status.value.version): BalanceProblem? {
     val a = s.account
     val env = s.env
     val name = when (env) {
@@ -41,9 +46,20 @@ fun balanceProblem(s: AppState, remote: Boolean = false): BalanceProblem? {
             "Testnet each need their own key: Settings, Bybit keys.", BalanceFix.Keys, "Add a key")
     if (!a.valid && a.error.isNotEmpty()) return accountError(a.error, name, remote)
     if (!a.valid || a.available >= 1.0) return null
-    if (a.equity >= 1.0)
-        return BalanceProblem("All your margin is in use", "Open positions and orders hold all of it. Close or cancel " +
-            "something, or use a smaller amount.")
+    // An older server on the VPS reads some Bybit accounts wrong (isolated margin, coins that are not margin).
+    if (remote && env != TradeEnv.Paper && ServerVersion.older(serverVersion, ServerVersion.BALANCES))
+        return BalanceProblem("Update the server on your VPS", "It runs Candlewick $serverVersion, which reads some " +
+            "Bybit balances wrong, so this may not be the real balance. Settings, Run on my VPS shows the one command " +
+            "that updates it.", BalanceFix.UpdateVps, "How to update it")
+    if (a.equity >= 1.0) {
+        // Money in the account, none of it free: the engine says what Bybit holds it with.
+        if (a.heldTitle.isNotEmpty()) return BalanceProblem(a.heldTitle, a.heldText)
+        val open = s.positions.isNotEmpty() || s.orders.any { !it.reduceOnly }
+        return if (open) BalanceProblem("All your margin is in use", "Your open positions and orders hold it. Close or " +
+            "cancel something, or use a smaller amount.")
+        else BalanceProblem("Nothing is available to trade", "The account holds ${a.equity.price(2)} USD but none of " +
+            "it is free, with nothing open here. The Bybit app shows what holds it.")
+    }
     return when (env) {
         TradeEnv.Paper -> BalanceProblem("Your paper account is empty", "Start it again with fresh paper money.",
             BalanceFix.ResetPaper, "Reset to ${s.paperBalance.price(0)} USDT")
@@ -84,7 +100,8 @@ private fun accountError(e: String, name: String, remote: Boolean): BalanceProbl
 /** The problem in a panel, with its fix. Shows nothing when the balance is fine. */
 @Composable
 fun BalanceHelp(state: AppState, onOpenSettings: () -> Unit, modifier: Modifier = Modifier) {
-    val p = balanceProblem(state, Repo.remote) ?: return
+    val server by RemoteLink.status.collectAsState()
+    val p = balanceProblem(state, Repo.remote, server.version) ?: return
     val uri = LocalUriHandler.current
     Panel(modifier.fillMaxWidth(), padding = 12.dp) {
         Text(p.title, color = Palette.Warn, style = MaterialTheme.typography.titleSmall)
@@ -95,7 +112,7 @@ fun BalanceHelp(state: AppState, onOpenSettings: () -> Unit, modifier: Modifier 
             Spacer(Modifier.height(8.dp))
             GhostButton(p.fixLabel, {
                 when (p.fix) {
-                    BalanceFix.Keys -> onOpenSettings()
+                    BalanceFix.Keys, BalanceFix.UpdateVps -> onOpenSettings()
                     BalanceFix.ResetPaper -> Repo.send("paperReset", "balance" to state.paperBalance.coerceAtLeast(10.0))
                     BalanceFix.DemoMoney -> Repo.send("demoFunds", "usdt" to 100000.0)
                     BalanceFix.MoveFunding -> Repo.send("fundTransfer")

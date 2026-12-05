@@ -53,11 +53,22 @@ private:
     double funding_ = -1;            // last Funding wallet check (USDT), -1 not checked
     std::string fundingAmount_;      // the same, as Bybit wrote it
     double lastFundingCheck_ = -1e9; // monotonic seconds
+    std::string marginMode_;         // from /v5/account/info ("" until known)
+    double lastModeCheck_ = -1e9;    // monotonic seconds
 };
 
-// /v5/account/wallet-balance result -> the account. In isolated margin mode
-// Bybit leaves the account-wide totals empty: then they come from the USDT coin.
-Account parseWalletBalance(const bybit::json& result);
+// /v5/account/wallet-balance result -> the account. `marginMode` is Bybit's
+// (/v5/account/info). In isolated margin mode only USDT is margin, and Bybit
+// leaves the account-wide totals empty: then they come from the USDT coin.
+Account parseWalletBalance(const bybit::json& result, const std::string& marginMode = "");
+
+// Why an account with money has less than 1 USD available to trade, in plain
+// words; empty when it does not (or when the account is empty: that has its own
+// help). `open`: the positions and orders (not reduce-only) the app shows.
+struct HeldReason {
+    std::string title, text;
+};
+HeldReason heldReason(const Account& a, int open);
 // /v5/asset/transfer/query-account-coins-balance result -> the USDT that can
 // move out of that wallet (`amount` gets Bybit's own text); -1 if it is not listed.
 double parseFundingUsdt(const bybit::json& result, std::string* amount = nullptr);

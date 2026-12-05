@@ -257,6 +257,73 @@ TEST(bybit_wallet_balance) {
     CHECK_NEAR(a.available, 500 - 130 - 20, 1e-9);
     // No account at all.
     CHECK(!parseWalletBalance(json::parse(R"({"list":[]})")).valid);
+    // Isolated margin by Bybit's account info, with the totals at "0": the USDT coin decides.
+    json isoZero = json::parse(R"({"list":[{"totalEquity":"0","totalWalletBalance":"0","totalAvailableBalance":"0",
+        "totalPerpUPL":"0","coin":[{"coin":"USDT","walletBalance":"300","equity":"300","usdValue":"300","locked":"0"}]}]})");
+    a = parseWalletBalance(isoZero, "ISOLATED_MARGIN");
+    CHECK_NEAR(a.equity, 300, 1e-9);
+    CHECK_NEAR(a.available, 300, 1e-9);
+    CHECK_NEAR(a.initialMargin, 0, 1e-9);
+    CHECK(heldReason(a, 0).title.empty());  // enough to trade with
+    // Isolated with no USDT: the coins are not margin there.
+    json isoBtc = json::parse(R"({"list":[{"totalEquity":"","totalWalletBalance":"","totalAvailableBalance":"","totalPerpUPL":"",
+        "coin":[{"coin":"BTC","walletBalance":"0.02","equity":"0.02","usdValue":"2000","locked":"0"}]}]})");
+    a = parseWalletBalance(isoBtc);
+    CHECK(a.marginMode == "ISOLATED_MARGIN");  // empty totals say so
+    CHECK_NEAR(a.equity, 2000, 1e-9);
+    CHECK_NEAR(a.available, 0, 1e-9);
+    CHECK_NEAR(a.nonMargin, 2000, 1e-9);
+    CHECK(heldReason(a, 0).title == "Isolated margin trades with USDT only");
+}
+
+TEST(bybit_why_nothing_is_available) {
+    // Cross margin with coins Bybit does not count as margin (collateral off, or not allowed), and a spot order.
+    json coins = json::parse(R"({"list":[{"totalEquity":"1500","totalWalletBalance":"1500","totalAvailableBalance":"0",
+        "totalPerpUPL":"0","totalInitialMargin":"0","coin":[
+          {"coin":"USDT","equity":"100","usdValue":"100","walletBalance":"100","locked":"100","collateralSwitch":true,"marginCollateral":true},
+          {"coin":"PEPE","equity":"1000000","usdValue":"400","walletBalance":"1000000","locked":"0","collateralSwitch":true,"marginCollateral":false},
+          {"coin":"BTC","equity":"0.01","usdValue":"1000","walletBalance":"0.01","locked":"0","collateralSwitch":false,"marginCollateral":true}]}]})");
+    Account a = parseWalletBalance(coins, "REGULAR_MARGIN");
+    CHECK_NEAR(a.nonMargin, 1400, 1e-9);
+    CHECK(a.nonMarginCoins == "BTC, PEPE");  // largest first
+    CHECK_NEAR(a.locked, 100, 1e-9);
+    CHECK_NEAR(a.initialMargin, 0, 1e-9);
+    HeldReason why = heldReason(a, 0);
+    CHECK(why.title == "Your coins are not used as margin");
+    CHECK(why.text.find("1400.00 USD is in BTC, PEPE") != std::string::npos);
+    // A spot order holding the USDT.
+    json spot = json::parse(R"({"list":[{"totalEquity":"1000","totalWalletBalance":"1000","totalAvailableBalance":"0.4",
+        "totalPerpUPL":"0","totalInitialMargin":"0","coin":[
+          {"coin":"USDT","equity":"1000","usdValue":"1000","walletBalance":"1000","locked":"999.6"}]}]})");
+    a = parseWalletBalance(spot, "REGULAR_MARGIN");
+    CHECK(heldReason(a, 0).title == "Spot orders hold your money");
+    // Margin held by positions: the app's own, or ones it does not list.
+    json held = json::parse(R"({"list":[{"totalEquity":"1000","totalWalletBalance":"1000","totalAvailableBalance":"0",
+        "totalPerpUPL":"0","totalInitialMargin":"950","coin":[{"coin":"USDT","equity":"1000","usdValue":"1000","walletBalance":"1000"}]}]})");
+    a = parseWalletBalance(held, "REGULAR_MARGIN");
+    CHECK(heldReason(a, 2).title == "All your margin is in use");
+    CHECK(heldReason(a, 0).title == "Your margin is held elsewhere");
+    // Nothing Bybit says explains it.
+    Account plain;
+    plain.valid = true;
+    plain.equity = 50;
+    plain.available = 0;
+    CHECK(heldReason(plain, 0).title == "Nothing is available to trade");
+    CHECK(heldReason(plain, 1).title == "All your margin is in use");
+    // Enough to trade, or an empty account (that has its own help): nothing to say.
+    plain.available = 20;
+    CHECK(heldReason(plain, 0).title.empty());
+    plain.equity = plain.available = 0.5;
+    CHECK(heldReason(plain, 0).title.empty());
+    // Many coins: three names and how many more.
+    json many = json::parse(R"({"list":[{"totalEquity":"40","totalAvailableBalance":"0","coin":[
+          {"coin":"A","usdValue":"10","equity":"1","collateralSwitch":false},
+          {"coin":"B","usdValue":"20","equity":"1","collateralSwitch":false},
+          {"coin":"C","usdValue":"5","equity":"1","collateralSwitch":false},
+          {"coin":"D","usdValue":"5","equity":"1","collateralSwitch":"false"}]}]})");
+    a = parseWalletBalance(many);
+    CHECK(a.nonMarginCoins == "B, A, C and 1 more");
+    CHECK_NEAR(a.nonMargin, 40, 1e-9);
     // An empty trading account with the money in Funding: the transferable USDT, as Bybit wrote it.
     std::string amount;
     CHECK_NEAR(parseFundingUsdt(json::parse(R"({"accountType":"FUND","balance":[{"coin":"USDC","walletBalance":"5"},

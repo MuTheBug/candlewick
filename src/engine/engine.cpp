@@ -839,7 +839,12 @@ json Engine::handle(const json& req) {
     }
     if (op == "setChart") {
         auto& c = cfg_.chart;
-        if (req.contains("type")) c.type = static_cast<ChartType>(std::clamp(req["type"].get<int>(), 0, static_cast<int>(ChartType::Count) - 1));
+        if (req.contains("type")) {
+            const int type = req["type"].get<int>();
+            if (type < 0 || type >= static_cast<int>(ChartType::Count))
+                return {{"error", "This version of Candlewick does not have that chart type. Update it."}};
+            c.type = static_cast<ChartType>(type);
+        }
         c.showVolume = req.value("showVolume", c.showVolume);
         c.showPositions = req.value("showPositions", c.showPositions);
         c.showBacktestTrades = req.value("showBacktestTrades", c.showBacktestTrades);
@@ -1207,12 +1212,15 @@ json Engine::state() {
                              {"tp", p.takeProfit}, {"margin", p.margin}, {"pd", priceDecimals(pi, p.entry)}});
     }
     json orders = json::array();
+    int open = static_cast<int>(positions.size());
     for (const auto& o : broker_->openOrders()) {
+        if (!o.reduceOnly) ++open;
         const Instrument* oi = tradeInstrument(o.symbol);
         orders.push_back({{"id", o.id}, {"symbol", o.symbol}, {"buy", o.side == Side::Buy}, {"limit", o.type == OrderType::Limit},
                           {"price", o.price}, {"qty", o.qty}, {"filled", o.filled}, {"reduceOnly", o.reduceOnly},
                           {"sl", o.stopLoss}, {"tp", o.takeProfit}, {"time", o.created}, {"pd", priceDecimals(oi, o.price)}});
     }
+    const HeldReason held = heldReason(a, open);  // why less is available than the account holds
     json fills = json::array();
     auto fl = broker_->fills();
     for (size_t i = fl.size(); i-- > 0 && fills.size() < 40;) {
@@ -1246,7 +1254,9 @@ json Engine::state() {
         {"loading", md_->loading()},
         {"marketError", md_->error()},  // not "error": that key means the command failed
         {"account", {{"valid", a.valid}, {"equity", a.equity}, {"available", a.available}, {"wallet", a.wallet},
-                     {"upnl", a.upnl}, {"funding", a.funding}, {"error", a.error}}},
+                     {"upnl", a.upnl}, {"funding", a.funding}, {"error", a.error}, {"im", a.initialMargin},
+                     {"locked", a.locked}, {"nonMargin", a.nonMargin}, {"nonMarginCoins", a.nonMarginCoins},
+                     {"marginMode", a.marginMode}, {"heldTitle", held.title}, {"heldText", held.text}}},
         {"positions", positions},
         {"orders", orders},
         {"fills", fills},

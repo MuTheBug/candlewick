@@ -170,7 +170,14 @@ void App::drawTradeTab() {
                                "account (Bybit app: Assets, Transfer).");
         }
     } else if (acct.valid && acct.available < 1) {
-        ImGui::TextDisabled("All margin is in use by open positions and orders.");
+        // Money in the account, none of it free: what Bybit holds it with.
+        int open = static_cast<int>(broker_->positions().size());
+        for (const auto& o : broker_->openOrders()) open += o.reduceOnly ? 0 : 1;
+        const HeldReason why = heldReason(acct, open);
+        if (!why.title.empty()) {
+            ImGui::TextColored(theme::v4(theme::kWarn), "%s", why.title.c_str());
+            ImGui::TextWrapped("%s", why.text.c_str());
+        }
     }
     ImGui::Separator();
 

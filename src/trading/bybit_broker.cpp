@@ -5,6 +5,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <random>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "core/log.hpp"
 #include "core/util.hpp"
@@ -45,29 +48,106 @@ std::string uuid4() {
 
 }  // namespace
 
-Account parseWalletBalance(const json& result) {
+namespace {
+
+// Bybit sends these as JSON booleans; "true"/"false" strings are read too.
+bool flag(const json& o, const char* key, bool dflt) {
+    auto it = o.find(key);
+    if (it == o.end() || it->is_null()) return dflt;
+    if (it->is_boolean()) return it->get<bool>();
+    if (it->is_string()) return it->get_ref<const std::string&>() != "false";
+    if (it->is_number()) return it->get<double>() != 0;
+    return dflt;
+}
+
+}  // namespace
+
+Account parseWalletBalance(const json& result, const std::string& marginMode) {
     Account acct;
     auto list = result.value("list", json::array());
     if (list.empty()) return acct;
     const auto& a = list[0];
     acct.valid = true;
+    acct.marginMode = marginMode;
     acct.equity = num(a, "totalEquity");
     acct.available = num(a, "totalAvailableBalance");
     acct.wallet = num(a, "totalWalletBalance");
     acct.upnl = num(a, "totalPerpUPL");
-    if (str(a, "totalAvailableBalance").empty()) {
-        // Isolated margin: no account-wide totals. Trading is in USDT, so use the USDT coin.
-        for (const auto& c : a.value("coin", json::array())) {
-            if (str(c, "coin") != "USDT") continue;
-            double wallet = num(c, "walletBalance"), upl = num(c, "unrealisedPnl");
-            double held = num(c, "totalPositionIM") + num(c, "totalOrderIM") + num(c, "locked");
-            if (str(a, "totalEquity").empty()) acct.equity = str(c, "equity").empty() ? wallet + upl : num(c, "equity");
-            if (str(a, "totalWalletBalance").empty()) acct.wallet = wallet;
-            if (str(a, "totalPerpUPL").empty()) acct.upnl = upl;
-            acct.available = std::max(0.0, wallet - held + std::min(0.0, upl));
+    if (!str(a, "totalInitialMargin").empty()) acct.initialMargin = num(a, "totalInitialMargin");
+    // Isolated margin: only USDT is margin, and the account-wide totals are empty (or say nothing
+    // useful), so the USDT coin decides.
+    const bool isolated = marginMode == "ISOLATED_MARGIN" || str(a, "totalAvailableBalance").empty();
+    std::vector<std::pair<double, std::string>> off;  // (USD, coin) that is not margin
+    double allUsd = 0;
+    for (const auto& c : a.value("coin", json::array())) {
+        const std::string coin = str(c, "coin");
+        const double usd = num(c, "usdValue"), eq = num(c, "equity");
+        if (usd > 0) allUsd += usd;
+        // The coin's price in USD from Bybit's own numbers (stablecoins: 1).
+        const double px = eq > 0 && usd > 0 ? usd / eq : (coin == "USDT" || coin == "USDC") ? 1.0 : 0.0;
+        acct.locked += num(c, "locked") * px;
+        const bool margin = isolated ? coin == "USDT" : flag(c, "marginCollateral", true) && flag(c, "collateralSwitch", true);
+        if (!margin && usd >= 0.01) off.push_back({usd, coin});
+        if (isolated && coin == "USDT") {
+            const double wallet = num(c, "walletBalance"), upl = num(c, "unrealisedPnl");
+            const double im = num(c, "totalPositionIM") + num(c, "totalOrderIM");
+            if (!(acct.equity > 0)) acct.equity = str(c, "equity").empty() ? wallet + upl : eq;
+            if (!(acct.wallet > 0)) acct.wallet = wallet;
+            if (str(a, "totalPerpUPL").empty() || acct.upnl == 0) acct.upnl = upl;
+            acct.available = std::max(0.0, wallet - im - num(c, "locked") + std::min(0.0, upl));
+            acct.initialMargin = im;
         }
     }
+    // Isolated with no USDT at all: the other coins are what the account holds.
+    if (isolated && !(acct.equity > 0)) acct.equity = allUsd;
+    if (isolated && acct.marginMode.empty()) acct.marginMode = "ISOLATED_MARGIN";  // empty totals: that is what it is
+    std::stable_sort(off.begin(), off.end(), [](const auto& x, const auto& y) { return x.first > y.first; });  // ties: Bybit's order
+    for (size_t i = 0; i < off.size(); ++i) {
+        acct.nonMargin += off[i].first;
+        if (i < 3) acct.nonMarginCoins += (i ? ", " : "") + off[i].second;
+    }
+    if (off.size() > 3) acct.nonMarginCoins += " and " + std::to_string(off.size() - 3) + " more";
     return acct;
+}
+
+HeldReason heldReason(const Account& a, int open) {
+    if (!a.valid || a.available >= 1 || a.equity < 1) return {};
+    // The biggest of what Bybit holds back explains it.
+    enum { None, Margin, Spot, Coins } cause = None;
+    double most = 1;  // at least 1 USD
+    if (a.initialMargin >= most) cause = Margin, most = a.initialMargin;
+    if (a.locked >= most) cause = Spot, most = a.locked;
+    if (a.nonMargin >= most) cause = Coins, most = a.nonMargin;
+    const std::string usd = fmt(most, 2) + " USD";
+    switch (cause) {
+        case Margin:
+            if (open > 0)
+                return {"All your margin is in use", "Your open positions and orders hold " + usd +
+                                                         " of margin. Close or cancel something, or use a smaller amount."};
+            return {"Your margin is held elsewhere",
+                    "Bybit holds " + usd + " as margin for positions or orders this app does not show: USDC or inverse "
+                    "contracts, options, or orders made in the Bybit app. Close or cancel them there."};
+        case Spot:
+            return {"Spot orders hold your money", usd + " is locked by open spot orders. Cancel them in the Bybit app "
+                                                         "(Orders, Spot) to trade with it."};
+        case Coins:
+            if (a.marginMode == "ISOLATED_MARGIN")
+                return {"Isolated margin trades with USDT only",
+                        usd + " is in " + a.nonMarginCoins + ". Convert it to USDT, or switch the account to cross "
+                        "margin in the Bybit app."};
+            return {"Your coins are not used as margin",
+                    usd + " is in " + a.nonMarginCoins + ", which Bybit does not count as margin. Turn their Collateral "
+                    "switch on in the Bybit app (Assets, Unified Trading, Collateral), or convert them to USDT."};
+        case None:
+            break;
+    }
+    if (open > 0)
+        return {"All your margin is in use", "Your open positions and orders hold it. Close or cancel something, or use "
+                                             "a smaller amount."};
+    return {"Nothing is available to trade",
+            "Bybit shows " + fmt(a.equity, 2) + " USD in the account and " + fmt(a.available, 2) +
+                " available, with nothing open here. Coins other than USDT count only partly as margin, some not at all; "
+                "the Bybit app shows what holds the rest."};
 }
 
 double parseFundingUsdt(const json& result, std::string* amount) {
@@ -98,9 +178,15 @@ void BybitBroker::refresh() {
     std::vector<Fill> fills;
     std::string error;
 
+    // The margin mode decides which coins are margin (isolated: USDT only). Checked every few minutes.
+    if (monoSeconds() - lastModeCheck_ > (marginMode_.empty() ? 60 : 300)) {
+        lastModeCheck_ = monoSeconds();
+        auto info = rest_.privateGet("/v5/account/info");
+        if (info.ok) marginMode_ = str(info.result, "marginMode");
+    }
     auto w = rest_.privateGet("/v5/account/wallet-balance", {{"accountType", "UNIFIED"}});
     if (w.ok) {
-        acct = parseWalletBalance(w.result);
+        acct = parseWalletBalance(w.result, marginMode_);
     } else {
         error = "wallet: " + w.describe();
     }

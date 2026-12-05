@@ -3,6 +3,9 @@ package com.candlewick.app
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.candlewick.app.core.Account
 import com.candlewick.app.core.AppState
+import com.candlewick.app.core.ChartType
+import com.candlewick.app.core.Position
+import com.candlewick.app.core.ServerVersion
 import com.candlewick.app.core.TradeEnv
 import com.candlewick.app.ui.trade.BalanceFix
 import com.candlewick.app.ui.trade.balanceProblem
@@ -39,10 +42,44 @@ class BalanceHelpTest {
         assertTrue(funded!!.title.contains("250.50"))
         // LIVE with nothing anywhere: no button, just what to do.
         assertEquals(BalanceFix.None, balanceProblem(st(TradeEnv.Live, empty.copy(funding = 0.0)))?.fix)
-        // Money, but all of it holding positions.
-        val busy = balanceProblem(st(TradeEnv.Live, Account(true, 500.0, 0.2, 480.0)))
+    }
+
+    @Test
+    fun money_held_back_says_by_what() {
+        // Money, none of it free: the engine's reason (here: coins that are not margin).
+        val coins = Account(true, 1500.0, 0.0, 1500.0, nonMargin = 1400.0, nonMarginCoins = "BTC, PEPE",
+            heldTitle = "Your coins are not used as margin", heldText = "1400.00 USD is in BTC, PEPE, which Bybit does not count as margin.")
+        val p = balanceProblem(st(TradeEnv.Live, coins))
+        assertEquals("Your coins are not used as margin", p?.title)
+        assertTrue(p!!.text.contains("BTC, PEPE"))
+        // Without the engine's reason: margin in use only when something is open.
+        val held = Account(true, 500.0, 0.2, 480.0)
+        assertEquals("Nothing is available to trade", balanceProblem(st(TradeEnv.Live, held))?.title)
+        val pos = Position("BTCUSDT", 0.01, 95000.0, 95500.0, 5.0, 5.0, 0.0, 0.0, 0.0, 190.0, 2)
+        val busy = balanceProblem(st(TradeEnv.Live, held).copy(positions = listOf(pos)))
+        assertEquals("All your margin is in use", busy?.title)
         assertEquals(BalanceFix.None, busy?.fix)
-        assertTrue(busy!!.title.contains("margin"))
+    }
+
+    @Test
+    fun an_older_vps_server_is_named_first() {
+        // A 0.5.0 server reads isolated-margin accounts as "all margin in use": update it, do not trust the number.
+        val held = st(TradeEnv.Live, Account(true, 500.0, 0.0, 500.0))
+        val old = balanceProblem(held, remote = true, serverVersion = "0.5.0")
+        assertEquals(BalanceFix.UpdateVps, old?.fix)
+        assertTrue(old!!.text.contains("0.5.0"))
+        assertEquals("Nothing is available to trade", balanceProblem(held, remote = true, serverVersion = "0.6.1")?.title)
+        // The paper account lives on the server too, but its balance is its own.
+        assertEquals(BalanceFix.ResetPaper,
+            balanceProblem(st(TradeEnv.Paper, Account(true, 0.0, 0.0, 0.0)), remote = true, serverVersion = "0.5.0")?.fix)
+        // Versions compare number by number.
+        assertTrue(ServerVersion.less("0.5.0", "0.6.1"))
+        assertTrue(ServerVersion.less("0.9.9", "0.10.0"))
+        assertTrue(!ServerVersion.less("0.6.1", "0.6.1"))
+        assertTrue(!ServerVersion.older("", "0.6.1"))  // unknown is not older
+        assertTrue(!ServerVersion.hasChart("0.5.0", ChartType.Compass))
+        assertTrue(ServerVersion.hasChart("0.6.0", ChartType.Compass))
+        assertTrue(ServerVersion.hasChart("0.5.0", ChartType.Tide))
     }
 
     @Test

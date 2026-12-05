@@ -307,9 +307,21 @@ with. It now says why, with a button where one fix exists:
   only work on Demo), a secret that does not match, a key without trading permission, **an IP
   whitelist that does not include this phone, or your VPS when everything runs there** (add the
   VPS's IP to the key on Bybit), the clock, or a blocked region.
-- **All your margin is in use**: positions and orders hold all of it.
+- **Money in the account, none of it free**: the app says what Bybit holds it with, using Bybit's own
+  numbers: your open positions and orders (**All your margin is in use**, only when something is open),
+  margin for positions or orders the app does not list (USDC or inverse contracts, options, orders
+  made in the Bybit app), open **spot orders**, or **coins Bybit does not count as margin** (their
+  Collateral switch is off, or they cannot be collateral; it names them, largest first). When none of
+  that explains it, it shows the account's total and what is available.
+- **On a VPS with an older server**: an older server reads some balances wrong, so the app asks you to
+  update it first (below).
 
-Isolated-margin accounts, where Bybit reports no account-wide totals, are read from the USDT balance.
+Isolated-margin accounts are read from the USDT balance, the only margin there.
+
+**When the VPS server is older than the app**, the bar at the top says so, and Settings > Run on my VPS
+shows the command that updates it (`cd candlewick && git pull && sudo sh server/install.sh`), with a
+copy button. Until then, charts the server does not have yet (Compass needs 0.6.0) say "update VPS" in
+the chart menu instead of switching to another chart.
 
 ## Install
 

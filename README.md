@@ -148,8 +148,10 @@ same engine and a touch interface: see [android/README.md](android/README.md).
   paper account (**Reset**), an empty Bybit Demo account (**Add 100,000 demo USDT**, Bybit's free demo
   money), Testnet (its faucet), USDT sitting in the Bybit **Funding** wallet, which cannot trade
   (**Move X USDT to trading**: needs the key's Account Transfer permission, or move it in the Bybit
-  app), or all margin in use. Key errors are spelled out (wrong environment, secret, permission, IP
-  whitelist, clock). Isolated-margin accounts are read from the USDT balance.
+  app). With money in the account but none of it free, it says what Bybit holds it with: open positions
+  and orders, ones the app does not list, spot orders, or coins Bybit does not count as margin (named).
+  Key errors are spelled out (wrong environment, secret, permission, IP whitelist, clock).
+  Isolated-margin accounts are read from the USDT balance, the only margin there.
 
 **Strategy Lab** (toolbar button)
 - Backtests 100 built-in strategy variants (moving-average crosses, trend pullbacks, Supertrend,

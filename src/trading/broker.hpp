@@ -59,6 +59,12 @@ struct Account {
     double wallet = 0;
     double upnl = 0;
     double funding = -1;   // Bybit: USDT in the Funding wallet, which cannot trade (-1: not checked)
+    // Bybit: what keeps the equity from being available (USD).
+    double initialMargin = -1;   // held by the account's positions and orders, every contract (-1: not known)
+    double locked = 0;           // held by spot orders
+    double nonMargin = 0;        // in coins that do not count as margin
+    std::string nonMarginCoins;  // those coins, largest first: "BTC, ETH"
+    std::string marginMode;      // REGULAR_MARGIN, ISOLATED_MARGIN or PORTFOLIO_MARGIN ("": not known)
     std::string error;     // last refresh error, empty when fine
 };
 

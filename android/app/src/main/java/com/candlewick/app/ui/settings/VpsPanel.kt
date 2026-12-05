@@ -42,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.candlewick.app.core.AppState
 import com.candlewick.app.core.RemoteLink
+import com.candlewick.app.core.ServerVersion
 import com.candlewick.app.core.Repo
 import com.candlewick.app.core.VpsConfig
 import com.candlewick.app.core.VpsSetup
@@ -227,7 +228,9 @@ private fun Connected(vps: VpsConfig) {
             "this phone is off, and the phone catches up when it is back.", color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
         Spacer(Modifier.height(8.dp))
         KeyValue("Server", vps.label)
-        if (st.version.isNotEmpty()) KeyValue("Version", st.version)
+        if (st.version.isNotEmpty()) KeyValue("Version", st.version,
+            valueColor = if (ServerVersion.older(st.version)) Palette.Warn else Palette.Text)
+        if (ServerVersion.older(st.version)) UpdateServer(st.version)
         if (st.exchange.isNotEmpty()) KeyValue("Bybit from the server", if (st.exchange == "ok") "reachable" else st.exchange,
             valueColor = if (st.exchange == "ok") Palette.Up else Palette.Warn)
         if (st.lastContactMs > 0) KeyValue("Last answer", ago(now - st.lastContactMs))
@@ -315,15 +318,42 @@ fun VpsStrip(onClick: () -> Unit) {
     val label = Repo.vps?.label.orEmpty()
     val (color, text) = when {
         !st.checked -> Palette.Dim to "Connecting to your VPS $label..."
-        st.connected -> Palette.Up to "Running on your VPS · $label"
+        st.connected && ServerVersion.older(st.version) ->
+            Palette.Warn to "Your VPS runs ${st.version}, this app ${ServerVersion.app}: tap to update it"
         else -> Palette.Warn to "VPS offline: ${st.error.ifEmpty { "no answer" }} · retrying"
     }
     Row(Modifier.fillMaxWidth().background(Palette.Surface).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(7.dp).clip(CircleShape).background(color))
         Spacer(Modifier.width(7.dp))
-        Text(text, color = if (st.connected) Palette.Dim else color, style = MaterialTheme.typography.labelMedium, maxLines = 1,
-            overflow = TextOverflow.Ellipsis)
+        Text(text, color = if (st.connected && color == Palette.Up) Palette.Dim else color, style = MaterialTheme.typography.labelMedium,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** The VPS runs an older server than this app: what that means and the command that updates it. */
+@Composable
+fun UpdateServer(version: String) {
+    val context = LocalContext.current
+    var copied by remember { mutableStateOf(false) }
+    Column(Modifier.padding(top = 8.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.Warn.copy(alpha = 0.1f))
+        .padding(12.dp)) {
+        Text("Update the server on your VPS", color = Palette.Warn, style = MaterialTheme.typography.titleSmall)
+        Text("It runs Candlewick $version and this app is ${ServerVersion.app}. Until you update it, newer charts " +
+            "(such as Compass) and some balance checks do not work. Log in to the VPS and run:",
+            color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
+        Text(ServerVersion.UPDATE_COMMAND, color = Palette.Text, style = MaterialTheme.typography.bodySmall,
+            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+            modifier = Modifier.padding(vertical = 6.dp).fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                .background(Palette.Bg).padding(8.dp))
+        Text("Trading pauses for the few minutes it builds; open positions keep their stops on Bybit.",
+            color = Palette.Faint, style = MaterialTheme.typography.labelSmall)
+        Spacer(Modifier.height(6.dp))
+        GhostButton(if (copied) "Copied" else "Copy the command", {
+            context.getSystemService(ClipboardManager::class.java)
+                ?.setPrimaryClip(android.content.ClipData.newPlainText("update", ServerVersion.UPDATE_COMMAND))
+            copied = true
+        }, Modifier.fillMaxWidth())
     }
 }
 

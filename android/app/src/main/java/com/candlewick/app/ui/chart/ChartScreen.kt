@@ -1104,9 +1104,14 @@ private fun TradeButton(text: String, color: Color, modifier: Modifier, onClick:
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ChartTypeSheet(chart: JSONObject?, onClose: () -> Unit) {
+fun ChartTypeSheet(chart: JSONObject?, remote: Boolean = Repo.remote, serverVersion: String? = null, onClose: () -> Unit) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val type = ChartType.of(chart?.optInt("type") ?: 0)
+    // On a VPS whose server is older than a chart type: say so instead of showing another chart.
+    val status by com.candlewick.app.core.RemoteLink.status.collectAsState()
+    val version = serverVersion ?: status.version
+    var needsUpdate by remember { mutableStateOf(false) }
+    var refused by remember { mutableStateOf("") }
     ModalBottomSheet(onDismissRequest = onClose, sheetState = sheet, containerColor = Palette.Raised, contentColor = Palette.Text) {
         Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp).navigationBarsPadding()
             .verticalScroll(rememberScrollState())) {
@@ -1116,11 +1121,17 @@ fun ChartTypeSheet(chart: JSONObject?, onClose: () -> Unit) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
                     for (t in row) {
                         val on = t == type
+                        val missing = remote && !com.candlewick.app.core.ServerVersion.hasChart(version, t)
                         Column(
                             Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
                                 .background(if (on) Palette.Accent.copy(alpha = 0.14f) else Palette.Surface)
                                 .border(1.dp, if (on) Palette.Accent.copy(alpha = 0.6f) else Palette.Line, RoundedCornerShape(14.dp))
-                                .clickable { Repo.send("setChart", "type" to t.id, reloadSettings = true) }
+                                .clickable {
+                                    needsUpdate = missing
+                                    refused = ""
+                                    if (!missing) Repo.send("setChart", "type" to t.id, reloadSettings = true,
+                                        then = { r -> refused = r.optString("error") })
+                                }
                                 .padding(10.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
@@ -1128,11 +1139,15 @@ fun ChartTypeSheet(chart: JSONObject?, onClose: () -> Unit) {
                             Spacer(Modifier.height(6.dp))
                             Text(t.label, style = MaterialTheme.typography.labelMedium, color = if (on) Palette.Accent else Palette.Text,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (missing) Text("update VPS", style = MaterialTheme.typography.labelSmall, color = Palette.Warn, maxLines = 1)
                         }
                     }
                     repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
+            if (needsUpdate) com.candlewick.app.ui.settings.UpdateServer(version)
+            if (refused.isNotEmpty()) Text(refused, color = Palette.Warn, style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(bottom = 8.dp))
             Text(type.hint, color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
             if (type == ChartType.Volume) {
                 SectionTitle("Volume candles")

@@ -19,6 +19,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -79,9 +80,14 @@ private const val PROOF_MARGIN = 15f  // room for the Proof chart's cone
 
 private fun rightMargin(t: ChartType?) = if (t == ChartType.Proof) PROOF_MARGIN else RIGHT_MARGIN
 
-/** Where signal markers were drawn (Proof signals, Tide turns), so a tap can find them. */
-private class SignalHits {
+/** Where signal markers were drawn (Proof signals, Tide turns, Compass calls), so a tap can find them. */
+internal class SignalHits {
     val list = ArrayList<Pair<Offset, Any>>()
+}
+
+/** The tap targets of the chart drawn last, in its own coordinates (tests tap them like a finger would). */
+internal object ChartTaps {
+    @Volatile var last: SignalHits? = null
 }
 
 /** Keeps the view (which bars are on screen) across frames. */
@@ -101,6 +107,7 @@ fun CandleChart(frame: ChartFrame?, modifier: Modifier = Modifier, onNeedOlder: 
                 selected: Any? = null, onSignal: (Any?) -> Unit = {}, labels: Boolean = true) {
     val view = remember { ViewState() }
     val hits = remember { SignalHits() }
+    ChartTaps.last = hits
     var cross by remember { mutableStateOf<Offset?>(null) }
     val measurer = rememberTextMeasurer(cacheSize = 256)
     val scope = rememberCoroutineScope()
@@ -156,6 +163,7 @@ fun CandleChart(frame: ChartFrame?, modifier: Modifier = Modifier, onNeedOlder: 
         Canvas(
             Modifier
                 .matchParentSize()
+                .testTag("chart")
                 .pointerInput(Unit) {
                     // Pan (with fling), pinch zoom, and price-axis stretch.
                     awaitEachGesture {
@@ -257,6 +265,8 @@ fun CandleChart(frame: ChartFrame?, modifier: Modifier = Modifier, onNeedOlder: 
                 },
         ) {
             val f = frame
+            // Tap targets are collected afresh while drawing: Compass calls with the bars, Proof signals and Tide turns after.
+            hits.list.clear()
             drawRect(Palette.ChartBg)
             if (f == null || f.n == 0) {
                 val msg = f?.msg?.ifEmpty { null } ?: "Loading chart..."
@@ -440,7 +450,6 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
                 fontWeight = FontWeight.SemiBold), center = true)
         }
         // ---- Proof chart: graded signals and the cone
-        hits.list.clear()
         if (proof != null) drawProofOver(f, first, last, barW, ::x, ::y, m, hits, selected as? ProofSignal)
         // ---- Tide: where it turned, and for a tapped turn the bars its record counts
         if (tide != null) drawTideTurns(f, first, last, barW, ::x, ::y, mainTop, mainH, m, hits, selected as? TideSignal)

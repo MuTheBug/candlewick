@@ -6,6 +6,9 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.candlewick.app.core.PinnedTrust
 import com.candlewick.app.core.RemoteClient
@@ -393,10 +396,9 @@ class ScreensTest {
         val f = Repo.chart.value
         val c = f?.compass
         assumeTrue("no Compass chart", f != null && c != null)
-        // The latest finished call, with its card open.
-        val g = c!!.calls.lastOrNull { !it.open } ?: c.calls.lastOrNull()
-        assumeTrue("no call on the Compass chart", g != null)
-        val pick = androidx.compose.runtime.mutableStateOf<Pair<Double, Boolean>?>(f!!.t(g!!.start) to (g.side > 0))
+        assumeTrue("no call on the Compass chart", c!!.calls.isNotEmpty())
+        // Tap a call's arrow on the chart the way a finger does: its card opens.
+        val pick = androidx.compose.runtime.mutableStateOf<Pair<Double, Boolean>?>(null)
         compose.setContent {
             CandlewickTheme {
                 androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides
@@ -406,6 +408,15 @@ class ScreensTest {
             }
         }
         settle(3000)
+        fun arrows() = com.candlewick.app.ui.chart.ChartTaps.last?.list.orEmpty()
+            .filter { it.second is com.candlewick.app.core.CompassCall }
+        if (arrows().isEmpty()) compose.onRoot().captureRoboImage("screens/30_compass_call.png")  // makes sure it has drawn
+        val target = arrows().lastOrNull { !(it.second as com.candlewick.app.core.CompassCall).open } ?: arrows().lastOrNull()
+        assertNotNull("the Compass chart drew no call arrow to tap", target)
+        compose.onNodeWithTag("chart").performTouchInput { click(target!!.first) }
+        settle(1500)
+        val tapped = target!!.second as com.candlewick.app.core.CompassCall
+        assertEquals(f!!.t(tapped.start) to (tapped.side > 0), pick.value)
         compose.onAllNodesWithText("Made", substring = true).onFirst().assertExists()
         compose.onRoot().captureRoboImage("screens/30_compass_call.png")
     }
@@ -427,6 +438,25 @@ class ScreensTest {
         // A chart without calls of its own says where to go instead.
         call("setChart", "type" to 0)
         assertTrue(call("chartTradePrepare").optString("error").contains("Compass, Tide and Proof"))
+    }
+
+    @Test
+    fun a30_chart_menu_with_an_older_vps() {
+        // A VPS still on 0.5.0 has no Compass chart: the menu says so and how to update, instead of showing Tide.
+        val before = call("settings").optJSONObject("chart")?.optInt("type")
+        compose.setContent {
+            CandlewickTheme { ChartTypeSheet(Repo.settings.value?.optJSONObject("chart"), remote = true, serverVersion = "0.5.0") {} }
+        }
+        settle(1500)
+        compose.onAllNodesWithText("update VPS").onFirst().assertExists()
+        compose.onAllNodesWithText("Compass").onFirst().performClick()
+        settle(1500)
+        compose.onAllNodesWithText("Update the server on your VPS").onFirst().assertExists()
+        compose.onAllNodesWithText(com.candlewick.app.core.ServerVersion.UPDATE_COMMAND).onFirst().assertExists()
+        assertEquals(before, call("settings").optJSONObject("chart")?.optInt("type"))  // nothing was sent
+        captureScreenRoboImage("screens/33_chart_menu_old_vps.png")
+        // The engine itself refuses a chart type it does not have, instead of showing another one.
+        assertTrue(call("setChart", "type" to 99).optString("error").contains("does not have that chart type"))
     }
 
     @Test
@@ -518,7 +548,7 @@ class ScreensTest {
             // Only the paired key and token get in.
             val (good, err) = runBlocking { VpsSetup.check(cfg) }
             assertNotNull(err, good)
-            assertEquals("0.6.0", good!!.version)
+            assertEquals("0.6.1", good!!.version)
             val wrongPin = runBlocking { VpsSetup.check(cfg.copy(pin = "A".repeat(43))) }
             assertEquals(PinnedTrust.MISMATCH, wrongPin.second)
             val wrongToken = runBlocking { VpsSetup.check(cfg.copy(token = "B".repeat(43))) }

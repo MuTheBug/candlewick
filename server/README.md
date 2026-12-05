@@ -116,6 +116,10 @@ Settings. The server then sends them to Telegram itself.
 | Start | `sudo systemctl start candlewick-server` |
 | Remove (keeps your data) | `sudo sh server/install.sh --uninstall` |
 
+Update the server when you update the app: the app says so at the top when the server
+is older, and Settings > Run on my VPS shows this command with a copy button. An older
+server lacks the newer charts and balance checks.
+
 When you stop or update the server, trading pauses and carries on when it starts
 again. Open positions keep their stop-loss and take-profit orders on Bybit
 meanwhile. The app also says so in its notifications.

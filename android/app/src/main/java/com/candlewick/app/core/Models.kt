@@ -43,9 +43,15 @@ enum class ChartType(val id: Int, val label: String, val hint: String) {
 
 val TIMEFRAMES = listOf("1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "12h", "1D", "1W", "1M")
 
-/** [funding]: USDT in the Bybit Funding wallet, which cannot trade (-1 when not checked). */
+/**
+ * [funding]: USDT in the Bybit Funding wallet, which cannot trade (-1 when not checked).
+ * [heldTitle] and [heldText]: why less is available than the account holds, from the engine (empty when
+ * enough is available). [im], [locked] and [nonMargin] are Bybit's numbers behind it (USD).
+ */
 data class Account(val valid: Boolean = false, val equity: Double = 0.0, val available: Double = 0.0,
-                   val wallet: Double = 0.0, val upnl: Double = 0.0, val error: String = "", val funding: Double = -1.0)
+                   val wallet: Double = 0.0, val upnl: Double = 0.0, val error: String = "", val funding: Double = -1.0,
+                   val im: Double = -1.0, val locked: Double = 0.0, val nonMargin: Double = 0.0, val nonMarginCoins: String = "",
+                   val marginMode: String = "", val heldTitle: String = "", val heldText: String = "")
 
 data class Position(val symbol: String, val size: Double, val entry: Double, val mark: Double, val leverage: Double,
                     val upnl: Double, val liq: Double, val sl: Double, val tp: Double, val margin: Double, val pd: Int) {
@@ -163,7 +169,9 @@ data class AppState(
                 loading = j.optBoolean("loading"),
                 error = j.optString("marketError"),
                 account = Account(a.optBoolean("valid"), a.optDouble("equity", 0.0), a.optDouble("available", 0.0),
-                    a.optDouble("wallet", 0.0), a.optDouble("upnl", 0.0), a.optString("error"), a.optDouble("funding", -1.0)),
+                    a.optDouble("wallet", 0.0), a.optDouble("upnl", 0.0), a.optString("error"), a.optDouble("funding", -1.0),
+                    a.optDouble("im", -1.0), a.optDouble("locked", 0.0), a.optDouble("nonMargin", 0.0),
+                    a.optString("nonMarginCoins"), a.optString("marginMode"), a.optString("heldTitle"), a.optString("heldText")),
                 positions = j.optJSONArray("positions").objects().map {
                     Position(it.optString("symbol"), it.optDouble("size", 0.0), it.optDouble("entry", 0.0),
                         it.optDouble("mark", 0.0), it.optDouble("lev", 1.0), it.optDouble("upnl", 0.0),
