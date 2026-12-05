@@ -92,7 +92,14 @@ struct OddsWatchSettings {
     std::string list;             // or these symbols (comma separated)
     int tfIndex = 5;              // their timeframe, 15m to 4h (1h; it was measured on 15m and 1h)
     int maxTrades = 3;            // trades open at once
-    double riskPct = 0.5;         // loss at a trade's stop, % of equity
+    double riskPct = 0.5;         // loss at a trade's stop, % of equity (up to 100)
+    int maxLeverage = 10;         // at most this leverage (the exchange's own limit applies too)
+    bool joinOpen = true;         // also enter calls still open, while most of their reward is left
+    // Caps (off: none of these apply).
+    bool capsOn = true;
+    double maxTotalRiskPct = 3.0;  // open risk of all its trades, % of equity
+    double maxSideRiskPct = 2.0;   // open risk on one side (all longs or all shorts)
+    double dailyLossPct = 5.0;     // no new trades for the rest of the UTC day after losing this much
     bool operator==(const OddsWatchSettings&) const = default;
 };
 
@@ -130,7 +137,11 @@ struct AutoSettings {
     bool searchProof = true;          // also try the Proof chart's signals as strategies
     bool searchOdds = true;           // also try the Odds chart's calls as a strategy
     bool scanPairs = true;            // find pairs by scanning; off = trade only the strategies you pinned
-    OddsWatchSettings watch;          // the Odds watch
+    // Caps on or off: the open-risk caps above and the daily loss limit (off: none of them apply).
+    bool capsOn = true;
+    // The Odds trader's settings (it trades on its own, beside the Auto Trader; kept here
+    // so settings from before it was separate carry over).
+    OddsWatchSettings watch;
 };
 
 // Optional Telegram alerts. The bot token is a secret and lives with the
@@ -157,6 +168,7 @@ struct Config {
     double paperStartBalance = 10000;
     std::vector<std::string> watchlist = {"BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "BNBUSDT"};
     bool confirmRealOrders = true;
+    bool aiEnabled = true;   // off: no AI anywhere (no AI answers, no AI in scans or trading)
     float fontSize = 17.0f;
     ChartSettings chart;
     bool useApi = false;     // false = Claude Code CLI, true = the API provider below

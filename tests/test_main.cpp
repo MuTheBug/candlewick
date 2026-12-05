@@ -2872,8 +2872,11 @@ TEST(odds_watch_reads_and_picks_markets) {
 TEST(odds_watch_trades_the_most_likely_calls) {
     auto paper = std::make_shared<PaperBroker>("", 10000);
     Config cfg;
-    AutoTrader at(paper, "http://127.0.0.1:9", cfg);
-    // Three markets whose charts make a call at the same close, and one your own strategy trades.
+    auto claims = std::make_shared<SymbolClaims>();
+    std::remove(AutoTrader::statePath(TradeEnv::Paper, TraderRole::Odds).c_str());
+    AutoTrader at(paper, "http://127.0.0.1:9", cfg, TraderRole::Odds, claims);
+    CHECK(at.role() == TraderRole::Odds && at.status().role == TraderRole::Odds);
+    // Three markets whose charts make a call at the same close, and one you hold a position on yourself.
     std::map<std::string, std::vector<Candle>> bars;
     std::map<std::string, odds::Call> calls;
     std::vector<Instrument> ins;
@@ -2886,6 +2889,7 @@ TEST(odds_watch_trades_the_most_likely_calls) {
         bars[sym] = m->bars;
         calls[sym] = m->call;
     }
+    bars["DDDUSDT"] = bars["AAAUSDT"];  // it calls too, but your position is there
     for (const char* sym : {"AAAUSDT", "BBBUSDT", "CCCUSDT", "DDDUSDT"}) {
         ins.push_back(watchInstrument(sym));
         Ticker t;
@@ -2893,14 +2897,15 @@ TEST(odds_watch_trades_the_most_likely_calls) {
         t.turnover24h = 1e8;
         tk.push_back(t);
     }
-    AutoSlot mine;
-    mine.symbol = "DDDUSDT";
-    mine.ins = watchInstrument("DDDUSDT");
-    mine.spec = btLongAbove105();
-    mine.tfIndex = 5;
-    mine.riskPct = 0.5;
-    mine.pinned = true;
-    at.testSetSlots({mine});
+    {
+        paper->onPrice("DDDUSDT", bars["DDDUSDT"].back().c);
+        OrderRequest r;
+        r.symbol = "DDDUSDT";
+        r.side = Side::Buy;
+        r.type = OrderType::Market;
+        r.qty = 1;
+        CHECK(paper->placeOrder(r, watchInstrument("DDDUSDT")).ok);
+    }
 
     OddsWatchSettings w;
     w.on = true;
@@ -2911,13 +2916,9 @@ TEST(odds_watch_trades_the_most_likely_calls) {
     at.testApplyWatch(w, tk, ins);
     auto st = at.status();
     CHECK(st.watch == w);
-    CHECK(st.watchNote.find("DDDUSDT (your own strategy trades it)") != std::string::npos);
+    CHECK(st.watchNote.find("left out") == std::string::npos);  // your position does not leave it out: it waits
     CHECK(st.slots.size() == 4);
     for (const auto& s : st.slots) {
-        if (s.symbol == "DDDUSDT") {
-            CHECK(!s.watch && s.pinned && s.spec.name == mine.spec.name);  // left to your strategy
-            continue;
-        }
         CHECK(s.watch && s.pinned && !s.retiring);
         CHECK(s.tfIndex == 5 && s.historyBars == 8760 && s.riskPct == 0.5);
         CHECK(s.spec.maxBars == 168);  // 7 days of 1h bars
@@ -2940,13 +2941,20 @@ TEST(odds_watch_trades_the_most_likely_calls) {
         CHECK_NEAR(pos[0].takeProfit, call.target, 1e-4);  // and its own target
         // Its loss at the stop is the risk asked for: 0.5% of equity.
         CHECK_NEAR(std::fabs(pos[0].size) * std::fabs(call.stop - pos[0].entry), 50.0, 2.0);
+        CHECK(claims->heldByOther(TraderRole::Auto, order[static_cast<size_t>(k)]));  // the Auto Trader keeps off it
     }
     CHECK(paper->positionsFor(order[2]).empty());
     CHECK(at.testOpenWatchTrades() == 2 && st.watchOpen == 2);
     for (const auto& s : st.slots) {
         if (s.symbol == order[2]) CHECK(s.state.find("not traded: 2 of 2 trades already open") != std::string::npos);
         if (s.symbol == order[0] || s.symbol == order[1]) CHECK(s.open.active && s.entryBarTime == bars[s.symbol].back().t);
+        if (s.symbol == "DDDUSDT") {
+            // Your position: neither adopted nor traded over.
+            CHECK(!s.open.active && s.state.find("you have a position open on it") != std::string::npos);
+        }
     }
+    CHECK(paper->positionsFor("DDDUSDT").size() == 1 && paper->positionsFor("DDDUSDT")[0].stopLoss == 0);
+
     // At the next close: no new call, the trades stay, and nothing more opens.
     std::map<std::string, std::vector<Candle>> next = bars;
     for (auto& [sym, b] : next) {
@@ -2956,7 +2964,7 @@ TEST(odds_watch_trades_the_most_likely_calls) {
         b.push_back(flat);
     }
     at.testWatchBars(next);
-    CHECK(paper->positions().size() == 2 && paper->positionsFor(order[2]).empty());
+    CHECK(paper->positions().size() == 3 && paper->positionsFor(order[2]).empty());
     for (const auto& s : at.status().slots)
         if (s.symbol == order[0]) CHECK(s.state.rfind("in a ", 0) == 0);
 
@@ -2978,67 +2986,179 @@ TEST(odds_watch_trades_the_most_likely_calls) {
     for (const auto& s : at.status().slots)
         if (s.symbol == first) {
             CHECK(s.state.find("ran out of time") != std::string::npos);
-            CHECK(!s.open.active && s.live.trades == 1);
+            CHECK(!s.open.active && s.live.trades == 1 && !s.paused);  // no watchdog
         }
     CHECK(at.testOpenWatchTrades() == 1);
+    CHECK(!claims->heldByOther(TraderRole::Auto, first));
 
-    // A restart keeps the watched markets; stopping the watch in a stopped trader winds them down.
+    // A trade is free again: the third market's call is still open. With most of its move
+    // already made it is not joined; once price is back near where the call was made, it is.
+    const std::string third = order[2];
+    const auto& c3 = calls[third];
+    std::vector<Candle> moved = next[third];
+    Candle half = moved.back();
+    half.t += 3600;
+    half.o = half.h = half.l = half.c = c3.entry + 0.5 * (c3.target - c3.entry);
+    moved.push_back(half);
+    at.testWatchBars({{third, moved}});
+    at.testJoinOpenCalls();
+    CHECK(paper->positionsFor(third).empty());
+    for (const auto& s : at.status().slots)
+        if (s.symbol == third) {
+            CHECK(s.odds && s.odds->call.open && !s.odds->newCall);
+            CHECK(s.state.find("not joined: only 50% of its move is left") != std::string::npos);
+        }
+    Candle back = moved.back();
+    back.t += 3600;
+    back.o = back.h = back.l = back.c = c3.entry;
+    moved.push_back(back);
+    at.testWatchBars({{third, moved}});
+    at.testJoinOpenCalls();
+    {
+        auto pos = paper->positionsFor(third);
+        CHECK(pos.size() == 1);
+        if (!pos.empty()) {
+            CHECK_NEAR(pos[0].stopLoss, c3.stop, 1e-4);
+            CHECK_NEAR(pos[0].takeProfit, c3.target, 1e-4);
+        }
+    }
+    for (const auto& s : at.status().slots)
+        if (s.symbol == third) CHECK(s.open.active && s.entryBarTime == bars[third].back().t && s.tradedCallAt == s.entryBarTime);
+    CHECK(at.testOpenWatchTrades() == 2);
+    // The same call is never traded twice.
+    paper->onPrice(third, c3.entry);
+    CHECK(paper->closePosition(third, watchInstrument(third)).ok);
+    at.testTrackClosed();
+    at.testJoinOpenCalls();
+    CHECK(paper->positionsFor(third).empty());
+
+    // Caps on: open risk is capped; off: no cap at all.
+    CHECK(at.testRiskRoomPct(true) < 3.0 && at.testRiskRoomPct(true) > 0);
+    OddsWatchSettings noCaps = w;
+    noCaps.capsOn = false;
+    at.testApplyWatch(noCaps, tk, ins);
+    CHECK(at.testRiskRoomPct(true) > 1e6 && at.testRiskRoomPct(false) > 1e6);
+    at.testApplyWatch(w, tk, ins);
+
+    // A restart keeps the watched markets (in the Odds trader's own file); stopping it while it
+    // is not running winds them down.
     at.testSave();
-    AutoTrader again(paper, "http://127.0.0.1:9", cfg);
+    CHECK(readFile(AutoTrader::statePath(TradeEnv::Paper, TraderRole::Odds)).has_value());
+    CHECK(AutoTrader::savedOpenSymbols(TradeEnv::Paper, TraderRole::Odds) == std::set<std::string>{order[1]});
+    AutoTrader again(paper, "http://127.0.0.1:9", cfg, TraderRole::Odds);
     again.testLoad();
     int watched = 0;
     for (const auto& s : again.status().slots) {
         watched += s.watch && s.pinned && !s.retiring;
         if (s.watch) CHECK(s.state.find("restored: reading its Odds chart") == 0 && s.spec.maxBars == 168);
+        if (s.symbol == third) CHECK(s.tradedCallAt == bars[third].back().t);
     }
-    CHECK(watched == 3);
+    CHECK(watched == 4);
     CHECK(AutoTrader::stopWatchSaved(TradeEnv::Paper));
     CHECK(!AutoTrader::stopWatchSaved(TradeEnv::Paper));  // already stopped
-    AutoTrader third(paper, "http://127.0.0.1:9", cfg);
-    third.testLoad();
-    for (const auto& s : third.status().slots) {
+    AutoTrader stopped(paper, "http://127.0.0.1:9", cfg, TraderRole::Odds);
+    stopped.testLoad();
+    for (const auto& s : stopped.status().slots)
         if (s.watch) CHECK(!s.pinned && s.retiring);
-        if (s.symbol == "DDDUSDT") CHECK(s.pinned && !s.retiring);  // your own strategy is not the watch's
-    }
-    // Stopping a running watch: no new trades; an open one keeps its target and stop until it closes.
+    // Stopping a running one: no new trades; an open one keeps its target and stop until it closes.
     OddsWatchSettings off = w;
     off.on = false;
     at.testApplyWatch(off, {}, {});
     st = at.status();
     CHECK(!st.watch.on);
-    for (const auto& s : st.slots) {
+    for (const auto& s : st.slots)
         if (s.watch) CHECK(!s.pinned && s.retiring);
-        if (s.symbol == "DDDUSDT") CHECK(s.pinned && !s.retiring);
-    }
     CHECK(paper->positionsFor(order[1]).size() == 1);
     // Watching again picks the markets back up.
     at.testApplyWatch(w, tk, ins);
-    int back = 0;
-    for (const auto& s : at.status().slots) back += s.watch && s.pinned && !s.retiring;
-    CHECK(back == 3);
+    int again2 = 0;
+    for (const auto& s : at.status().slots) again2 += s.watch && s.pinned && !s.retiring;
+    CHECK(again2 == 4);
 
-    // A scan may pick a market the watch has let go of: the scan's strategy takes it over, open trade included.
-    at.testApplyWatch(off, {}, {});
-    bt::ScanResult scan;
-    scan.picks = {order[1]};
-    bt::PairResult pick;
+    // The Auto Trader, beside it, leaves the Odds trader's trade alone.
+    AutoTrader autoT(paper, "http://127.0.0.1:9", cfg, TraderRole::Auto, claims);
+    AutoSlot pick;
     pick.symbol = order[1];
     pick.ins = watchInstrument(order[1]);
-    pick.best.spec = btLongAbove105();
-    pick.best.spec.name = "scan pick";
-    pick.tfIndex = 7;
+    pick.spec = btLongAbove105();
+    pick.tfIndex = 5;
     pick.riskPct = 0.3;
-    scan.pairs.push_back(pick);
-    at.testApplyScan(scan);
-    for (const auto& s : at.status().slots)
-        if (s.symbol == order[1]) CHECK(!s.watch && !s.retiring && s.spec.name == "scan pick" && s.open.active && !s.odds);
+    autoT.testHandleBar(pick, bars[order[1]]);
+    CHECK(!pick.open.active && pick.state.find("the Odds trader has a trade open on it") != std::string::npos);
+    CHECK(paper->positionsFor(order[1]).size() == 1);
 
     // The settings are kept.
     cfg.autoTrade.watch = w;
     cfg.autoTrade.watch.list = "BTCUSDT, ETHUSDT";
+    cfg.autoTrade.watch.riskPct = 100;
+    cfg.autoTrade.watch.capsOn = false;
+    cfg.autoTrade.watch.joinOpen = false;
+    cfg.autoTrade.watch.maxLeverage = 25;
+    cfg.autoTrade.watch.dailyLossPct = 40;
+    cfg.autoTrade.capsOn = false;
+    cfg.aiEnabled = false;
     auto saved = json::parse(serializeConfig(cfg));
     CHECK(saved["autoTrade"]["watch"]["on"] == true && saved["autoTrade"]["watch"]["maxTrades"] == 2);
     CHECK(saved["autoTrade"]["watch"]["list"] == "BTCUSDT, ETHUSDT" && saved["autoTrade"]["watch"]["tfIndex"] == 5);
+    CHECK(saved["autoTrade"]["watch"]["riskPct"] == 100.0 && saved["autoTrade"]["watch"]["capsOn"] == false);
+    CHECK(saved["autoTrade"]["watch"]["joinOpen"] == false && saved["autoTrade"]["watch"]["maxLeverage"] == 25);
+    CHECK(saved["autoTrade"]["watch"]["dailyLossPct"] == 40.0 && saved["autoTrade"]["capsOn"] == false);
+    CHECK(saved["aiEnabled"] == false);
+}
+
+TEST(odds_watch_moves_out_of_the_auto_trader) {
+    // State saved by 0.8.0: the watch's markets lived in the Auto Trader's file.
+    const std::string autoPath = AutoTrader::statePath(TradeEnv::Demo), oddsPath = AutoTrader::statePath(TradeEnv::Demo, TraderRole::Odds);
+    CHECK(oddsPath.find("odds_state_demo.json") != std::string::npos && autoPath.find("auto_state_demo.json") != std::string::npos);
+    std::remove(oddsPath.c_str());
+    json a = {{"version", 1}, {"env", static_cast<int>(TradeEnv::Demo)},
+              {"slots", json::array({json{{"symbol", "AAAUSDT"}, {"watch", true}, {"pinned", true}, {"open", {{"active", true}}}},
+                                     json{{"symbol", "BBBUSDT"}, {"watch", false}, {"pinned", true}, {"open", {{"active", true}}}}})}};
+    writeFile(autoPath, a.dump());
+    CHECK(AutoTrader::migrateWatchSlots(TradeEnv::Demo) == 1);
+    CHECK(AutoTrader::migrateWatchSlots(TradeEnv::Demo) == 0);  // once
+    CHECK(AutoTrader::savedOpenSymbols(TradeEnv::Demo, TraderRole::Odds) == std::set<std::string>{"AAAUSDT"});
+    CHECK(AutoTrader::savedOpenSymbols(TradeEnv::Demo, TraderRole::Auto) == std::set<std::string>{"BBBUSDT"});
+    std::remove(oddsPath.c_str());
+    std::remove(autoPath.c_str());
+
+    // Claims: each trader sees the other's symbols, not its own.
+    SymbolClaims c;
+    c.set(TraderRole::Odds, {"AAAUSDT"});
+    c.add(TraderRole::Auto, "BBBUSDT");
+    CHECK(c.heldByOther(TraderRole::Auto, "AAAUSDT") && !c.heldByOther(TraderRole::Odds, "AAAUSDT"));
+    CHECK(c.heldByOther(TraderRole::Odds, "BBBUSDT") && !c.heldByOther(TraderRole::Auto, "BBBUSDT"));
+    CHECK(!c.heldByOther(TraderRole::Auto, "CCCUSDT"));
+}
+
+TEST(risk_settings_reach_100_percent_and_caps_switch_off) {
+    Config cfg;
+    cfg.autopilot.limits.maxRiskPerTradePct = 100;
+    cfg.autopilot.limits.maxDailyLossPct = 100;
+    cfg.autoTrade.maxTotalRiskPct = 100;
+    cfg.autoTrade.maxSameSideRiskPct = 100;
+    cfg.autoTrade.watch.riskPct = 100;
+    const std::string text = serializeConfig(cfg);
+    auto j = json::parse(text);
+    CHECK(j["autopilot"]["limits"]["maxRiskPerTradePct"] == 100.0 && j["autoTrade"]["maxTotalRiskPct"] == 100.0);
+    // The Auto Trader's caps: off means no room limit.
+    auto paper = std::make_shared<PaperBroker>("", 10000);
+    cfg.autoTrade.capsOn = true;
+    cfg.autoTrade.maxTotalRiskPct = 4;
+    cfg.autoTrade.maxSameSideRiskPct = 3;
+    AutoTrader on(paper, "http://127.0.0.1:9", cfg);
+    CHECK_NEAR(on.testRiskRoomPct(true), 3.0, 1e-9);
+    cfg.autoTrade.capsOn = false;
+    AutoTrader off(paper, "http://127.0.0.1:9", cfg);
+    CHECK(off.testRiskRoomPct(true) > 1e6);
+    // A running one takes new risk settings.
+    Config more = cfg;
+    more.autoTrade.capsOn = true;
+    more.autoTrade.maxSameSideRiskPct = 50;
+    more.autoTrade.maxTotalRiskPct = 80;
+    off.setLimits(more);
+    off.testApplyRequests();
+    CHECK_NEAR(off.testRiskRoomPct(true), 50.0, 1e-9);
 }
 
 TEST(auto_trades_odds_calls_despite_the_reward_risk_floor) {

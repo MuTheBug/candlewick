@@ -58,6 +58,7 @@ void App::shutdown() {
     autopilot_.disable("app closing");
     runner_.stop("app closing");
     stopAuto("app closing");
+    stopOdds("app closing");
     saveConfig(cfg_);
     saveKeys(keys_, rememberKeys_);
 }
@@ -121,6 +122,7 @@ void App::switchEnv(TradeEnv env) {
     autopilot_.disable("trading environment changed");
     runner_.stop("trading environment changed");
     stopAuto("trading environment changed");
+    stopOdds("trading environment changed");
     cfg_.env = env;
     if (env == TradeEnv::Paper) {
         broker_ = paper_;
@@ -607,10 +609,10 @@ void App::drawToolbar() {
     if (ImGui::Button(fullLabel)) setChartFull(!chartFull_);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip(chartFull_ ? "Back to the panels (F11 or Esc)" : "The chart alone, filling the screen (F11; Esc leaves)");
-    std::string askText = analyst_.busy() ? aiName(cfg_) + " is working..." : "Ask " + aiName(cfg_);
+    std::string askText = !cfg_.aiEnabled ? std::string("AI is off") : analyst_.busy() ? aiName(cfg_) + " is working..." : "Ask " + aiName(cfg_);
     const char* askLabel = askText.c_str();
     flow(buttonW(askLabel), 14);
-    ImGui::BeginDisabled(analyst_.busy());
+    ImGui::BeginDisabled(analyst_.busy() || !cfg_.aiEnabled);
     if (ImGui::Button(askLabel)) startAnalysis();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("Send this chart to %s for an analysis", aiName(cfg_).c_str());
@@ -622,7 +624,7 @@ void App::drawToolbar() {
     ImGui::PopStyleColor();
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Backtest strategies on this market, let the AI propose better ones, and trade the best");
-    bool autoOn = auto_ && auto_->running();
+    bool autoOn = (auto_ && auto_->running()) || (odds_ && odds_->running());
     const char* autoLabel = autoOn ? "Auto Trader (running)" : "Auto Trader";
     flow(buttonW(autoLabel), st.ItemSpacing.x);
     ImGui::PushStyleColor(ImGuiCol_Button, theme::v4(autoOn ? IM_COL32(40, 120, 90, 255) : IM_COL32(60, 70, 120, 255)));
@@ -942,6 +944,11 @@ void App::drawSettingsWindow() {
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("AI")) {
+            ImGui::Checkbox("Use AI", &cfg_.aiEnabled);
+            ImGui::SameLine();
+            ImGui::TextDisabled(cfg_.aiEnabled ? "(off: no AI anywhere: Ask, the autopilot, AI checks in scans and trading)"
+                                               : "AI is OFF: nothing is sent to an AI; scans and the Auto Trader use the rules alone");
+            ImGui::Separator();
             ImGui::TextWrapped("Which AI reads the chart for Ask, the Strategy Lab and the autopilot:");
             if (ImGui::RadioButton("Claude, through the Claude Code CLI on this computer", !cfg_.useApi)) cfg_.useApi = false;
             if (ImGui::RadioButton("Your own AI: any OpenAI-compatible API (Qwen, DeepSeek, OpenRouter, Ollama...)",
@@ -1197,7 +1204,7 @@ void App::drawModals() {
         armAutoOpen_ = false;
     }
     if (armWatchOpen_) {
-        ImGui::OpenPopup("Start the Odds watch with REAL money?");
+        ImGui::OpenPopup("Start the Odds trader with REAL money?");
         armWatchOpen_ = false;
     }
     if (confirmOrderOpen_) {
@@ -1305,9 +1312,9 @@ void App::drawModals() {
     }
 
     ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    if (ImGui::BeginPopupModal("Start the Odds watch with REAL money?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (ImGui::BeginPopupModal("Start the Odds trader with REAL money?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         const auto& w = cfg_.autoTrade.watch;
-        ImGui::TextColored(theme::v4(theme::kDown), "The Odds watch will trade your LIVE account by itself.");
+        ImGui::TextColored(theme::v4(theme::kDown), "The Odds trader will trade your LIVE account by itself.");
         ImGui::TextWrapped(
             "Every new Odds call on the markets it watches becomes a trade, until you stop it. A call's target is about five "
             "times nearer than its stop: most calls come true, and a broken one costs several of them. Only risk money you can "
@@ -1315,10 +1322,15 @@ void App::drawModals() {
         ImGui::BulletText("%s on %s, at most %d trades at once", w.list.empty() ? ("the " + std::to_string(w.count) + " most traded USDT perpetuals").c_str()
                                                                                : w.list.c_str(),
                           kTimeframes[static_cast<size_t>(w.tfIndex)].label, w.maxTrades);
-        ImGui::BulletText("%s%% of equity at risk per trade, %s%% across all trades", fmt(std::min(w.riskPct, cfg_.autopilot.limits.maxRiskPerTradePct), 2).c_str(),
-                          fmt(cfg_.autoTrade.maxTotalRiskPct, 2).c_str());
-        ImGui::BulletText("No new trades for the day after a %s%% loss", fmt(cfg_.autopilot.limits.maxDailyLossPct, 2).c_str());
-        if (ImGui::Button("Start watching with real money", ImVec2(260, 0))) {
+        ImGui::BulletText("%s%% of equity at risk per trade, leverage up to %dx", fmt(w.riskPct, 2).c_str(), w.maxLeverage);
+        if (w.capsOn) {
+            ImGui::BulletText("Open risk at most %s%% in total, %s%% on one side", fmt(w.maxTotalRiskPct, 2).c_str(),
+                              fmt(w.maxSideRiskPct, 2).c_str());
+            ImGui::BulletText("No new trades for the day after a %s%% loss", fmt(w.dailyLossPct, 2).c_str());
+        } else {
+            ImGui::TextColored(theme::v4(theme::kDown), "Caps are OFF: no limit on open risk and no daily loss limit.");
+        }
+        if (ImGui::Button("Start the Odds trader with real money", ImVec2(300, 0))) {
             startOddsWatch();
             ImGui::CloseCurrentPopup();
         }

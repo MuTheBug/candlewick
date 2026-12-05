@@ -34,7 +34,9 @@ void App::startAutoTrader() {
     stopAuto("");
     autopilot_.disable("the Auto Trader took over");
     runner_.stop("the Auto Trader took over");
-    auto_ = std::make_unique<AutoTrader>(broker_, bybit::endpointsFor(cfg_.env).marketRest, cfg_);
+    AutoTrader::migrateWatchSlots(cfg_.env);
+    if (!odds_ || !odds_->running()) claims_->set(TraderRole::Odds, AutoTrader::savedOpenSymbols(cfg_.env, TraderRole::Odds));
+    auto_ = std::make_unique<AutoTrader>(broker_, bybit::endpointsFor(cfg_.env).marketRest, cfg_, TraderRole::Auto, claims_);
     auto_->start();
     logInfo(std::string("Auto Trader started on ") + envLabel(cfg_.env));
 }
@@ -44,19 +46,24 @@ void App::startOddsWatch() {
     w.on = true;
     saveConfig(cfg_);
     savedConfig_ = serializeConfig(cfg_);
-    if (auto_ && auto_->running()) {
-        auto_->setWatch(w);
+    if (odds_ && odds_->running()) {
+        odds_->setWatch(w);
         return;
     }
-    stopAuto("");
-    autopilot_.disable("the Auto Trader took over");
-    runner_.stop("the Auto Trader took over");
-    // The watch and your own strategies; "Start auto trading" also scans for pairs.
-    Config c = cfg_;
-    c.autoTrade.scanPairs = false;
-    auto_ = std::make_unique<AutoTrader>(broker_, bybit::endpointsFor(cfg_.env).marketRest, c);
-    auto_->start();
-    logInfo(std::string("Odds watch started on ") + envLabel(cfg_.env));
+    stopOdds("");
+    AutoTrader::migrateWatchSlots(cfg_.env);
+    if (!auto_ || !auto_->running()) claims_->set(TraderRole::Auto, AutoTrader::savedOpenSymbols(cfg_.env, TraderRole::Auto));
+    odds_ = std::make_unique<AutoTrader>(broker_, bybit::endpointsFor(cfg_.env).marketRest, cfg_, TraderRole::Odds, claims_);
+    odds_->start();
+    logInfo(std::string("Odds trader started on ") + envLabel(cfg_.env));
+}
+
+void App::stopOdds(const std::string& reason) {
+    if (!odds_) return;
+    if (odds_->running() && !reason.empty()) logInfo("Odds trader stopped: " + reason);
+    oddsLast_ = odds_->status();
+    odds_->stop();
+    odds_.reset();
 }
 
 void App::stopAuto(const std::string& reason) {
@@ -319,9 +326,14 @@ void App::drawAutoWindow() {
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("A pair is paused after clearly more losses in a row, or a deeper drawdown (in R),\n"
                               "than its backtest ever had, or when it loses on average over 15+ live trades.");
-        lim.maxRiskPerTradePct = std::clamp(lim.maxRiskPerTradePct, 0.05, 10.0);
-        a.maxSameSideRiskPct = std::clamp(a.maxSameSideRiskPct, 0.1, 50.0);
-        a.maxTotalRiskPct = std::clamp(a.maxTotalRiskPct, 0.1, 50.0);
+        ImGui::Checkbox("Caps on: open risk caps and the daily loss limit", &a.capsOn);
+        if (!a.capsOn) wrappedColored(IM_COL32(230, 90, 80, 255), "Caps OFF: no limit on open risk across pairs and no daily loss limit.");
+        if (lim.maxRiskPerTradePct > 5)
+            wrappedColored(IM_COL32(230, 90, 80, 255), "Risking " + fmt(lim.maxRiskPerTradePct, 0) +
+                                                           "% of equity per trade: a few losses in a row can wipe out most of the account.");
+        lim.maxRiskPerTradePct = std::clamp(lim.maxRiskPerTradePct, 0.05, 100.0);
+        a.maxSameSideRiskPct = std::clamp(a.maxSameSideRiskPct, 0.1, 100.0);
+        a.maxTotalRiskPct = std::clamp(a.maxTotalRiskPct, 0.1, 100.0);
         a.maxPositionPctEquity = std::clamp(a.maxPositionPctEquity, 1.0, 5000.0);
         lim.maxDailyLossPct = std::clamp(lim.maxDailyLossPct, 0.1, 100.0);
         ImGui::TextDisabled("These limits are shared with the AI autopilot. Leverage is only used as far as a position needs it.");
@@ -353,10 +365,10 @@ void App::drawAutoWindow() {
         }
     }
 
-    // ---- The Odds watch ----
-    drawOddsWatch(running, st);
+    // ---- The Odds trader (a trader of its own) ----
+    drawOddsWatch();
 
-    // ---- Pairs being traded (the Odds watch's markets are listed with it) ----
+    // ---- Pairs being traded ----
     if (std::any_of(st.slots.begin(), st.slots.end(), [](const AutoSlot& s) { return !s.watch; })) {
         ImGui::SeparatorText("Pairs being traded");
         if (ImGui::BeginTable("##slots", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerV)) {
@@ -497,29 +509,35 @@ void App::drawAutoWindow() {
     ImGui::End();
 }
 
-void App::drawOddsWatch(bool running, const AutoStatus& st) {
+void App::drawOddsWatch() {
     auto& w = cfg_.autoTrade.watch;
-    const auto& a = cfg_.autoTrade;
+    if (odds_ && !odds_->running() && odds_->finished()) {
+        oddsLast_ = odds_->status();
+        odds_.reset();
+    }
+    const bool running = odds_ && odds_->running();
+    const AutoStatus st = odds_ ? odds_->status() : oddsLast_;
     if (!watchListLoaded_) {
         watchListEdit_ = w.list;
         watchUseList_ = !w.list.empty();
         watchListLoaded_ = true;
     }
-    const ImU32 warn = IM_COL32(230, 170, 60, 255);
+    const ImU32 warn = IM_COL32(230, 170, 60, 255), bad = IM_COL32(230, 90, 80, 255);
     const bool watching = running && st.watch.on;
-    if (!ImGui::CollapsingHeader("Odds watch: trade the Odds chart's calls on many markets",
-                                 watching || w.on ? ImGuiTreeNodeFlags_DefaultOpen : 0))
+    if (!ImGui::CollapsingHeader("Odds trader: trades the Odds chart's calls on many markets (separate from the Auto Trader)",
+                                 running || w.on ? ImGuiTreeNodeFlags_DefaultOpen : 0))
         return;
     ImGui::PushID("oddswatch");
-    if (watching) {
+    if (running) {
         int markets = 0;
         for (const auto& s : st.slots) markets += s.watch && !s.retiring;
-        badge("WATCHING", theme::kUp);
+        badge(watching ? "RUNNING" : "STOPPING", watching ? theme::kUp : theme::kWarn);
         ImGui::SameLine();
-        ImGui::Text("%d markets on %s, %d of %d trades open", markets, kTimeframes[static_cast<size_t>(st.watch.tfIndex)].label,
-                    st.watchOpen, st.watch.maxTrades);
-    } else if (w.on) {
-        wrappedColored(warn, "On, but the Auto Trader is stopped: start watching (or start auto trading) to run it.");
+        ImGui::TextWrapped("%s", st.phase.c_str());
+        if (st.account.valid)
+            ImGui::TextDisabled("Equity %s USDT, open risk %s%%, %d trades today%s", fmt(st.account.equity, 2).c_str(),
+                                fmt(st.openRiskPct, 2).c_str(), st.tradesToday, st.haltedToday ? " (daily loss limit reached)" : "");
+        (void)markets;
     }
     if (!st.watchNote.empty()) wrappedColored(warn, st.watchNote);
     ImGui::PushStyleColor(ImGuiCol_Text, theme::v4(theme::kTextDim));
@@ -527,7 +545,8 @@ void App::drawOddsWatch(bool running, const AutoStatus& st) {
         "At every bar close it reads the Odds chart of each market. When one makes a call, the call becomes a trade: in at "
         "market, the call's own target as the take-profit and its own stop as the stop-loss, closed at market after 7 days if "
         "neither is touched. At most the number below are open at once; when more calls come together, the most likely go first. "
-        "A call is traded only at the close that made it.");
+        "It can also join calls that are still open while most of their move is left. It runs on its own, beside the Auto "
+        "Trader, and only manages the trades it opened.");
     ImGui::PopStyleColor();
 
     const float wid = 220;
@@ -554,22 +573,43 @@ void App::drawOddsWatch(bool running, const AutoStatus& st) {
     ImGui::SliderInt("Trades at once", &w.maxTrades, 1, 20);
     ImGui::SameLine(0, 24);
     ImGui::SetNextItemWidth(wid);
-    ImGui::InputDouble("Risk per trade (% of equity)", &w.riskPct, 0.05, 0.25, "%.2f");
+    ImGui::InputDouble("Risk per trade (% of equity)", &w.riskPct, 0.25, 1, "%.2f");
+    ImGui::SetNextItemWidth(wid);
+    ImGui::SliderInt("Max leverage", &w.maxLeverage, 1, 100, "%dx");
+    ImGui::SameLine(0, 24);
+    ImGui::Checkbox("Join open calls (while 70% of their move is left)", &w.joinOpen);
+    ImGui::Checkbox("Caps", &w.capsOn);
+    if (w.capsOn) {
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(110);
+        ImGui::InputDouble("open risk, total (%)", &w.maxTotalRiskPct, 0.5, 1, "%.2f");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(110);
+        ImGui::InputDouble("one side (%)", &w.maxSideRiskPct, 0.5, 1, "%.2f");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(110);
+        ImGui::InputDouble("daily loss (%)", &w.dailyLossPct, 0.5, 1, "%.2f");
+    } else {
+        ImGui::SameLine();
+        ImGui::TextColored(theme::v4(bad), "OFF: no limit on open risk, no daily loss limit");
+    }
     w.count = std::clamp(w.count, 1, 50);
     w.maxTrades = std::clamp(w.maxTrades, 1, 20);
-    w.riskPct = std::clamp(w.riskPct, 0.05, 5.0);
+    w.riskPct = std::clamp(w.riskPct, 0.05, 100.0);
+    w.maxLeverage = std::clamp(w.maxLeverage, 1, 100);
+    w.maxTotalRiskPct = std::clamp(w.maxTotalRiskPct, 0.1, 100.0);
+    w.maxSideRiskPct = std::clamp(w.maxSideRiskPct, 0.1, 100.0);
+    w.dailyLossPct = std::clamp(w.dailyLossPct, 0.1, 100.0);
     if (!oddswatch::timeframeAllowed(w.tfIndex)) w.tfIndex = 5;
-    // The Auto Trader's own caps still hold: say what they leave room for.
-    const double perTrade = cfg_.autopilot.limits.maxRiskPerTradePct;
-    const double risk = std::min(w.riskPct, perTrade);
-    const double cap = std::min(a.maxSameSideRiskPct, a.maxTotalRiskPct);
-    if (w.riskPct > perTrade + 1e-9)
-        wrappedColored(warn, "Each trade risks at most " + fmt(perTrade, 2) + "% (max risk per trade, in Settings).");
-    if (w.maxTrades * risk > cap + 1e-9)
-        wrappedColored(warn, "Open risk is capped at " + fmt(a.maxSameSideRiskPct, 2) + "% on one side and " + fmt(a.maxTotalRiskPct, 2) +
-                                 "% in total (Settings): about " + std::to_string(static_cast<int>(std::floor(cap / risk + 1e-9))) +
-                                 " trades of " + fmt(risk, 2) + "% fit, later calls are traded smaller or not at all (Odds calls are "
-                                 "mostly SHORT, so they share one side).");
+    if (w.riskPct > 5)
+        wrappedColored(bad, "Risking " + fmt(w.riskPct, 0) + "% of equity per trade: one broken call costs that much, and a few "
+                            "in a row can wipe out most of the account.");
+    const double cap = std::min(w.maxSideRiskPct, w.maxTotalRiskPct);
+    if (w.capsOn && w.maxTrades * w.riskPct > cap + 1e-9)
+        wrappedColored(warn, "Open risk is capped at " + fmt(w.maxSideRiskPct, 2) + "% on one side and " + fmt(w.maxTotalRiskPct, 2) +
+                                 "% in total: about " + std::to_string(static_cast<int>(std::floor(cap / w.riskPct + 1e-9))) +
+                                 " trades of " + fmt(w.riskPct, 2) + "% fit, later calls are traded smaller or not at all (Odds calls are "
+                                 "mostly SHORT, so they share one side). Turn the caps off to trade past them.");
 
     // ---- Actions
     if (oddsScan_.busy()) {
@@ -580,23 +620,37 @@ void App::drawOddsWatch(bool running, const AutoStatus& st) {
         if (ImGui::Button("Scan now (no trading)"))
             oddsScan_.start(bybit::endpointsFor(cfg_.env).marketRest, w.count, w.list, w.tfIndex);
         ImGui::SameLine();
-        if (watching) {
+        if (running) {
             OddsWatchSettings next = w;
-            next.on = true;
+            next.on = st.watch.on;
             if (!(next == st.watch)) {
-                if (ImGui::Button("Apply to the running watch")) auto_->setWatch(next);
+                if (ImGui::Button("Apply to the running trader")) {
+                    w.on = st.watch.on;
+                    odds_->setWatch(next);
+                }
+                ImGui::SameLine();
+            }
+            if (watching) {
+                if (ImGui::Button("Stop taking trades")) {
+                    w.on = false;
+                    odds_->setWatch(w);
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Open trades are managed until they close; then it stops.");
+                ImGui::SameLine();
+            } else {
+                if (ImGui::Button("Take trades again")) startOddsWatch();
                 ImGui::SameLine();
             }
             ImGui::PushStyleColor(ImGuiCol_Button, theme::v4(IM_COL32(150, 50, 50, 255)));
-            if (ImGui::Button("Stop watching")) {
+            if (ImGui::Button("Stop now")) {
                 w.on = false;
-                auto_->setWatch(w);
+                stopOdds("stopped by you");
+                AutoTrader::stopWatchSaved(cfg_.env);
             }
             ImGui::PopStyleColor();
-            ImGui::SameLine();
-            ImGui::TextDisabled("Open trades keep their target and stop and are managed until they close.");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Open trades keep their target and stop on the exchange.");
         } else {
-            std::string label = std::string("Start watching on ") + envLabel(cfg_.env);
+            std::string label = std::string("Start the Odds trader on ") + envLabel(cfg_.env);
             ImGui::PushStyleColor(ImGuiCol_Button, theme::v4(cfg_.env == TradeEnv::Live ? IM_COL32(150, 50, 50, 255)
                                                                                          : IM_COL32(40, 120, 90, 255)));
             if (ImGui::Button(label.c_str())) {
@@ -606,14 +660,6 @@ void App::drawOddsWatch(bool running, const AutoStatus& st) {
                 }
             }
             ImGui::PopStyleColor();
-            if (w.on) {
-                ImGui::SameLine();
-                if (ImGui::Button("Turn it off")) {
-                    w.on = false;
-                    if (running) auto_->setWatch(w);
-                    else AutoTrader::stopWatchSaved(cfg_.env);
-                }
-            }
         }
     }
 
@@ -656,10 +702,6 @@ void App::drawOddsWatch(bool running, const AutoStatus& st) {
                     !autopilot_.enabled() && !runner_.running()) {
                     int tf2 = s->tfIndex;
                     changeSeries(Category::Linear, s->symbol, tf2);
-                }
-                if (s->paused) {
-                    ImGui::TextColored(theme::v4(theme::kDown), "PAUSED");
-                    if (running && ImGui::SmallButton("Resume")) auto_->resumePair(s->symbol);
                 }
                 ImGui::TableNextColumn();
                 if (s->odds) oddsNow(*s->odds);

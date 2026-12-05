@@ -513,6 +513,10 @@ void App::drawClaudeTab() {
 }
 
 void App::drawAutopilotTab() {
+    if (!cfg_.aiEnabled && !autopilot_.enabled()) {
+        ImGui::TextWrapped("AI is turned off (Settings, AI). The autopilot asks the AI for every decision, so it is off too.");
+        return;
+    }
     ImGui::BeginChild("##apScroll", ImVec2(0, 0));
     const bool on = autopilot_.enabled();
     const bool live = cfg_.env == TradeEnv::Live;

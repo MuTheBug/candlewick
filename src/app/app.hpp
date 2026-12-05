@@ -142,9 +142,9 @@ private:
 
     // ---- Auto Trader (app_auto.cpp)
     void drawAutoWindow();
-    void drawOddsWatch(bool running, const AutoStatus& st);
+    void drawOddsWatch();
     void startAutoTrader();
-    void startOddsWatch();  // starts the watch, and the Auto Trader (without scanning) if it is stopped
+    void startOddsWatch();  // starts the Odds trader (or applies its settings while it runs)
     void stopAuto(const std::string& reason);
     bt::ScanSettings scanSettingsFromConfig() const;
 
@@ -255,6 +255,10 @@ private:
     // Auto Trader.
     std::unique_ptr<AutoTrader> auto_;
     AutoStatus autoLast_;  // last status after stopping, still shown
+    std::unique_ptr<AutoTrader> odds_;  // the Odds trader, beside the Auto Trader
+    AutoStatus oddsLast_;
+    std::shared_ptr<SymbolClaims> claims_ = std::make_shared<SymbolClaims>();
+    void stopOdds(const std::string& reason);
     bt::Scanner scanner_;
     std::optional<bt::ScanResult> scanResult_;
     bool showAuto_ = false;

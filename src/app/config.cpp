@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
 #include <nlohmann/json.hpp>
 
 #include "core/log.hpp"
@@ -113,6 +114,7 @@ Config loadConfig() {
     c.chart.nextUid = 4;
     auto text = readFile(configPath());
     if (!text) return c;
+    std::optional<double> watchDailyLoss;
     try {
         json j = json::parse(*text);
         c.category = static_cast<Category>(j.value("category", 1));
@@ -122,6 +124,7 @@ Config loadConfig() {
         c.paperStartBalance = j.value("paperStartBalance", c.paperStartBalance);
         c.watchlist = j.value("watchlist", c.watchlist);
         c.confirmRealOrders = j.value("confirmRealOrders", true);
+        c.aiEnabled = j.value("aiEnabled", true);
         c.fontSize = j.value("fontSize", c.fontSize);
         if (j.contains("chart")) {
             const auto& ch = j["chart"];
@@ -197,9 +200,10 @@ Config loadConfig() {
             t.cryptoOnly = a.value("cryptoOnly", true);
             t.rescanHours = std::clamp(a.value("rescanHours", 24.0), 1.0, 24.0 * 30);
             t.sizing = std::clamp(a.value("sizing", 0), 0, 2);
-            t.maxTotalRiskPct = std::clamp(a.value("maxTotalRiskPct", 3.0), 0.1, 50.0);
+            t.maxTotalRiskPct = std::clamp(a.value("maxTotalRiskPct", 3.0), 0.1, 100.0);
             t.maxPositionPctEquity = std::clamp(a.value("maxPositionPctEquity", 200.0), 1.0, 5000.0);
-            t.maxSameSideRiskPct = std::clamp(a.value("maxSameSideRiskPct", 2.0), 0.1, 50.0);
+            t.maxSameSideRiskPct = std::clamp(a.value("maxSameSideRiskPct", 2.0), 0.1, 100.0);
+            t.capsOn = a.value("capsOn", true);
             t.ddHalfPct = std::clamp(a.value("ddHalfPct", 5.0), 0.5, 90.0);
             t.ddQuarterPct = std::clamp(a.value("ddQuarterPct", 10.0), t.ddHalfPct, 95.0);
             t.ddStopPct = std::clamp(a.value("ddStopPct", 20.0), t.ddQuarterPct, 99.0);
@@ -223,7 +227,14 @@ Config loadConfig() {
                 t.watch.list = w.value("list", std::string());
                 t.watch.tfIndex = std::clamp(w.value("tfIndex", 5), 3, 7);
                 t.watch.maxTrades = std::clamp(w.value("maxTrades", 3), 1, 20);
-                t.watch.riskPct = std::clamp(w.value("riskPct", 0.5), 0.05, 5.0);
+                t.watch.riskPct = std::clamp(w.value("riskPct", 0.5), 0.05, 100.0);
+                t.watch.maxLeverage = std::clamp(w.value("maxLeverage", 10), 1, 100);
+                t.watch.joinOpen = w.value("joinOpen", true);
+                t.watch.capsOn = w.value("capsOn", true);
+                // Before the Odds trader had its own caps it used the Auto Trader's.
+                t.watch.maxTotalRiskPct = std::clamp(w.value("maxTotalRiskPct", t.maxTotalRiskPct), 0.1, 100.0);
+                t.watch.maxSideRiskPct = std::clamp(w.value("maxSideRiskPct", t.maxSameSideRiskPct), 0.1, 100.0);
+                if (w.contains("dailyLossPct") && w["dailyLossPct"].is_number()) watchDailyLoss = w["dailyLossPct"].get<double>();
             }
         }
         if (j.contains("alerts")) {
@@ -248,7 +259,10 @@ Config loadConfig() {
             l.maxDailyLossPct = lj.value("maxDailyLossPct", l.maxDailyLossPct);
             l.minRewardRisk = lj.value("minRewardRisk", l.minRewardRisk);
             l.allowShorts = lj.value("allowShorts", l.allowShorts);
+            l.maxRiskPerTradePct = std::clamp(l.maxRiskPerTradePct, 0.05, 100.0);
+            l.maxDailyLossPct = std::clamp(l.maxDailyLossPct, 0.1, 100.0);
         }
+        c.autoTrade.watch.dailyLossPct = std::clamp(watchDailyLoss.value_or(c.autopilot.limits.maxDailyLossPct), 0.1, 100.0);
     } catch (const std::exception& e) {
         logWarn(std::string("config.json unreadable, using defaults: ") + e.what());
     }
@@ -265,6 +279,7 @@ std::string serializeConfig(const Config& c) {
     j["paperStartBalance"] = c.paperStartBalance;
     j["watchlist"] = c.watchlist;
     j["confirmRealOrders"] = c.confirmRealOrders;
+    j["aiEnabled"] = c.aiEnabled;
     j["fontSize"] = c.fontSize;
     json inds = json::array();
     for (const auto& in : c.chart.indicators)
@@ -338,13 +353,20 @@ std::string serializeConfig(const Config& c) {
                       {"searchProof", t.searchProof},
                       {"searchOdds", t.searchOdds},
                       {"scanPairs", t.scanPairs},
+                      {"capsOn", t.capsOn},
                       {"watch",
                        {{"on", t.watch.on},
                         {"count", t.watch.count},
                         {"list", t.watch.list},
                         {"tfIndex", t.watch.tfIndex},
                         {"maxTrades", t.watch.maxTrades},
-                        {"riskPct", t.watch.riskPct}}}};
+                        {"riskPct", t.watch.riskPct},
+                        {"maxLeverage", t.watch.maxLeverage},
+                        {"joinOpen", t.watch.joinOpen},
+                        {"capsOn", t.watch.capsOn},
+                        {"maxTotalRiskPct", t.watch.maxTotalRiskPct},
+                        {"maxSideRiskPct", t.watch.maxSideRiskPct},
+                        {"dailyLossPct", t.watch.dailyLossPct}}}};
     j["alerts"] = {{"telegramChatId", c.alerts.telegramChatId},
                    {"trades", c.alerts.trades},
                    {"problems", c.alerts.problems},

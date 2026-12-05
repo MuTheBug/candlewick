@@ -110,10 +110,18 @@ private:
     nlohmann::json aiTradeStart(const nlohmann::json& j);
     nlohmann::json chartTradePrepare();
     nlohmann::json labPin(const nlohmann::json& j);
-    // The Odds watch: the Odds chart on many markets, a trade on each new call.
+    // The Odds trader: the Odds chart on many markets, a trade on each call; a trader of
+    // its own beside the Auto Trader (its own start and stop, state, log and limits).
     nlohmann::json oddsWatchStart(const nlohmann::json& j);
-    nlohmann::json oddsWatchStop();
+    nlohmann::json oddsWatchStop();     // no new trades; open ones are managed until they close
+    nlohmann::json oddsStopNow();       // stops at once; open trades keep their target and stop
+    nlohmann::json oddsJson() const;
+    void startOdds();
+    void stopOdds(const std::string& reason);
+    void forgetOddsKeepRunning();
+    void resumeOddsIfWanted(bool legacy);
     void setWatchSettings(const nlohmann::json& a);
+    void pushLimits();  // risk settings to the running traders
     double defaultRiskPct(const bt::Result& r) const;
     void stopAll();
     MarketSnapshot marketSnapshot() const;
@@ -194,6 +202,11 @@ private:
     bt::Runner runner_;
     std::unique_ptr<AutoTrader> auto_;
     std::optional<AutoStatus> autoLast_;
+    std::unique_ptr<AutoTrader> odds_;  // the Odds trader
+    std::optional<AutoStatus> oddsLast_;
+    std::shared_ptr<SymbolClaims> claims_ = std::make_shared<SymbolClaims>();
+    bool oddsKeepRunning_ = false;  // odds_keep_running.json exists
+    double lastOddsRestart_ = 0;
     bt::Scanner scanner_;
     oddswatch::Scanner oddsScan_;  // the Odds scan: many markets read once, no trading
     std::optional<bt::ScanResult> scanResult_;

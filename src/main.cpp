@@ -168,7 +168,7 @@ AutoArgs parseAutoArgs(int argc, char** argv, int from, cw::Config& cfg) {
             if (found < 0) a.error = "--odds-watch-tf must be one of 15m 30m 1h 2h 4h";
             else t.watch.tfIndex = found;
         } else if (k == "--odds-watch-trades") t.watch.maxTrades = std::clamp(std::atoi(val().c_str()), 1, 20);
-        else if (k == "--odds-watch-risk") t.watch.riskPct = std::clamp(std::atof(val().c_str()), 0.05, 5.0);
+        else if (k == "--odds-watch-risk") t.watch.riskPct = std::clamp(std::atof(val().c_str()), 0.05, 100.0);
         else if (k == "--no-odds-watch") t.watch.on = false;
         else if (k == "--no-scan") t.scanPairs = false;
         else if (k == "--no-watchdog") t.watchdog = false;
@@ -254,7 +254,7 @@ int runAuto(int argc, char** argv, int from, bool scanOnly) {
                 fmt(t.maxTotalRiskPct, 2).c_str(), fmt(t.maxSameSideRiskPct, 2).c_str(), l.maxLeverage,
                 fmt(l.maxDailyLossPct, 2).c_str());
     if (t.watch.on)
-        std::printf("  Odds watch: %s on %s, at most %d trades at once, %s%% risk each%s\n",
+        std::printf("  Odds trader (separate): %s on %s, at most %d trades at once, %s%% risk each%s\n",
                     t.watch.list.empty() ? ("the " + std::to_string(t.watch.count) + " most traded USDT perpetuals").c_str()
                                          : t.watch.list.c_str(),
                     kTimeframes[static_cast<size_t>(t.watch.tfIndex)].label, t.watch.maxTrades, fmt(t.watch.riskPct, 2).c_str(),
@@ -315,17 +315,28 @@ int runAuto(int argc, char** argv, int from, bool scanOnly) {
         std::printf("Telegram test: %s\n", err.empty() ? "sent" : err.c_str());
         if (!err.empty()) return 1;
     }
-    AutoTrader at(broker, bybit::endpointsFor(args.env).marketRest, cfg);
+    auto claims = std::make_shared<SymbolClaims>();
+    AutoTrader at(broker, bybit::endpointsFor(args.env).marketRest, cfg, TraderRole::Auto, claims);
     if (args.resumePaused) at.resumePair("*");
     if (args.resetHighWater) at.resetHighWater();
     at.setLogSink([](const std::string& line) {
         std::printf("%s\n", line.c_str());
         std::fflush(stdout);
     });
+    // The Odds trader runs beside it, on its own.
+    std::unique_ptr<AutoTrader> odds;
+    if (t.watch.on) {
+        odds = std::make_unique<AutoTrader>(broker, bybit::endpointsFor(args.env).marketRest, cfg, TraderRole::Odds, claims);
+        odds->setLogSink([](const std::string& line) {
+            std::printf("[odds] %s\n", line.c_str());
+            std::fflush(stdout);
+        });
+    }
     std::printf("Running. Press Ctrl+C to stop (positions keep their stop-loss / take-profit on the exchange).\n\n");
-    at.start();
+    if (t.scanPairs || !t.watch.on) at.start();
+    if (odds) odds->start();
     double lastReport = monoSeconds();
-    while (!g_stopRequested && at.running()) {
+    while (!g_stopRequested && (at.running() || (odds && odds->running()))) {
         SDL_Delay(500);
         if (monoSeconds() - lastReport > 900) {
             lastReport = monoSeconds();
@@ -344,6 +355,7 @@ int runAuto(int argc, char** argv, int from, bool scanOnly) {
     }
     std::printf("\nStopping...\n");
     at.stop();
+    if (odds) odds->stop();
     return 0;
 }
 
