@@ -3267,6 +3267,46 @@ static std::vector<Candle> trendRegimes(size_t n, unsigned seed) {
     return c;
 }
 
+TEST(scan_results_are_the_same_when_run_again_from_scratch) {
+    // The scanner keeps only the numbers of each backtest and frees every
+    // series' indicator lines as soon as it is tested (a scan of every
+    // timeframe and bar type ran a phone out of memory). The pair's best is
+    // then run again in full on freshly built bars, so a strategy must give
+    // exactly the same result from scratch, on every kind of bars.
+    auto c = trendRegimes(3000, 11);
+    auto lib = bt::libraryStrategies();
+    CHECK(lib.size() > 50);
+    std::vector<bt::BarSource> sources(4);
+    sources[1].kind = bt::BarSource::Kind::HeikinAshi;
+    sources[2].kind = bt::BarSource::Kind::Renko;
+    sources[2].renkoBox = ind::renkoAtrBox(c, 14);
+    sources[3].kind = bt::BarSource::Kind::Volume;
+    sources[3].barVolume = ind::averageCandleVolume(c);
+    bt::Config cfg;
+    int compared = 0, traded = 0;
+    for (const auto& src : sources) {
+        auto sig1 = bt::makeSignalSeries(c, src);
+        bt::Evaluator ev1 = src.plain() ? bt::Evaluator(c) : bt::Evaluator(sig1.bars, c, sig1.realIndex);
+        std::vector<bt::Result> first;
+        for (const auto& spec : lib) first.push_back(bt::run(spec, ev1, cfg));
+        auto sig2 = bt::makeSignalSeries(c, src);  // built again, like a freed series
+        bt::Evaluator ev2 = src.plain() ? bt::Evaluator(c) : bt::Evaluator(sig2.bars, c, sig2.realIndex);
+        for (size_t k = lib.size(); k-- > 0;) {  // other order: no state may carry over
+            auto again = bt::run(lib[k], ev2, cfg);
+            const auto& a = first[k];
+            CHECK(again.trades.size() == a.trades.size());
+            CHECK(again.train.trades == a.train.trades && again.test.trades == a.test.trades);
+            CHECK(again.train.tStat == a.train.tStat && again.all.netPct == a.all.netPct);
+            CHECK(again.equity.size() == a.equity.size());
+            if (!a.equity.empty() && !again.equity.empty()) CHECK(again.equity.back() == a.equity.back());
+            ++compared;
+            traded += a.trades.empty() ? 0 : 1;
+        }
+    }
+    CHECK(compared == static_cast<int>(lib.size() * sources.size()));
+    CHECK(traded > 50);
+}
+
 TEST(proof_chart_never_looks_ahead) {
     // Everything drawn on a bar, the signals and their grades included, must
     // be the same when the bars after it do not exist yet.

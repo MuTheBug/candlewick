@@ -84,6 +84,35 @@ struct Series {
     std::unique_ptr<Evaluator> ev;
 };
 
+// A series' evaluator holds every indicator line its strategies read, so it is
+// only built while the series is being tested and freed right after: a scan of
+// every timeframe and bar type has hundreds of series and keeping them all used
+// gigabytes (a phone ran out of memory).
+Evaluator& evOf(Series& se) {
+    if (!se.ev) {
+        if (!se.src.plain() && se.sig.bars.empty()) se.sig = makeSignalSeries(*se.candles, se.src);
+        se.ev = se.src.plain() ? std::make_unique<Evaluator>(*se.candles)
+                               : std::make_unique<Evaluator>(se.sig.bars, *se.candles, se.sig.realIndex);
+    }
+    return *se.ev;
+}
+
+void release(Series& se) {
+    se.ev.reset();
+    se.sig = SignalSeries{};
+}
+
+// Candidates keep their numbers only: the trade list and the equity at every bar
+// are dropped (the pair's best is run again in full at the end).
+void slim(Result& r) {
+    std::vector<Trade>().swap(r.trades);
+    std::vector<double>().swap(r.equity);
+}
+
+// Candidates kept per pair once it is ranked: enough for the tailoring prompt
+// and later re-ranking, without thousands of strategy copies per pair.
+constexpr size_t kKeepCandidates = 40;
+
 // Everything the scan keeps about one pair while it works.
 struct PairWork {
     Ticker ticker;
@@ -93,6 +122,7 @@ struct PairWork {
     double luck = 0;
     bool ok = false;
     std::vector<std::string> notes;
+    int droppedChecked = 0;  // candidates that passed the checks but were let go to save memory
     PairResult pr;
     Series* of(const Candidate& c) { return series[static_cast<size_t>(c.series)].get(); }
 };
@@ -112,20 +142,54 @@ void rankPair(PairWork& w, int robustTop = 6) {
         if (checked >= robustTop) break;
         if (!(c.result.passesDev && c.result.beatsLuck)) continue;
         Series* s = w.of(c);
-        if (c.result.robustShare < 0) checkRobustness(c.spec, *s->ev, s->cfg, c.result);
+        if (c.result.robustShare < 0) {
+            checkRobustness(c.spec, evOf(*s), s->cfg, c.result);
+            release(*s);
+        }
         applyGates(c.result, s->cfg);
         ++checked;
     }
     std::stable_sort(w.cands.begin(), w.cands.end(), byKey);
 }
 
+// Keeps the best candidates of a ranked pair (and the best few on the best
+// one's series, for the tailoring prompt) and lets the rest go.
+void prune(PairWork& w) {
+    if (w.cands.size() <= kKeepCandidates) return;
+    const int bestSeries = w.cands.front().series;
+    std::vector<Candidate> keep;
+    int sameSeries = 0;
+    for (size_t i = 0; i < w.cands.size(); ++i) {
+        auto& c = w.cands[i];
+        bool mine = c.series == bestSeries && sameSeries < 8;
+        if (i < kKeepCandidates || mine) {
+            sameSeries += c.series == bestSeries ? 1 : 0;
+            keep.push_back(std::move(c));
+        } else if (c.result.passesDev && c.result.beatsLuck) {
+            ++w.droppedChecked;
+        }
+    }
+    w.cands = std::move(keep);
+}
+
 void fillResult(PairWork& w) {
     auto& pr = w.pr;
-    pr.best = w.cands.front();  // the single best on development data; its holdout decides
+    const Candidate& top = w.cands.front();  // the single best on development data; its holdout decides
+    pr.best = top;
+    // Run it again in full: sizing needs its trades and the charts its equity.
+    Series& se = *w.of(top);
+    Result full = run(top.spec, evOf(se), se.cfg);
+    release(se);
+    full.luckThreshold = top.result.luckThreshold;
+    full.robustShare = top.result.robustShare;
+    full.robustMedian = top.result.robustMedian;
+    full.robust = top.result.robust;
+    applyGates(full, se.cfg);
+    pr.best.result = std::move(full);
     pr.tfIndex = pr.best.tfIndex;
     pr.source = pr.best.source;
     pr.luck = w.luck;
-    pr.checkedCount = 0;
+    pr.checkedCount = w.droppedChecked;
     for (const auto& c : w.cands)
         if (c.result.passesDev && c.result.beatsLuck) ++pr.checkedCount;
 }
@@ -270,8 +334,6 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
                 se->cfg = s.bt;
                 se->cfg.funding = funding;
                 if (w.ticker.turnover24h < 100e6) se->cfg.slippagePct = std::max(se->cfg.slippagePct, 0.05);
-                se->ev = se->src.plain() ? std::make_unique<Evaluator>(*se->candles)
-                                         : std::make_unique<Evaluator>(se->sig.bars, *se->candles, se->sig.realIndex);
             }
             // Library on every timeframe and bar type; the pair's luck bar is the best any
             // of them reaches on shuffled prices, so the wide search keeps luck out.
@@ -280,21 +342,30 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
             for (size_t si = 0; si < w.series.size(); ++si) {
                 if (cancelled()) break;
                 Series& se = *w.series[si];
+                Evaluator& ev = evOf(se);
                 for (const auto& spec : lib) {
-                    Candidate c{spec, run(spec, *se.ev, se.cfg), 0};
+                    Candidate c{spec, run(spec, ev, se.cfg), 0};
+                    slim(c.result);
                     c.tfIndex = se.tfIndex;
                     c.series = static_cast<int>(si);
                     c.source = se.src;
                     w.cands.push_back(std::move(c));
                 }
+                release(se);
                 unsigned sseed = seed + static_cast<unsigned>(se.tfIndex) * 101u + static_cast<unsigned>(se.src.kind) * 7u;
                 w.luck = std::max(w.luck, luckThreshold(*se.candles, lib, se.cfg, 5, sseed, se.src));
+                if (w.series.size() > 1)
+                    report("backtesting " + sym + ": " + std::to_string(si + 1) + " of " + std::to_string(w.series.size()) +
+                               " timeframe and bar series (" + std::to_string(donePairs.load()) + " of " +
+                               std::to_string(universe.size()) + " pairs done)",
+                           0.05f + 0.6f * static_cast<float>(donePairs.load()) / universe.size());
             }
             if (cancelled() || w.cands.empty()) {
                 ++donePairs;
                 continue;
             }
             rankPair(w);
+            prune(w);
             PairResult& pr = w.pr;
             pr.symbol = sym;
             pr.ins = insMap[sym];
@@ -316,7 +387,13 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
                    0.05f + 0.6f * static_cast<float>(done) / universe.size());
         }
     };
-    int threads = s.threads > 0 ? s.threads : std::clamp(static_cast<int>(std::thread::hardware_concurrency()), 1, 8);
+#if defined(__ANDROID__)
+    // A phone has less memory and gets hot: fewer pairs at once.
+    constexpr int kMaxThreads = 4;
+#else
+    constexpr int kMaxThreads = 8;
+#endif
+    int threads = s.threads > 0 ? s.threads : std::clamp(static_cast<int>(std::thread::hardware_concurrency()), 1, kMaxThreads);
     threads = std::min<int>(threads, static_cast<int>(universe.size()));
     report("backtesting " + std::to_string(universe.size()) + " pairs on " + std::to_string(tfs.size()) + " timeframe" +
                (tfs.size() > 1 ? "s" : "") + " with " + std::to_string(threads) + " threads...",
@@ -386,15 +463,17 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
                         auto spec = parseSpec(sj, &e);
                         if (!spec) continue;
                         spec->source = aiName;
-                        Candidate c{*spec, run(*spec, *se->ev, se->cfg), 1};
+                        Candidate c{*spec, run(*spec, evOf(*se), se->cfg), 1};
+                        slim(c.result);
                         c.tfIndex = se->tfIndex;
                         c.series = si;
                         c.source = se->src;
                         w.cands.push_back(std::move(c));
                         ++added;
                     }
+                    release(*se);
                     rankPair(w);
-                    std::string before = w.pr.best.spec.name;
+                    prune(w);
                     fillResult(w);
                     w.pr.tailored = true;
                     notes.push_back(aiName + " designed " + std::to_string(added) + " strategies for " + w.ticker.symbol + " " +
