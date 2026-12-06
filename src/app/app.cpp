@@ -1,4 +1,5 @@
 #include "app/app.hpp"
+#include "backtest/library.hpp"
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
@@ -137,8 +138,87 @@ void App::switchEnv(TradeEnv env) {
     logInfo(std::string("trading environment: ") + envLabel(env));
 }
 
+void App::openTradeChart(const std::string& symbol) {
+    int tf = md_.tfIndex();
+    auto& ch = cfg_.chart;
+    auto look = [&](const std::unique_ptr<AutoTrader>& t, bool odds) {
+        if (!t) return false;
+        auto st = t->status();
+        for (const auto& s : st.slots) {
+            if (s.symbol != symbol) continue;
+            tf = s.tfIndex;
+            if (odds) {
+                ch.type = ChartType::Odds;
+                return true;
+            }
+            const std::string chart = bt::chartSignalOf(s.spec);
+            if (chart == "compass") ch.type = ChartType::Compass;
+            else if (chart == "tide") ch.type = ChartType::Tide;
+            else if (chart == "proof") ch.type = ChartType::Proof;
+            else if (chart == "odds") ch.type = ChartType::Odds;
+            else if (s.source.kind == bt::BarSource::Kind::HeikinAshi) ch.type = ChartType::HeikinAshi;
+            else if (s.source.kind == bt::BarSource::Kind::Renko) {
+                ch.type = ChartType::Renko;
+                if (s.source.renkoBox > 0) {
+                    ch.renkoUseAtr = false;
+                    ch.renkoBox = s.source.renkoBox;
+                }
+            } else if (s.source.kind == bt::BarSource::Kind::Volume) {
+                ch.type = ChartType::VolumeCandles;
+                ch.volumeEqual = true;
+                if (s.source.barVolume > 0) {
+                    ch.volumeUseAverage = false;
+                    ch.volumePerCandle = s.source.barVolume;
+                }
+            } else if (s.source.kind == bt::BarSource::Kind::Pulse) {
+                ch.type = ChartType::Pulse;
+            } else if (ch.type == ChartType::Renko || ch.type == ChartType::VolumeCandles || ch.type == ChartType::Pulse ||
+                       ch.type == ChartType::HeikinAshi || ch.type == ChartType::Proof || ch.type == ChartType::Tide ||
+                       ch.type == ChartType::Compass || ch.type == ChartType::Odds) {
+                ch.type = ChartType::Candles;
+            }
+            logInfo(symbol + ": chart as the " + std::string(s.pinned ? "strategy you pinned" : "Auto Trader") + " trades it (" +
+                    kTimeframes[static_cast<size_t>(s.tfIndex)].label + (s.source.plain() ? "" : " " + s.source.label()) + ", " +
+                    s.spec.name + ")");
+            return true;
+        }
+        return false;
+    };
+    if (!look(odds_, true)) look(auto_, false);
+    changeSeries(Category::Linear, symbol, tf);
+}
+
+void App::pollRiskSetup() {
+    const double now = monoSeconds();
+    if (!riskTuner_.busy() && now - riskCheckAt_ < 3) return;
+    riskCheckAt_ = now;
+    if (!cfg_.riskSetup.on && !riskTuner_.busy()) return;
+    RiskInputs in;
+    in.env = cfg_.env;
+    Account a = broker_->account();
+    if (a.valid) {
+        in.equity = a.equity;
+        in.available = a.available;
+    }
+    in.openPositions = static_cast<int>(broker_->positions().size());
+    in.autoRunning = auto_ && auto_->running();
+    in.oddsRunning = odds_ && odds_->running();
+    if (in.autoRunning) {
+        auto st = auto_->status();
+        in.drawdownPct = st.drawdownPct;
+        if (st.dayStartEquity > 0 && in.equity > 0) in.todayPnlPct = (in.equity / st.dayStartEquity - 1.0) * 100.0;
+    }
+    if (!riskTuner_.tick(cfg_, in)) return;
+    // The settings changed: the running traders follow at once.
+    if (auto_ && auto_->running()) auto_->setLimits(cfg_);
+    if (odds_ && odds_->running()) odds_->setWatch(cfg_.autoTrade.watch);
+    const auto& R = cfg_.riskSetup;
+    logInfo(std::string("Risk setup (") + riskModeName(R.mode) + ", by " + R.lastBy + "): " + R.lastReason);
+}
+
 void App::periodic() {
     double now = monoSeconds();
+    pollRiskSetup();
     if (broker_->env() != TradeEnv::Paper && now - lastRefresh_ > 3.0) requestRefresh();
     if (now - lastSave_ > 5.0) {
         lastSave_ = now;

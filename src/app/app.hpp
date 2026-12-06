@@ -22,6 +22,7 @@
 #include "market/market_data.hpp"
 #include "trading/broker.hpp"
 #include "trading/paper_broker.hpp"
+#include "trading/risk_setup.hpp"
 
 struct SDL_Window;
 
@@ -260,6 +261,13 @@ private:
     std::shared_ptr<SymbolClaims> claims_ = std::make_shared<SymbolClaims>();
     void stopOdds(const std::string& reason);
     bt::Scanner scanner_;
+    // Risk setup: every risk setting from one mode and the balance (AI or rules).
+    RiskTuner riskTuner_;
+    double riskCheckAt_ = 0;
+    void pollRiskSetup();
+    // A position's chart on the timeframe and bars of the trader that holds it.
+    void openTradeChart(const std::string& symbol);
+    void drawRiskSetup();
     std::optional<bt::ScanResult> scanResult_;
     bool showAuto_ = false;
     bool armAutoOpen_ = false;

@@ -154,6 +154,27 @@ struct AlertSettings {
 };
 double kellyFractionFor(int sizing);
 
+// Risk setup: one choice (how much risk) sets every risk setting of the Auto Trader,
+// the Odds trader and the risk limits from the balance. The AI decides inside the
+// mode's bounds when it is on; built-in rules decide otherwise (or if the AI fails).
+enum class RiskMode { Conservative, Balanced, Aggressive, Gambler };
+
+struct RiskSetupSettings {
+    bool on = false;
+    RiskMode mode = RiskMode::Balanced;
+    bool useAi = true;            // the AI chooses inside the mode's bounds (when the AI is on)
+    double retuneMovePct = 20;    // set again when the balance moves this much
+    double retuneHours = 24;      // and at least this often
+    // The last setup, kept across restarts.
+    double lastAt = 0;            // unix seconds
+    double lastEquity = 0;
+    int lastEnv = -1;
+    int lastMode = -1;
+    std::string lastBy;           // "rules" or the AI's name
+    std::string lastReason;
+    std::vector<std::string> lastChanges;
+};
+
 struct AutopilotSettings {
     Cadence cadence = Cadence::OnCandleClose;
     int everyMinutes = 15;
@@ -177,6 +198,7 @@ struct Config {
     ClaudeSettings claude;
     AutopilotSettings autopilot;
     AutoSettings autoTrade;
+    RiskSetupSettings riskSetup;
     AlertSettings alerts;
     std::string telegramToken;  // runtime only, never written to config.json
 };

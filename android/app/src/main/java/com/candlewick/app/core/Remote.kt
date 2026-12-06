@@ -433,6 +433,9 @@ data class ServerSummary(
     val oddsKeepRunning: Boolean = false,
     val oddsOpen: Int = 0,
     val oddsTaking: Boolean = true,
+    // The risk setup (server 0.10.0 and later): on, and its mode's name.
+    val riskOn: Boolean = false,
+    val riskMode: String = "",
 ) {
     val trading get() = autoRunning || runnerRunning || keepRunning || oddsRunning || oddsKeepRunning
 
@@ -451,7 +454,8 @@ data class ServerSummary(
         // The Odds trader beside the Auto Trader or a strategy.
         val odds = if (oddsRunning && (autoRunning || runnerRunning)) " · Odds trader $oddsOpen open" else ""
         return what + odds + (if (trading && equity > 0) " · equity ${equity.price(2)}" else "") +
-            (if (positions > 0) " · $positions open" else "")
+            (if (positions > 0) " · $positions open" else "") +
+            (if (riskOn && riskMode.isNotEmpty()) " · risk: $riskMode" else "")
     }
 
     companion object {
@@ -460,6 +464,7 @@ data class ServerSummary(
             val auto = s.optJSONObject("auto") ?: JSONObject()
             val runner = s.optJSONObject("runner") ?: JSONObject()
             val odds = s.optJSONObject("odds") ?: JSONObject()
+            val risk = s.optJSONObject("riskSetup") ?: JSONObject()
             return ServerSummary(
                 env = TradeEnv.of(s.optInt("env")),
                 autoRunning = auto.optBoolean("running"),
@@ -476,6 +481,8 @@ data class ServerSummary(
                 oddsKeepRunning = odds.optBoolean("keepRunning"),
                 oddsOpen = odds.optInt("open"),
                 oddsTaking = odds.optBoolean("taking", true),
+                riskOn = risk.optBoolean("on"),
+                riskMode = risk.optString("mode"),
             )
         }
     }

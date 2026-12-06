@@ -625,16 +625,21 @@ void App::drawAutopilotTab() {
     ImGui::BeginDisabled(on);
     auto& l = cfg_.autopilot.limits;
     float iw = 150;
+    if (cfg_.riskSetup.on)
+        ImGui::TextColored(theme::v4(theme::kWarn), "Position, leverage, loss and trade limits are set by the risk setup (%s).",
+                           riskModeName(cfg_.riskSetup.mode));
+    ImGui::BeginDisabled(cfg_.riskSetup.on);
     ImGui::SetNextItemWidth(iw);
     ImGui::InputDouble("Max position (USDT)", &l.maxPositionUsdt, 10, 100, "%.2f");
     ImGui::SetNextItemWidth(iw);
-    ImGui::SliderInt("Max leverage", &l.maxLeverage, 1, 25, "%dx");
+    ImGui::SliderInt("Max leverage", &l.maxLeverage, 1, 100, "%dx");
     ImGui::SetNextItemWidth(iw);
     ImGui::InputDouble("Max loss per trade (% equity)", &l.maxRiskPerTradePct, 0.1, 0.5, "%.2f");
     ImGui::SetNextItemWidth(iw);
     ImGui::InputDouble("Daily loss limit (%)", &l.maxDailyLossPct, 0.5, 1, "%.2f");
     ImGui::SetNextItemWidth(iw);
-    ImGui::SliderInt("Max trades per day", &l.maxTradesPerDay, 1, 50);
+    ImGui::SliderInt("Max trades per day", &l.maxTradesPerDay, 1, 200);
+    ImGui::EndDisabled();
     ImGui::SetNextItemWidth(iw);
     float conf = static_cast<float>(l.minConfidence);
     if (ImGui::SliderFloat("Min confidence", &conf, 0.0f, 1.0f, "%.2f")) l.minConfidence = conf;

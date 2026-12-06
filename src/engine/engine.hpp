@@ -36,6 +36,7 @@
 #include "indicators/odds.hpp"
 #include "market/market_data.hpp"
 #include "trading/paper_broker.hpp"
+#include "trading/risk_setup.hpp"
 
 namespace cw {
 
@@ -126,6 +127,15 @@ private:
     void resumeOddsIfWanted(bool legacy);
     void setWatchSettings(const nlohmann::json& a);
     void pushLimits();  // risk settings to the running traders
+    // Risk setup: every risk setting from one mode and the balance (AI or rules).
+    RiskInputs riskInputs() const;
+    void pollRiskSetup();
+    nlohmann::json riskSetupJson() const;
+    nlohmann::json setRiskSetup(const nlohmann::json& j);
+    // A trade's chart: its symbol, timeframe and bars as the trader that holds it trades
+    // them, with that strategy's trades drawn on it.
+    nlohmann::json openTradeChart(const std::string& symbol);
+    void updateTradeChartTrades(const std::vector<Candle>& c);
     double defaultRiskPct(const bt::Result& r) const;
     void stopAll();
     MarketSnapshot marketSnapshot() const;
@@ -186,6 +196,8 @@ private:
     std::shared_ptr<std::string> aiTest_ = std::make_shared<std::string>();
     std::shared_ptr<std::string> alertTest_ = std::make_shared<std::string>();
     AsyncClaude aiTester_;
+    RiskTuner riskTuner_;
+    double riskCheckAt_ = 0;
 
     // AI answers.
     struct Analysis {
@@ -200,6 +212,20 @@ private:
     AsyncClaude analyst_;
     std::vector<Analysis> analyses_;
     int aiShown_ = -1;  // drawn on the chart (-1 = none)
+    // The strategy of the trade opened from the Trade tab, drawn on its chart.
+    struct TradeChart {
+        bool on = false;
+        std::string symbol;
+        int tfIndex = 5;
+        std::string role;      // "Auto Trader", "Your strategy", "Odds trader"
+        std::string name;      // the strategy
+        std::string bars;      // "Renko 12.5", "" for candles
+        std::string verdict;
+        std::optional<bt::Spec> spec;  // none for the Odds trader (the Odds chart shows its calls)
+        std::string cacheKey;  // the candles its trades were computed on
+        nlohmann::json trades = nlohmann::json::array();
+        std::string summary;
+    } tradeChart_;
     std::string pendingQuestion_, pendingSymbol_, pendingTf_;
     bool pendingStrategy_ = false;
     std::vector<Candle> pendingCandles_;

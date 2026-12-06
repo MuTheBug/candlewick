@@ -237,6 +237,24 @@ Config loadConfig() {
                 if (w.contains("dailyLossPct") && w["dailyLossPct"].is_number()) watchDailyLoss = w["dailyLossPct"].get<double>();
             }
         }
+        if (j.contains("riskSetup") && j["riskSetup"].is_object()) {
+            const auto& r = j["riskSetup"];
+            auto& R = c.riskSetup;
+            R.on = r.value("on", false);
+            R.mode = static_cast<RiskMode>(std::clamp(r.value("mode", 1), 0, 3));
+            R.useAi = r.value("useAi", true);
+            R.retuneMovePct = std::clamp(r.value("retuneMovePct", 20.0), 5.0, 90.0);
+            R.retuneHours = std::clamp(r.value("retuneHours", 24.0), 1.0, 720.0);
+            R.lastAt = r.value("lastAt", 0.0);
+            R.lastEquity = r.value("lastEquity", 0.0);
+            R.lastEnv = r.value("lastEnv", -1);
+            R.lastMode = r.value("lastMode", -1);
+            R.lastBy = r.value("lastBy", std::string());
+            R.lastReason = r.value("lastReason", std::string());
+            if (r.contains("lastChanges") && r["lastChanges"].is_array())
+                for (const auto& x : r["lastChanges"])
+                    if (x.is_string()) R.lastChanges.push_back(x.get<std::string>());
+        }
         if (j.contains("alerts")) {
             const auto& al = j["alerts"];
             c.alerts.telegramChatId = al.value("telegramChatId", std::string());
@@ -367,6 +385,19 @@ std::string serializeConfig(const Config& c) {
                         {"maxTotalRiskPct", t.watch.maxTotalRiskPct},
                         {"maxSideRiskPct", t.watch.maxSideRiskPct},
                         {"dailyLossPct", t.watch.dailyLossPct}}}};
+    const auto& R = c.riskSetup;
+    j["riskSetup"] = {{"on", R.on},
+                      {"mode", static_cast<int>(R.mode)},
+                      {"useAi", R.useAi},
+                      {"retuneMovePct", R.retuneMovePct},
+                      {"retuneHours", R.retuneHours},
+                      {"lastAt", R.lastAt},
+                      {"lastEquity", R.lastEquity},
+                      {"lastEnv", R.lastEnv},
+                      {"lastMode", R.lastMode},
+                      {"lastBy", R.lastBy},
+                      {"lastReason", R.lastReason},
+                      {"lastChanges", R.lastChanges}};
     j["alerts"] = {{"telegramChatId", c.alerts.telegramChatId},
                    {"trades", c.alerts.trades},
                    {"problems", c.alerts.problems},

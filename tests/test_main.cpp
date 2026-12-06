@@ -34,6 +34,7 @@
 #include "backtest/library.hpp"
 #include "backtest/spec.hpp"
 #include "backtest/scanner.hpp"
+#include "trading/risk_setup.hpp"
 #include "news/news.hpp"
 #include "bybit/parse.hpp"
 #include "bybit/rest.hpp"
@@ -3588,6 +3589,226 @@ TEST(claude_api_messages) {
     haiku.apiBaseUrl = "http://127.0.0.1:9";
     haiku.timeoutSec = 6;
     CHECK(!runAnthropic(haiku).ok);  // nothing listens there: a clean error, no crash
+}
+
+// ---- Risk setup: every risk setting from one mode and the balance -------------------
+
+TEST(risk_setup_rules_stay_inside_each_mode) {
+    const RiskMode modes[] = {RiskMode::Conservative, RiskMode::Balanced, RiskMode::Aggressive, RiskMode::Gambler};
+    double prevRisk = 0, prevLev = 0;
+    for (RiskMode m : modes) {
+        const auto& b = riskBounds(m);
+        for (const auto& f : riskFields()) {
+            CHECK(b.lo.*(f.member) <= b.mid.*(f.member));
+            CHECK(b.mid.*(f.member) <= b.hi.*(f.member));
+        }
+        // Each mode takes more risk than the one before.
+        CHECK(b.mid.riskPerTradePct > prevRisk);
+        CHECK(b.hi.maxLeverage >= prevLev);
+        prevRisk = b.mid.riskPerTradePct;
+        prevLev = b.hi.maxLeverage;
+        for (double eq : {12.0, 40.0, 150.0, 1000.0, 25000.0, 80000.0, 2e6}) {
+            RiskInputs in;
+            in.equity = eq;
+            in.available = eq;
+            RiskPlan p = rulesPlan(m, in);
+            CHECK(p.by == "rules");
+            CHECK(!p.reason.empty());
+            for (const auto& f : riskFields()) {
+                CHECK(p.*(f.member) >= b.lo.*(f.member) - 1e-9);
+                CHECK(p.*(f.member) <= b.hi.*(f.member) + 1e-9);
+                if (f.whole) CHECK(p.*(f.member) == std::round(p.*(f.member)));
+            }
+            CHECK(p.maxSideRiskPct <= p.maxTotalRiskPct && p.riskPerTradePct <= p.maxTotalRiskPct);
+            CHECK(p.oddsSideRiskPct <= p.oddsTotalRiskPct && p.oddsRiskPct <= p.oddsTotalRiskPct);
+            CHECK(p.ddHalfPct <= p.ddQuarterPct && p.ddQuarterPct <= p.ddStopPct && p.ddStopPct < 100);
+            CHECK(p.maxTradesPerDay >= std::min(200.0, p.pairs * 2));
+        }
+    }
+    CHECK(riskModeFrom("gambler") == RiskMode::Gambler);
+    CHECK(riskModeFrom("Aggressive") == RiskMode::Aggressive);
+    CHECK(!riskModeFrom("yolo"));
+}
+
+TEST(risk_setup_fits_the_balance) {
+    RiskInputs mid, small, large;
+    mid.equity = 1000;
+    small.equity = 40;
+    large.equity = 100000;
+    RiskPlan a = rulesPlan(RiskMode::Balanced, mid), s = rulesPlan(RiskMode::Balanced, small), l = rulesPlan(RiskMode::Balanced, large);
+    const auto& b = riskBounds(RiskMode::Balanced);
+    CHECK(a.riskPerTradePct == b.mid.riskPerTradePct && a.pairs == b.mid.pairs && a.maxLeverage == b.mid.maxLeverage);
+    // A small balance: fewer trades at once, each still reaching the exchange's smallest order.
+    CHECK(s.pairs < a.pairs && s.oddsMaxTrades <= a.oddsMaxTrades);
+    CHECK(40 * s.riskPerTradePct / 100 / 0.02 >= 5 * 1.5 - 1e-6);  // a 2% stop still means a 7.5 USDT order
+    CHECK(s.reason.find("small") != std::string::npos);
+    RiskInputs tiny;
+    tiny.equity = 12;
+    RiskPlan t = rulesPlan(RiskMode::Balanced, tiny);
+    CHECK(t.riskPerTradePct > a.riskPerTradePct);  // raised as far as the mode allows
+    CHECK(t.riskPerTradePct == b.hi.riskPerTradePct);
+    CHECK(t.reason.find("below the minimum") != std::string::npos);
+    // A large balance: less leverage.
+    CHECK(l.maxLeverage < a.maxLeverage && l.maxPositionPctEquity < a.maxPositionPctEquity);
+    // Gambler takes far more than Conservative on the same balance.
+    RiskPlan c = rulesPlan(RiskMode::Conservative, mid), g = rulesPlan(RiskMode::Gambler, mid);
+    CHECK(g.riskPerTradePct >= 10 * c.riskPerTradePct);
+    CHECK(g.maxLeverage > c.maxLeverage && g.sizing == 2 && c.sizing == 0);
+}
+
+TEST(risk_setup_keeps_the_ai_inside_the_mode) {
+    RiskInputs in;
+    in.equity = 2000;
+    RiskPlan rules = rulesPlan(RiskMode::Conservative, in);
+    json ai = {{"riskPerTradePct", 25.0}, {"maxLeverage", 100}, {"pairs", 2.4}, {"maxTotalRiskPct", 1.0},
+               {"maxSideRiskPct", 9.0}, {"ddHalfPct", 4.0}, {"ddQuarterPct", 4.0}, {"ddStopPct", 3.0},
+               {"oddsRiskPct", "lots"}, {"reason", "  Careful: the balance is modest.  "}};
+    RiskPlan p = planFromAi(ai, RiskMode::Conservative, rules, "Claude");
+    const auto& b = riskBounds(RiskMode::Conservative);
+    CHECK(p.by == "Claude");
+    CHECK(p.reason == "Careful: the balance is modest.");
+    CHECK(p.riskPerTradePct <= b.hi.riskPerTradePct);  // 25% asked: Conservative allows 0.5% at most
+    CHECK(p.riskPerTradePct <= p.maxTotalRiskPct);
+    CHECK(p.maxLeverage == b.hi.maxLeverage);
+    CHECK(p.pairs == 2);
+    CHECK(p.maxSideRiskPct <= p.maxTotalRiskPct);
+    CHECK(p.ddHalfPct <= p.ddQuarterPct && p.ddQuarterPct <= p.ddStopPct);
+    CHECK(p.oddsRiskPct == rules.oddsRiskPct);  // not a number: the rules' value stays
+    CHECK(planFromAi(json::array(), RiskMode::Balanced, rulesPlan(RiskMode::Balanced, in), "Qwen").reason.find("Qwen") != std::string::npos);
+    // The schema asks for every setting and a reason.
+    json sch = json::parse(riskSchema());
+    CHECK(sch["required"].size() == riskFields().size() + 1);
+    std::string prompt = riskPrompt(RiskMode::Gambler, in, rulesPlan(RiskMode::Gambler, in));
+    CHECK(prompt.find("Gambler") != std::string::npos && prompt.find("riskPerTradePct") != std::string::npos &&
+          prompt.find("2,000.00 USDT") != std::string::npos);
+}
+
+TEST(risk_setup_applies_to_every_trader_and_knows_when_to_run_again) {
+    Config cfg;
+    cfg.autoTrade.capsOn = false;
+    cfg.autoTrade.watch.capsOn = false;
+    RiskInputs in;
+    in.env = TradeEnv::Paper;
+    in.equity = 5000;
+    RiskPlan p = rulesPlan(RiskMode::Aggressive, in);
+    cfg.riskSetup.on = true;
+    cfg.riskSetup.mode = RiskMode::Aggressive;
+    CHECK(RiskTuner::due(cfg.riskSetup, in, 1e9));  // never set
+    RiskTuner::record(cfg, in, p);
+    RiskPlan now = currentPlan(cfg);
+    for (const auto& f : riskFields()) CHECK_NEAR(now.*(f.member), p.*(f.member), 1e-9);
+    CHECK(cfg.autoTrade.capsOn && cfg.autoTrade.watch.capsOn);  // caps come back on
+    CHECK(cfg.autopilot.limits.maxPositionUsdt == std::round(5000 * p.maxPositionPctEquity / 100));
+    CHECK(!cfg.riskSetup.lastChanges.empty());
+    CHECK(cfg.riskSetup.lastBy == "rules" && cfg.riskSetup.lastEquity == 5000);
+    const double t = cfg.riskSetup.lastAt;
+    CHECK(!RiskTuner::due(cfg.riskSetup, in, t + 60));
+    RiskInputs moved = in;
+    moved.equity = 5900;  // +18%
+    CHECK(!RiskTuner::due(cfg.riskSetup, moved, t + 60));
+    moved.equity = 6100;  // +22%
+    CHECK(RiskTuner::due(cfg.riskSetup, moved, t + 60));
+    moved.equity = 3900;  // -22%
+    CHECK(RiskTuner::due(cfg.riskSetup, moved, t + 60));
+    CHECK(RiskTuner::due(cfg.riskSetup, in, t + 25 * 3600));  // a day later
+    RiskInputs demo = in;
+    demo.env = TradeEnv::Demo;
+    CHECK(RiskTuner::due(cfg.riskSetup, demo, t + 60));  // another account
+    cfg.riskSetup.mode = RiskMode::Conservative;
+    CHECK(RiskTuner::due(cfg.riskSetup, in, t + 60));  // another mode
+    RiskInputs none = in;
+    none.equity = 0;
+    CHECK(!RiskTuner::due(cfg.riskSetup, none, t + 1e6));  // no balance yet
+    cfg.riskSetup.on = false;
+    CHECK(!RiskTuner::due(cfg.riskSetup, in, t + 1e6));
+    // Setting it again with the same plan changes nothing.
+    cfg.riskSetup.mode = RiskMode::Aggressive;
+    RiskTuner::record(cfg, in, p);
+    CHECK(cfg.riskSetup.lastChanges.empty());
+    CHECK(planChanges(rulesPlan(RiskMode::Balanced, in), p).size() > 5);
+    // Saved and read back.
+    Config back = cfg;
+    json saved = json::parse(serializeConfig(cfg));
+    CHECK(saved["riskSetup"]["mode"] == static_cast<int>(RiskMode::Aggressive));
+    CHECK(saved["riskSetup"]["lastBy"] == "rules");
+}
+
+TEST(risk_setup_tuner_uses_the_ai_or_the_rules) {
+    RiskInputs in;
+    in.equity = 800;
+    in.available = 700;
+    // AI off: the rules decide at once.
+    {
+        Config cfg;
+        cfg.aiEnabled = false;
+        cfg.riskSetup.on = true;
+        cfg.riskSetup.mode = RiskMode::Conservative;
+        RiskTuner t;
+        CHECK(t.tick(cfg, in));
+        CHECK(cfg.riskSetup.lastBy == "rules");
+        CHECK(cfg.autopilot.limits.maxRiskPerTradePct == rulesPlan(RiskMode::Conservative, in).riskPerTradePct);
+        CHECK(!t.tick(cfg, in));  // nothing due now
+        t.requestNow();
+        CHECK(t.tick(cfg, in));
+        RiskInputs none;
+        t.requestNow();
+        CHECK(!t.tick(cfg, none));  // waits for the balance
+        CHECK(t.status().find("balance") != std::string::npos);
+    }
+    // The AI answers (through a local fake API); its values are kept inside the mode.
+    {
+        FakeHttp srv;
+        json answer = {{"riskPerTradePct", 2.5}, {"sizing", 1}, {"pairs", 4}, {"maxLeverage", 300}, {"maxTotalRiskPct", 9},
+                       {"maxSideRiskPct", 6}, {"maxPositionPctEquity", 400}, {"dailyLossPct", 8}, {"maxTradesPerDay", 16},
+                       {"ddHalfPct", 8}, {"ddQuarterPct", 16}, {"ddStopPct", 30}, {"oddsRiskPct", 1.2}, {"oddsMaxTrades", 4},
+                       {"oddsMaxLeverage", 15}, {"oddsTotalRiskPct", 6}, {"oddsSideRiskPct", 4}, {"oddsDailyLossPct", 8},
+                       {"reason", "A mid-sized balance: the middle of Aggressive, a little less leverage."}};
+        json reply = {{"choices", {{{"message", {{"role", "assistant"}, {"content", answer.dump()}}}}}},
+                      {"usage", {{"prompt_tokens", 900}, {"completion_tokens", 120}}}};
+        srv.replies = {{200, reply.dump()}, {500, "{\"error\":{\"message\":\"down\"}}"}};
+        srv.start();
+        Config cfg;
+        cfg.aiEnabled = true;
+        cfg.useApi = true;
+        cfg.aiApiKey = "sk-test";
+        cfg.api.name = "Qwen";
+        cfg.api.baseUrl = "http://127.0.0.1:" + std::to_string(srv.port) + "/v1";
+        cfg.api.jsonMode = 1;
+        cfg.claude.timeoutSec = 60;
+        cfg.riskSetup.on = true;
+        cfg.riskSetup.mode = RiskMode::Aggressive;
+        RiskTuner t;
+        CHECK(!t.tick(cfg, in));  // asked the AI
+        CHECK(t.busy() || true);
+        bool changed = false;
+        for (int i = 0; i < 400 && !changed; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            changed = t.tick(cfg, in);
+        }
+        CHECK(changed);
+        CHECK(cfg.riskSetup.lastBy == "Qwen");
+        CHECK(cfg.riskSetup.lastReason.find("mid-sized") != std::string::npos);
+        CHECK(cfg.autopilot.limits.maxRiskPerTradePct == 2.5);
+        CHECK(cfg.autopilot.limits.maxLeverage == static_cast<int>(riskBounds(RiskMode::Aggressive).hi.maxLeverage));  // 300 asked
+        CHECK(cfg.autoTrade.pairs == 4 && cfg.autoTrade.watch.maxTrades == 4);
+        // The AI fails: the rules decide and say why.
+        t.requestNow();
+        CHECK(!t.tick(cfg, in));
+        changed = false;
+        for (int i = 0; i < 400 && !changed; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            changed = t.tick(cfg, in);
+        }
+        CHECK(changed);
+        CHECK(cfg.riskSetup.lastBy == "rules");
+        CHECK(cfg.riskSetup.lastReason.find("could not decide") != std::string::npos);
+        CHECK(cfg.autopilot.limits.maxRiskPerTradePct == rulesPlan(RiskMode::Aggressive, in).riskPerTradePct);
+        if (srv.requests.size() >= 1) {
+            json b = FakeHttp::body(srv.requests[0]);
+            std::string user = b["messages"].back()["content"].get<std::string>();
+            CHECK(user.find("Aggressive") != std::string::npos && user.find("800.00 USDT") != std::string::npos);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

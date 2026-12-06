@@ -5,9 +5,9 @@ the same C++ trading engine as the desktop app (backtester, luck checks, risk ma
 Bybit brokers, watchdog) and a native Kotlin + Jetpack Compose interface designed for touch. It can
 also run everything on your own VPS, with the phone as its screen and remote control (below).
 
-![The Odds trader in its own tab: running on Paper with 1 of 3 trades open; how it trades (your 10 markets on 1h, 0.50% risk each, max leverage 10x, join open calls, caps on); its watched markets with XRPUSDT in a long on an open LONG 87% call, and its log; the Odds chart; and the order ticket saying why an order was not placed](docs/screenshots.png)
+![The risk setup in the Auto tab, Aggressive chosen of the four modes and set by the built-in rules for the paper balance; a tapped ETHUSDT position (one of the Odds trader's markets) opening on the Odds chart on 1h with the strip naming the Odds trader; the Odds trader in its own tab, running on Paper; its settings; and its watched markets with XRPUSDT in a long on an open LONG 87% call](docs/screenshots.png)
 
-<sub>Rendered by the screenshot test. The 1h Odds chart is real BTCUSDT history (Binance futures), shifted in time so that the last bar is today; everything else, the Odds trader's ten markets included, is simulated market data.</sub>
+<sub>Rendered by the screenshot test. All market data is simulated.</sub>
 
 > **Read this first.** Candlewick can place real orders with real money. Crypto futures are
 > leveraged and volatile, and no backtest or AI can predict markets. Start on **Paper**, then Bybit
@@ -35,7 +35,8 @@ Six tabs at the bottom (Markets, Chart, Trade, Lab, Auto and Odds), settings beh
 - **Trade**: Paper, Bybit Demo, Testnet and Live accounts. An order ticket with market and limit
   orders, size in USDT with quick percentages, leverage, stop-loss and take-profit presets and the
   margin, fee and loss at the stop shown before you send. Positions with close and edit-stops,
-  open orders, your fills and the live order book. Switching to Live, and starting trading with
+  open orders, your fills and the live order book. **Tap a position** to open its chart with the
+  settings of the trader that holds it (see [Tap a position to see its strategy](#tap-a-position-to-see-its-strategy)). Switching to Live, and starting trading with
   real money, is one tap on a clear red button in a confirmation (no typing); Live orders ask for
   confirmation too. The ticket stays open until the order is filled (or placed, for a limit order) and
   says **Not placed** with the reason when it is refused, for example **insufficient margin**, so an
@@ -55,7 +56,8 @@ Six tabs at the bottom (Markets, Chart, Trade, Lab, Auto and Odds), settings beh
   limits, the watchdog and the three modes (Rules, Rules + AI check, AI decides). It keeps running
   with the screen off: a notification shows what it is doing and has a **Stop** button. **Caps**
   switches its open-risk caps and daily loss limit on or off, and risk per trade goes up to 100%
-  (with a warning above 5%).
+  (with a warning above 5%). The **Risk setup** at the top of the tab sets all of that for you
+  (below). Searching every timeframe and bar type at once no longer runs the phone out of memory.
 - **Odds** (the Odds trader, below): a trader of its own that reads the Odds chart of many markets and
   trades their calls, with its own start and stop, risk, caps and log.
 - **Ask AI** (on the chart): an analysis of the chart, or a strategy with past example trades that
@@ -405,6 +407,52 @@ nothing promises that the next call comes true. An Odds watch started with 0.8.0
 Odds trader. On a VPS the Odds tab needs server 0.9.0 or later (0.9.1 to move it there with your
 setup); it offers the update command when the server is older.
 
+## Risk setup
+
+![The risk setup in the Auto tab: on, Aggressive chosen of the four modes, set by the built-in rules for the paper balance, with the reason and the settings it changed](app/screens/42_risk_setup.png)
+
+At the top of the **Auto** tab, **Decide every risk setting for me** lets one choice set every risk
+setting for the balance you have: **Conservative**, **Balanced**, **Aggressive** or **Gambler**.
+The mode decides the Auto Trader's risk per trade, Kelly fraction, pairs at once, max leverage,
+open-risk caps, position size cap, daily loss limit, trades per day and drawdown steps, and the Odds
+trader's risk per trade, trades at once, leverage, caps and daily loss limit. Each mode has bounds
+no setting may leave:
+
+| Mode | Risk per trade | Max leverage | Built-in rules choose (for 10,000 USDT) |
+|---|---|---|---|
+| Conservative | 0.1-0.5% | 1-3x | 0.3% a trade, 3x, 2 pairs at once |
+| Balanced | 0.5-1% | 2-10x | 0.75%, 5x, 3 pairs |
+| Aggressive | 1-3% | 5-25x | 2%, 20x, 5 pairs |
+| Gambler | 5-20% | 20-100x | 8%, 50x, 8 pairs |
+
+With AI on, **Let the AI choose inside the mode** has the AI pick each setting inside those bounds
+from your balance, free margin, open trades, drawdown and today's result, and say why. With AI off,
+without a key or when the AI fails, built-in rules choose: the middle of the mode fitted to the
+balance (a small balance trades fewer pairs at once with the risk the exchange's minimum order
+needs; a large one uses less leverage and a smaller position cap). The box under the modes says who
+set what, when, for which balance and why, and lists every change and every setting with its bounds.
+
+It sets them again when the balance moves 20%, once a day, when you change the mode and when you
+switch accounts, and running traders take the new settings at once. **Set it again now** does it at
+once. While it is on, the settings it decides are shown in the Auto tab, the Odds tab and Settings >
+Risk limits but cannot be edited; turn it off to set them yourself (they stay as it left them).
+Gambler can lose most of the balance in a few trades: use it only with money you can lose. On a VPS
+it needs server 0.10.0 or later.
+
+## Tap a position to see its strategy
+
+![A position on a market the Odds trader trades, tapped in the Trade tab: the Chart tab opens on that market with the Odds chart on the Odds trader's 1h and a strip naming the Odds trader](app/screens/43_trade_opens_its_chart.png)
+
+In the **Trade** tab, tap a position (the chart icon next to the symbol) and the **Chart** tab opens
+on that market with the settings of the trader that holds it. A position of the Odds trader opens the
+Odds chart on the Odds trader's timeframe. A position of the Auto Trader, or one of your pinned
+strategies, opens on the timeframe and bars that strategy trades: candles, Heikin-Ashi, Renko with
+the box it keeps, equal-volume or pulse candles, or the Compass, Tide, Proof or Odds chart whose
+calls it trades. A strip above the chart names the trader and the strategy and says how the strategy
+did on the loaded bars, whose backtest trades are drawn on the chart; tap it for the scan's verdict,
+and its × to go back to your own chart. A position no trader holds opens its market's chart as
+before.
+
 ## When Buy or Sell says the balance is zero
 
 The order ticket shows **available 0.00 USDT** when the account you are on has nothing it can trade
@@ -437,7 +485,7 @@ Isolated-margin accounts are read from the USDT balance, the only margin there.
 **When the VPS server is older than the app**, the bar at the top says so, and Settings > Run on my VPS
 shows the command that updates it (`cd candlewick && git pull && sudo sh server/install.sh`), with a
 copy button. Until then, charts the server does not have yet (Compass needs 0.6.0, Odds 0.7.0) say "update VPS" in
-the chart menu instead of switching to another chart, and the Odds tab needs 0.9.0. Server 0.9.1 also
+the chart menu instead of switching to another chart, the Odds tab needs 0.9.0 and the risk setup 0.10.0. Server 0.9.1 also
 takes the Odds trader over when the setup moves there (and hands it back), puts it in the VPS
 notification's status line, and stops it with the notification's **Stop trading on the VPS**.
 

@@ -60,6 +60,7 @@ import com.candlewick.app.ui.components.GhostButton
 import com.candlewick.app.ui.components.CAP_STEPS
 import com.candlewick.app.ui.components.Panel
 import com.candlewick.app.ui.components.PctStepper
+import com.candlewick.app.ui.components.pctStep
 import com.candlewick.app.ui.components.RISK_STEPS
 import com.candlewick.app.ui.components.RiskWarning
 import com.candlewick.app.ui.components.Pill
@@ -173,6 +174,9 @@ fun AutoScreen(state: AppState, onStart: () -> Unit, beforeTrading: (() -> Unit)
             }
         }
 
+        // ---- risk setup: every risk setting from one mode and the balance
+        item(key = "riskSetup") { RiskSetupPanel(state) }
+
         // ---- settings
         item {
             Panel {
@@ -243,11 +247,23 @@ fun AutoScreen(state: AppState, onStart: () -> Unit, beforeTrading: (() -> Unit)
                             for (i in 3..10) Chip(TIMEFRAMES[i], a.optInt("tf", 5) == i, { setAuto("tf", i) })
                         }
                         SectionTitle("Pairs")
-                        Stepper("Pairs to trade", a.optInt("pairs", 3), 1..10, { setAuto("pairs", it) })
+                        if (riskSetupOn(settings)) LockedRow("Pairs to trade", a.optInt("pairs", 3).toString())
+                        else Stepper("Pairs to trade", a.optInt("pairs", 3), 1..12, { setAuto("pairs", it) })
                         Stepper("Pairs to scan", a.optInt("universe", 20), 5..60, { setAuto("universe", it) }, subtitle = "The most traded USDT perpetuals")
                         Stepper("Rescan every", a.optDouble("rescanHours", 24.0).toInt(), 2..168, { setAuto("rescanHours", it.toDouble()) },
                             format = { "${it}h" })
                         SectionTitle("Risk")
+                        if (riskSetupOn(settings)) {
+                            RiskSetByNote(riskSetupMode(settings))
+                            LockedRow("Sizing", when (a.optInt("sizing", 0)) { 0 -> "1/4 Kelly"; 1 -> "1/2 Kelly"; else -> "full Kelly" })
+                            LockedRow("Pairs at once", a.optInt("pairs", 3).toString())
+                            LockedRow("Max risk per trade", pctStep(limits.optDouble("maxRiskPerTradePct", 1.0)))
+                            LockedRow("Max leverage", "${limits.optInt("maxLeverage", 3)}x")
+                            LockedRow("Open risk, all pairs / one side", pctStep(a.optDouble("maxTotalRiskPct", 3.0)) + " / " +
+                                pctStep(a.optDouble("maxSameSideRiskPct", 2.0)))
+                            LockedRow("Daily loss limit", pctStep(limits.optDouble("maxDailyLossPct", 3.0)))
+                            LockedRow("Stop at drawdown", pctStep(a.optDouble("ddStop", 20.0)))
+                        } else {
                         Segmented(listOf(0, 1, 2), a.optInt("sizing", 0), { when (it) { 0 -> "Careful"; 1 -> "Balanced"; else -> "Bold" } },
                             { setAuto("sizing", it) }, Modifier.fillMaxWidth())
                         Text("Risk per trade = 1/4, 1/2 or full Kelly of the backtest, always capped below.", color = Palette.Dim,
@@ -271,6 +287,7 @@ fun AutoScreen(state: AppState, onStart: () -> Unit, beforeTrading: (() -> Unit)
                                 color = Palette.Down, style = MaterialTheme.typography.bodySmall)
                         }
                         Stepper("Stop at drawdown", a.optDouble("ddStop", 20.0).toInt(), 5..60, { setAuto("ddStop", it.toDouble()) }, format = { "$it%" })
+                        }
                         SwitchRow("Watchdog", a.optBoolean("watchdog", true), { setAuto("watchdog", it) },
                             subtitle = "Pause a pair that does clearly worse than its backtest")
                         if (aiOn) {

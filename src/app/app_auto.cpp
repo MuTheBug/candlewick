@@ -168,6 +168,9 @@ void App::drawAutoWindow() {
         ImGui::PopStyleColor();
     }
 
+    // ---- Risk setup (one choice sets every risk setting) ----
+    drawRiskSetup();
+
     // ---- Settings ----
     if (devScanStarted_) ImGui::SetNextItemOpen(false, ImGuiCond_Always);  // dev screenshots: room for the results
     if (ImGui::CollapsingHeader("Settings", running ? 0 : ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -290,6 +293,11 @@ void App::drawAutoWindow() {
         if (ImGui::SliderFloat("Rescan every (h)", &rescan, 1, 168, "%.0f")) a.rescanHours = rescan;
 
         ImGui::SeparatorText("Money and risk (from your account balance)");
+        const bool riskSet = cfg_.riskSetup.on;
+        if (riskSet)
+            wrappedColored(theme::kWarn, std::string("Set by the risk setup (") + riskModeName(cfg_.riskSetup.mode) +
+                                             "). Turn it off above to change these yourself.");
+        ImGui::BeginDisabled(riskSet);
         ImGui::SetNextItemWidth(260);
         ImGui::Combo("Position sizing", &a.sizing, kSizing, 3);
         if (ImGui::IsItemHovered())
@@ -307,7 +315,7 @@ void App::drawAutoWindow() {
             ImGui::SetTooltip("Most coins move with Bitcoin, so three longs are close to one big bet.\n"
                               "This caps the risk of all longs together (and of all shorts).");
         ImGui::SetNextItemWidth(w);
-        ImGui::SliderInt("Max leverage", &lim.maxLeverage, 1, 25, "%dx");
+        ImGui::SliderInt("Max leverage", &lim.maxLeverage, 1, 100, "%dx");
         ImGui::SetNextItemWidth(w);
         ImGui::InputDouble("Max position (% of equity)", &a.maxPositionPctEquity, 10, 50, "%.0f");
         ImGui::SetNextItemWidth(w);
@@ -337,6 +345,7 @@ void App::drawAutoWindow() {
         a.maxPositionPctEquity = std::clamp(a.maxPositionPctEquity, 1.0, 5000.0);
         lim.maxDailyLossPct = std::clamp(lim.maxDailyLossPct, 0.1, 100.0);
         ImGui::TextDisabled("These limits are shared with the AI autopilot. Leverage is only used as far as a position needs it.");
+        ImGui::EndDisabled();  // set by the risk setup
         ImGui::EndDisabled();
     }
 
@@ -509,6 +518,74 @@ void App::drawAutoWindow() {
     ImGui::End();
 }
 
+void App::drawRiskSetup() {
+    auto& R = cfg_.riskSetup;
+    if (!ImGui::CollapsingHeader(R.on ? (std::string("Risk setup: ") + riskModeName(R.mode) + " (sets every risk setting)###risk").c_str()
+                                      : "Risk setup: off (you set the risk yourself)###risk",
+                                 ImGuiTreeNodeFlags_DefaultOpen))
+        return;
+    ImGui::PushID("risk");
+    bool changed = false;
+    if (ImGui::Checkbox("Let the risk setup decide every risk setting from the balance", &R.on)) {
+        changed = true;
+        if (R.on) riskTuner_.requestNow();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Risk per trade, sizing, pairs and trades at once, leverage, open risk caps, daily loss limit,\n"
+                          "drawdown steps and the Odds trader's risk: all chosen for the balance, again when it moves\n"
+                          "20%%, at least once a day, and when you change the mode or the account.");
+    const RiskMode modes[] = {RiskMode::Conservative, RiskMode::Balanced, RiskMode::Aggressive, RiskMode::Gambler};
+    for (RiskMode m : modes) {
+        ImGui::SameLine();
+        if (m == RiskMode::Conservative) ImGui::NewLine();
+        const bool sel = R.mode == m;
+        if (m == RiskMode::Gambler) ImGui::PushStyleColor(ImGuiCol_Text, theme::v4(IM_COL32(240, 120, 100, 255)));
+        if (ImGui::RadioButton(riskModeName(m), sel) && !sel) {
+            R.mode = m;
+            changed = true;
+            if (R.on) riskTuner_.requestNow();
+        }
+        if (m == RiskMode::Gambler) ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", riskModeBlurb(m).c_str());
+    }
+    ImGui::TextDisabled("%s", riskModeBlurb(R.mode).c_str());
+    ImGui::BeginDisabled(!cfg_.aiEnabled);
+    if (ImGui::Checkbox(("Let " + aiName(cfg_) + " choose inside the mode (otherwise built-in rules)").c_str(), &R.useAi)) {
+        changed = true;
+        if (R.on) riskTuner_.requestNow();
+    }
+    ImGui::EndDisabled();
+    if (!cfg_.aiEnabled) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("(AI is off: the rules decide)");
+    }
+    if (R.mode == RiskMode::Gambler)
+        wrappedColored(IM_COL32(230, 90, 80, 255), "Gambler risks 5-20% of the balance per trade with up to 100x leverage. A few losses in "
+                                                   "a row can take most of the account. Use it only with money you can lose.");
+    if (R.on) {
+        ImGui::BeginDisabled(riskTuner_.busy());
+        if (ImGui::Button("Set it now")) riskTuner_.requestNow();
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        std::string status = riskTuner_.status();
+        if (!status.empty()) ImGui::TextWrapped("%s", status.c_str());
+        if (R.lastAt > 0) {
+            ImGui::TextWrapped("Last set %s for %s USDT by %s: %s", fmtTime(R.lastAt).c_str(), fmt(R.lastEquity, 2).c_str(),
+                               R.lastBy.c_str(), R.lastReason.c_str());
+            if (!R.lastChanges.empty() && ImGui::TreeNode(("What changed (" + std::to_string(R.lastChanges.size()) + ")").c_str())) {
+                for (const auto& c : R.lastChanges) ImGui::BulletText("%s", c.c_str());
+                ImGui::TreePop();
+            }
+        }
+    }
+    if (changed) {
+        saveConfig(cfg_);
+        savedConfig_ = serializeConfig(cfg_);
+        riskCheckAt_ = 0;
+    }
+    ImGui::PopID();
+}
+
 void App::drawOddsWatch() {
     auto& w = cfg_.autoTrade.watch;
     if (odds_ && !odds_->running() && odds_->finished()) {
@@ -569,6 +646,10 @@ void App::drawOddsWatch() {
     }
     ImGui::SameLine();
     ImGui::TextDisabled("(measured on 15m and 1h; on 4h its calls barely paid)");
+    if (cfg_.riskSetup.on)
+        wrappedColored(theme::kWarn, std::string("Trades at once, risk, leverage and caps are set by the risk setup (") +
+                                         riskModeName(cfg_.riskSetup.mode) + ").");
+    ImGui::BeginDisabled(cfg_.riskSetup.on);
     ImGui::SetNextItemWidth(wid);
     ImGui::SliderInt("Trades at once", &w.maxTrades, 1, 20);
     ImGui::SameLine(0, 24);
@@ -576,8 +657,10 @@ void App::drawOddsWatch() {
     ImGui::InputDouble("Risk per trade (% of equity)", &w.riskPct, 0.25, 1, "%.2f");
     ImGui::SetNextItemWidth(wid);
     ImGui::SliderInt("Max leverage", &w.maxLeverage, 1, 100, "%dx");
+    ImGui::EndDisabled();
     ImGui::SameLine(0, 24);
     ImGui::Checkbox("Join open calls (while 70% of their move is left)", &w.joinOpen);
+    ImGui::BeginDisabled(cfg_.riskSetup.on);
     ImGui::Checkbox("Caps", &w.capsOn);
     if (w.capsOn) {
         ImGui::SameLine();
@@ -593,6 +676,7 @@ void App::drawOddsWatch() {
         ImGui::SameLine();
         ImGui::TextColored(theme::v4(bad), "OFF: no limit on open risk, no daily loss limit");
     }
+    ImGui::EndDisabled();
     w.count = std::clamp(w.count, 1, 50);
     w.maxTrades = std::clamp(w.maxTrades, 1, 20);
     w.riskPct = std::clamp(w.riskPct, 0.05, 100.0);

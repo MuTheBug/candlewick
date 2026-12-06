@@ -91,6 +91,9 @@ class BalanceHelpTest {
         // Moving the Odds trader to the VPS and back came with 0.9.1.
         assertTrue(ServerVersion.older("0.9.0", ServerVersion.MOVE_ODDS))
         assertTrue(!ServerVersion.older("0.9.1", ServerVersion.MOVE_ODDS))
+        // The risk setup and trade charts came with 0.10.0 (0.10 after 0.9: compared as numbers).
+        assertTrue(ServerVersion.older("0.9.1", ServerVersion.RISK_SETUP))
+        assertTrue(!ServerVersion.older("0.10.0", ServerVersion.RISK_SETUP))
     }
 
     @Test

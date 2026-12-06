@@ -281,6 +281,8 @@ fun ChartScreen(
             android.widget.Toast.makeText(context, "Summary hidden. The eye button above the chart shows it again.",
                 android.widget.Toast.LENGTH_SHORT).show()
         }
+        // ---- the strategy of the trade opened from the Trade tab
+        frame?.strategy?.let { StrategyStrip(it) }
         // ---- Proof chart: the state now and the chart's own record
         if (type == ChartType.Proof && showSummary) ProofStrip(frame, onHide = hideSummary, onAuto = onAutoTrade) { sheet = "proof" }
         // ---- Pulse chart: what one candle means, whether moves continue here, the forming candle
@@ -321,6 +323,29 @@ fun ChartScreen(
         "tide" -> TideSheet(frame) { sheet = null }
         "compass" -> CompassSheet(frame) { sheet = null }
         "odds" -> OddsSheet(frame) { sheet = null }
+    }
+}
+
+// ---- a trade's strategy -----------------------------------------------------------------
+
+/** Who trades this market and with what: the strategy whose trades are drawn on the chart. */
+@Composable
+private fun StrategyStrip(s: com.candlewick.app.core.TradeChartInfo) {
+    var more by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp).clip(RoundedCornerShape(12.dp))
+        .background(Palette.Surface).clickable { more = !more }.padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Pill(s.role.uppercase(), if (s.role == "Odds trader") Palette.Warn else Palette.Violet, filled = true)
+            Spacer(Modifier.width(8.dp))
+            Text(s.name + (if (s.bars.isNotEmpty()) " · ${s.bars}" else ""), style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Icon(Icons.Rounded.Close, "Hide", tint = Palette.Dim, modifier = Modifier.size(20.dp).clickable { Repo.send("closeTradeChart") })
+        }
+        val line = if (s.role == "Odds trader") "Trades this market's Odds calls; the chart shows them."
+            else s.summary.ifEmpty { "Its trades on the loaded bars appear once the chart has loaded." }
+        Text(line, color = Palette.Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 2.dp))
+        if (more && s.verdict.isNotEmpty()) Text("Backtest: ${s.verdict}", color = Palette.Faint, style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(top = 2.dp))
     }
 }
 

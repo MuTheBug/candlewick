@@ -614,6 +614,7 @@ void AutoTrader::applyScan(bt::ScanResult r) {
                 slot->verdict = pr->best.result.verdict;
                 slot->expect = {pr->best.result.train.avgR, pr->best.result.maxLossStreak, pr->best.result.maxDrawdownR};
                 slot->riskPct = pr->riskPct;
+                slot->kellyPct = pr->kellyPct;
             }
             summary = "scan done: ";
             if (r.picks.empty()) summary += "no pair passed validation, nothing to trade until the next scan";
@@ -663,6 +664,14 @@ void AutoTrader::applyRequests() {
         A.maxTotalRiskPct = limits->autoTrade.maxTotalRiskPct;
         A.maxSameSideRiskPct = limits->autoTrade.maxSameSideRiskPct;
         A.maxPositionPctEquity = limits->autoTrade.maxPositionPctEquity;
+        A.sizing = limits->autoTrade.sizing;
+        A.ddHalfPct = limits->autoTrade.ddHalfPct;
+        A.ddQuarterPct = limits->autoTrade.ddQuarterPct;
+        A.ddStopPct = limits->autoTrade.ddStopPct;
+        if (!odds() && A.pairs != limits->autoTrade.pairs) {
+            log("pairs at once: " + std::to_string(A.pairs) + " to " + std::to_string(limits->autoTrade.pairs) + " (from the next scan)");
+            A.pairs = limits->autoTrade.pairs;
+        }
         if (!odds() && capsWere != A.capsOn)
             log(A.capsOn ? "caps on: open risk at most " + fmt(A.maxTotalRiskPct, 2) + "% in total and " + fmt(A.maxSameSideRiskPct, 2) +
                                "% on one side; daily loss limit " + fmt(cfg_.autopilot.limits.maxDailyLossPct, 2) + "%"
@@ -1029,7 +1038,9 @@ void AutoTrader::ruleEntry(AutoSlot& slot, bt::Evaluator& ev, const std::vector<
         return;
     }
     RiskLimits lim = limitsNow();
-    double riskPct = std::min(slot.riskPct, lim.maxRiskPerTradePct) * scale;
+    // A scanned pair's risk follows the sizing and the cap in force now (they can change while it runs).
+    const double base = slot.kellyPct > 0 ? slot.kellyPct * kellyFractionFor(cfg_.autoTrade.sizing) : slot.riskPct;
+    double riskPct = std::min(base, lim.maxRiskPerTradePct) * scale;
     double room = riskRoomPct(isLong);
     if (room <= 0.01) {
         log(slot.symbol + ": " + side + " signal skipped, open risk is at its cap (" + fmt(cfg_.autoTrade.maxTotalRiskPct, 2) +
@@ -1768,6 +1779,7 @@ void AutoTrader::saveState() {
                  {"expect",
                   {{"avgR", s.expect.avgR}, {"maxLossStreak", s.expect.maxLossStreak}, {"maxDrawdownR", s.expect.maxDrawdownR}}},
                  {"riskPct", s.riskPct},
+                 {"kellyPct", s.kellyPct},
                  {"historyBars", s.historyBars},
                  {"retiring", s.retiring},
                  {"pinned", s.pinned},
@@ -1849,6 +1861,7 @@ void AutoTrader::loadState() {
             json e = sj.value("expect", json::object());
             s.expect = {e.value("avgR", 0.0), e.value("maxLossStreak", 0), e.value("maxDrawdownR", 0.0)};
             s.riskPct = sj.value("riskPct", 0.0);
+            s.kellyPct = sj.value("kellyPct", 0.0);
             s.historyBars = sj.value("historyBars", 0);
             s.retiring = sj.value("retiring", false);
             s.pinned = sj.value("pinned", false);

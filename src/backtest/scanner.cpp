@@ -574,6 +574,7 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
         }
     for (auto& p : out.pairs) {
         p.riskPct = kellyRiskPct(p.best.result, s.kellyFraction, s.maxRiskPct) * std::min(1.0, p.aiWeight);
+        p.kellyPct = kellyRiskPct(p.best.result, 1.0, 100.0) * std::min(1.0, p.aiWeight);
         bool ok = p.best.result.validated && p.aiKeep && p.aiWeight > 0 && p.riskPct > 0 && p.skipReason.empty();
         if (ok) {
             for (const auto& other : out.picks) {

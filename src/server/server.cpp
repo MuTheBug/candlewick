@@ -353,6 +353,7 @@ std::string Server::summaryJson() {
         o["keepRunning"] = st.value("keepRunning", false);
         o["odds"] = st.value("odds", json::object());
         o["aiEnabled"] = st.value("aiEnabled", true);
+        o["riskSetup"] = st.value("riskSetup", json::object());
         o["equity"] = st.value("account", json::object()).value("equity", 0.0);
         o["positions"] = st.value("positions", json::array()).size();
         o["marketError"] = st.value("marketError", std::string());

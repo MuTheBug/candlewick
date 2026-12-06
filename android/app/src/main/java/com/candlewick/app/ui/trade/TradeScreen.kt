@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material3.Icon
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.ShowChart
@@ -29,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -61,7 +64,7 @@ import kotlin.math.abs
 private enum class TradeTab(val label: String) { Positions("Positions"), Orders("Orders"), History("History"), Book("Book") }
 
 @Composable
-fun TradeScreen(state: AppState, onOpenSettings: () -> Unit) {
+fun TradeScreen(state: AppState, onOpenSettings: () -> Unit, onOpenChart: (String) -> Unit = {}) {
     var tab by com.candlewick.app.core.rememberSavedEnum("trade.tab", TradeTab.Positions)
     var askEnv by remember { mutableStateOf<TradeEnv?>(null) }
     var stopsFor by remember { mutableStateOf<Position?>(null) }
@@ -121,7 +124,9 @@ fun TradeScreen(state: AppState, onOpenSettings: () -> Unit) {
                 if (state.positions.isEmpty()) item {
                     EmptyState(Icons.Rounded.ShowChart, "No open positions", "Open one from the chart with Buy or Sell.")
                 }
-                items(state.positions, key = { "p" + it.symbol }) { p -> PositionCard(p, { stopsFor = p }, { closeFor = p }) }
+                items(state.positions, key = { "p" + it.symbol }) { p ->
+                    PositionCard(p, { stopsFor = p }, { closeFor = p }, onChart = { onOpenChart(p.symbol) })
+                }
                 if (state.positions.isNotEmpty() || state.orders.isNotEmpty()) item {
                     GhostButton("Stop everything: cancel orders and close all positions", { stopAll = true },
                         Modifier.fillMaxWidth(), color = Palette.Down)
@@ -183,11 +188,14 @@ fun TradeScreen(state: AppState, onOpenSettings: () -> Unit) {
 }
 
 @Composable
-private fun PositionCard(p: Position, onStops: () -> Unit, onClose: () -> Unit) {
+private fun PositionCard(p: Position, onStops: () -> Unit, onClose: () -> Unit, onChart: () -> Unit) {
     val c = if (p.isLong) Palette.Up else Palette.Down
-    Panel(padding = 14.dp) {
+    // Tapping the card opens its chart as the trader that holds it trades it.
+    Panel(Modifier.testTag("position_${p.symbol}"), padding = 14.dp, onClick = onChart) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(p.symbol, style = MaterialTheme.typography.titleMedium)
+            Icon(Icons.Rounded.ShowChart, "Open its chart", tint = Palette.Accent,
+                modifier = Modifier.padding(start = 6.dp).size(18.dp))
             Spacer(Modifier.width(8.dp))
             Pill("${if (p.isLong) "LONG" else "SHORT"} ${p.leverage.toInt()}x", c)
             Spacer(Modifier.weight(1f))

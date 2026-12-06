@@ -197,17 +197,28 @@ fun SettingsScreen(state: AppState, onClose: () -> Unit) {
                     Text("Risk limits", style = MaterialTheme.typography.titleMedium)
                     Text("Every order from a Strategy Lab strategy or the AI goes through these.", color = Palette.Dim,
                         style = MaterialTheme.typography.bodySmall)
+                    val riskPct = limits.optDouble("maxRiskPerTradePct", 1.0)
+                    if (com.candlewick.app.ui.auto.riskSetupOn(s)) {
+                        com.candlewick.app.ui.auto.RiskSetByNote(com.candlewick.app.ui.auto.riskSetupMode(s), "Position, leverage, loss and trade limits")
+                        val pct = com.candlewick.app.ui.components.pctStep(riskPct)
+                        com.candlewick.app.ui.auto.LockedRow("Max position", "${limits.optDouble("maxPositionUsdt", 500.0).toInt()} $")
+                        com.candlewick.app.ui.auto.LockedRow("Max leverage", "${limits.optInt("maxLeverage", 3)}x")
+                        com.candlewick.app.ui.auto.LockedRow("Max loss per trade", pct)
+                        com.candlewick.app.ui.auto.LockedRow("Trades per day", limits.optInt("maxTradesPerDay", 6).toString())
+                        com.candlewick.app.ui.auto.LockedRow("Daily loss limit",
+                            com.candlewick.app.ui.components.pctStep(limits.optDouble("maxDailyLossPct", 3.0)))
+                    } else {
                     Stepper("Max position", (limits.optDouble("maxPositionUsdt", 500.0) / 50).toInt(), 1..400,
                         { setLimit("maxPositionUsdt", it * 50.0) }, format = { "${it * 50} $" })
                     Stepper("Max leverage", limits.optInt("maxLeverage", 3), 1..100, { setLimit("maxLeverage", it) }, format = { "${it}x" })
-                    val riskPct = limits.optDouble("maxRiskPerTradePct", 1.0)
                     com.candlewick.app.ui.components.PctStepper("Max loss per trade", riskPct, com.candlewick.app.ui.components.RISK_STEPS,
                         { setLimit("maxRiskPerTradePct", it) }, subtitle = "% of equity")
                     if (riskPct > 5) com.candlewick.app.ui.components.RiskWarning(riskPct)
-                    Stepper("Trades per day", limits.optInt("maxTradesPerDay", 6), 1..50, { setLimit("maxTradesPerDay", it) })
+                    Stepper("Trades per day", limits.optInt("maxTradesPerDay", 6), 1..200, { setLimit("maxTradesPerDay", it) })
                     com.candlewick.app.ui.components.PctStepper("Daily loss limit", limits.optDouble("maxDailyLossPct", 3.0),
                         com.candlewick.app.ui.components.CAP_STEPS, { setLimit("maxDailyLossPct", it) },
                         subtitle = "The Auto Trader's caps switch turns this off for it")
+                    }
                     SwitchRow("Stop-loss required", limits.optBoolean("requireStopLoss", true), { setLimit("requireStopLoss", it) })
                     SwitchRow("Allow shorts", limits.optBoolean("allowShorts", true), { setLimit("allowShorts", it) })
                     SwitchRow("Confirm real-money orders", s.optBoolean("confirmReal", true),

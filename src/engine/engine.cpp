@@ -226,6 +226,7 @@ void Engine::loop() {
             runner_.tick({*md_, broker_, *exec_, cfg_});
             pollLab();
             pollAi();
+            pollRiskSetup();
             if (auto r = scanner_.take()) {
                 scanResult_ = std::move(*r);
                 if (!scanResult_->error.empty()) notice(scanResult_->error, false);
@@ -279,6 +280,139 @@ void Engine::changeSeries(Category cat, const std::string& symbol, int tf) {
     cfg_.symbol = symbol;
     cfg_.tfIndex = std::clamp(tf, 0, static_cast<int>(kTimeframes.size()) - 1);
     md_->setSeries(cat, symbol, cfg_.tfIndex);
+    if (tradeChart_.on && symbol != tradeChart_.symbol) tradeChart_.on = false;  // another market: the trade's strategy goes
+}
+
+// ---------------------------------------------------------------------------
+// A trade's chart
+// ---------------------------------------------------------------------------
+
+json Engine::openTradeChart(const std::string& symbolIn) {
+    const std::string symbol = toUpper(trim(symbolIn));
+    if (symbol.empty()) return {{"error", "no symbol"}};
+    if (runner_.running() && symbol != runner_.symbol())
+        return {{"error", "Stop the running strategy before switching symbol or timeframe."}};
+    TradeChart tc;
+    tc.symbol = symbol;
+    tc.tfIndex = cfg_.tfIndex;
+    auto& ch = cfg_.chart;
+    // Which trader holds it: the Odds trader, then the Auto Trader (its open trade first).
+    auto findSlot = [&](const std::optional<AutoStatus>& st) -> const AutoSlot* {
+        if (!st) return nullptr;
+        const AutoSlot* any = nullptr;
+        for (const auto& s : st->slots) {
+            if (s.symbol != symbol) continue;
+            if (s.open.active) return &s;
+            if (!any) any = &s;
+        }
+        return any;
+    };
+    std::optional<AutoStatus> oddsSt = odds_ ? std::optional<AutoStatus>(odds_->status()) : oddsLast_;
+    std::optional<AutoStatus> autoSt = auto_ ? std::optional<AutoStatus>(auto_->status()) : autoLast_;
+    const AutoSlot* oddsSlot = findSlot(oddsSt);
+    const AutoSlot* autoSlot = findSlot(autoSt);
+    // A trade open in one wins over a market only watched in the other.
+    if (oddsSlot && autoSlot && autoSlot->open.active && !oddsSlot->open.active) oddsSlot = nullptr;
+    if (oddsSlot) {
+        tc.role = "Odds trader";
+        tc.name = "Odds calls";
+        tc.tfIndex = oddsSlot->tfIndex;
+        ch.type = ChartType::Odds;
+    } else if (autoSlot) {
+        const AutoSlot& s = *autoSlot;
+        tc.role = s.pinned ? "Your strategy" : "Auto Trader";
+        tc.name = s.spec.name;
+        tc.tfIndex = s.tfIndex;
+        tc.verdict = s.verdict;
+        tc.spec = s.spec;
+        tc.bars = s.source.plain() ? "" : s.source.shortLabel();
+        // The bars it reads: a chart's own calls on that chart, otherwise its bar type with
+        // the scan's fixed Renko box or volume per candle.
+        const std::string chart = bt::chartSignalOf(s.spec);
+        if (chart == "compass") ch.type = ChartType::Compass;
+        else if (chart == "tide") ch.type = ChartType::Tide;
+        else if (chart == "proof") ch.type = ChartType::Proof;
+        else if (chart == "odds") ch.type = ChartType::Odds;
+        else switch (s.source.kind) {
+            case bt::BarSource::Kind::HeikinAshi: ch.type = ChartType::HeikinAshi; break;
+            case bt::BarSource::Kind::Renko:
+                ch.type = ChartType::Renko;
+                if (s.source.renkoBox > 0) {
+                    ch.renkoUseAtr = false;
+                    ch.renkoBox = s.source.renkoBox;
+                }
+                break;
+            case bt::BarSource::Kind::Volume:
+                ch.type = ChartType::VolumeCandles;
+                ch.volumeEqual = true;
+                if (s.source.barVolume > 0) {
+                    ch.volumeUseAverage = false;
+                    ch.volumePerCandle = s.source.barVolume;
+                }
+                break;
+            case bt::BarSource::Kind::Pulse:
+                ch.type = ChartType::Pulse;
+                ch.pulseSize = pulse::kDefaultSize;
+                break;
+            default: {
+                // Candles: any candle style shows them; a special chart goes back to candles.
+                static const ChartType candleStyles[] = {ChartType::Candles, ChartType::HollowCandles, ChartType::Bars,
+                                                         ChartType::Line, ChartType::StepLine, ChartType::Area, ChartType::Baseline};
+                if (std::find(std::begin(candleStyles), std::end(candleStyles), ch.type) == std::end(candleStyles))
+                    ch.type = ChartType::Candles;
+            }
+        }
+        ch.showBacktestTrades = true;
+    } else {
+        tc.role = "";  // your own trade: just its chart
+    }
+    changeSeries(Category::Linear, symbol, tc.tfIndex);
+    tc.on = !tc.role.empty();
+    tradeChart_ = std::move(tc);
+    json out = {{"ok", true}, {"symbol", symbol}, {"tf", kTimeframes[static_cast<size_t>(tradeChart_.tfIndex)].label},
+                {"type", static_cast<int>(ch.type)}, {"role", tradeChart_.role}, {"strategy", tradeChart_.name},
+                {"bars", tradeChart_.bars}};
+    return out;
+}
+
+// The trade's strategy backtested on the chart's own bars, once per closed candle.
+void Engine::updateTradeChartTrades(const std::vector<Candle>& c) {
+    auto& tc = tradeChart_;
+    if (!tc.on || !tc.spec || md_->symbol() != tc.symbol || md_->tfIndex() != tc.tfIndex || c.size() < 60) {
+        if (tc.on && tc.spec) tc.trades = json::array();
+        return;
+    }
+    const bt::BarSource src = chartBarSource();
+    std::string key = std::to_string(md_->seriesId()) + "|" + std::to_string(c.size()) + "|" + std::to_string(c.back().t) + "|" +
+                      std::to_string(static_cast<int>(src.kind)) + std::to_string(src.renkoBox) + std::to_string(src.barVolume) +
+                      std::to_string(src.pulseUnit);
+    if (key == tc.cacheKey) return;
+    tc.cacheKey = key;
+    std::vector<Candle> closed(c.begin(), c.end() - 1);  // the last candle is still forming
+    bt::SignalSeries sig = src.plain() ? bt::SignalSeries{} : bt::makeSignalSeries(closed, src);
+    if (!src.plain() && sig.bars.size() < 30) {
+        tc.trades = json::array();
+        tc.summary = "too few bars loaded to show its trades";
+        return;
+    }
+    bt::Evaluator ev = src.plain() ? bt::Evaluator(closed) : bt::Evaluator(sig.bars, closed, sig.realIndex);
+    bt::Config cfg;
+    bt::Result r = bt::run(*tc.spec, ev, cfg);
+    tc.trades = json::array();
+    int wins = 0;
+    double sumR = 0;
+    for (size_t i = 0; i < r.trades.size(); ++i) {
+        const auto& t = r.trades[i];
+        wins += t.pnl > 0 ? 1 : 0;
+        sumR += t.r;
+        tc.trades.push_back({{"et", t.entryTime}, {"ep", t.entry}, {"xt", t.exitTime}, {"xp", t.exit}, {"sl", t.initialStop},
+                             {"tp", t.target}, {"long", t.isLong}, {"win", t.pnl > 0},
+                             {"label", "#" + std::to_string(i + 1) + " " + (t.isLong ? "L " : "S ") + fmt(t.r, 1) + "R"}});
+    }
+    tc.summary = r.trades.empty() ? "no trades on the loaded bars"
+                                  : std::to_string(r.trades.size()) + " trades on the loaded bars, " +
+                                        fmt(100.0 * wins / static_cast<double>(r.trades.size()), 0) + "% won, " +
+                                        (sumR >= 0 ? "+" : "") + fmt(sumR, 1) + "R";
 }
 
 void Engine::requestRefresh() {
@@ -406,6 +540,97 @@ void Engine::resumeOddsIfWanted(bool legacy) {
 
 void Engine::pushLimits() {
     if (auto_ && auto_->running()) auto_->setLimits(cfg_);
+}
+
+// ---------------------------------------------------------------------------
+// Risk setup
+// ---------------------------------------------------------------------------
+
+RiskInputs Engine::riskInputs() const {
+    RiskInputs in;
+    in.env = cfg_.env;
+    Account a = broker_->account();
+    if (a.valid) {
+        in.equity = a.equity;
+        in.available = a.available;
+    }
+    in.openPositions = static_cast<int>(broker_->positions().size());
+    const bool autoOn = auto_ && auto_->running();
+    in.autoRunning = autoOn;
+    in.oddsRunning = odds_ && odds_->running();
+    if (autoOn) {
+        auto st = auto_->status();
+        in.drawdownPct = st.drawdownPct;
+        if (st.dayStartEquity > 0 && in.equity > 0) in.todayPnlPct = (in.equity / st.dayStartEquity - 1.0) * 100.0;
+    }
+    return in;
+}
+
+void Engine::pollRiskSetup() {
+    const double now = monoSeconds();
+    if (!riskTuner_.busy() && now - riskCheckAt_ < 3) return;
+    riskCheckAt_ = now;
+    if (!cfg_.riskSetup.on && !riskTuner_.busy()) return;
+    if (!riskTuner_.tick(cfg_, riskInputs())) return;
+    // The settings changed: the running traders follow at once.
+    pushLimits();
+    if (odds_ && odds_->running()) odds_->setWatch(cfg_.autoTrade.watch);
+    saveConfig(cfg_);
+    savedConfig_ = serializeConfig(cfg_);
+    const auto& R = cfg_.riskSetup;
+    logInfo(std::string("Risk setup (") + riskModeName(R.mode) + ", by " + R.lastBy + "): " + R.lastReason);
+    notice(std::string("Risk set for the balance (") + riskModeName(R.mode) + "): " +
+               (R.lastChanges.empty() ? "nothing needed to change" : std::to_string(R.lastChanges.size()) + " settings changed"),
+           true);
+}
+
+json Engine::riskSetupJson() const {
+    const auto& R = cfg_.riskSetup;
+    json modes = json::array();
+    for (RiskMode m : {RiskMode::Conservative, RiskMode::Balanced, RiskMode::Aggressive, RiskMode::Gambler}) {
+        const auto& b = riskBounds(m);
+        modes.push_back({{"key", riskModeKey(m)}, {"name", riskModeName(m)}, {"blurb", riskModeBlurb(m)},
+                         {"risk", fmt(b.lo.riskPerTradePct, 2) + "-" + fmt(b.hi.riskPerTradePct, 2)},
+                         {"leverage", static_cast<int>(b.hi.maxLeverage)}});
+    }
+    json fields = json::array();
+    const RiskPlan now = currentPlan(cfg_);
+    const auto& b = riskBounds(R.mode);
+    for (const auto& f : riskFields())
+        fields.push_back({{"key", f.key}, {"label", f.label}, {"value", fieldValue(f, now.*(f.member))},
+                          {"lo", fieldValue(f, b.lo.*(f.member))}, {"hi", fieldValue(f, b.hi.*(f.member))}});
+    const bool aiReady = cfg_.aiEnabled && (!cfg_.useApi || !cfg_.aiApiKey.empty());
+    std::string next;
+    if (R.on && R.lastAt > 0) {
+        double left = std::max(0.0, R.lastAt + R.retuneHours * 3600.0 - nowSeconds());
+        next = "Set again when the balance moves " + fmt(R.retuneMovePct, 0) + "% from " + fmt(R.lastEquity, 2) +
+               " USDT, when you change the mode or account, or in " +
+               (left >= 3600 ? fmt(left / 3600.0, 0) + " h" : fmt(std::max(1.0, left / 60.0), 0) + " min");
+    }
+    return {{"on", R.on}, {"mode", riskModeKey(R.mode)}, {"modeName", riskModeName(R.mode)}, {"useAi", R.useAi},
+            {"aiReady", aiReady}, {"aiEnabled", cfg_.aiEnabled}, {"aiName", aiName(cfg_)}, {"busy", riskTuner_.busy()},
+            {"status", riskTuner_.status()}, {"lastAt", R.lastAt}, {"lastEquity", R.lastEquity},
+            {"lastEnv", R.lastEnv >= 0 && R.lastEnv <= 3 ? envLabel(static_cast<TradeEnv>(R.lastEnv)) : ""},
+            {"lastBy", R.lastBy}, {"lastReason", R.lastReason}, {"lastChanges", R.lastChanges}, {"next", next},
+            {"modes", modes}, {"fields", fields}};
+}
+
+json Engine::setRiskSetup(const json& j) {
+    auto& R = cfg_.riskSetup;
+    const bool wasOn = R.on;
+    if (j.contains("mode")) {
+        auto m = riskModeFrom(j.value("mode", std::string()));
+        if (!m) return {{"error", "unknown risk mode"}};
+        R.mode = *m;
+    }
+    if (j.contains("useAi") && j["useAi"].is_boolean()) R.useAi = j["useAi"].get<bool>();
+    if (j.contains("on") && j["on"].is_boolean()) R.on = j["on"].get<bool>();
+    if (R.on && (!wasOn || j.value("now", false) || j.contains("mode") || j.contains("useAi"))) riskTuner_.requestNow();
+    if (!R.on && wasOn) logInfo("Risk setup off: the risk settings stay as they are and are yours to change");
+    saveConfig(cfg_);
+    savedConfig_ = serializeConfig(cfg_);
+    riskCheckAt_ = 0;  // look at once
+    return riskSetupJson();
 }
 
 void Engine::startAuto(bool scanPairs) {
@@ -1207,6 +1432,13 @@ json Engine::handle(const json& req) {
         return ok();
     }
     if (op == "settings") return settingsJson();
+    if (op == "riskSetup") return riskSetupJson();
+    if (op == "openTradeChart") return openTradeChart(req.value("symbol", std::string()));
+    if (op == "closeTradeChart") {
+        tradeChart_.on = false;
+        return ok();
+    }
+    if (op == "setRiskSetup") return setRiskSetup(req);
     if (op == "setSettings") {
         applySettings(req);
         return settingsJson();
@@ -1470,6 +1702,7 @@ json Engine::state() {
         {"keepRunning", keepRunning_},
         {"odds", {{"running", odds_ && odds_->running()}, {"keepRunning", oddsKeepRunning_}}},
         {"aiEnabled", cfg_.aiEnabled},
+        {"riskSetup", {{"on", cfg_.riskSetup.on}, {"mode", riskModeName(cfg_.riskSetup.mode)}, {"busy", riskTuner_.busy()}}},
         {"resumed", resumed_},
         {"aiTradeBusy", aiTrade_.busy.load()},
         {"ai", {{"busy", analyst_.busy()}, {"elapsed", analyst_.elapsed()}, {"name", aiName(cfg_)},
@@ -1625,6 +1858,8 @@ json Engine::settingsJson() const {
                   {"watchMaxTotalRisk", a.watch.maxTotalRiskPct}, {"watchMaxSideRisk", a.watch.maxSideRiskPct},
                   {"watchDailyLoss", a.watch.dailyLossPct}}},
         {"aiEnabled", cfg_.aiEnabled},
+        {"riskSetup", {{"on", cfg_.riskSetup.on}, {"mode", riskModeKey(cfg_.riskSetup.mode)},
+                       {"modeName", riskModeName(cfg_.riskSetup.mode)}, {"by", cfg_.riskSetup.lastBy}}},
         {"chart", {{"type", static_cast<int>(cfg_.chart.type)}, {"showVolume", cfg_.chart.showVolume},
                    {"showPositions", cfg_.chart.showPositions}, {"showBacktestTrades", cfg_.chart.showBacktestTrades},
                    {"showAiTrades", cfg_.chart.showAiTrades}, {"showAiLevels", cfg_.chart.showAiLevels}, {"showFills", cfg_.chart.showFills},
@@ -2290,6 +2525,7 @@ std::string Engine::chartKey() const {
     key += "|lab" + std::to_string(labResult_ ? labResult_->finishedAt : 0) + ":" + std::to_string(labSelected_);
     key += "|ai" + std::to_string(aiShown_) + ":" + std::to_string(analyses_.size());
     key += "|ov" + std::to_string(overlayHash_);
+    key += "|tc" + std::to_string(tradeChart_.on) + tradeChart_.symbol + std::to_string(tradeChart_.tfIndex) + tradeChart_.name;
     return key;
 }
 
@@ -2677,7 +2913,12 @@ void Engine::rebuildChart() {
                 ++k;
             }
     }
-    if (s.showBacktestTrades && labMatchesChart() && labSelected_ >= 0 &&
+    // The strategy of the trade opened from the Trade tab, on its own chart.
+    updateTradeChartTrades(c);
+    const bool tradeChartHere = tradeChart_.on && md_->symbol() == tradeChart_.symbol && md_->tfIndex() == tradeChart_.tfIndex;
+    if (tradeChartHere && s.showBacktestTrades)
+        for (const auto& t : tradeChart_.trades) trades.push_back(t);
+    if (!tradeChartHere && s.showBacktestTrades && labMatchesChart() && labSelected_ >= 0 &&
         labSelected_ < static_cast<int>(labResult_->entries.size())) {
         const auto& tr = labResult_->entries[static_cast<size_t>(labSelected_)].result.trades;
         for (size_t i = 0; i < tr.size(); ++i) {
@@ -2730,6 +2971,10 @@ void Engine::rebuildChart() {
                    {"priceLines", priceLines},
                    {"markers", markers},
                    {"trades", trades},
+                   {"strategy", tradeChartHere ? json{{"role", tradeChart_.role}, {"name", tradeChart_.name},
+                                                      {"bars", tradeChart_.bars}, {"summary", tradeChart_.summary},
+                                                      {"verdict", tradeChart_.verdict}}
+                                               : json()},
                    {"proof", proofJ},
                    {"pulse", pulseJ},
                    {"tide", tideJ},

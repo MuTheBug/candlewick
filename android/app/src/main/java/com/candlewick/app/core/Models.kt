@@ -530,6 +530,9 @@ class OddsData(
     }
 }
 
+/** Who trades the chart's market and with what: "Auto Trader", "Your strategy" or "Odds trader". */
+data class TradeChartInfo(val role: String, val name: String, val bars: String, val summary: String, val verdict: String)
+
 class ChartFrame(
     val symbol: String,
     val tf: String,
@@ -559,6 +562,8 @@ class ChartFrame(
     val tide: TideData? = null,
     val compass: CompassData? = null,
     val odds: OddsData? = null,
+    /** The strategy of the trade opened from the Trade tab, drawn on this chart (null: none). */
+    val strategy: TradeChartInfo? = null,
 ) {
     fun t(i: Int) = data[i]
     /** Odds: the typical day move at bar [i] as a fraction of the price, and the chance a LONG or SHORT call made
@@ -665,6 +670,10 @@ class ChartFrame(
                 tide = TideData.parse(j.optJSONObject("tide")),
                 compass = CompassData.parse(j.optJSONObject("compass")),
                 odds = OddsData.parse(j.optJSONObject("odds")),
+                strategy = j.optJSONObject("strategy")?.let {
+                    TradeChartInfo(it.optString("role"), it.optString("name"), it.optString("bars"), it.optString("summary"),
+                        it.optString("verdict"))
+                },
             )
         }
     }

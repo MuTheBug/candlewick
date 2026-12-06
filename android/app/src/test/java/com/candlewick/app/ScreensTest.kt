@@ -18,6 +18,7 @@ import com.candlewick.app.core.ServerSummary
 import com.candlewick.app.core.SyncCodec
 import com.candlewick.app.core.VpsConfig
 import com.candlewick.app.core.VpsSetup
+import com.candlewick.app.core.ChartType
 import com.candlewick.app.core.objects
 import com.candlewick.app.core.strings
 import com.candlewick.app.ui.AppRoot
@@ -74,6 +75,18 @@ class ScreensTest {
 
     private fun call(op: String, vararg args: Pair<String, Any?>) = runBlocking { Repo.call(op, *args) }
 
+    // Waits while the screen keeps running (frames, effects and main-thread callbacks), unlike waitFor.
+    private fun waitUi(ms: Long = 30_000, cond: () -> Boolean): Boolean {
+        val end = System.currentTimeMillis() + ms
+        while (!cond()) {
+            if (System.currentTimeMillis() > end) return false
+            compose.mainClock.advanceTimeBy(100)
+            Thread.sleep(50)
+            compose.waitForIdle()
+        }
+        return true
+    }
+
     private fun settle(ms: Long = 1500) {
         val end = System.currentTimeMillis() + ms
         while (System.currentTimeMillis() < end) {
@@ -96,7 +109,16 @@ class ScreensTest {
         runBlocking { Repo.loadSettings() }
     }
 
-    private fun show(tab: Tab) = compose.setContent { CandlewickTheme { AppRoot(initialTab = tab) } }
+    // The tab shown; a test that shows a second tab switches to it (content is set once per test).
+    private val tabNow = androidx.compose.runtime.mutableStateOf<Tab?>(null)
+
+    private fun show(tab: Tab) {
+        val first = tabNow.value == null
+        tabNow.value = tab
+        if (first) compose.setContent {
+            CandlewickTheme { androidx.compose.runtime.key(tabNow.value) { AppRoot(initialTab = tabNow.value) } }
+        } else compose.waitForIdle()
+    }
 
     @Test
     fun a01_chart_candles() {
@@ -208,6 +230,22 @@ class ScreensTest {
         show(Tab.Auto)
         settle(3000)
         compose.onRoot().captureRoboImage("screens/12_auto_your_strategy.png")
+        // Its chart, as the Auto Trader trades it: the strategy's trades drawn on its own bars.
+        val slot = call("autoStatus").getJSONObject("status").getJSONArray("slots").getJSONObject(0)
+        val r = call("openTradeChart", "symbol" to slot.optString("symbol"))
+        assertEquals(r.toString(), "Your strategy", r.optString("role"))
+        assertEquals(slot.optString("strategy"), r.optString("strategy"))
+        Repo.chartVisible = true  // frames are read while the chart is on screen
+        try {
+            assertTrue(waitFor(30_000) {
+                Repo.chart.value?.strategy?.let { it.role == "Your strategy" && it.summary.isNotEmpty() } == true
+            })
+            println("trade chart: " + Repo.chart.value?.strategy)
+            call("closeTradeChart")
+            assertTrue(waitFor(10_000) { Repo.chart.value?.strategy == null })
+        } finally {
+            Repo.chartVisible = false
+        }
     }
 
     @Test
@@ -706,6 +744,130 @@ class ScreensTest {
     }
 
     @Test
+    fun a38_risk_setup() {
+        // One choice sets every risk setting from the balance; here the built-in rules decide (no AI key in tests).
+        val before = call("settings")
+        try {
+            val r = call("setRiskSetup", "on" to true, "mode" to "aggressive", "useAi" to false)
+            assertEquals(r.toString(), "aggressive", r.optString("mode"))
+            assertTrue(waitFor(30_000) { call("riskSetup").optDouble("lastAt", 0.0) > 0 })
+            val rs = call("riskSetup")
+            assertEquals("rules", rs.optString("lastBy"))
+            assertEquals(4, rs.getJSONArray("modes").length())
+            assertTrue(rs.optString("lastReason"), rs.optString("lastReason").startsWith("Aggressive"))
+            val equity = rs.optDouble("lastEquity")
+            assertTrue(equity > 500 && equity < 50_000)  // a paper balance: the middle of the mode
+            val s = call("settings")
+            val limits = s.getJSONObject("limits")
+            val auto = s.getJSONObject("auto")
+            assertEquals(2.0, limits.optDouble("maxRiskPerTradePct"), 1e-9)
+            assertEquals(20, limits.optInt("maxLeverage"))
+            assertEquals(1.5, auto.optDouble("watchRiskPct"), 1e-9)
+            assertEquals(5, auto.optInt("watchMaxTrades"))
+            assertEquals(true, auto.optBoolean("capsOn"))
+            assertEquals(true, s.getJSONObject("riskSetup").optBoolean("on"))
+            runBlocking { Repo.loadSettings() }
+            show(Tab.Auto)
+            settle(2000)
+            compose.onNode(hasScrollAction()).performScrollToKey("riskSetup")
+            settle(2500)
+            compose.onAllNodesWithText("Decide every risk setting for me").onFirst().assertExists()
+            compose.onAllNodesWithText("Gambler").onFirst().assertExists()
+            compose.onRoot().captureRoboImage("screens/42_risk_setup.png")
+            // Another mode: set again at once.
+            call("setRiskSetup", "mode" to "gambler")
+            assertTrue(waitFor(30_000) {
+                call("settings").getJSONObject("limits").optDouble("maxRiskPerTradePct") == 8.0
+            })
+            assertEquals("gambler", call("riskSetup").optString("mode"))
+            assertEquals(50, call("settings").getJSONObject("limits").optInt("maxLeverage"))
+            // The traders' own risk controls say who sets them.
+            runBlocking { Repo.loadSettings() }
+            com.candlewick.app.core.Session.put("oddsWatch.setup", true)
+            show(Tab.Odds)
+            settle(2000)
+            compose.onNode(hasScrollAction()).performScrollToKey("oddsSetup")
+            settle(1500)
+            compose.onAllNodesWithText("set by the risk setup", substring = true).onFirst().assertExists()
+            // Off: the settings stay as they are and are yours again.
+            call("setRiskSetup", "on" to false)
+            assertEquals(false, call("riskSetup").optBoolean("on"))
+            assertEquals(8.0, call("settings").getJSONObject("limits").optDouble("maxRiskPerTradePct"), 1e-9)
+        } finally {
+            call("setRiskSetup", "on" to false, "mode" to "balanced")
+            call("setSettings", "limits" to before.getJSONObject("limits").let { l ->
+                mapOf("maxRiskPerTradePct" to l.optDouble("maxRiskPerTradePct"), "maxLeverage" to l.optInt("maxLeverage"),
+                    "maxDailyLossPct" to l.optDouble("maxDailyLossPct"), "maxTradesPerDay" to l.optInt("maxTradesPerDay"),
+                    "maxPositionUsdt" to l.optDouble("maxPositionUsdt"))
+            })
+            val a = before.getJSONObject("auto")
+            call("setSettings", "auto" to listOf("sizing", "pairs", "maxTotalRiskPct", "maxSameSideRiskPct", "maxPositionPctEquity",
+                "ddHalf", "ddQuarter", "ddStop", "capsOn", "watchRiskPct", "watchMaxTrades", "watchMaxLeverage", "watchCapsOn",
+                "watchMaxTotalRisk", "watchMaxSideRisk", "watchDailyLoss").associateWith { a.opt(it) })
+            com.candlewick.app.core.Session.put("oddsWatch.setup", null)
+            runBlocking { Repo.loadSettings() }
+        }
+    }
+
+    @Test
+    fun a39_trade_opens_its_chart() {
+        // A trade held by the Odds trader opens on the Odds chart, its timeframe, with who trades it.
+        val list = "BTCUSDT, ETHUSDT, SOLUSDT, XRPUSDT, DOGEUSDT, BNBUSDT, ADAUSDT, AVAXUSDT, LINKUSDT, SUIUSDT"
+        val symbols = list.split(", ")
+        try {
+            assertEquals(true, call("oddsWatchStart", "watchList" to list, "watchTf" to 5, "watchMaxTrades" to 3,
+                "watchRiskPct" to 0.5).optBoolean("ok"))
+            assertTrue(waitFor(300_000) {
+                val o = call("oddsStatus")
+                o.optBoolean("running") && o.optJSONArray("markets").objects().let { m -> m.size == symbols.size && m.all { !it.isNull("odds") } }
+            })
+            // A trade of its own when a call is open now; otherwise a position on one of its markets.
+            waitFor(60_000) { call("oddsStatus").optJSONObject("status")?.optInt("open", 0)?.let { it > 0 } == true }
+            val held = call("oddsStatus").optJSONArray("markets").objects().firstOrNull { it.optBoolean("open") }?.optString("symbol")
+                ?: "ETHUSDT".also { sym ->
+                    call("setSeries", "cat" to 1, "symbol" to sym, "tf" to 3)
+                    assertTrue(waitFor(30_000) { runBlocking { Repo.refreshState() }; Repo.state.value.symbol == sym && Repo.state.value.last > 0 })
+                    val last = Repo.state.value.last
+                    val o = call("order", "symbol" to sym, "side" to "sell", "type" to "market", "usdt" to 500.0, "leverage" to 3,
+                        "sl" to last * 1.02, "tp" to last * 0.99)
+                    assertTrue(o.toString(), o.optBoolean("ok"))
+                    assertTrue(waitFor(20_000) { call("orderResult", "ticket" to o.optLong("ticket")).optBoolean("done") })
+                    val done = call("orderResult", "ticket" to o.optLong("ticket"))
+                    assertTrue(done.toString(), done.optBoolean("ok"))
+                }
+            println("trade chart from the Trade tab: $held")
+            assertTrue(waitFor(20_000) { runBlocking { Repo.refreshState() }; Repo.state.value.positions.any { it.symbol == held } })
+            // The chart shows another market first.
+            call("setSeries", "cat" to 1, "symbol" to symbols.first { it != held }, "tf" to 3)
+            call("setChart", "type" to 0)
+            com.candlewick.app.core.Session.put("trade.tab", null)  // the positions list
+            show(Tab.Trade)
+            settle(2500)
+            compose.onNode(hasScrollAction()).performScrollToKey("p$held")
+            settle(1000)
+            compose.onNodeWithTag("position_$held").performClick()
+            // The tap switches tabs on the main thread: wait with the screen running.
+            assertTrue(waitUi(30_000) { Repo.chart.value?.let { it.symbol == held && it.strategy?.role == "Odds trader" } == true })
+            settle(3000)
+            assertEquals(ChartType.Odds, Repo.chart.value?.type)
+            assertEquals("1h", Repo.chart.value?.tf)
+            compose.onAllNodesWithText("ODDS TRADER").onFirst().assertExists()
+            compose.onRoot().captureRoboImage("screens/43_trade_opens_its_chart.png")
+            // A market no trader holds: just its chart.
+            call("oddsStopNow")
+            val plain = call("openTradeChart", "symbol" to held)
+            assertEquals(plain.toString(), true, plain.optBoolean("ok"))
+        } finally {
+            call("oddsStopNow")
+            call("closeTradeChart")
+            for (p in call("state").optJSONArray("positions").objects()) if (p.optString("symbol") in symbols && p.optString("symbol") != "BTCUSDT")
+                call("close", "symbol" to p.optString("symbol"))
+            call("setChart", "type" to 0)
+            call("setSeries", "cat" to 1, "symbol" to "BTCUSDT", "tf" to 5)
+        }
+    }
+
+    @Test
     fun a36_paper_order_from_the_chart() {
         // On Paper, Buy on the chart opens the ticket; the order fills and the sheet closes, or says why not.
         call("env", "env" to com.candlewick.app.core.TradeEnv.Paper.ordinal)
@@ -833,7 +995,7 @@ class ScreensTest {
             // Only the paired key and token get in.
             val (good, err) = runBlocking { VpsSetup.check(cfg) }
             assertNotNull(err, good)
-            assertEquals("0.9.1", good!!.version)
+            assertEquals("0.10.0", good!!.version)
             val wrongPin = runBlocking { VpsSetup.check(cfg.copy(pin = "A".repeat(43))) }
             assertEquals(PinnedTrust.MISMATCH, wrongPin.second)
             val wrongToken = runBlocking { VpsSetup.check(cfg.copy(token = "B".repeat(43))) }

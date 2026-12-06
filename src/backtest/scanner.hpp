@@ -87,6 +87,7 @@ struct PairResult {
     std::string aiReason;
     bool picked = false;
     double riskPct = 0;                // suggested risk per trade
+    double kellyPct = 0;               // full Kelly from the backtest (with the AI's weight), uncapped up to 100
 };
 
 struct ScanResult {

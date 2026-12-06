@@ -41,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import com.candlewick.app.core.Repo
+import com.candlewick.app.core.ServerVersion
 import com.candlewick.app.core.rememberSaved
 import com.candlewick.app.core.rememberSavedEnum
 import com.candlewick.app.core.rememberSavedIndex
@@ -62,6 +63,7 @@ enum class Tab(val label: String) { Markets("Markets"), Chart("Chart"), Trade("T
 @Composable
 fun AppRoot(initialTab: Tab? = null, beforeTrading: (start: () -> Unit) -> Unit = { it() }) {
     val state by Repo.state.collectAsState()
+    val remoteStatus by com.candlewick.app.core.RemoteLink.status.collectAsState()
     // Where you were: the tab and the sheet that was open come back after the app restarts.
     var tab by (if (initialTab != null) remember { mutableStateOf(initialTab) } else rememberSavedEnum("tab", Tab.Chart))
     var settings by rememberSaved("open.settings", false)
@@ -140,7 +142,15 @@ fun AppRoot(initialTab: Tab? = null, beforeTrading: (start: () -> Unit) -> Unit 
                     Tab.Chart -> ChartScreen(state, onPickSymbol = { symbolPicker = true }, onOpenSettings = { settings = true },
                         onTrade = { order = it }, onOpenAi = { ai = true }, onOpenPosition = { tab = Tab.Trade },
                         onAutoTrade = { chartTrade = true }, full = full, onFull = { fullChart = it })
-                    Tab.Trade -> TradeScreen(state, onOpenSettings = { settings = true })
+                    Tab.Trade -> TradeScreen(state, onOpenSettings = { settings = true }, onOpenChart = { sym ->
+                        // The chart as the trader that holds it trades it: its timeframe, bars and strategy.
+                        val old = Repo.remote && ServerVersion.older(remoteStatus.version, ServerVersion.RISK_SETUP)
+                        if (old) Repo.send("setSeries", "cat" to 1, "symbol" to sym) { tab = Tab.Chart }
+                        else Repo.send("openTradeChart", "symbol" to sym, reloadSettings = true) { r ->
+                            if (r.has("error")) Repo.send("setSeries", "cat" to 1, "symbol" to sym)
+                            tab = Tab.Chart
+                        }
+                    })
                     Tab.Lab -> LabScreen(state, onShowChart = { tab = Tab.Chart }, beforeTrading = beforeTrading,
                         onOpenAuto = { tab = Tab.Auto })
                     Tab.Auto -> AutoScreen(state, onStart = { beforeTrading { Repo.send("autoStart") } }, beforeTrading = beforeTrading)

@@ -116,7 +116,7 @@ fun OddsScreen(state: AppState, beforeTrading: (() -> Unit) -> Unit = { it() }) 
             return@LazyColumn
         }
         item(key = "oddsWatch") { OddsStatusPanel(odds, a, state, beforeTrading) }
-        item(key = "oddsSetup") { OddsSettingsPanel(odds, a) }
+        item(key = "oddsSetup") { OddsSettingsPanel(odds, a, settings) }
         // Open trades first, then open calls (the most likely first), then the rest; markets leaving last.
         fun callChance(m: JSONObject) = m.optJSONObject("odds")?.optJSONObject("call")?.takeIf { it.optBoolean("open") }?.optDouble("chance") ?: -1.0
         val markets = odds?.optJSONArray("markets").objects()
@@ -279,7 +279,8 @@ private fun OddsStatusPanel(odds: JSONObject?, a: JSONObject, state: AppState, b
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun OddsSettingsPanel(odds: JSONObject?, a: JSONObject) {
+private fun OddsSettingsPanel(odds: JSONObject?, a: JSONObject, settings: JSONObject?) {
+    val riskSet = riskSetupOn(settings)
     val count = a.optInt("watchCount", 10)
     val tf = a.optInt("watchTf", 5)
     val maxTrades = a.optInt("watchMaxTrades", 3)
@@ -335,15 +336,26 @@ private fun OddsSettingsPanel(odds: JSONObject?, a: JSONObject) {
                 Text("Its calls were measured on 15m and 1h bars; on 4h they barely paid.", color = Palette.Faint,
                     style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
                 SectionTitle("Trades")
+                if (riskSet) {
+                    RiskSetByNote(riskSetupMode(settings), "Trades at once, risk, leverage and caps")
+                    LockedRow("Trades at once", maxTrades.toString())
+                    LockedRow("Risk per trade", pctStep(riskPct))
+                    LockedRow("Max leverage", "${lev}x")
+                } else {
                 Stepper("Trades at once", maxTrades, 1..20, { set("watchMaxTrades", it) }, subtitle = "When more calls come, the most likely go first")
                 PctStepper("Risk per trade", riskPct, RISK_STEPS, { set("watchRiskPct", it) }, subtitle = "Loss at a trade's stop, % of equity")
                 if (riskPct > 5) RiskWarning(riskPct)
                 Stepper("Max leverage", lev, 1..100, { set("watchMaxLeverage", it) }, format = { "${it}x" },
                     subtitle = "Only as much as a trade needs (the exchange's limit applies too)")
+                }
                 SwitchRow("Join open calls", join, { set("watchJoinOpen", it) },
                     subtitle = if (join) "Also enters calls made earlier and still open, while 70% of their move is left"
                         else "Only calls made at the latest close")
                 SectionTitle("Caps")
+                if (riskSet) {
+                    LockedRow("Open risk, all trades / one side", pctStep(total) + " / " + pctStep(side))
+                    LockedRow("Daily loss limit", pctStep(daily))
+                } else {
                 SwitchRow("Caps", caps, { set("watchCapsOn", it) },
                     subtitle = if (caps) "Open risk and daily loss are capped" else "OFF: no cap on open risk, no daily loss limit")
                 if (caps) {
@@ -359,6 +371,7 @@ private fun OddsSettingsPanel(odds: JSONObject?, a: JSONObject) {
                 } else {
                     Text("Caps are off: every call is traded at its full risk, however many are open, and losing days do not stop it.",
                         color = Palette.Down, style = MaterialTheme.typography.bodySmall)
+                }
                 }
                 Text("A trade closes at its target, at its stop, or at market after 7 days, like the chart's calls. It manages only " +
                     "the trades it opened: your own positions and the Auto Trader's are left alone.", color = Palette.Faint,

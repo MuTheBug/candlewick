@@ -485,7 +485,8 @@ void App::drawPositionsTable() {
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
         if (ImGui::Selectable(p.symbol.c_str(), false, ImGuiSelectableFlags_AllowOverlap) && !autopilot_.enabled())
-            changeSeries(Category::Linear, p.symbol, md_.tfIndex());
+            openTradeChart(p.symbol);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Open its chart as the trader that holds it trades it");
         ImGui::TableNextColumn();
         ImGui::TextColored(theme::v4(p.size > 0 ? theme::kUp : theme::kDown), p.size > 0 ? "Long" : "Short");
         ImGui::TableNextColumn();

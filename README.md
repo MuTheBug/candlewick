@@ -178,6 +178,12 @@ same engine and a touch interface: see [android/README.md](android/README.md).
 - Order form with size in USDT or coins, % of available margin, leverage, SL/TP presets, reduce-only,
   and an estimate of margin, fees and loss at stop. Live orders ask for confirmation (can be turned off).
 - Positions, open orders and trade history tables; close, cancel and edit stops in place.
+- **Click a position's symbol** (or tap it on Android) to open its chart with the settings of the
+  trader that holds it: the Odds trader's position opens the Odds chart on its timeframe; an Auto
+  Trader position opens on the pair's timeframe and bars (Heikin-Ashi, Renko with its fixed box,
+  equal-volume or pulse candles, or the Compass, Tide, Proof or Odds chart whose calls it trades),
+  with that strategy's backtest trades drawn on the loaded candles and a strip that names the
+  strategy and how it did on them.
 - "Stop all" button: stops the autopilot, cancels orders and closes every position.
 - **When there is nothing to trade with**, the Trade panel says why instead of showing 0.00: an empty
   paper account (**Reset**), an empty Bybit Demo account (**Add 100,000 demo USDT**, Bybit's free demo
@@ -259,6 +265,10 @@ same engine and a touch interface: see [android/README.md](android/README.md).
   candles, Heikin-Ashi and Renko together. That also means about 1 pair in 13 can pass by luck, which is what the
   watchdog is for. If fewer pairs trade your minimum turnover than you asked to scan, the minimum
   is lowered (down to 5M USDT a day) to reach the count.
+  Searching every timeframe and bar type at once no longer runs the phone out of memory: each pair
+  keeps only its 40 best candidates and drops their trade lists, signals are built when a timeframe
+  is tested and freed after, and the best one is backtested again in full at the end (10 pairs on
+  all 6 timeframes and 5 bar types: about 165 MB instead of over 2 GB, with the same picks).
 - **Strategies tailored by the AI.** For the pairs closest to passing that do not pass yet (6 by
   default; chosen on development results only) the AI receives a profile of the pair's development data (trend or mean reversion, volatility, returns by UTC hour
   and weekday, funding, what worked) and designs strategies for it. They are backtested and must
@@ -306,6 +316,21 @@ same engine and a touch interface: see [android/README.md](android/README.md).
   (or `--odds-watch-symbols BTCUSDT,ETHUSDT`, `--odds-watch-tf 1h`, `--odds-watch-trades 3`,
   `--odds-watch-risk 0.5`, and `--no-scan` to run only the Odds trader and your own strategies).
   Odds watch slots saved by 0.8.0 move to the Odds trader's state file on the first start.
+- **Risk setup** (since 0.10.0, off by default): one choice of how much risk to take sets every
+  risk setting for the balance you have. **Conservative**, **Balanced**, **Aggressive** or
+  **Gambler** decides the Auto Trader's risk per trade, Kelly fraction, pairs at once, max
+  leverage, open-risk caps, position size cap, daily loss limit, trades per day and drawdown steps,
+  and the Odds trader's risk per trade, trades at once, leverage, caps and daily loss limit. Each
+  mode has bounds no setting may leave (risk per trade and max leverage: Conservative 0.1-0.5% at
+  1-3x, Balanced 0.5-1% at 2-10x, Aggressive 1-3% at 5-25x, Gambler 5-20% at 20-100x). With AI on, the AI
+  chooses inside those bounds from the balance, the free margin, open trades, the drawdown and
+  today's result, and says why; with AI off, without a key or when the AI fails, built-in rules
+  choose: the middle of the mode, fitted to the balance (a small balance gets fewer pairs and
+  trades at once and the risk the exchange's minimum order needs; a large one less leverage and a
+  smaller position cap). It sets them again when the balance moves 20%, once a day, and when the
+  mode or the account changes, and passes them to running traders at once. While it is on, the
+  settings it decides are shown, not edited; turned off, they stay as it left them. Gambler can
+  lose most of the balance in a few trades: use it only with money you can lose.
 - Sizing from your real balance: every loop reads the account (equity, positions). Risk per trade is
   a fraction of the Kelly size from the pair's backtest (1/4, 1/2 or full Kelly), always capped by
   your max risk per trade, by the max open risk across all pairs and by the max position size; it
@@ -399,7 +424,8 @@ The `android/` folder holds Candlewick for Android: charts (all fifteen chart ty
 the Odds, Compass and Tide charts, pulse candles, the Proof chart and equal-volume candles, in full
 screen and landscape if you like), Paper / Demo / Testnet / Live trading, the Strategy Lab and
 the Auto Trader and the Odds trader (many markets' Odds calls traded automatically, a set number
-at once, in a tab of its own) running in the background, built on the same C++ engine as this app
+at once, in a tab of its own) running in the background, the risk setup's four modes, a tap on a
+position to open its chart with its strategy, built on the same C++ engine as this app
 with a Kotlin + Jetpack Compose interface. It opens where you left off, also after the phone
 restarts: the tab, the sheet or ticket that was open, how far each screen was scrolled, your forms,
 each chart's position, the Lab's results and a Lab run that was interrupted. Claude is used through the Anthropic API with your key, since the Claude Code CLI

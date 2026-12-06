@@ -27,6 +27,7 @@ add_library(candlewick SHARED
     ${CW_SRC}/trading/paper_broker.cpp
     ${CW_SRC}/trading/bybit_broker.cpp
     ${CW_SRC}/trading/risk.cpp
+    ${CW_SRC}/trading/risk_setup.cpp
     ${CW_SRC}/ai/api_client.cpp
     ${CW_SRC}/ai/prompt.cpp
     ${CW_SRC}/ai/autopilot.cpp

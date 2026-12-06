@@ -102,6 +102,7 @@ struct AutoSlot {
     std::string verdict;      // the backtest checks, in words
     autotrade::Expectation expect;
     double riskPct = 0;       // risk per trade, % of equity
+    double kellyPct = 0;      // full Kelly of its backtest: the risk follows the sizing setting (0 = use riskPct)
     int historyBars = 0;      // bars its signals are read on, as in its backtest (0: the scan's); a chart's calls need more
     bool retiring = false;    // dropped by the last scan; manage until flat
     bool pinned = false;      // a strategy you chose (AI suggestion, Strategy Lab): scans never replace it
