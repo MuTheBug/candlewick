@@ -231,6 +231,8 @@ Config loadConfig() {
                 t.watch.maxLeverage = std::clamp(w.value("maxLeverage", 10), 1, 100);
                 t.watch.joinOpen = w.value("joinOpen", true);
                 t.watch.capsOn = w.value("capsOn", true);
+                t.watch.stopMoves = std::clamp(w.value("stopMoves", 0.75), 0.75, 1.5);
+                t.watch.pauseHours = std::clamp(w.value("pauseHours", 48.0), 0.0, 168.0);
                 // Before the Odds trader had its own caps it used the Auto Trader's.
                 t.watch.maxTotalRiskPct = std::clamp(w.value("maxTotalRiskPct", t.maxTotalRiskPct), 0.1, 100.0);
                 t.watch.maxSideRiskPct = std::clamp(w.value("maxSideRiskPct", t.maxSameSideRiskPct), 0.1, 100.0);
@@ -384,7 +386,9 @@ std::string serializeConfig(const Config& c) {
                         {"capsOn", t.watch.capsOn},
                         {"maxTotalRiskPct", t.watch.maxTotalRiskPct},
                         {"maxSideRiskPct", t.watch.maxSideRiskPct},
-                        {"dailyLossPct", t.watch.dailyLossPct}}}};
+                        {"dailyLossPct", t.watch.dailyLossPct},
+                        {"stopMoves", t.watch.stopMoves},
+                        {"pauseHours", t.watch.pauseHours}}}};
     const auto& R = c.riskSetup;
     j["riskSetup"] = {{"on", R.on},
                       {"mode", static_cast<int>(R.mode)},

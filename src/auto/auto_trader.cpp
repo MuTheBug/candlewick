@@ -776,6 +776,13 @@ void AutoTrader::trackClosedTrades() {
         messages.push_back({0, sym + ": " + (o.isLong ? "long" : "short") + " closed at " + fmt(exit, pd) +
                                    (estimated ? " (about)" : "") + ", " + signedR(r) + "; live record " +
                                    std::to_string(slot.live.trades) + " trades, " + signedR(slot.live.sumR)});
+        // The Odds trader rests on a market after a loss there: broken calls come in runs.
+        const double restH = cfg_.autoTrade.watch.pauseHours;
+        if (odds() && slot.watch && r < 0 && restH > 0) {
+            slot.restUntil = nowSeconds() + restH * 3600.0;
+            messages.push_back({-1, sym + ": rests " + fmt(restH, 0) + " h after a loss: no new trade here before " +
+                                        fmtTime(slot.restUntil, false).substr(5, 11) + " UTC"});
+        }
         if (pc.pause && cfg_.autoTrade.watchdog && !odds() && !slot.paused) {
             slot.paused = true;
             slot.pauseReason = pc.reason;
@@ -1417,8 +1424,14 @@ void AutoTrader::applyWatch(const OddsWatchSettings& w, const std::vector<Ticker
             s.riskPct = w.riskPct;
             s.historyBars = oddswatch::historyBars(w.tfIndex);
             s.verdict = "Odds trader";
-            // What is normal for these calls: small wins, a loss now and then that costs about five of them.
+            // What is normal for these calls: small wins, a loss now and then that costs several of them.
             s.expect = {0.03, 3, 6.0};
+            // Other exits: its calls change, so read its chart again.
+            const bool newExits = was.stopMoves != w.stopMoves || was.pauseHours != w.pauseHours;
+            if (newExits && !newTf && !s.open.active) {
+                s.odds.reset();
+                s.state = "reading its Odds chart";
+            }
             if (newTf) {
                 s.tfIndex = w.tfIndex;
                 s.lastBar = std::floor(nowSeconds() / tfs) * tfs - tfs;  // reads at the next bar close
@@ -1449,7 +1462,10 @@ void AutoTrader::applyWatch(const OddsWatchSettings& w, const std::vector<Ticker
         log("watching on " + tf + ": " + (list.empty() ? std::string("no market to watch") : list) + "; at most " +
             std::to_string(w.maxTrades) + " trade" + (w.maxTrades == 1 ? "" : "s") + " at once, risk " + fmt(w.riskPct, 2) +
             "% of equity each, leverage up to " + std::to_string(w.maxLeverage) + "x, " +
-            (w.joinOpen ? "joins open calls" : "new calls only") + ", " + caps + (note.empty() ? "" : " (" + note + ")"));
+            (w.joinOpen ? "joins open calls" : "new calls only") + ", stop " + fmt(w.stopMoves, 2) + " day moves (" +
+            odds::stopName(w.stopMoves) + "), " +
+            (w.pauseHours > 0 ? "rests " + fmt(w.pauseHours, 0) + " h on a market after a loss" : std::string("no rest after a loss")) +
+            ", " + caps + (note.empty() ? "" : " (" + note + ")"));
         if (!was.on) alert(1, "Odds trader started: " + std::to_string(symbols.size() - others.size()) + " markets on " + tf +
                                   ", at most " + std::to_string(w.maxTrades) + " trades at once");
     }
@@ -1472,7 +1488,7 @@ int AutoTrader::openWatchTrades() const {
 }
 
 void AutoTrader::handleWatchBar(AutoSlot& slot, const std::vector<Candle>& closed, std::vector<WatchCall>* calls) {
-    oddswatch::Reading rd = oddswatch::read(slot.symbol, slot.tfIndex, closed);
+    oddswatch::Reading rd = oddswatch::read(slot.symbol, slot.tfIndex, closed, oddsExits());
     slot.odds = rd;
     std::optional<Position> pos;
     for (auto& p : broker_->positionsFor(slot.symbol)) pos = p;
@@ -1494,6 +1510,10 @@ void AutoTrader::handleWatchBar(AutoSlot& slot, const std::vector<Candle>& close
         slot.state = "PAUSED: " + slot.pauseReason;
         return;
     }
+    if (slot.restUntil > nowSeconds()) {
+        slot.state = "resting after a loss until " + fmtTime(slot.restUntil, false).substr(5, 11) + " UTC";
+        return;
+    }
     if (!rd.newCall || !rd.error.empty()) {
         slot.state = watchState(rd, cfg_.autoTrade.watch.joinOpen);
         return;
@@ -1507,12 +1527,13 @@ void AutoTrader::manageWatchOpen(AutoSlot& slot, const Position& pos, const std:
     const std::string side = isLong ? "long" : "short";
     const int pd = decimalsOf(slot.ins.tickSizeStr);
     const double price = tickers_.count(slot.symbol) ? tickers_[slot.symbol].last : closed.back().c;
-    // Its trade always has a stop: the call's own, or else 1.5 day moves from here.
+    // Its trade always has a stop: the call's own, or else its stop distance in day moves from here.
     if (pos.stopLoss <= 0) {
         double st = slot.open.initialStop;
         if (!(st > 0) || (isLong ? st >= price : st <= price)) {
             double move = slot.odds && slot.odds->movePct > 0 ? slot.odds->movePct / 100.0 : 0.03;
-            st = price * std::exp((isLong ? -1.5 : 1.5) * move);
+            const double sm = cfg_.autoTrade.watch.stopMoves;
+            st = price * std::exp((isLong ? -sm : sm) * move);
         }
         ActionResult r = broker_->setStops(slot.symbol, st, pos.takeProfit, slot.ins);
         if (slot.open.initialStop <= 0) slot.open.initialStop = st;
@@ -1578,6 +1599,7 @@ void AutoTrader::joinOpenCalls() {
             if (!s.watch || s.retiring || s.paused || s.open.active || !s.odds || !s.odds->error.empty()) continue;
             const oddswatch::CallInfo& c = s.odds->call;
             if (!c.open || c.madeAt <= 0 || c.madeAt == s.tradedCallAt) continue;  // a call is traded once
+            if (s.restUntil > nowSeconds()) continue;                               // resting after a loss
             const double price = tickers_.count(s.symbol) && tickers_[s.symbol].last > 0 ? tickers_[s.symbol].last : s.odds->price;
             std::string why;
             if (!joinable(c, price, &why)) {
@@ -1706,7 +1728,7 @@ void AutoTrader::readUnreadWatch() {
     if (sym.empty()) return;
     auto candles = closedHistory(sym, tfi, bars);
     if (candles.size() < 300) return;
-    oddswatch::Reading rd = oddswatch::read(sym, tfi, candles);
+    oddswatch::Reading rd = oddswatch::read(sym, tfi, candles, oddsExits());
     std::lock_guard lock(mu_);
     for (auto& s : st_.slots)
         if (s.symbol == sym && s.watch && s.tfIndex == tfi && !s.odds) {
@@ -1787,6 +1809,7 @@ void AutoTrader::saveState() {
                  {"lastBar", s.lastBar},
                  {"entryBarTime", s.entryBarTime},
                  {"tradedCallAt", s.tradedCallAt},
+                 {"restUntil", s.restUntil},
                  {"trades", s.trades},
                  {"live", autotrade::toJson(s.live)},
                  {"paused", s.paused},
@@ -1878,6 +1901,7 @@ void AutoTrader::loadState() {
             for (const auto& t : sj.value("shadows", json::array())) s.shadows.push_back(autotrade::shadowFromJson(t));
             // From before it was saved: an open trade's call is the one it traded.
             s.tradedCallAt = sj.value("tradedCallAt", s.open.active ? s.entryBarTime : 0.0);
+            s.restUntil = sj.value("restUntil", 0.0);
             s.state = s.paused ? "PAUSED: " + s.pauseReason
                       : s.watch ? "restored: reading its Odds chart"
                                 : "restored, waiting for the next bar";

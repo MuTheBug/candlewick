@@ -169,6 +169,13 @@ AutoArgs parseAutoArgs(int argc, char** argv, int from, cw::Config& cfg) {
             else t.watch.tfIndex = found;
         } else if (k == "--odds-watch-trades") t.watch.maxTrades = std::clamp(std::atoi(val().c_str()), 1, 20);
         else if (k == "--odds-watch-risk") t.watch.riskPct = std::clamp(std::atof(val().c_str()), 0.05, 100.0);
+        else if (k == "--odds-watch-stop") {
+            const std::string v = val();
+            if (v == "tight") t.watch.stopMoves = odds::kStopTight;
+            else if (v == "medium") t.watch.stopMoves = odds::kStopMedium;
+            else if (v == "wide") t.watch.stopMoves = odds::kStopWide;
+            else a.error = "--odds-watch-stop must be tight (0.75 day moves), medium (1.0) or wide (1.5)";
+        } else if (k == "--odds-watch-rest") t.watch.pauseHours = std::clamp(std::atof(val().c_str()), 0.0, 168.0);
         else if (k == "--no-odds-watch") t.watch.on = false;
         else if (k == "--no-scan") t.scanPairs = false;
         else if (k == "--no-watchdog") t.watchdog = false;
@@ -642,6 +649,8 @@ int main(int argc, char** argv) {
                         "      --odds-watch 10 (trade new Odds calls on the 10 most traded USDT perpetuals)\n"
                         "        or --odds-watch-symbols BTCUSDT,ETHUSDT; --odds-watch-tf 1h (15m-4h) --odds-watch-trades 3\n"
                         "        (open at once) --odds-watch-risk 0.5 (%% of equity at each stop); --no-odds-watch\n"
+                        "        --odds-watch-stop tight|medium|wide (0.75, 1.0 or 1.5 day moves; default tight)\n"
+                        "        --odds-watch-rest 48 (hours a market rests after a losing trade; 0: no rest)\n"
                         "      --no-scan (no pair scanning: the Odds watch and the strategies you pinned only)\n"
                         "      --telegram-chat ID --test-alert   (bot token: CANDLEWICK_TELEGRAM_TOKEN or the app's Alerts settings)\n"
                         "      (defaults come from the app's Auto Trader settings)\n"

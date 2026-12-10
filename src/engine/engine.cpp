@@ -976,6 +976,10 @@ void Engine::setWatchSettings(const json& a) {
     w.maxTotalRiskPct = std::clamp(a.value("watchMaxTotalRisk", w.maxTotalRiskPct), 0.1, 100.0);
     w.maxSideRiskPct = std::clamp(a.value("watchMaxSideRisk", w.maxSideRiskPct), 0.1, 100.0);
     w.dailyLossPct = std::clamp(a.value("watchDailyLoss", w.dailyLossPct), 0.1, 100.0);
+    if (a.contains("watchStop") && a["watchStop"].is_number())
+        w.stopMoves = std::clamp(a["watchStop"].get<double>(), odds::kStopTight, odds::kStopWide);
+    if (a.contains("watchPause") && a["watchPause"].is_number())
+        w.pauseHours = std::clamp(a["watchPause"].get<double>(), 0.0, 168.0);
     // A running Odds trader follows its new settings at once.
     if (w.on && !(w == was) && odds_ && odds_->running()) odds_->setWatch(w);
 }
@@ -1572,7 +1576,9 @@ json Engine::handle(const json& req) {
     if (op == "oddsScan") {
         setWatchSettings(req);
         const auto& w = cfg_.autoTrade.watch;
-        if (!oddsScan_.busy()) oddsScan_.start(bybit::endpointsFor(cfg_.env).marketRest, w.count, w.list, w.tfIndex);
+        if (!oddsScan_.busy())
+            oddsScan_.start(bybit::endpointsFor(cfg_.env).marketRest, w.count, w.list, w.tfIndex,
+                            oddswatch::exits(w.stopMoves, w.pauseHours));
         return ok();
     }
     if (op == "oddsScanCancel") {
@@ -1856,7 +1862,8 @@ json Engine::settingsJson() const {
                   {"watchTf", a.watch.tfIndex}, {"watchMaxTrades", a.watch.maxTrades}, {"watchRiskPct", a.watch.riskPct},
                   {"watchMaxLeverage", a.watch.maxLeverage}, {"watchJoinOpen", a.watch.joinOpen}, {"watchCapsOn", a.watch.capsOn},
                   {"watchMaxTotalRisk", a.watch.maxTotalRiskPct}, {"watchMaxSideRisk", a.watch.maxSideRiskPct},
-                  {"watchDailyLoss", a.watch.dailyLossPct}}},
+                  {"watchDailyLoss", a.watch.dailyLossPct}, {"watchStop", a.watch.stopMoves},
+                  {"watchPause", a.watch.pauseHours}}},
         {"aiEnabled", cfg_.aiEnabled},
         {"riskSetup", {{"on", cfg_.riskSetup.on}, {"mode", riskModeKey(cfg_.riskSetup.mode)},
                        {"modeName", riskModeName(cfg_.riskSetup.mode)}, {"by", cfg_.riskSetup.lastBy}}},
@@ -2240,7 +2247,10 @@ json Engine::oddsJson() const {
                 {"capsOn", w.capsOn},
                 {"maxTotalRisk", w.maxTotalRiskPct},
                 {"maxSideRisk", w.maxSideRiskPct},
-                {"dailyLoss", w.dailyLossPct}}}};
+                {"dailyLoss", w.dailyLossPct},
+                {"stopMoves", w.stopMoves},
+                {"stopName", odds::stopName(w.stopMoves)},
+                {"pauseHours", w.pauseHours}}}};
     json markets = json::array();
     if (st) {
         for (const auto& s : st->slots) {
@@ -2254,6 +2264,7 @@ json Engine::oddsJson() const {
                                {"trades", s.live.trades},
                                {"wins", s.live.wins},
                                {"liveR", s.live.sumR},
+                               {"restUntil", s.restUntil},
                                {"odds", s.odds ? oddswatch::toJson(*s.odds) : json(nullptr)}});
         }
         json log = json::array();
@@ -2778,7 +2789,8 @@ void Engine::rebuildChart() {
         const double want = std::clamp(86400.0 / barSec * 365, 3000.0, 12000.0);
         if (static_cast<double>(c.size()) < want && !md_->loading() && !md_->historyExhausted()) md_->loadOlder();
         const bool forming = disp.back().t + barSec > nowSeconds();
-        odds::Settings os;
+        // The chart uses the Odds trader's exits, so it shows the calls that trader makes.
+        odds::Settings os = oddswatch::exits(cfg_.autoTrade.watch.stopMoves, cfg_.autoTrade.watch.pauseHours);
         if (md_->category() == Category::Spot) os.fundingPct8h = 0;
         odds::Output oo = odds::compute(disp, barSec, os, forming);
         size_t moveOff = f.data.size();
@@ -2809,8 +2821,9 @@ void Engine::rebuildChart() {
                  {"chanceAll", {{"long", r3(oo.chanceAllLong)}, {"short", r3(oo.chanceAllShort)},
                                 {"racesLong", oo.racesLong}, {"racesShort", oo.racesShort}}},
                  {"verdict", oo.verdict}, {"reason", oo.reason}, {"warm", oo.warmBars},
-                 {"targetMoves", os.targetMoves}, {"stopMoves", os.stopMoves}, {"callLong", os.callLong},
-                 {"callShort", os.callShort}, {"taker", os.takerPct}, {"maker", os.makerPct}, {"slip", os.slipPct},
+                 {"targetMoves", os.targetMoves}, {"stopMoves", os.stopMoves}, {"stopName", odds::stopName(os.stopMoves)},
+                 {"pauseHours", os.pauseHours}, {"restUntil", oo.restUntil}, {"callLong", r3(oo.callLong)},
+                 {"callShort", r3(oo.callShort)}, {"taker", os.takerPct}, {"maker", os.makerPct}, {"slip", os.slipPct},
                  {"funding", os.fundingPct8h}, {"maxDays", os.maxDays}, {"minCalls", os.minCalls},
                  {"proveT", os.proveT}, {"forming", forming}};
     }

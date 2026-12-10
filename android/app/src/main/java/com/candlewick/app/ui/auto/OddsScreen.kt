@@ -36,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,6 +76,7 @@ import com.candlewick.app.ui.components.Stepper
 import com.candlewick.app.ui.theme.Palette
 import kotlinx.coroutines.delay
 import org.json.JSONObject
+import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.min
 
@@ -291,6 +293,10 @@ private fun OddsSettingsPanel(odds: JSONObject?, a: JSONObject, settings: JSONOb
     val total = a.optDouble("watchMaxTotalRisk", 3.0)
     val side = a.optDouble("watchMaxSideRisk", 2.0)
     val daily = a.optDouble("watchDailyLoss", 5.0)
+    val stop = STOPS.minBy { abs(it - a.optDouble("watchStop", 0.75)) }
+    val pause = RESTS.minBy { abs(it - a.optDouble("watchPause", 48.0)) }
+    val remoteStatus by com.candlewick.app.core.RemoteLink.status.collectAsState()
+    val oldExits = Repo.remote && ServerVersion.older(remoteStatus.version, ServerVersion.ODDS_EXITS)
     val savedList = a.optString("watchList")
     var listMode by rememberSaved("oddsWatch.listMode", savedList.isNotEmpty())
     var listText by rememberSaved("oddsWatch.list", savedList)
@@ -307,7 +313,8 @@ private fun OddsSettingsPanel(odds: JSONObject?, a: JSONObject, settings: JSONOb
                 Text("How it trades", style = MaterialTheme.typography.titleMedium)
                 Text((if (listMode && listCount > 0) "Your $listCount markets" else "The $count most traded markets") +
                     " · $tfLabel · $maxTrades at once · ${pctStep(riskPct)} risk each · up to ${lev}x · " +
-                    (if (caps) "caps ${pctStep(total)}" else "caps OFF"), color = if (caps) Palette.Dim else Palette.Warn,
+                    (if (caps) "caps ${pctStep(total)}" else "caps OFF") +
+                    (if (oldExits) "" else " · stop ${stopLabel(stop).lowercase()}" + (if (pause > 0) ", rests ${pause.toInt()} h" else "")), color = if (caps) Palette.Dim else Palette.Warn,
                     style = MaterialTheme.typography.bodySmall)
             }
             Icon(if (showSetup) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = Palette.Dim)
@@ -351,6 +358,29 @@ private fun OddsSettingsPanel(odds: JSONObject?, a: JSONObject, settings: JSONOb
                 SwitchRow("Join open calls", join, { set("watchJoinOpen", it) },
                     subtitle = if (join) "Also enters calls made earlier and still open, while 70% of their move is left"
                         else "Only calls made at the latest close")
+                SectionTitle("Loss control")
+                if (oldExits) {
+                    Text("Your VPS runs ${remoteStatus.version}: update it to ${ServerVersion.ODDS_EXITS} to choose the stop and a rest " +
+                        "after a loss. Until then it trades with the wide stop (1.5 day moves), where one broken call costs about five " +
+                        "kept ones.", color = Palette.Warn, style = MaterialTheme.typography.bodySmall)
+                } else {
+                    Text("Stop", color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(4.dp))
+                    Segmented(STOPS, stop, { stopLabel(it) }, { set("watchStop", it) }, Modifier.fillMaxWidth().testTag("oddsStop"),
+                        colorOf = { if (it > 1.0) Palette.Warn else Palette.Accent })
+                    Text(stopNote(stop), color = if (stop > 1.0) Palette.Warn else Palette.Faint,
+                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+                    Spacer(Modifier.height(10.dp))
+                    Text("Rest a market after a loss", color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(4.dp))
+                    Segmented(RESTS, pause, { if (it == 0.0) "Off" else "${it.toInt()} h" }, { set("watchPause", it) },
+                        Modifier.fillMaxWidth().testTag("oddsRest"))
+                    Text(if (pause > 0) "Broken calls come in runs: after a trade loses, that market gets no new trade for " +
+                        "${pause.toInt()} hours. The chart rests the same way." else "No rest: a market that keeps breaking calls " +
+                        "keeps getting trades. The rest made the worst runs shorter on past data.",
+                        color = if (pause > 0) Palette.Faint else Palette.Warn, style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 6.dp))
+                }
                 SectionTitle("Caps")
                 if (riskSet) {
                     LockedRow("Open risk, all trades / one side", pctStep(total) + " / " + pctStep(side))
@@ -379,6 +409,26 @@ private fun OddsSettingsPanel(odds: JSONObject?, a: JSONObject, settings: JSONOb
             }
         }
     }
+}
+
+private val STOPS = listOf(0.75, 1.0, 1.5)
+private val RESTS = listOf(0.0, 24.0, 48.0, 72.0)
+
+private fun stopLabel(stop: Double) = when {
+    stop < 0.9 -> "Tight"
+    stop < 1.25 -> "Medium"
+    else -> "Wide"
+}
+
+/** What each stop did on 2020-2026 history (8 coins, 1h bars, one call at a time per coin). */
+private fun stopNote(stop: Double) = when {
+    stop < 0.9 -> "0.75 day moves (a day move: how far the market typically moves in a day; the target is 0.3 of one). About 3 " +
+        "in 4 calls come true and a loss costs about 3 kept ones. With the 48 h rest it was ahead in 2020-2023 and in each of " +
+        "2024, 2025 and 2026: +0.017 R a call, worst run -38 R. A thin edge, not a promise."
+    stop < 1.25 -> "1.0 day moves: a loss costs about 4 kept ones. It was ahead on 2024-2026 history too, by less than tight " +
+        "(+0.007 R a call with a 72 h rest)."
+    else -> "1.5 day moves, the old stop: most calls come true, but a loss costs about 5 kept ones. On 2024-2026 history the " +
+        "losses ate all the wins (-0.01 R a call, worst run -80 R)."
 }
 
 private fun callColor(side: Int) = if (side > 0) Palette.Up else if (side < 0) Palette.Down else Palette.Dim

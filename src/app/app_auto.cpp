@@ -236,8 +236,8 @@ void App::drawAutoWindow() {
         ImGui::Checkbox("Odds calls", &a.searchOdds);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Also try the Odds chart's calls as a strategy: in at each call with its target (0.3 typical\n"
-                              "day moves) and stop (1.5 day moves). Most come true, but a broken one costs about five\n"
-                              "kept ones: it pays only where they come true more often than that.");
+                              "day moves) and stop (0.75 day moves), resting 48 h after a loss. About 3 in 4 come true,\n"
+                              "and a broken one costs about three kept ones: it pays only where more come true than that.");
         ImGui::SameLine();
         ImGui::TextDisabled("(?)");
         if (ImGui::IsItemHovered())
@@ -677,6 +677,42 @@ void App::drawOddsWatch() {
         ImGui::TextColored(theme::v4(bad), "OFF: no limit on open risk, no daily loss limit");
     }
     ImGui::EndDisabled();
+    // Loss control: how far a call's stop is, and how long a market rests after a loss.
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Stop");
+    static constexpr struct { const char* label; double moves; } kStops[] = {
+        {"Tight (0.75)", odds::kStopTight}, {"Medium (1.0)", odds::kStopMedium}, {"Wide (1.5)", odds::kStopWide}};
+    for (const auto& k : kStops) {
+        ImGui::SameLine();
+        if (ImGui::RadioButton(k.label, std::abs(w.stopMoves - k.moves) < 1e-6)) w.stopMoves = k.moves;
+    }
+    ImGui::SameLine(0, 24);
+    ImGui::TextUnformatted("Rest after a loss");
+    static constexpr struct { const char* label; double hours; } kRests[] = {{"Off", 0}, {"24 h", 24}, {"48 h", 48}, {"72 h", 72}};
+    for (const auto& k : kRests) {
+        ImGui::SameLine();
+        ImGui::PushID(k.label);
+        if (ImGui::RadioButton(k.label, std::abs(w.pauseHours - k.hours) < 1e-6)) w.pauseHours = k.hours;
+        ImGui::PopID();
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("(?)");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Day moves: a typical day's move of the market. The target stays 0.3 of one.\n"
+                          "With the wide stop (1.5) a broken call cost about five kept ones, and in 2024-2026 the\n"
+                          "losses ate all the wins (8 coins, 1h: -0.01 R a call, worst run -80 R).\n"
+                          "Tight (0.75) with a 48 h rest: a loss costs about three wins, it was ahead in 2020-2023\n"
+                          "and in each of 2024, 2025 and 2026 (+0.017 R a call, worst run -38 R). Fewer calls come\n"
+                          "true (about 3 in 4), so the chances shown are lower; they are measured for the stop in use.\n"
+                          "The rest: broken calls come in runs, so after one a market gets no new trade for a while.\n"
+                          "Thin edge: a take-profit filled as a market order costs about half of it.");
+    if (w.stopMoves > odds::kStopMedium + 1e-6)
+        wrappedColored(warn, "Wide stop: one broken call costs about five kept ones. It lost money on 2024-2026 history; "
+                             "Tight with a 48 h rest held up better.");
+    else if (w.pauseHours <= 0)
+        wrappedColored(warn, "No rest after a loss: broken calls come in runs, and the rest kept the worst runs shorter.");
+    w.stopMoves = std::clamp(w.stopMoves, odds::kStopTight, odds::kStopWide);
+    w.pauseHours = std::clamp(w.pauseHours, 0.0, 168.0);
     w.count = std::clamp(w.count, 1, 50);
     w.maxTrades = std::clamp(w.maxTrades, 1, 20);
     w.riskPct = std::clamp(w.riskPct, 0.05, 100.0);
@@ -702,7 +738,8 @@ void App::drawOddsWatch() {
         if (ImGui::Button("Cancel", ImVec2(-1, 0))) oddsScan_.cancel();
     } else {
         if (ImGui::Button("Scan now (no trading)"))
-            oddsScan_.start(bybit::endpointsFor(cfg_.env).marketRest, w.count, w.list, w.tfIndex);
+            oddsScan_.start(bybit::endpointsFor(cfg_.env).marketRest, w.count, w.list, w.tfIndex,
+                            oddswatch::exits(w.stopMoves, w.pauseHours));
         ImGui::SameLine();
         if (running) {
             OddsWatchSettings next = w;

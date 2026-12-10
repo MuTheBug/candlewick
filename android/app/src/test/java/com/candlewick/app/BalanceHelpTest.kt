@@ -94,6 +94,9 @@ class BalanceHelpTest {
         // The risk setup and trade charts came with 0.10.0 (0.10 after 0.9: compared as numbers).
         assertTrue(ServerVersion.older("0.9.1", ServerVersion.RISK_SETUP))
         assertTrue(!ServerVersion.older("0.10.0", ServerVersion.RISK_SETUP))
+        // The Odds stop choice and the rest after a loss came with 0.11.0.
+        assertTrue(ServerVersion.older("0.10.0", ServerVersion.ODDS_EXITS))
+        assertTrue(!ServerVersion.older("0.11.0", ServerVersion.ODDS_EXITS))
     }
 
     @Test

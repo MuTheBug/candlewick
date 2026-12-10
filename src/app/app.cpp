@@ -322,6 +322,7 @@ void App::frame() {
         size_t aiTrades = overlay.trades.size();
         appendLabOverlay(overlay);
         hasOverlay = hasOverlay || overlay.trades.size() > aiTrades;
+        chart_.setOddsExits(cfg_.autoTrade.watch.stopMoves, cfg_.autoTrade.watch.pauseHours);
         chart_.draw(md_, cfg_.chart, lines, markers, hasOverlay ? &overlay : nullptr);
         ImGui::EndChild();
     };
@@ -590,11 +591,12 @@ void App::drawToolbar() {
                                       "It follows the trend over 4 to 30 days, and a side only calls while its own\n"
                                       "past calls on this market paid (after fees and funding)");
                 if (t == ChartType::Odds)
-                    ImGui::SetTooltip("Calls that very likely come true: price touches a near target before a far\n"
+                    ImGui::SetTooltip("Calls that likely come true: price touches a near target before a farther\n"
                                       "stop. A glow shows where price could reach within a day of each bar; each\n"
                                       "call is a box from its target (green) to its stop (red) with how it ended.\n"
                                       "It also shows how often the same call came true at every bar (chance)\n"
-                                      "and what its calls made after fees: a broken call costs about five kept ones");
+                                      "and what its calls made after fees. Its stop and its rest after a loss are\n"
+                                      "the Odds trader's (tight 0.75 day moves and 48 h unless you change them)");
                 if (t == ChartType::Proof)
                     ImGui::SetTooltip("Real candles read by evidence: fair value, a noise band, the trend state,\n"
                                       "candles faded by how little they say, signals graded by their own\n"
@@ -1396,9 +1398,12 @@ void App::drawModals() {
         const auto& w = cfg_.autoTrade.watch;
         ImGui::TextColored(theme::v4(theme::kDown), "The Odds trader will trade your LIVE account by itself.");
         ImGui::TextWrapped(
-            "Every new Odds call on the markets it watches becomes a trade, until you stop it. A call's target is about five "
-            "times nearer than its stop: most calls come true, and a broken one costs several of them. Only risk money you can "
-            "afford to lose. Limits that apply:");
+            "Every new Odds call on the markets it watches becomes a trade, until you stop it. A call's target is nearer than "
+            "its stop: most calls come true, and a broken one costs several of them. Only risk money you can afford to lose. "
+            "Limits that apply:");
+        ImGui::BulletText("stop %s day moves (%s), %s", fmt(w.stopMoves, 2).c_str(), odds::stopName(w.stopMoves).c_str(),
+                          w.pauseHours > 0 ? ("a market rests " + fmt(w.pauseHours, 0) + " h after a loss").c_str()
+                                           : "no rest after a loss");
         ImGui::BulletText("%s on %s, at most %d trades at once", w.list.empty() ? ("the " + std::to_string(w.count) + " most traded USDT perpetuals").c_str()
                                                                                : w.list.c_str(),
                           kTimeframes[static_cast<size_t>(w.tfIndex)].label, w.maxTrades);

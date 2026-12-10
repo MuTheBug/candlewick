@@ -818,10 +818,10 @@ std::vector<IndicatorDef> buildRegistry() {
                  }});
     r.push_back({"odds", "Odds chances",
                  "The chance (%) that a LONG or a SHORT call made at this bar's close comes true: price touches a target "
-                 "0.3 typical day moves away before a stop 1.5 day moves the other way. A side calls above its line "
-                 "(LONG 85.1%, SHORT 87.2%), only while its own paper record on these bars allows it (SHORT on and LONG "
-                 "off until 30 answered calls say otherwise), one call at a time. Call is +1 or -1 at the bar a call is "
-                 "made, 0 elsewhere.",
+                 "0.3 typical day moves away before a stop 0.75 day moves the other way. A side calls above its line "
+                 "(the most likely tenth of 2020-2023), only while its own paper record on these bars allows it (SHORT on "
+                 "and LONG off until 30 answered calls say otherwise), one call at a time, and none for 48 hours after a "
+                 "call that lost. Call is +1 or -1 at the bar a call is made, 0 elsewhere.",
                  Pane::Separate, {},
                  [](const auto& c, const auto&, uint32_t col) {
                      odds::Output oo = odds::compute(c);
@@ -836,9 +836,8 @@ std::vector<IndicatorDef> buildRegistry() {
                      auto hidden = line("Call", odds::callSeries(oo), kGray);
                      hidden.hidden = true;
                      o.lines.push_back(std::move(hidden));
-                     const odds::Settings st;
-                     o.levels = {st.callLong * 100, st.callShort * 100};
-                     o.fixedMin = 60;
+                     o.levels = {oo.callLong * 100, oo.callShort * 100};
+                     o.fixedMin = 50;
                      o.fixedMax = 100;
                      return o;
                  }});

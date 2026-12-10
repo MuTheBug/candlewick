@@ -121,7 +121,8 @@ void ChartView::rebuild(const MarketData& md, const ChartSettings& s) {
                                 std::to_string(s.renkoBox);
     std::string volumeSettings = std::to_string(s.volumeEqual) + "/" + std::to_string(s.volumeUseAverage) + "/" +
                                  std::to_string(s.volumePerCandle);
-    std::string key = renkoSettings + "|" + volumeSettings + "|" + fmt(s.pulseSize, 2) + "|";
+    std::string key = renkoSettings + "|" + volumeSettings + "|" + fmt(s.pulseSize, 2) + "|" + fmt(oddsStop_, 2) + "/" +
+                      fmt(oddsPause_, 0) + "|";
     for (const auto& in : s.indicators) {
         key += in.id + ":" + std::to_string(in.color) + (in.visible ? "v" : "h");
         for (double p : in.params) key += "," + std::to_string(p);
@@ -263,6 +264,8 @@ void ChartView::rebuild(const MarketData& md, const ChartSettings& s) {
         const double barSec = md.timeframe().seconds;
         odds::Settings os;
         if (md.category() == Category::Spot) os.fundingPct8h = 0;
+        os.stopMoves = oddsStop_;
+        os.pauseHours = oddsPause_;
         odds_ = odds::compute(disp_, barSec, os, disp_.back().t + barSec > nowSeconds());
     } else if (!odds_.move.empty()) {
         odds_ = {};
@@ -2064,14 +2067,13 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
         const float pl = odds_.chanceLong[idx], ps = odds_.chanceShort[idx], m = odds_.move[idx];
         TextRun t{dl, ImVec2(plotPos.x + 8, y)};
         if (std::isfinite(pl) && std::isfinite(ps)) {
-            const odds::Settings os;
             // The bar still forming makes no call: its chances are what a call would get if it closed now.
             const bool forming = idx + 1 == odds_.move.size() && times_[idx] + tf_ > nowSeconds();
             t.put(forming ? "If it closed now: LONG " : "Chance LONG ", theme::kTextDim);
-            t.put(fmt(std::floor(pl * 100), 0) + "%", pl >= os.callLong ? theme::kUp : theme::kText);
+            t.put(fmt(std::floor(pl * 100), 0) + "%", pl >= odds_.callLong ? theme::kUp : theme::kText);
             t.gap(12);
             t.put("SHORT ", theme::kTextDim);
-            t.put(fmt(std::floor(ps * 100), 0) + "%", ps >= os.callShort ? theme::kDown : theme::kText);
+            t.put(fmt(std::floor(ps * 100), 0) + "%", ps >= odds_.callShort ? theme::kDown : theme::kText);
             t.gap(18);
             t.put("Typical day move " + fmt(m * 100, 1) + "%", theme::kTextDim);
         } else {

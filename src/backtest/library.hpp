@@ -19,7 +19,7 @@ std::vector<Spec> libraryStrategies();
 inline constexpr const char* kCompassStrategy = "Compass calls (LONG, SHORT or out)";
 inline constexpr const char* kTideStrategy = "Tide strong turns (evidence 2, out after 10 bars)";
 inline constexpr const char* kProofStrategy = "Proof chart strong signals (evidence 2)";
-inline constexpr const char* kOddsStrategy = "Odds calls (target 0.3, stop 1.5 day moves)";
+inline constexpr const char* kOddsStrategy = "Odds calls (target 0.3, stop 0.75 day moves)";
 
 // A library strategy by its name (nullopt if there is none).
 std::optional<Spec> libraryStrategy(const std::string& name);

@@ -2576,6 +2576,8 @@ TEST(odds_calls_are_answered_by_the_first_touch) {
         st.callLong = st.callShort = 0.80;   // plenty of calls on a random walk
         st.longPrior = st.shortPrior = true;
         st.minCalls = 1000000;                // and no gating
+        st.stopMoves = odds::kStopWide;       // the wide stop, whose chances are the model's own
+        st.pauseHours = 0;                    // and no rest after a loss
         auto o = odds::compute(c, 3600, st);
         CHECK(o.calls.size() > 50);
         int shownOpen = 0;
@@ -2707,6 +2709,93 @@ TEST(odds_never_looks_ahead) {
     CHECK(std::isfinite(f.chanceShort.back()));
 }
 
+TEST(odds_chances_are_measured_for_the_stop) {
+    // The wide stop is what the model was fitted on: its chances are the model's own.
+    for (double m : {0.5, 0.7, 0.85, 0.95}) {
+        CHECK_NEAR(odds::keptChance(1, m, odds::kStopWide), m, 1e-12);
+        CHECK_NEAR(odds::keptChance(-1, m, odds::kStopWide), m, 1e-12);
+    }
+    // A closer stop is touched more often: the same call comes true less often, and more so the closer it is.
+    for (int side : {1, -1}) {
+        for (double m : {0.8, 0.85, 0.9}) {
+            const double t = odds::keptChance(side, m, odds::kStopTight);
+            const double md = odds::keptChance(side, m, odds::kStopMedium);
+            CHECK(t < md && md < m);
+            CHECK(t > 0.6 && t < 0.8);  // about 3 in 4 at the call thresholds
+            CHECK(odds::keptChance(side, m, 0.9) > t && odds::keptChance(side, m, 0.9) < md);  // between the fits
+        }
+        // A likelier call stays likelier.
+        CHECK(odds::keptChance(side, 0.9, odds::kStopTight) > odds::keptChance(side, 0.85, odds::kStopTight));
+        // Out of range stops take the nearest fit.
+        CHECK_NEAR(odds::keptChance(side, 0.87, 0.5), odds::keptChance(side, 0.87, odds::kStopTight), 1e-12);
+        CHECK_NEAR(odds::keptChance(side, 0.87, 3.0), 0.87, 1e-12);
+    }
+    // Out of sample (2024-2026, 8 coins, 1h) SHORT calls at the tight stop came true 72.8% of the time
+    // when this said 73.3%; at the default threshold it says about that.
+    CHECK_NEAR(odds::keptChance(-1, 0.872, odds::kStopTight), 0.74, 0.02);
+    CHECK(odds::stopName(odds::kStopTight) == "tight");
+    CHECK(odds::stopName(odds::kStopMedium) == "medium");
+    CHECK(odds::stopName(odds::kStopWide) == "wide");
+}
+
+TEST(odds_tight_stop_and_rest_after_a_loss) {
+    for (unsigned seed : {1u, 2u, 5u}) {
+        auto c = oddsBars(4000, seed, 0.008);
+        odds::Settings st;  // the defaults: stop 0.75 day moves, 48 h rest after a loss
+        CHECK_NEAR(st.stopMoves, 0.75, 1e-12);
+        CHECK_NEAR(st.pauseHours, 48, 1e-12);
+        st.callLong = st.callShort = 0.80;
+        st.longPrior = st.shortPrior = true;
+        st.minCalls = 1000000;
+        auto o = odds::compute(c, 3600, st);
+        CHECK(o.calls.size() > 50);
+        CHECK_NEAR(o.callLong, odds::keptChance(1, 0.80, 0.75), 1e-12);
+        CHECK_NEAR(o.callShort, odds::keptChance(-1, 0.80, 0.75), 1e-12);
+        const odds::Call* prev = nullptr;
+        int rests = 0, losses = 0;
+        for (const auto& k : o.calls) {
+            const double m = o.move[k.start];
+            CHECK(k.model >= 0.80);
+            CHECK_NEAR(k.chance, odds::keptChance(k.side, k.model, 0.75), 1e-12);
+            CHECK(k.chance < k.model);
+            CHECK_NEAR(k.stop, k.entry * std::exp(-k.side * 0.75 * m), 1e-6 * k.entry);
+            CHECK_NEAR(k.target, k.entry * std::exp(k.side * 0.3 * m), 1e-6 * k.entry);
+            // A broken call now costs a few kept ones, not five.
+            if (k.result < 0) {
+                ++losses;
+                CHECK(k.pnlPct < -2 * 0.3 * m * 100 && k.pnlPct > -0.75 * m * 100 - 0.5);
+            }
+            if (!k.shown) continue;
+            // After a shown call that lost, no shown call for 48 bars.
+            if (prev && !prev->open && prev->pnlPct < 0) {
+                CHECK(k.start >= prev->end + 48);
+                ++rests;
+            }
+            if (prev) CHECK(k.start >= prev->end);
+            prev = &k;
+        }
+        CHECK(losses > 5 && rests > 0);
+        // The chart's own chances at each bar are measured for its stop too.
+        for (size_t i = o.warmBars; i < c.size(); i += 97)
+            if (std::isfinite(o.chanceShort[i])) CHECK(o.chanceShort[i] < 0.95);
+        // Read just after a shown call lost: it rests, says why and until when.
+        for (const auto& k : o.calls) {
+            if (!k.shown || k.open || k.pnlPct >= 0 || k.end + 60 > c.size()) continue;
+            std::vector<Candle> part(c.begin(), c.begin() + static_cast<long>(k.end) + 6);
+            auto r = odds::compute(part, 3600, st);
+            CHECK(r.verdict == "NEUTRAL");
+            CHECK(r.reason.find("Resting after a call that lost") != std::string::npos);
+            CHECK_NEAR(r.restUntil, c[k.end].t + 48 * 3600.0, 1e-6);
+            // Without the rest it would not say so.
+            odds::Settings noRest = st;
+            noRest.pauseHours = 0;
+            auto q = odds::compute(part, 3600, noRest);
+            CHECK(q.restUntil == 0 && q.reason.find("Resting") == std::string::npos);
+            break;
+        }
+    }
+}
+
 TEST(odds_indicator_and_strategy_levels) {
     auto c = oddsBars(2500, 8, 0.008);
     const auto* def = ind::find("odds");
@@ -2729,17 +2818,17 @@ TEST(odds_indicator_and_strategy_levels) {
     CHECK(sp.has_value());
     if (!sp) return;
     CHECK(sp->stop.type == bt::StopRule::Type::Move && sp->target.type == bt::TargetRule::Type::Move);
-    CHECK_NEAR(sp->stop.value, 1.5, 1e-12);
+    CHECK_NEAR(sp->stop.value, odds::kStopTight, 1e-12);
     CHECK_NEAR(sp->target.value, 0.3, 1e-12);
     bt::Evaluator ev(c);
     const auto moves = odds::dayMoves(c);
     const size_t i = 2000;
     double st = 0, tg = 0;
     CHECK(bt::tradeLevels(*sp, ev, i, true, 100.0, &st, &tg));
-    CHECK_NEAR(st, 100.0 * std::exp(-1.5 * moves[i]), 1e-9);
+    CHECK_NEAR(st, 100.0 * std::exp(-0.75 * moves[i]), 1e-9);
     CHECK_NEAR(tg, 100.0 * std::exp(0.3 * moves[i]), 1e-9);
     CHECK(bt::tradeLevels(*sp, ev, i, false, 100.0, &st, &tg));
-    CHECK_NEAR(st, 100.0 * std::exp(1.5 * moves[i]), 1e-9);
+    CHECK_NEAR(st, 100.0 * std::exp(0.75 * moves[i]), 1e-9);
     CHECK_NEAR(tg, 100.0 * std::exp(-0.3 * moves[i]), 1e-9);
     CHECK(!bt::tradeLevels(*sp, ev, 10, true, 100.0, &st, &tg));  // no day move yet: no trade
     // "move" survives the strategy's JSON and reads in plain words.
@@ -2751,7 +2840,7 @@ TEST(odds_indicator_and_strategy_levels) {
         CHECK_NEAR(back->target.value, 0.3, 1e-12);
     }
     const std::string words = bt::describe(*sp, false);
-    CHECK(words.find("1.5 typical day moves") != std::string::npos);
+    CHECK(words.find("0.75 typical day moves") != std::string::npos);
     CHECK(words.find("0.3 typical day moves") != std::string::npos);
 }
 
@@ -3088,6 +3177,26 @@ TEST(odds_watch_trades_the_most_likely_calls) {
     CHECK(!pick.open.active && pick.state.find("the Odds trader has a trade open on it") != std::string::npos);
     CHECK(paper->positionsFor(order[1]).size() == 1);
 
+    // A trade that loses: its market rests 48 h, and the trader says so.
+    {
+        const std::string second = order[1];
+        const auto& c2 = calls[second];
+        CHECK(paper->positionsFor(second).size() == 1);
+        paper->onPrice(second, c2.side > 0 ? c2.stop * 0.98 : c2.stop * 1.02);
+        CHECK(paper->positionsFor(second).empty());
+        at.testTrackClosed();
+        const double now = nowSeconds();
+        for (const auto& s : at.status().slots)
+            if (s.symbol == second)
+                CHECK(!s.open.active && s.restUntil > now + 47.9 * 3600 && s.restUntil <= now + 48 * 3600 + 5);
+        at.testWatchBars({{second, next[second]}});
+        for (const auto& s : at.status().slots)
+            if (s.symbol == second) CHECK(s.state.find("resting after a loss until") == 0);
+        bool logged = false;
+        for (const auto& l : at.status().log) logged |= l.find(second + ": rests 48 h after a loss") != std::string::npos;
+        CHECK(logged);
+    }
+
     // The settings are kept.
     cfg.autoTrade.watch = w;
     cfg.autoTrade.watch.list = "BTCUSDT, ETHUSDT";
@@ -3096,9 +3205,39 @@ TEST(odds_watch_trades_the_most_likely_calls) {
     cfg.autoTrade.watch.joinOpen = false;
     cfg.autoTrade.watch.maxLeverage = 25;
     cfg.autoTrade.watch.dailyLossPct = 40;
+    cfg.autoTrade.watch.stopMoves = 1.0;
+    cfg.autoTrade.watch.pauseHours = 72;
     cfg.autoTrade.capsOn = false;
     cfg.aiEnabled = false;
     auto saved = json::parse(serializeConfig(cfg));
+    CHECK(saved["autoTrade"]["watch"]["stopMoves"] == 1.0 && saved["autoTrade"]["watch"]["pauseHours"] == 72.0);
+    {
+        // They load back, and out of range values are pulled in.
+        char tmpl[] = "/tmp/cw_cfg_XXXXXX";
+        const std::string dir = mkdtemp(tmpl);
+        const char* oldHome = std::getenv("XDG_CONFIG_HOME");
+        const std::string keep = oldHome ? oldHome : "";
+        setenv("XDG_CONFIG_HOME", dir.c_str(), 1);
+        std::filesystem::create_directories(dir + "/candlewick");
+        json file = saved;
+        writeFile(dir + "/candlewick/config.json", file.dump());
+        Config back = loadConfig();
+        CHECK(back.autoTrade.watch.stopMoves == 1.0 && back.autoTrade.watch.pauseHours == 72);
+        file["autoTrade"]["watch"]["stopMoves"] = 9;
+        file["autoTrade"]["watch"]["pauseHours"] = -3;
+        writeFile(dir + "/candlewick/config.json", file.dump());
+        back = loadConfig();
+        CHECK(back.autoTrade.watch.stopMoves == 1.5 && back.autoTrade.watch.pauseHours == 0);
+        // A config from before keeps the new defaults.
+        file["autoTrade"]["watch"].erase("stopMoves");
+        file["autoTrade"]["watch"].erase("pauseHours");
+        writeFile(dir + "/candlewick/config.json", file.dump());
+        back = loadConfig();
+        CHECK(back.autoTrade.watch.stopMoves == 0.75 && back.autoTrade.watch.pauseHours == 48);
+        if (oldHome) setenv("XDG_CONFIG_HOME", keep.c_str(), 1);
+        else unsetenv("XDG_CONFIG_HOME");
+        std::filesystem::remove_all(dir);
+    }
     CHECK(saved["autoTrade"]["watch"]["on"] == true && saved["autoTrade"]["watch"]["maxTrades"] == 2);
     CHECK(saved["autoTrade"]["watch"]["list"] == "BTCUSDT, ETHUSDT" && saved["autoTrade"]["watch"]["tfIndex"] == 5);
     CHECK(saved["autoTrade"]["watch"]["riskPct"] == 100.0 && saved["autoTrade"]["watch"]["capsOn"] == false);

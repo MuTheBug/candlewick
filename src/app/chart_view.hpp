@@ -70,6 +70,11 @@ public:
     void draw(MarketData& md, ChartSettings& s, const std::vector<PriceLine>& lines,
               const std::vector<ChartMarker>& markers, const StrategyOverlay* overlay);
     void resetView() { needsInitialView_ = true; }
+    // How the Odds chart's calls end (the Odds trader's setting): stop in day moves, rest after a loss.
+    void setOddsExits(double stopMoves, double pauseHours) {
+        oddsStop_ = stopMoves;
+        oddsPause_ = pauseHours;
+    }
     void goToLatest() { goLatest_ = true; }
     // Centers the view on a time window (unix seconds) on the next frame.
     void focusTime(double t0, double t1) {
@@ -163,6 +168,7 @@ private:
     compass::Output compass_;     // Compass chart, for the bars in disp_
     compass::Luck compassLuck_;   // the same calls on shuffled moves
     std::string compassLuckKey_;  // series and bar count the luck baseline is for
+    double oddsStop_ = 0.75, oddsPause_ = 48;
     odds::Output odds_;           // Odds chart, for the bars in disp_
 
     // View state shared by all panes.

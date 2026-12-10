@@ -62,11 +62,16 @@ struct Reading {
     odds::Record record;       // the chart's calls on these bars
     double chanceAllLong = -1, chanceAllShort = -1;  // the same target and stop at every bar
     bool longOn = false, shortOn = true;
+    double restUntil = 0;      // resting after a call that lost: no new call before this bar's close (0: not)
     std::string error;
 };
 
-// Reads the Odds chart on closed bars (newest last) of timeframe `tfIndex`.
-Reading read(const std::string& symbol, int tfIndex, const std::vector<Candle>& closed);
+// Reads the Odds chart on closed bars (newest last) of timeframe `tfIndex`, with its calls
+// ending as `os` says (stop and rest after a loss).
+Reading read(const std::string& symbol, int tfIndex, const std::vector<Candle>& closed, const odds::Settings& os = {});
+
+// The Odds chart's settings for a stop (day moves) and a rest after a loss (hours).
+odds::Settings exits(double stopMoves, double pauseHours);
 
 nlohmann::json toJson(const Reading& r);
 
@@ -90,7 +95,7 @@ public:
     };
     ~Scanner();
     bool busy() const { return busy_.load(); }
-    void start(std::string marketRest, int count, std::string list, int tfIndex);
+    void start(std::string marketRest, int count, std::string list, int tfIndex, odds::Settings os = {});
     void cancel() { cancel_ = true; }
     float progress() const { return progress_.load(); }
     std::string status() const;

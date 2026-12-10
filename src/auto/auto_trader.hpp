@@ -111,6 +111,7 @@ struct AutoSlot {
     double lastBar = 0;       // open time of the last closed bar handled
     double entryBarTime = 0;
     double tradedCallAt = 0;  // the Odds trader: when the last call it traded here was made (never traded twice)
+    double restUntil = 0;     // the Odds trader: after a trade here lost, no new one before this time
     int trades = 0;
     std::string state = "waiting for the next bar";
     std::deque<std::string> aiMemory;  // recent AI decisions for this pair
@@ -257,6 +258,10 @@ private:
     int openWatchTrades() const;
     void readUnreadWatch();  // a first reading of markets just added, before their next bar close
     bool odds() const { return role_ == TraderRole::Odds; }
+    // How its Odds calls end: the stop and the rest after a loss it is set to.
+    odds::Settings oddsExits() const {
+        return oddswatch::exits(cfg_.autoTrade.watch.stopMoves, cfg_.autoTrade.watch.pauseHours);
+    }
     bool heldByOther(const std::string& symbol) const { return claims_ && claims_->heldByOther(role_, symbol); }
     void publishClaims();
     bool capsOn() const;

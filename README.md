@@ -24,10 +24,10 @@ same engine and a touch interface: see [android/README.md](android/README.md).
   baseline.
 - **Full screen** (toolbar button or F11): the chart alone, with the window in full screen. Esc
   leaves.
-- The **Odds chart** makes calls that are very likely to come true and says how likely, in big
-  letters: **SHORT 88%**, **LONG 86%**, or **NEUTRAL** with the reason. A call is a promise made at
-  a bar's close: price touches a near target (0.3 of a typical day's move from the entry) before a
-  far stop (1.5 day moves the other way). The typical day move is the standard deviation of the
+- The **Odds chart** makes calls that likely come true and says how likely, in big letters:
+  **SHORT 74%**, **LONG 71%**, or **NEUTRAL** with the reason. A call is a promise made at a bar's
+  close: price touches a near target (0.3 of a typical day's move from the entry) before a farther
+  stop (0.75 day moves the other way by default; see the loss control below). The typical day move is the standard deviation of the
   bar-to-bar moves over the last 7 days, scaled to a day. The chart has no candles. Around each close
   a glow is as bright as the chance that price touches that level within a day, and past the last
   bar the glow shows where price can reach next. Each call is drawn as a green box from its entry to
@@ -36,28 +36,44 @@ same engine and a touch interface: see [android/README.md](android/README.md).
   within 7 days. Each call's chance comes from seven readings in units of the market's own noise:
   the trend over 4 to 30 days, where price sits in its 7-day range, the moves over the last bar, 4
   bars and a day, the volume, and the last day's noise. A model fitted on 2020-2023 turns them into a
-  chance, and a side calls when its chance is in the top tenth (86% for LONG, 88% for SHORT). One
-  call is shown at a time. It is **strict** like Compass: every candidate call is paper-traded,
+  chance, and a side calls when its chance is in the top tenth of the bars. The model was fitted
+  with a stop of 1.5 day moves; the chance shown is measured again for the stop in use (a closer stop
+  is touched more often), so with the tight stop a call shows about 74% where the wide one showed 87%.
+  Measured out of sample, SHORT calls at the tight stop came true 72.8% of the time where it said
+  73.3%. One call is shown at a time, and **after a call that lost it rests 48 hours** on that market:
+  broken calls come in runs. The reason line says how long the rest has left. It is **strict** like Compass: every candidate call is paper-traded,
   with the target as a resting limit order, the stop as a market order with 0.05% slippage,
   0.055% taker fees, and funding. After 30 answered paper calls a side switches on at an evidence of
   +1 and off at -1; until then SHORT is on and LONG is off. The box above the chart compares its
   record with **chance alone**: how often the same target and stop came true at every bar.
-  It was measured on 8 coins (Binance futures 1h, 2024-2026, which played no part in the fitting;
-  its record started fresh on 1 January 2024). Its calls came true 86% of the time (3,105 calls),
-  against 84% for the same SHORT call at any bar and 82% for LONG. After fees they made about +0.17%
-  a call: +0.06% in 2024, +0.19% in 2025 and +0.24% in 2026. Per coin it was mixed: it lost on XRP
-  and BNB. On 15m bars (5 coins), 86% came true against 84.5% by chance, +0.15% a call. On 4h bars
-  it barely paid. Half the calls were answered within about 8 hours and 9 in 10 within 2 days. Any
-  start from January 2024 onwards gave the same result. A record started in late 2023, inside the
-  fitting years, was worse: LONG calls looked good there, switched on, and then lost in 2024 (85%
-  came true, about +0.11% a call). In the app the record starts within the last year of history.
-  **Most of that hit rate is chance**: the target is five times closer than the stop, so a call
-  that comes true earns about a fifth of what a broken one costs, and the chart must be right about
-  85% of the time just to break even. Nothing promises that the next call comes true.
+  **Loss control (since 0.11.0).** With the old wide stop (1.5 day moves) most calls came true, but
+  one broken call cost about 5.5 kept ones, and on 2024-2026 the losses ate all the wins. It was
+  measured on 8 coins (BTC, ETH, SOL, XRP, BNB, DOGE, ADA, LINK; Binance futures 1h; the model fitted
+  on 2020-2023, judged on 2024-2026, which played no part in the fitting), one call at a time per
+  coin, in R (the loss at the stop), after fees, slippage and funding:
+
+  | Stop, rest after a loss | Came true | 1 loss costs | 2020-2023 | 2024-2026 | Worst run 2024-2026 | Coins ahead |
+  |---|---|---|---|---|---|---|
+  | Wide 1.5, none (before 0.11.0) | 84% | 5.5 wins | +0.013 R a call | **−0.012 R a call** | −80 R | 2 of 8 |
+  | Medium 1.0, 48 h | 79% | 3.8 wins | +0.014 R | +0.004 R | −41 R | 4 of 8 |
+  | **Tight 0.75, 48 h (default)** | 75% | 2.9 wins | +0.018 R | **+0.017 R** | −38 R | 5 of 8 |
+
+  The tight stop with the rest was ahead in each unseen year (2024 +0.006 R, 2025 +0.007 R, 2026
+  +0.038 R a call; +0.10% a call after fees), on 2,926 calls; it lost on BTC, ETH and BNB. Stops from
+  0.75 to 0.9 day moves and rests from 24 to 72 hours did about as well. On 15m bars (5 coins) it made
+  +0.029 R a call against +0.019 R with the wide stop, though its worst run there was deeper (−29 R
+  against −19 R). Rules that closed trades early all did worse on the unseen years: closing after a
+  number of hours, when the chance fell, on a close against the call, or moving the stop to
+  break-even. LONG calls stay off until their own record says otherwise. The Odds trader's stop
+  setting (tight, medium or wide) and its rest after a loss (off, 24, 48 or 72 h) also set this
+  chart, so it shows the calls that trader makes. **The edge is thin**: Bybit fills a take-profit as
+  a market order, which costs about half of it (+0.008 R a call), and most of the hit rate is
+  chance: the target is 2.5 times closer than the tight stop, so a call has to come true about 74%
+  of the time just to break even. Nothing promises that the next call comes true.
 
   ![The Odds chart on the desktop: a blue glow around each close, green target boxes and faint red stop boxes for each call, the chance of each call, ticks and crosses where calls ended, and the summary with the call now, the chart's record and chance alone](docs/odds-chart.png)
 
-  <sub>The desktop Odds chart on real BTCUSDT 1h history (Binance futures), shifted in time so that the last bar is today, rendered from its draw lists.</sub>
+  <sub>The desktop Odds chart on real BTCUSDT 1h history (Binance futures), shifted in time so that the last bar is today, rendered from its draw lists: the tight stop, and the chart resting after its last call lost. On this stretch its calls lost a little after costs: a market's own record can be negative.</sub>
 
 - The **Compass chart** says one word in big letters, **LONG**, **SHORT** or **NEUTRAL**, with what the
   call has made so far. For every bar it takes the move over the last 4, 7, 14 and 30 days, each
@@ -309,12 +325,18 @@ same engine and a touch interface: see [android/README.md](android/README.md).
   (open trades keep their stops on the exchange). **Scan now** reads every market once and lists
   them, open calls first, without trading. Odds calls are mostly SHORT (LONG switches on only where
   LONG calls have paid). On Bybit the take-profit fills as a market order, a little dearer than the
-  resting limit order the chart's record counts (0.035% more on each call that comes true). The
-  record behind the calls is the Odds chart's above: about +0.17% a call after costs on 8 coins in
-  2024-2026, mixed per coin, with a broken call costing several kept ones. Nothing promises that the
-  next call comes true. In a terminal: `--auto --odds-watch 10` runs it beside the Auto Trader
-  (or `--odds-watch-symbols BTCUSDT,ETHUSDT`, `--odds-watch-tf 1h`, `--odds-watch-trades 3`,
-  `--odds-watch-risk 0.5`, and `--no-scan` to run only the Odds trader and your own strategies).
+  resting limit order the chart's record counts (0.035% more on each call that comes true).
+  **Loss control** (since 0.11.0): its stop is **Tight** (0.75 day moves, the default), **Medium**
+  (1.0) or **Wide** (1.5, the stop before 0.11.0), and after a trade loses, that market **rests**
+  (no new trade there) for 48 hours by default (off, 24, 48 or 72 h). With the wide stop a broken
+  call cost about five kept ones and the losses ate all the wins on 2024-2026; tight with the rest
+  made one loss cost about three kept ones and was ahead in each of those years (see the table
+  above). A running trader follows a new stop on its next trades; open trades keep theirs. The
+  rest shows on the market's line ("resting after a loss until …") and in its log. Nothing promises
+  that the next call comes true. In a terminal: `--auto --odds-watch 10` runs it beside the Auto
+  Trader (or `--odds-watch-symbols BTCUSDT,ETHUSDT`, `--odds-watch-tf 1h`, `--odds-watch-trades 3`,
+  `--odds-watch-risk 0.5`, `--odds-watch-stop tight|medium|wide`, `--odds-watch-rest 48`, and
+  `--no-scan` to run only the Odds trader and your own strategies).
   Odds watch slots saved by 0.8.0 move to the Odds trader's state file on the first start.
 - **Risk setup** (since 0.10.0, off by default): one choice of how much risk to take sets every
   risk setting for the balance you have. **Conservative**, **Balanced**, **Aggressive** or
@@ -407,7 +429,7 @@ from the Strategy Lab:
 
 The Auto Trader sizes the position cap from your equity, and allows at least two new trades a day
 per pair it trades. The Odds chart's calls, as a strategy or in the Odds trader, skip the
-reward/risk minimum: their target is five times nearer than their stop by design (before 0.8.0 that
+reward/risk minimum: their target is nearer than their stop by design (before 0.8.0 that
 minimum quietly refused every Odds trade in the Auto Trader). The Odds trader uses its own risk per
 trade, max leverage and caps instead of these limits. Risk per trade and the daily loss limit go up
 to 100% of equity.

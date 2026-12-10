@@ -523,18 +523,25 @@ class ScreensTest {
         assertTrue("warm-up ${o.warm} bars", o.warm in 300 until f.n)
         assertTrue(f.chanceLong(f.n - 1).isFinite() && f.chanceShort(f.n - 1).isFinite() && f.oddsMove(f.n - 1) > 0)
         assertTrue((0 until o.warm).all { f.chanceLong(it).isNaN() && f.chanceShort(it).isNaN() })
-        // One call at a time, each a near target before a far stop on its side, answered where it says.
+        // One call at a time, each a near target before a farther stop on its side, answered where it says.
+        // The stop is the Odds trader's: tight (0.75 day moves) with a 48 h rest after a loss, unless changed.
+        assertEquals(0.75, o.stopMoves, 1e-9)
+        assertEquals(48.0, o.pauseHours, 1e-9)
         assertTrue(o.calls.isNotEmpty())
         assertTrue(o.calls.all { it.side == 1 || it.side == -1 })
         assertTrue(o.calls.zipWithNext().all { (a, b) -> a.end <= b.start })
         assertTrue(o.calls.dropLast(1).none { it.open })
         for (k in o.calls) {
             assertTrue(k.side * (k.target - k.entry) > 0 && k.side * (k.entry - k.stop) > 0)
-            assertTrue(kotlin.math.abs(k.stop - k.entry) > 4 * kotlin.math.abs(k.target - k.entry))
+            assertTrue(kotlin.math.abs(k.stop - k.entry) > 2 * kotlin.math.abs(k.target - k.entry))
             assertTrue(k.chance >= (if (k.side > 0) o.callLong else o.callShort) - 1e-3)
             if (k.result > 0) assertEquals(k.target, k.exit, k.entry * 1e-6)
             if (k.result < 0) assertEquals(k.stop, k.exit, k.entry * 1e-6)
         }
+        // After a call that lost, the next one comes 48 h after it ended at the earliest.
+        for ((a, b) in o.calls.zipWithNext()) if (!a.open && a.pct < 0) assertTrue(f.t(b.start) - f.t(a.end) >= 48 * 3600 - 1)
+        // The chances shown are measured for this stop: the thresholds are lower than the model's own.
+        assertTrue(o.callShort in 0.65..0.8 && o.callLong in 0.6..0.8)
         assertEquals(o.now, o.calls.lastOrNull()?.takeIf { it.open }?.side ?: 0)
         assertEquals(o.now != 0, o.open != null)
         assertTrue(o.verdict.isNotEmpty() && o.reason.isNotEmpty())
@@ -549,6 +556,8 @@ class ScreensTest {
         settle(2500)
         compose.onAllNodesWithText("CHANCE ALONE").onFirst().assertExists()
         compose.onAllNodesWithText("needs no skill", substring = true).onFirst().assertExists()
+        compose.onAllNodesWithText("ITS STOP AND ITS REST").onFirst().assertExists()
+        compose.onAllNodesWithText("Tight stop: a broken call costs about three kept ones", substring = true).onFirst().assertExists()
         captureScreenRoboImage("screens/35_odds_explained.png")
     }
 
@@ -603,7 +612,7 @@ class ScreensTest {
         val j = call("aiTrade")
         assertEquals("Odds", j.optString("chart"))
         assertEquals("", j.optString("error"))
-        assertEquals("Odds calls (target 0.3, stop 1.5 day moves)", j.optJSONObject("result")?.optString("name"))
+        assertEquals("Odds calls (target 0.3, stop 0.75 day moves)", j.optJSONObject("result")?.optString("name"))
         println("odds auto-trade: ${j.optJSONObject("result")?.optString("verdict")}")
         settle(3000)
         compose.onAllNodesWithText("Auto-trade the Odds chart").onFirst().assertExists()
@@ -668,6 +677,10 @@ class ScreensTest {
             assertEquals(3, odds.getJSONObject("settings").optInt("maxTrades"))
             assertEquals("1h", odds.getJSONObject("settings").optString("tf"))
             assertEquals(true, odds.getJSONObject("settings").optBoolean("capsOn"))
+            // Loss control: the tight stop and a 48 h rest after a loss, unless changed.
+            assertEquals(0.75, odds.getJSONObject("settings").optDouble("stopMoves"), 1e-9)
+            assertEquals(48.0, odds.getJSONObject("settings").optDouble("pauseHours"), 1e-9)
+            assertTrue(odds.getJSONObject("status").optJSONArray("log").strings().any { it.contains("stop 0.75 day moves (tight), rests 48 h") })
             // The Auto Trader is not running: the Odds trader is on its own.
             assertEquals(false, call("autoStatus").optBoolean("running"))
             assertEquals(true, call("state").optJSONObject("odds")?.optBoolean("running"))
@@ -695,6 +708,32 @@ class ScreensTest {
             settle(1500)
             compose.onAllNodesWithText("Join open calls").onFirst().assertExists()
             compose.onRoot().captureRoboImage("screens/39_odds_trader_settings.png")
+            // Loss control: the stop and the rest after a loss, changed here and kept by the engine.
+            compose.onNode(hasScrollAction()).performScrollToNode(hasText("LOSS CONTROL"))
+            settle(1000)
+            compose.onAllNodesWithText("Tight").onFirst().assertExists()
+            compose.onAllNodesWithText("48 h").onFirst().assertExists()
+            compose.onAllNodesWithText("About 3 in 4 calls come true", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("Wide").onFirst().performClick()
+            assertTrue(waitFor(10_000) { call("settings").optJSONObject("auto")?.optDouble("watchStop") == 1.5 })
+            settle(1500)
+            compose.onAllNodesWithText("the losses ate all the wins", substring = true).onFirst().assertExists()
+            assertEquals(1.5, call("oddsStatus").getJSONObject("settings").optDouble("stopMoves"), 1e-9)
+            compose.onNode(hasScrollAction()).performScrollToNode(hasText("72 h"))
+            settle(500)
+            compose.onAllNodesWithText("72 h").onFirst().performClick()
+            assertTrue(waitFor(10_000) { call("settings").optJSONObject("auto")?.optDouble("watchPause") == 72.0 })
+            compose.onNode(hasScrollAction()).performScrollToNode(hasText("Tight"))
+            settle(500)
+            compose.onAllNodesWithText("Tight").onFirst().performClick()
+            assertTrue(waitFor(10_000) { call("settings").optJSONObject("auto")?.optDouble("watchStop") == 0.75 })
+            settle(1500)
+            compose.onNode(hasScrollAction()).performScrollToNode(hasText("no new trade for 72 hours", substring = true))
+            settle(1000)
+            compose.onAllNodesWithText("no new trade for 72 hours", substring = true).onFirst().assertExists()
+            compose.onRoot().captureRoboImage("screens/44_odds_loss_control.png")
+            call("setSettings", "auto" to mapOf("watchPause" to 48.0))
+            runBlocking { Repo.loadSettings() }
             compose.onNode(hasScrollAction()).performScrollToKey("oddsWatchTitle")
             settle(1500)
             compose.onAllNodesWithText("Watched markets", substring = true, ignoreCase = true).onFirst().assertExists()
@@ -708,6 +747,7 @@ class ScreensTest {
             })
         } finally {
             call("oddsStopNow")
+            call("setSettings", "auto" to mapOf("watchStop" to 0.75, "watchPause" to 48.0))
             // Close what it opened, for the next tests.
             for (p in call("state").optJSONArray("positions").objects()) if (p.optString("symbol") in symbols && p.optString("symbol") != "BTCUSDT")
                 call("close", "symbol" to p.optString("symbol"))
@@ -995,7 +1035,7 @@ class ScreensTest {
             // Only the paired key and token get in.
             val (good, err) = runBlocking { VpsSetup.check(cfg) }
             assertNotNull(err, good)
-            assertEquals("0.10.0", good!!.version)
+            assertEquals("0.11.0", good!!.version)
             val wrongPin = runBlocking { VpsSetup.check(cfg.copy(pin = "A".repeat(43))) }
             assertEquals(PinnedTrust.MISMATCH, wrongPin.second)
             val wrongToken = runBlocking { VpsSetup.check(cfg.copy(token = "B".repeat(43))) }

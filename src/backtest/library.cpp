@@ -1,5 +1,7 @@
 #include "backtest/library.hpp"
 
+#include "indicators/odds.hpp"
+
 #include <cstdio>
 #include <string>
 
@@ -259,11 +261,12 @@ std::vector<Spec> libraryStrategies() {
         out.push_back(s);
     }
     // 18. Odds calls: at the bar the Odds chart makes a call, in on its side with its
-    // target (0.3 typical day moves) and stop (1.5 day moves), out at either. SHORT
-    // calls only, unless LONG calls have paid on these bars.
+    // target (0.3 typical day moves) and stop (0.75 day moves), out at either. SHORT
+    // calls only, unless LONG calls have paid on these bars; none for 48 hours after a
+    // call that lost (the chart rests).
     {
-        Spec s = base("Odds calls (target 0.3, stop 1.5 day moves)", 2.0, 0);
-        s.stop = {StopRule::Type::Move, 1.5, 14};
+        Spec s = base(kOddsStrategy, 2.0, 0);
+        s.stop = {StopRule::Type::Move, odds::kStopTight, 14};
         s.target = {TargetRule::Type::Move, 0.3, 14};
         Operand call = I("odds", {}, 2);
         s.entryLong = all({C(call, Op::Gt, V(0.5))});

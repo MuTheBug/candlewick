@@ -122,7 +122,11 @@ server lacks the newer charts and balance checks, the Odds tab needs 0.9.0 (0.9.
 to take the Odds trader over when your setup moves to the server), and the risk setup
 and a tapped position opening its strategy's chart need 0.10.0. On 0.10.0 the risk setup
 runs on the server (it sets the risk again when the balance moves, also while the phone is
-off), and the VPS notification's status line names its mode.
+off), and the VPS notification's status line names its mode. 0.11.0 brings the Odds loss control:
+the Odds chart and the Odds trader use a tight stop (0.75 day moves) by default and rest a market for
+48 hours after a losing trade; an older server keeps trading with the wide stop (1.5 day moves),
+where one broken call costs about five kept ones. The stop and the rest are set in the app's Odds
+tab (or with `watchStop` and `watchPause` in the settings).
 
 `git pull` updates the branch your copy was cloned from. If the server's code came from
 another branch, fetch and switch to it first, for example

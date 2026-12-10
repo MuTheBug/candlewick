@@ -20,7 +20,14 @@ int historyBars(int tfIndex) {
     return static_cast<int>(std::clamp(365.0 * 86400.0 / sec, 3000.0, 12000.0));
 }
 
-Reading read(const std::string& symbol, int tfIndex, const std::vector<Candle>& closed) {
+odds::Settings exits(double stopMoves, double pauseHours) {
+    odds::Settings s;
+    s.stopMoves = std::clamp(stopMoves, odds::kStopTight, odds::kStopWide);
+    s.pauseHours = std::max(0.0, pauseHours);
+    return s;
+}
+
+Reading read(const std::string& symbol, int tfIndex, const std::vector<Candle>& closed, const odds::Settings& os) {
     Reading r;
     r.symbol = symbol;
     r.tfIndex = tfIndex;
@@ -30,7 +37,7 @@ Reading read(const std::string& symbol, int tfIndex, const std::vector<Candle>& 
         return r;
     }
     const double sec = kTimeframes[static_cast<size_t>(std::clamp(tfIndex, 0, static_cast<int>(kTimeframes.size()) - 1))].seconds;
-    const odds::Output o = odds::compute(closed, sec);
+    const odds::Output o = odds::compute(closed, sec, os);
     const size_t last = closed.size() - 1;
     r.barTime = closed[last].t;
     r.price = closed[last].c;
@@ -44,6 +51,7 @@ Reading read(const std::string& symbol, int tfIndex, const std::vector<Candle>& 
     r.chanceAllShort = o.chanceAllShort;
     r.longOn = o.longOn;
     r.shortOn = o.shortOn;
+    r.restUntil = o.restUntil;
     // The open call, or else the last one the chart made.
     const odds::Call* k = nullptr;
     if (o.nowCall >= 0) k = &o.calls[static_cast<size_t>(o.nowCall)];
@@ -94,6 +102,7 @@ json toJson(const Reading& r) {
             {"chanceAllShort", r.chanceAllShort < 0 ? -1.0 : r3(r.chanceAllShort)},
             {"longOn", r.longOn},
             {"shortOn", r.shortOn},
+            {"restUntil", r.restUntil},
             {"error", r.error}};
 }
 
@@ -173,7 +182,7 @@ std::optional<Scanner::Result> Scanner::result() const {
     return result_;
 }
 
-void Scanner::start(std::string marketRest, int count, std::string list, int tfIndex) {
+void Scanner::start(std::string marketRest, int count, std::string list, int tfIndex, odds::Settings os) {
     if (busy_) return;
     if (th_.joinable()) th_.join();
     cancel_ = false;
@@ -183,7 +192,7 @@ void Scanner::start(std::string marketRest, int count, std::string list, int tfI
         std::lock_guard lock(mu_);
         status_ = "loading the list of USDT perpetuals...";
     }
-    th_ = std::thread([this, marketRest = std::move(marketRest), count, list = std::move(list), tfIndex] {
+    th_ = std::thread([this, marketRest = std::move(marketRest), count, list = std::move(list), tfIndex, os] {
         Result res;
         res.tfIndex = tfIndex;
         auto setStatus = [&](const std::string& s) {
@@ -214,7 +223,7 @@ void Scanner::start(std::string marketRest, int count, std::string list, int tfI
                     rows[k].bars = static_cast<int>(bars.size());
                     rows[k].error = "could not download its history" + (e.empty() ? std::string() : ": " + e);
                 } else {
-                    rows[k] = read(symbols[k], tfIndex, bars);
+                    rows[k] = read(symbols[k], tfIndex, bars, os);
                 }
                 const size_t d = ++done;
                 progress_ = static_cast<float>(d) / static_cast<float>(symbols.size());

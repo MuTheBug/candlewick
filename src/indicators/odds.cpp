@@ -217,6 +217,29 @@ std::string callText(int side, double chance) {
     return b;
 }
 
+// The model's chance recalibrated to a nearer stop: kept = sigmoid(a + b * logit(model)), fitted per side on
+// every candidate call of 2020-2023 (8 coins, 1h) for each stop; between them, interpolated.
+double keptChance(int side, double model, double stopMoves) {
+    struct Fit { double stop, a, b; };
+    static const Fit kLongFit[] = {{kStopTight, -0.1345, 0.6303}, {kStopMedium, 0.0054, 0.7249}, {kStopWide, 0, 1}};
+    static const Fit kShortFit[] = {{kStopTight, 0.3050, 0.3941}, {kStopMedium, 0.0939, 0.7010}, {kStopWide, 0, 1}};
+    if (!std::isfinite(model)) return model;
+    const Fit* f = side > 0 ? kLongFit : kShortFit;
+    const double st = std::clamp(stopMoves, kStopTight, kStopWide);
+    int k = st <= kStopMedium ? 0 : 1;
+    const double w = (st - f[k].stop) / (f[k + 1].stop - f[k].stop);
+    const double a = f[k].a + w * (f[k + 1].a - f[k].a), b = f[k].b + w * (f[k + 1].b - f[k].b);
+    if (a == 0 && b == 1) return model;
+    const double m = std::clamp(model, 1e-6, 1 - 1e-6);
+    return 1.0 / (1.0 + std::exp(-(a + b * std::log(m / (1 - m)))));
+}
+
+std::string stopName(double stopMoves) {
+    if (stopMoves <= 0.8) return "tight";
+    if (stopMoves <= 1.2) return "medium";
+    return "wide";
+}
+
 double chanceOf(int side, const Features& f) {
     const double x[7] = {f.trend, f.pos7d, f.z4, f.zDay, f.volRel, f.noiseRatio, f.z1};
     const auto& w = side > 0 ? kLong : kShort;
@@ -255,6 +278,9 @@ Output compute(const std::vector<Candle>& c, double barSeconds, const Settings& 
     for (size_t i = 0; i < n; ++i)
         if (std::isfinite(p.move[i])) o.move[i] = static_cast<float>(p.move[i]);
     const size_t maxBars = static_cast<size_t>(std::max(1L, std::lround(s.maxDays * p.sp.perDay)));
+    const size_t pauseBars = s.pauseHours > 0 ? static_cast<size_t>(std::max(1L, std::lround(s.pauseHours * p.sp.perDay / 24))) : 0;
+    o.callLong = keptChance(1, s.callLong, s.stopMoves);
+    o.callShort = keptChance(-1, s.callShort, s.stopMoves);
     const size_t lastClosed = lastForming ? (n >= 2 ? n - 2 : 0) : (n ? n - 1 : 0);
     auto levels = [&](size_t i, int side, double* target, double* stop) {
         *target = c[i].c * std::exp(side * s.targetMoves * p.move[i]);
@@ -300,8 +326,8 @@ Output compute(const std::vector<Candle>& c, double barSeconds, const Settings& 
     for (size_t i = o.warmBars; n && i < n; ++i) {
         if (!p.ok[i]) continue;
         const double pl = chanceOf(1, p.f[i]), ps = chanceOf(-1, p.f[i]);
-        o.chanceLong[i] = static_cast<float>(pl);
-        o.chanceShort[i] = static_cast<float>(ps);
+        o.chanceLong[i] = static_cast<float>(keptChance(1, pl, s.stopMoves));
+        o.chanceShort[i] = static_cast<float>(keptChance(-1, ps, s.stopMoves));
         if (i > lastClosed) continue;
         int bestShown = -1;
         double bestMargin = -1;
@@ -316,7 +342,8 @@ Output compute(const std::vector<Candle>& c, double barSeconds, const Settings& 
             call.side = side;
             call.start = i;
             call.entry = c[i].c;
-            call.chance = ch;
+            call.model = ch;
+            call.chance = keptChance(side, ch, s.stopMoves);
             levels(i, side, &call.target, &call.stop);
             Answer a = race(c, i, side, call.target, call.stop, maxBars, lastForming);
             call.end = a.end;
@@ -346,6 +373,8 @@ Output compute(const std::vector<Candle>& c, double barSeconds, const Settings& 
             Call& k = o.calls[made[bestShown]];
             k.shown = true;
             shownFree = k.open ? SIZE_MAX : k.end;
+            // After a call that lost, it rests on this market: broken calls come in runs.
+            if (!k.open && k.pnlPct < 0 && pauseBars) shownFree = k.end + pauseBars;
         }
     }
 
@@ -375,23 +404,40 @@ Output compute(const std::vector<Candle>& c, double barSeconds, const Settings& 
     }
     o.verdict = "NEUTRAL";
     const size_t last = lastClosed;
+    // Resting after a call that lost: when it may call again.
+    const Call* lastShown = nullptr;
+    for (size_t j = o.calls.size(); j-- > 0;)
+        if (o.calls[j].shown) {
+            lastShown = &o.calls[j];
+            break;
+        }
+    if (pauseBars && lastShown && !lastShown->open && lastShown->pnlPct < 0 && n > 0 && lastShown->end + pauseBars > last + 1) {
+        const size_t free = lastShown->end + pauseBars;
+        const double bs = barSeconds;
+        o.restUntil = c[lastShown->end].t + static_cast<double>(pauseBars) * bs;
+        const double left = static_cast<double>(free - last) * bs;  // until the close of the first bar that may call
+        o.reason = "Resting after a call that lost: no new call here for " + compass::durationText(std::max(left, bs)) +
+                   " more (it rests " + compass::durationText(static_cast<double>(pauseBars) * bs) +
+                   " after each loss, since broken calls come in runs).";
+        return o;
+    }
     if (n == 0 || last < o.warmBars || !p.ok[last]) {
         o.reason = "Warming up: it reads 30 days, so it needs " + std::to_string(o.warmBars + 1) + " bars.";
         return o;
     }
     const double pl = o.chanceLong[last], ps = o.chanceShort[last];
     char b[200];
-    if (pl >= s.callLong && !o.longOn)
+    if (pl >= o.callLong && !o.longOn)
         std::snprintf(b, sizeof(b), "LONG %.0f%% now, but LONG calls have not made money here, so they stay off.",
                       std::floor(pl * 100));
-    else if (ps >= s.callShort && !o.shortOn)
+    else if (ps >= o.callShort && !o.shortOn)
         std::snprintf(b, sizeof(b), "SHORT %.0f%% now, but SHORT calls have lost money here, so they stay off.",
                       std::floor(ps * 100));
-    else if (pl >= s.callLong || ps >= s.callShort)
+    else if (pl >= o.callLong || ps >= o.callShort)
         std::snprintf(b, sizeof(b), "A call is likely enough, but the one before it is still open on paper.");
     else
         std::snprintf(b, sizeof(b), "Not likely enough: LONG %.0f%%, SHORT %.0f%%. A call needs %.0f%% or %.0f%%.",
-                      std::floor(pl * 100), std::floor(ps * 100), std::ceil(s.callLong * 100), std::ceil(s.callShort * 100));
+                      std::floor(pl * 100), std::floor(ps * 100), std::floor(o.callLong * 100), std::floor(o.callShort * 100));
     o.reason = b;
     return o;
 }

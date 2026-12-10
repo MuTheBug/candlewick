@@ -499,6 +499,8 @@ class OddsData(
     val targetMoves: Double, val stopMoves: Double, val callLong: Double, val callShort: Double,
     val taker: Double, val maker: Double, val slip: Double, val funding: Double, val maxDays: Double,
     val minCalls: Int, val proveT: Double, val forming: Boolean,
+    val pauseHours: Double = 0.0,             // after a call that lost, no new call for this long (0: no rest)
+    val restUntil: Double = 0.0,              // resting now: no new call before this time (0: not resting)
 ) {
     val open get() = calls.getOrNull(nowCall)?.takeIf { it.open }
 
@@ -525,6 +527,7 @@ class OddsData(
                 j.optDouble("callShort", 0.872), j.optDouble("taker", 0.055), j.optDouble("maker", 0.02),
                 j.optDouble("slip", 0.05), j.optDouble("funding", 0.01), j.optDouble("maxDays", 7.0),
                 j.optInt("minCalls", 30), j.optDouble("proveT", 1.0), j.optBoolean("forming"),
+                j.optDouble("pauseHours", 0.0), j.optDouble("restUntil", 0.0),
             )
         }
     }

@@ -100,6 +100,10 @@ struct OddsWatchSettings {
     double maxTotalRiskPct = 3.0;  // open risk of all its trades, % of equity
     double maxSideRiskPct = 2.0;   // open risk on one side (all longs or all shorts)
     double dailyLossPct = 5.0;     // no new trades for the rest of the UTC day after losing this much
+    // How its calls end, also on the Odds chart: the stop in typical day moves (0.75 tight,
+    // 1.0 medium, 1.5 wide as before 0.11.0) and the rest on a market after a call that lost.
+    double stopMoves = 0.75;
+    double pauseHours = 48;        // 0: no rest
     bool operator==(const OddsWatchSettings&) const = default;
 };
 
