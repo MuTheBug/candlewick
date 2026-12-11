@@ -433,11 +433,16 @@ data class ServerSummary(
     val oddsKeepRunning: Boolean = false,
     val oddsOpen: Int = 0,
     val oddsTaking: Boolean = true,
+    // The Gainers trader (server 0.12.0 and later).
+    val gainersRunning: Boolean = false,
+    val gainersKeepRunning: Boolean = false,
+    val gainersOpen: Int = 0,
+    val gainersTaking: Boolean = true,
     // The risk setup (server 0.10.0 and later): on, and its mode's name.
     val riskOn: Boolean = false,
     val riskMode: String = "",
 ) {
-    val trading get() = autoRunning || runnerRunning || keepRunning || oddsRunning || oddsKeepRunning
+    val trading get() = autoRunning || runnerRunning || keepRunning || oddsRunning || oddsKeepRunning || gainersRunning || gainersKeepRunning
 
     fun line(): String {
         val what = when {
@@ -449,11 +454,16 @@ data class ServerSummary(
             oddsRunning -> "Odds trader on ${env.short} · $oddsOpen trade${if (oddsOpen == 1) "" else "s"} open" +
                 if (oddsTaking) "" else " · no new trades"
             oddsKeepRunning -> "Odds trader on ${env.short} (starting)"
+            gainersRunning -> "Gainers trader on ${env.short} · $gainersOpen trade${if (gainersOpen == 1) "" else "s"} open" +
+                if (gainersTaking) "" else " · no new trades"
+            gainersKeepRunning -> "Gainers trader on ${env.short} (starting)"
             else -> "Not trading"
         }
-        // The Odds trader beside the Auto Trader or a strategy.
+        // The Odds and Gainers traders beside the Auto Trader, a strategy or each other.
         val odds = if (oddsRunning && (autoRunning || runnerRunning)) " · Odds trader $oddsOpen open" else ""
-        return what + odds + (if (trading && equity > 0) " · equity ${equity.price(2)}" else "") +
+        val gainers = if (gainersRunning && (autoRunning || runnerRunning || keepRunning || oddsRunning || oddsKeepRunning))
+            " · Gainers trader $gainersOpen open" else ""
+        return what + odds + gainers + (if (trading && equity > 0) " · equity ${equity.price(2)}" else "") +
             (if (positions > 0) " · $positions open" else "") +
             (if (riskOn && riskMode.isNotEmpty()) " · risk: $riskMode" else "")
     }
@@ -464,6 +474,7 @@ data class ServerSummary(
             val auto = s.optJSONObject("auto") ?: JSONObject()
             val runner = s.optJSONObject("runner") ?: JSONObject()
             val odds = s.optJSONObject("odds") ?: JSONObject()
+            val gainers = s.optJSONObject("gainers") ?: JSONObject()
             val risk = s.optJSONObject("riskSetup") ?: JSONObject()
             return ServerSummary(
                 env = TradeEnv.of(s.optInt("env")),
@@ -481,6 +492,10 @@ data class ServerSummary(
                 oddsKeepRunning = odds.optBoolean("keepRunning"),
                 oddsOpen = odds.optInt("open"),
                 oddsTaking = odds.optBoolean("taking", true),
+                gainersRunning = gainers.optBoolean("running"),
+                gainersKeepRunning = gainers.optBoolean("keepRunning"),
+                gainersOpen = gainers.optInt("open"),
+                gainersTaking = gainers.optBoolean("taking", true),
                 riskOn = risk.optBoolean("on"),
                 riskMode = risk.optString("mode"),
             )

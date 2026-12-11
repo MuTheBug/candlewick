@@ -60,6 +60,8 @@ public:
     static const std::vector<std::string>& setupFiles();
     // The Odds trader's files among them (a server older than 0.9.1 refuses those).
     static bool isOddsSetupFile(const std::string& rel);
+    // The Gainers trader's files among them (a server older than 0.12.0 refuses those).
+    static bool isGainersSetupFile(const std::string& rel);
 
     // Stops for good (the server shuts down or restarts): trading pauses
     // without forgetting that it was on, so the next start carries on, and
@@ -126,6 +128,19 @@ private:
     void forgetOddsKeepRunning();
     void resumeOddsIfWanted(bool legacy);
     void setWatchSettings(const nlohmann::json& a);
+    // The Gainers trader: the Gainers radar on many markets' 1h bars, a buy on each setup; a
+    // trader of its own like the Odds trader.
+    nlohmann::json gainersStart(const nlohmann::json& j);
+    nlohmann::json gainersStop();       // no new trades; open ones are managed until they close
+    nlohmann::json gainersStopNow();    // stops at once; open trades keep their stop
+    nlohmann::json gainersJson() const;
+    void startGainers();
+    void stopGainers(const std::string& reason);
+    void forgetGainersKeepRunning();
+    void resumeGainersIfWanted();
+    void setGainersSettings(const nlohmann::json& a);
+    // Before a trader starts, the trades in the other traders' saved states are theirs.
+    void claimSaved(TraderRole except);
     void pushLimits();  // risk settings to the running traders
     // Risk setup: every risk setting from one mode and the balance (AI or rules).
     RiskInputs riskInputs() const;
@@ -152,7 +167,7 @@ private:
     void saveAiTradeJob();
     void saveSessionIfChanged();
     nlohmann::json scanJson(const bt::ScanResult& scan) const;
-    nlohmann::json exportSetup(bool withOdds);
+    nlohmann::json exportSetup(bool withOdds, bool withGainers);
     void notice(const std::string& text, bool ok = true);
 
     // Chart (computed on the engine thread).
@@ -244,6 +259,11 @@ private:
     std::shared_ptr<SymbolClaims> claims_ = std::make_shared<SymbolClaims>();
     bool oddsKeepRunning_ = false;  // odds_keep_running.json exists
     double lastOddsRestart_ = 0;
+    std::unique_ptr<AutoTrader> gainers_;  // the Gainers trader
+    std::optional<AutoStatus> gainersLast_;
+    bool gainersKeepRunning_ = false;  // gainers_keep_running.json exists
+    double lastGainersRestart_ = 0;
+    oddswatch::Scanner gainersScan_;  // the Gainers scan: many markets' radar read once, no trading
     bt::Scanner scanner_;
     oddswatch::Scanner oddsScan_;  // the Odds scan: many markets read once, no trading
     std::optional<bt::ScanResult> scanResult_;

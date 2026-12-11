@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "core/types.hpp"
+#include "indicators/gainers.hpp"
 #include "indicators/odds.hpp"
 
 namespace cw::oddswatch {
@@ -64,11 +65,21 @@ struct Reading {
     bool longOn = false, shortOn = true;
     double restUntil = 0;      // resting after a call that lost: no new call before this bar's close (0: not)
     std::string error;
+    // A Gainers radar reading (readGainers): chanceLong is the chance of +10% within 24 h,
+    // chanceShort of -10%, `reason` the pattern in words, `newCall` a setup at this close
+    // (chanceLong at the trader's line) with `call` its buy and first stop.
+    bool gainers = false;
+    std::vector<std::string> parts;  // the parts of the pattern that raise the chance, most first
+    double turnover24h = 0;
 };
 
 // Reads the Odds chart on closed bars (newest last) of timeframe `tfIndex`, with its calls
 // ending as `os` says (stop and rest after a loss).
 Reading read(const std::string& symbol, int tfIndex, const std::vector<Candle>& closed, const odds::Settings& os = {});
+
+// The Gainers radar on closed 1h bars (newest last): a setup when the chance of +10% within
+// 24 hours is at least `minChance`, bought at the close with a stop `stopMoves` day moves below.
+Reading readGainers(const std::string& symbol, const std::vector<Candle>& closed, double minChance, double stopMoves);
 
 // The Odds chart's settings for a stop (day moves) and a rest after a loss (hours).
 odds::Settings exits(double stopMoves, double pauseHours);
@@ -96,12 +107,16 @@ public:
     ~Scanner();
     bool busy() const { return busy_.load(); }
     void start(std::string marketRest, int count, std::string list, int tfIndex, odds::Settings os = {});
+    // The Gainers radar on 1h bars instead of the Odds chart.
+    void startGainers(std::string marketRest, int count, std::string list, double minChance, double stopMoves);
     void cancel() { cancel_ = true; }
     float progress() const { return progress_.load(); }
     std::string status() const;
     std::optional<Result> result() const;
 
 private:
+    void run(std::string marketRest, int count, std::string list, int tfIndex, odds::Settings os, bool gainers, double minChance,
+             double stopMoves);
     std::thread th_;
     std::atomic<bool> busy_{false}, cancel_{false};
     std::atomic<float> progress_{0};
@@ -111,7 +126,8 @@ private:
 };
 
 // Orders rows the way the scan shows them: open calls first (the most likely
-// first), then the rest by symbol.
+// first), then the rest by symbol. Gainers readings: the most likely gainers first,
+// markets without a reading last.
 void sortRows(std::vector<Reading>& rows);
 
 }  // namespace cw::oddswatch

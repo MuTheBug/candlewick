@@ -36,6 +36,8 @@ void App::startAutoTrader() {
     runner_.stop("the Auto Trader took over");
     AutoTrader::migrateWatchSlots(cfg_.env);
     if (!odds_ || !odds_->running()) claims_->set(TraderRole::Odds, AutoTrader::savedOpenSymbols(cfg_.env, TraderRole::Odds));
+    if (!gainers_ || !gainers_->running())
+        claims_->set(TraderRole::Gainers, AutoTrader::savedOpenSymbols(cfg_.env, TraderRole::Gainers));
     auto_ = std::make_unique<AutoTrader>(broker_, bybit::endpointsFor(cfg_.env).marketRest, cfg_, TraderRole::Auto, claims_);
     auto_->start();
     logInfo(std::string("Auto Trader started on ") + envLabel(cfg_.env));
@@ -53,9 +55,36 @@ void App::startOddsWatch() {
     stopOdds("");
     AutoTrader::migrateWatchSlots(cfg_.env);
     if (!auto_ || !auto_->running()) claims_->set(TraderRole::Auto, AutoTrader::savedOpenSymbols(cfg_.env, TraderRole::Auto));
+    if (!gainers_ || !gainers_->running())
+        claims_->set(TraderRole::Gainers, AutoTrader::savedOpenSymbols(cfg_.env, TraderRole::Gainers));
     odds_ = std::make_unique<AutoTrader>(broker_, bybit::endpointsFor(cfg_.env).marketRest, cfg_, TraderRole::Odds, claims_);
     odds_->start();
     logInfo(std::string("Odds trader started on ") + envLabel(cfg_.env));
+}
+
+void App::startGainersWatch() {
+    auto& g = cfg_.autoTrade.gainers;
+    g.on = true;
+    saveConfig(cfg_);
+    savedConfig_ = serializeConfig(cfg_);
+    if (gainers_ && gainers_->running()) {
+        gainers_->setWatch(g);
+        return;
+    }
+    stopGainers("");
+    if (!auto_ || !auto_->running()) claims_->set(TraderRole::Auto, AutoTrader::savedOpenSymbols(cfg_.env, TraderRole::Auto));
+    if (!odds_ || !odds_->running()) claims_->set(TraderRole::Odds, AutoTrader::savedOpenSymbols(cfg_.env, TraderRole::Odds));
+    gainers_ = std::make_unique<AutoTrader>(broker_, bybit::endpointsFor(cfg_.env).marketRest, cfg_, TraderRole::Gainers, claims_);
+    gainers_->start();
+    logInfo(std::string("Gainers trader started on ") + envLabel(cfg_.env));
+}
+
+void App::stopGainers(const std::string& reason) {
+    if (!gainers_) return;
+    if (gainers_->running() && !reason.empty()) logInfo("Gainers trader stopped: " + reason);
+    gainersLast_ = gainers_->status();
+    gainers_->stop();
+    gainers_.reset();
 }
 
 void App::stopOdds(const std::string& reason) {
@@ -376,6 +405,8 @@ void App::drawAutoWindow() {
 
     // ---- The Odds trader (a trader of its own) ----
     drawOddsWatch();
+    // ---- The Gainers trader (a trader of its own) ----
+    drawGainersWatch();
 
     // ---- Pairs being traded ----
     if (std::any_of(st.slots.begin(), st.slots.end(), [](const AutoSlot& s) { return !s.watch; })) {
@@ -886,6 +917,315 @@ void App::drawOddsWatch() {
                 if (row.record.calls > 0)
                     ImGui::Text("%d of %d came true, %+.2f%% a call", row.record.kept, row.record.calls, row.record.avgPct);
                 else ImGui::TextDisabled("no calls shown yet");
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+    }
+    ImGui::PopID();
+}
+
+void App::drawGainersWatch() {
+    auto& g = cfg_.autoTrade.gainers;
+    if (gainers_ && !gainers_->running() && gainers_->finished()) {
+        gainersLast_ = gainers_->status();
+        gainers_.reset();
+    }
+    const bool running = gainers_ && gainers_->running();
+    const AutoStatus st = gainers_ ? gainers_->status() : gainersLast_;
+    if (!gainersListLoaded_) {
+        gainersListEdit_ = g.list;
+        gainersUseList_ = !g.list.empty();
+        gainersListLoaded_ = true;
+    }
+    const ImU32 warn = IM_COL32(230, 170, 60, 255), bad = IM_COL32(230, 90, 80, 255);
+    const bool watching = running && st.watch.on;
+    if (!ImGui::CollapsingHeader("Gainers trader: buys coins whose Gainers radar shows a likely +10% day (separate)",
+                                 running || g.on ? ImGuiTreeNodeFlags_DefaultOpen : 0))
+        return;
+    ImGui::PushID("gainerswatch");
+    if (running) {
+        badge(watching ? "RUNNING" : "STOPPING", watching ? theme::kUp : theme::kWarn);
+        ImGui::SameLine();
+        ImGui::TextWrapped("%s", st.phase.c_str());
+        if (st.account.valid)
+            ImGui::TextDisabled("Equity %s USDT, open risk %s%%, %d trades today%s", fmt(st.account.equity, 2).c_str(),
+                                fmt(st.openRiskPct, 2).c_str(), st.tradesToday, st.haltedToday ? " (daily loss limit reached)" : "");
+    }
+    if (!st.watchNote.empty()) wrappedColored(warn, st.watchNote);
+    ImGui::PushStyleColor(ImGuiCol_Text, theme::v4(theme::kTextDim));
+    ImGui::TextWrapped(
+        "Every hour it reads the Gainers radar of each market: the chance of a +10%% rise within 24 hours, from what came "
+        "before past gainers (bigger and growing hourly swings, volume back near its 30-day normal, a younger and busier "
+        "market). When the chance reaches the level below, it buys at market with a stop below, raises a trailing stop "
+        "behind the best price, and closes after the hours set if neither is hit. A coin then waits before its next trade. "
+        "It runs on its own, beside the Auto Trader and the Odds trader, and only manages the trades it opened.");
+    ImGui::PopStyleColor();
+    wrappedColored(warn,
+                   "What the history showed (678 coins, delisted ones included, 0.2% costs): the same pattern comes before -10% "
+                   "days about as often, so it finds big moves, not their direction. Buying with this stop and trailing stop made "
+                   "+0.33% a trade in 2020-2023 and +0.18% in 2024-2026, with 39% of trades winning and the median trade losing "
+                   "2.6%: a few big gainers paid for many small losses. 2022, 2023 and 2026 so far lost money.");
+
+    const float wid = 220;
+    if (ImGui::RadioButton("The most traded USDT perpetuals", !gainersUseList_)) gainersUseList_ = false;
+    ImGui::SameLine();
+    if (ImGui::RadioButton("These markets", gainersUseList_)) gainersUseList_ = true;
+    if (!gainersUseList_) {
+        ImGui::SetNextItemWidth(wid);
+        ImGui::SliderInt("Markets to watch", &g.count, 1, 100);
+        ImGui::SameLine();
+        ImGui::TextDisabled("(more markets, more setups: gainers are often outside the top 20)");
+    } else {
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##list", "SOLUSDT, DOGEUSDT, WIFUSDT", &gainersListEdit_);
+    }
+    g.list = gainersUseList_ ? trim(gainersListEdit_) : std::string();
+    ImGui::TextDisabled("Timeframe: 1h (the radar reads 30 days of hourly bars)");
+
+    float chancePct = static_cast<float>(g.minChance * 100);
+    ImGui::SetNextItemWidth(wid);
+    if (ImGui::SliderFloat("Buy at a +10% chance of", &chancePct, 5, 40, "%.0f%%")) g.minChance = std::round(chancePct) / 100.0;
+    ImGui::SameLine();
+    ImGui::TextDisabled("(?)");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Any coin's chance of +10%% within 24 h was 4.6%% in the history.\n"
+                          "When the radar said 10-20%%, 12.3%% of them rose 10%%; 20-30%%: 18.9%%; 30%% or more: 26.5%%\n"
+                          "(measured on 2024-2026, which the radar never saw). 15%% was the line tested;\n"
+                          "a higher line gives fewer trades, not clearly better ones.");
+    ImGui::SetNextItemWidth(wid);
+    ImGui::SliderInt("Trades at once", &g.maxTrades, 1, 20);
+    ImGui::SameLine(0, 24);
+    ImGui::SetNextItemWidth(wid);
+    ImGui::InputDouble("Risk per trade (% of equity)", &g.riskPct, 0.25, 1, "%.2f");
+    ImGui::SetNextItemWidth(wid);
+    ImGui::SliderInt("Max leverage", &g.maxLeverage, 1, 100, "%dx");
+    ImGui::Checkbox("Caps", &g.capsOn);
+    if (g.capsOn) {
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(110);
+        ImGui::InputDouble("open risk, total (%)", &g.maxTotalRiskPct, 0.5, 1, "%.2f");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(110);
+        ImGui::InputDouble("one side (%)", &g.maxSideRiskPct, 0.5, 1, "%.2f");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(110);
+        ImGui::InputDouble("daily loss (%)", &g.dailyLossPct, 0.5, 1, "%.2f");
+    } else {
+        ImGui::SameLine();
+        ImGui::TextColored(theme::v4(bad), "OFF: no limit on open risk, no daily loss limit");
+    }
+    // Exits: stop, trailing stop, time; and the wait before a coin's next trade.
+    float stopF = static_cast<float>(g.stopMoves), trailF = static_cast<float>(g.trailMoves);
+    ImGui::SetNextItemWidth(wid);
+    if (ImGui::SliderFloat("Stop (day moves below the buy)", &stopF, 0.5f, 2.0f, "%.2f")) g.stopMoves = stopF;
+    ImGui::SameLine(0, 24);
+    ImGui::SetNextItemWidth(wid);
+    if (ImGui::SliderFloat("Trailing stop (day moves below the best)", &trailF, 0.0f, 3.0f, trailF <= 0.001f ? "off" : "%.2f"))
+        g.trailMoves = trailF;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Out after");
+    static constexpr int kHolds[] = {12, 24, 48, 72};
+    for (int h : kHolds) {
+        ImGui::SameLine();
+        ImGui::PushID(h);
+        if (ImGui::RadioButton((std::to_string(h) + " h").c_str(), g.holdHours == h)) g.holdHours = h;
+        ImGui::PopID();
+    }
+    ImGui::SameLine(0, 24);
+    ImGui::TextUnformatted("A coin waits");
+    static constexpr struct { const char* label; double hours; } kWaits[] = {{"24 h", 24}, {"48 h", 48}, {"72 h", 72}};
+    for (const auto& k : kWaits) {
+        ImGui::SameLine();
+        ImGui::PushID(k.label);
+        if (ImGui::RadioButton(k.label, std::abs(g.pauseHours - k.hours) < 1e-6)) g.pauseHours = k.hours;
+        ImGui::PopID();
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("(?)");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Day moves: a typical day's move of the coin (its last 24 hours).\n"
+                          "Tested: stop 0.75, trailing stop 1.0, out after 24 h, a coin waits 48 h after a trade.\n"
+                          "A wider stop or a longer hold did not help. Without the trailing stop the gains of the few\n"
+                          "big gainers were given back more often. Following breakouts and fading them both lost.");
+    if (std::abs(g.stopMoves - gainers::kStopMoves) > 1e-6 || std::abs(g.trailMoves - gainers::kTrailMoves) > 1e-6 ||
+        g.holdHours != gainers::kHoldHours || std::abs(g.minChance - gainers::kDefaultMinChance) > 1e-6)
+        wrappedColored(warn, "These are not the tested settings (buy at 15%, stop 0.75, trailing stop 1.0, out after 24 h): "
+                             "the measured results above do not apply to them.");
+    g.count = std::clamp(g.count, 1, 100);
+    g.maxTrades = std::clamp(g.maxTrades, 1, 20);
+    g.riskPct = std::clamp(g.riskPct, 0.05, 100.0);
+    g.maxLeverage = std::clamp(g.maxLeverage, 1, 100);
+    g.maxTotalRiskPct = std::clamp(g.maxTotalRiskPct, 0.1, 100.0);
+    g.maxSideRiskPct = std::clamp(g.maxSideRiskPct, 0.1, 100.0);
+    g.dailyLossPct = std::clamp(g.dailyLossPct, 0.1, 100.0);
+    g.minChance = std::clamp(g.minChance, 0.05, 0.40);
+    g.stopMoves = std::clamp(g.stopMoves, 0.5, 2.0);
+    g.trailMoves = std::clamp(g.trailMoves, 0.0, 3.0);
+    g.holdHours = std::clamp(g.holdHours, 1, 168);
+    g.pauseHours = std::clamp(g.pauseHours, 0.0, 168.0);
+    g.tfIndex = 5;
+    g.joinOpen = false;
+    if (g.riskPct > 5)
+        wrappedColored(bad, "Risking " + fmt(g.riskPct, 0) + "% of equity per trade: most of these trades lose, often several "
+                            "in a row, and a run of them can wipe out most of the account.");
+    const double cap = std::min(g.maxSideRiskPct, g.maxTotalRiskPct);
+    if (g.capsOn && g.maxTrades * g.riskPct > cap + 1e-9)
+        wrappedColored(warn, "Open risk is capped at " + fmt(g.maxSideRiskPct, 2) + "% on one side and " + fmt(g.maxTotalRiskPct, 2) +
+                                 "% in total: about " + std::to_string(static_cast<int>(std::floor(cap / g.riskPct + 1e-9))) +
+                                 " trades of " + fmt(g.riskPct, 2) + "% fit (all its trades are LONG, so they share one side).");
+
+    // ---- Actions
+    if (gainersScan_.busy()) {
+        ImGui::ProgressBar(gainersScan_.progress(), ImVec2(-90, 0), gainersScan_.status().c_str());
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(-1, 0))) gainersScan_.cancel();
+    } else {
+        if (ImGui::Button("Scan now (no trading)"))
+            gainersScan_.startGainers(bybit::endpointsFor(cfg_.env).marketRest, g.count, g.list, g.minChance, g.stopMoves);
+        ImGui::SameLine();
+        if (running) {
+            OddsWatchSettings next = g;
+            next.on = st.watch.on;
+            if (!(next == st.watch)) {
+                if (ImGui::Button("Apply to the running trader")) {
+                    g.on = st.watch.on;
+                    gainers_->setWatch(next);
+                }
+                ImGui::SameLine();
+            }
+            if (watching) {
+                if (ImGui::Button("Stop taking trades")) {
+                    g.on = false;
+                    gainers_->setWatch(g);
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Open trades are managed until they close; then it stops.");
+                ImGui::SameLine();
+            } else {
+                if (ImGui::Button("Take trades again")) startGainersWatch();
+                ImGui::SameLine();
+            }
+            ImGui::PushStyleColor(ImGuiCol_Button, theme::v4(IM_COL32(150, 50, 50, 255)));
+            if (ImGui::Button("Stop now")) {
+                g.on = false;
+                stopGainers("stopped by you");
+                AutoTrader::stopWatchSaved(cfg_.env, TraderRole::Gainers);
+            }
+            ImGui::PopStyleColor();
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Open trades keep their stop on the exchange; the trailing stop and the time exit stop moving.");
+        } else {
+            std::string label = std::string("Start the Gainers trader on ") + envLabel(cfg_.env);
+            ImGui::PushStyleColor(ImGuiCol_Button, theme::v4(cfg_.env == TradeEnv::Live ? IM_COL32(150, 50, 50, 255)
+                                                                                         : IM_COL32(40, 120, 90, 255)));
+            if (ImGui::Button(label.c_str())) {
+                if (g.list.empty() || !oddswatch::parseList(g.list).empty()) {
+                    if (cfg_.env == TradeEnv::Live) armGainersOpen_ = true;
+                    else startGainersWatch();
+                }
+            }
+            ImGui::PopStyleColor();
+        }
+    }
+
+    auto chanceCell = [&](const oddswatch::Reading& r) {
+        if (!r.error.empty()) {
+            ImGui::TextDisabled("%s", r.error.c_str());
+            return;
+        }
+        const bool setup = r.chanceLong >= g.minChance - 1e-12;
+        ImGui::TextColored(theme::v4(setup ? theme::kUp : theme::kTextDim), "+10%%: %s", gainers::chanceText(r.chanceLong).c_str());
+        ImGui::SameLine();
+        ImGui::TextDisabled(" -10%%: %s", gainers::chanceText(r.chanceShort).c_str());
+    };
+    auto patternCell = [&](const oddswatch::Reading& r) {
+        if (!r.error.empty()) ImGui::TextDisabled("-");
+        else if (r.reason.empty()) ImGui::TextDisabled("nothing unusual");
+        else ImGui::TextWrapped("%s", r.reason.c_str());
+    };
+    ImGuiTableFlags tflags = ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerV;
+
+    // ---- Its markets: open trades first, then the likeliest gainers.
+    std::vector<const AutoSlot*> ws;
+    for (const auto& s : st.slots)
+        if (s.watch) ws.push_back(&s);
+    auto up = [](const AutoSlot* s) { return s->odds && s->odds->error.empty() ? s->odds->chanceLong : -1.0; };
+    std::stable_sort(ws.begin(), ws.end(), [&](const AutoSlot* x, const AutoSlot* y) {
+        if (x->open.active != y->open.active) return x->open.active;
+        if (x->retiring != y->retiring) return !x->retiring;
+        if (up(x) != up(y)) return up(x) > up(y);
+        return x->symbol < y->symbol;
+    });
+    if (!ws.empty()) {
+        ImGui::SeparatorText("Watched markets");
+        if (ImGui::BeginTable("##gwatch", 5, tflags)) {
+            for (const char* h : {"Market", "Chance in 24 h", "Trade", "Live record", "State"}) ImGui::TableSetupColumn(h);
+            ImGui::TableHeadersRow();
+            for (const AutoSlot* s : ws) {
+                ImGui::PushID(s->symbol.c_str());
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                if (ImGui::Selectable((s->symbol + " 1h" + (s->retiring ? " (leaving)" : "")).c_str(), false,
+                                      ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap) &&
+                    !autopilot_.enabled() && !runner_.running()) {
+                    int tf2 = 5;
+                    changeSeries(Category::Linear, s->symbol, tf2);
+                }
+                ImGui::TableNextColumn();
+                if (s->odds) chanceCell(*s->odds);
+                else ImGui::TextDisabled("reading...");
+                ImGui::TableNextColumn();
+                std::string pos = "-";
+                for (const auto& p : broker_->positionsFor(s->symbol))
+                    pos = std::string(p.size > 0 ? "long " : "short ") + (p.upnl >= 0 ? "+" : "") + fmt(p.upnl, 2);
+                ImGui::TextUnformatted(pos.c_str());
+                ImGui::TableNextColumn();
+                if (s->live.trades == 0) ImGui::TextDisabled("no closed trades");
+                else ImGui::TextColored(theme::v4(s->live.sumR >= 0 ? theme::kUp : theme::kDown), "%d of %d won, %+.2fR", s->live.wins,
+                                        s->live.trades, s->live.sumR);
+                ImGui::TableNextColumn();
+                ImGui::TextWrapped("%s", s->state.c_str());
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+    }
+
+    // ---- The last scan
+    if (auto r = gainersScan_.result()) {
+        ImGui::SeparatorText(("Gainers scan: 1h, " + fmtTime(r->finishedAt, true)).c_str());
+        if (!r->error.empty()) ImGui::TextColored(theme::v4(theme::kDown), "%s", r->error.c_str());
+        if (!r->note.empty()) wrappedColored(warn, r->note);
+        int setups = 0;
+        for (const auto& row : r->rows) setups += row.error.empty() && row.chanceLong >= g.minChance - 1e-12;
+        if (!r->rows.empty())
+            ImGui::TextDisabled("%d of %zu markets are at the %s%% line now (any coin: 4.6%%). Click one to open its chart.", setups,
+                                r->rows.size(), fmt(g.minChance * 100, 0).c_str());
+        float h = std::min(420.0f, ImGui::GetTextLineHeightWithSpacing() * 2.2f * static_cast<float>(r->rows.size() + 1));
+        if (!r->rows.empty() && ImGui::BeginTable("##gainersscan", 4, tflags | ImGuiTableFlags_ScrollY, ImVec2(0, h))) {
+            ImGui::TableSetupScrollFreeze(0, 1);
+            ImGui::TableSetupColumn("Market", ImGuiTableColumnFlags_WidthStretch, 0.8f);
+            ImGui::TableSetupColumn("Chance in 24 h", ImGuiTableColumnFlags_WidthStretch, 1.2f);
+            ImGui::TableSetupColumn("What it sees", ImGuiTableColumnFlags_WidthStretch, 3.0f);
+            ImGui::TableSetupColumn("Day move", ImGuiTableColumnFlags_WidthStretch, 0.6f);
+            ImGui::TableHeadersRow();
+            for (size_t i = 0; i < r->rows.size(); ++i) {
+                const auto& row = r->rows[i];
+                ImGui::PushID(static_cast<int>(i));
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                if (ImGui::Selectable(row.symbol.c_str(), false, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap) &&
+                    !autopilot_.enabled() && !runner_.running()) {
+                    int tf2 = 5;
+                    changeSeries(Category::Linear, row.symbol, tf2);
+                }
+                ImGui::TableNextColumn();
+                chanceCell(row);
+                ImGui::TableNextColumn();
+                patternCell(row);
+                ImGui::TableNextColumn();
+                if (row.error.empty() && row.movePct > 0) ImGui::Text("%s%%", fmt(row.movePct, 1).c_str());
+                else ImGui::TextDisabled("-");
                 ImGui::PopID();
             }
             ImGui::EndTable();

@@ -136,9 +136,12 @@ private fun Pairing(state: AppState) {
     }
 
     found?.let { (cfg, info) ->
-        val tradingHere = state.autoRunning || state.runnerRunning || state.keepRunning || state.oddsRunning || state.oddsKeepRunning
+        val tradingHere = state.autoRunning || state.runnerRunning || state.keepRunning || state.oddsRunning || state.oddsKeepRunning ||
+            state.gainersRunning || state.gainersKeepRunning
         val oddsHere = state.oddsRunning || state.oddsKeepRunning
         val oddsMoves = !com.candlewick.app.core.ServerVersion.older(info.version, com.candlewick.app.core.ServerVersion.MOVE_ODDS)
+        val gainersHere = state.gainersRunning || state.gainersKeepRunning
+        val gainersMoves = !com.candlewick.app.core.ServerVersion.older(info.version, com.candlewick.app.core.ServerVersion.GAINERS)
         var move by remember { mutableStateOf(true) }
         var working by remember { mutableStateOf(false) }
         AlertDialog(
@@ -158,6 +161,8 @@ private fun Pairing(state: AppState) {
                             (if (tradingHere) ". Trading moves too: this phone stops and the server carries on." else ".") +
                             (if (oddsHere && !oddsMoves) " The Odds trader stops here: this server is older than " +
                                 "${com.candlewick.app.core.ServerVersion.MOVE_ODDS}, so start it there after updating the server." else "") +
+                            (if (gainersHere && !gainersMoves) " The Gainers trader stops here: this server is older than " +
+                                "${com.candlewick.app.core.ServerVersion.GAINERS} and has none; update the server, then start it there." else "") +
                             (if (info.trading) " The server's own setup is replaced and its trading stops." else ""))
                     if (!move) Text(
                         (if (tradingHere) "This phone stops trading, so your account is not traded from two places. " else "") +
@@ -188,6 +193,7 @@ private fun Pairing(state: AppState) {
                                 Repo.call("autoStop")
                                 Repo.call("runnerStop")
                                 Repo.call("oddsStopNow")
+                                Repo.call("gainersStopNow")
                             }
                             context.activity()?.let { VpsSetup.useServer(it, cfg) }
                         }

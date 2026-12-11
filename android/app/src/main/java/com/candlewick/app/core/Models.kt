@@ -110,6 +110,10 @@ data class AppState(
     val oddsTaking: Boolean = false,       // taking new trades (else only managing open ones)
     val oddsOpen: Int = 0,
     val oddsPhase: String = "",
+    val gainersRunning: Boolean = false,   // the Gainers trader
+    val gainersKeepRunning: Boolean = false,
+    val gainersTaking: Boolean = false,
+    val gainersOpen: Int = 0,
     val aiEnabled: Boolean = true,         // off: no AI anywhere
     val resumed: Boolean = false,
     val aiTradeBusy: Boolean = false,
@@ -152,6 +156,7 @@ data class AppState(
             val runner = j.optJSONObject("runner") ?: JSONObject()
             val auto = j.optJSONObject("auto") ?: JSONObject()
             val odds = j.optJSONObject("odds") ?: JSONObject()
+            val gainers = j.optJSONObject("gainers") ?: JSONObject()
             val ai = j.optJSONObject("ai") ?: JSONObject()
             val lab = j.optJSONObject("lab") ?: JSONObject()
             val scan = j.optJSONObject("scan") ?: JSONObject()
@@ -213,6 +218,10 @@ data class AppState(
                 oddsTaking = odds.optBoolean("taking"),
                 oddsOpen = odds.optInt("open"),
                 oddsPhase = odds.optString("phase"),
+                gainersRunning = gainers.optBoolean("running"),
+                gainersKeepRunning = gainers.optBoolean("keepRunning"),
+                gainersTaking = gainers.optBoolean("taking"),
+                gainersOpen = gainers.optInt("open"),
                 aiEnabled = j.optBoolean("aiEnabled", true),
                 resumed = j.optBoolean("resumed"),
                 aiTradeBusy = j.optBoolean("aiTradeBusy"),

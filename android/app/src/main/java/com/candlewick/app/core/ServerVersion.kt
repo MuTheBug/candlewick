@@ -25,6 +25,9 @@ object ServerVersion {
     /** The first server whose Odds calls use the chosen stop (tight by default) and rest a market after a loss. */
     const val ODDS_EXITS = "0.11.0"
 
+    /** The first server with the Gainers radar and the Gainers trader. */
+    const val GAINERS = "0.12.0"
+
     val app: String get() = BuildConfig.VERSION_NAME
 
     /** Dotted versions compared number by number: 0.5.0 < 0.6.0 < 0.10.0; missing parts count as 0. */

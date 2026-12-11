@@ -60,6 +60,7 @@ void App::shutdown() {
     runner_.stop("app closing");
     stopAuto("app closing");
     stopOdds("app closing");
+    stopGainers("app closing");
     saveConfig(cfg_);
     saveKeys(keys_, rememberKeys_);
 }
@@ -124,6 +125,7 @@ void App::switchEnv(TradeEnv env) {
     runner_.stop("trading environment changed");
     stopAuto("trading environment changed");
     stopOdds("trading environment changed");
+    stopGainers("trading environment changed");
     cfg_.env = env;
     if (env == TradeEnv::Paper) {
         broker_ = paper_;
@@ -184,7 +186,19 @@ void App::openTradeChart(const std::string& symbol) {
         }
         return false;
     };
-    if (!look(odds_, true)) look(auto_, false);
+    bool gainersSlot = false;
+    if (gainers_)
+        for (const auto& s : gainers_->status().slots)
+            if (s.symbol == symbol && s.open.active) gainersSlot = true;
+    if (gainersSlot) {
+        tf = 5;
+        ch.type = ChartType::Candles;
+        if (std::none_of(ch.indicators.begin(), ch.indicators.end(), [](const ind::Instance& i) { return i.id == "gainers"; }))
+            if (const ind::IndicatorDef* d = ind::find("gainers")) ch.indicators.push_back(ind::makeInstance(*d, ch.nextUid++, ind::rgba(70, 200, 120)));
+        logInfo(symbol + ": chart as the Gainers trader trades it (1h, Gainers radar)");
+    } else if (!look(odds_, true)) {
+        look(auto_, false);
+    }
     changeSeries(Category::Linear, symbol, tf);
 }
 
@@ -706,7 +720,7 @@ void App::drawToolbar() {
     ImGui::PopStyleColor();
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Backtest strategies on this market, let the AI propose better ones, and trade the best");
-    bool autoOn = (auto_ && auto_->running()) || (odds_ && odds_->running());
+    bool autoOn = (auto_ && auto_->running()) || (odds_ && odds_->running()) || (gainers_ && gainers_->running());
     const char* autoLabel = autoOn ? "Auto Trader (running)" : "Auto Trader";
     flow(buttonW(autoLabel), st.ItemSpacing.x);
     ImGui::PushStyleColor(ImGuiCol_Button, theme::v4(autoOn ? IM_COL32(40, 120, 90, 255) : IM_COL32(60, 70, 120, 255)));
@@ -1289,6 +1303,10 @@ void App::drawModals() {
         ImGui::OpenPopup("Start the Odds trader with REAL money?");
         armWatchOpen_ = false;
     }
+    if (armGainersOpen_) {
+        ImGui::OpenPopup("Start the Gainers trader with REAL money?");
+        armGainersOpen_ = false;
+    }
     if (confirmOrderOpen_) {
         ImGui::OpenPopup("Confirm LIVE order");
         confirmOrderOpen_ = false;
@@ -1417,6 +1435,36 @@ void App::drawModals() {
         }
         if (ImGui::Button("Start the Odds trader with real money", ImVec2(300, 0))) {
             startOddsWatch();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Start the Gainers trader with REAL money?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        const auto& g = cfg_.autoTrade.gainers;
+        ImGui::TextColored(theme::v4(theme::kDown), "The Gainers trader will trade your LIVE account by itself.");
+        ImGui::TextWrapped(
+            "Every coin whose +10%% chance reaches the level below is bought, until you stop it. Most of these trades lose a "
+            "little (the median trade lost 2.6%% in tests); the few that become gainers pay for them, and some years lost overall. "
+            "Only risk money you can afford to lose. Limits that apply:");
+        ImGui::BulletText("buys at a +10%% chance of %s%% or more, stop %s day moves, trailing stop %s day moves, out after %d h",
+                          fmt(g.minChance * 100, 0).c_str(), fmt(g.stopMoves, 2).c_str(), fmt(g.trailMoves, 2).c_str(), g.holdHours);
+        ImGui::BulletText("%s, at most %d trades at once, a coin waits %s h before its next trade",
+                          g.list.empty() ? ("the " + std::to_string(g.count) + " most traded USDT perpetuals").c_str() : g.list.c_str(),
+                          g.maxTrades, fmt(g.pauseHours, 0).c_str());
+        ImGui::BulletText("%s%% of equity at risk per trade, leverage up to %dx", fmt(g.riskPct, 2).c_str(), g.maxLeverage);
+        if (g.capsOn) {
+            ImGui::BulletText("Open risk at most %s%% in total, %s%% on one side", fmt(g.maxTotalRiskPct, 2).c_str(),
+                              fmt(g.maxSideRiskPct, 2).c_str());
+            ImGui::BulletText("No new trades for the day after a %s%% loss", fmt(g.dailyLossPct, 2).c_str());
+        } else {
+            ImGui::TextColored(theme::v4(theme::kDown), "Caps are OFF: no limit on open risk and no daily loss limit.");
+        }
+        if (ImGui::Button("Start the Gainers trader with real money", ImVec2(320, 0))) {
+            startGainersWatch();
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();

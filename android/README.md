@@ -5,7 +5,7 @@ the same C++ trading engine as the desktop app (backtester, luck checks, risk ma
 Bybit brokers, watchdog) and a native Kotlin + Jetpack Compose interface designed for touch. It can
 also run everything on your own VPS, with the phone as its screen and remote control (below).
 
-![The Odds chart on BTCUSDT 1h, NEUTRAL with its chances below the call thresholds; its help sheet explaining the tight stop and the 48-hour rest after a loss; the Odds trader's loss control with the stop set to Tight and the rest after a loss to 72 h; the Odds trader running on Paper; and its watched markets with ETHUSDT in a long on an open Odds call](docs/screenshots.png)
+![The Gainers tab's scan with ORDIUSDT and WIFUSDT at a 22% and 19% chance of +10% and what the radar sees in each; the Gainers trader running on Paper with ORDIUSDT bought; what the history showed: how often +10% came for each chance and the average trade by year, with 2022, 2023 and 2026 below zero; its settings with the buy line moved to 20% and the warning that the results do not apply; and ORDIUSDT's trade on 1h candles with the Gainer odds pane under it](docs/screenshots.png)
 
 <sub>Rendered by the screenshot test. All market data is simulated.</sub>
 
@@ -16,7 +16,7 @@ also run everything on your own VPS, with the phone as its screen and remote con
 
 ## What is in it
 
-Six tabs at the bottom (Markets, Chart, Trade, Lab, Auto and Odds), settings behind the gear on the chart:
+Seven tabs at the bottom (Markets, Chart, Trade, Lab, Auto, Odds and Gainers), settings behind the gear on the chart:
 
 - **Chart**: every Bybit market, all 13 timeframes and the fifteen chart types of the desktop app:
   the **Odds chart**, the **Compass chart**, the **Tide chart**, **pulse candles** and the **Proof chart** (all below), candles, hollow candles,
@@ -60,6 +60,9 @@ Six tabs at the bottom (Markets, Chart, Trade, Lab, Auto and Odds), settings beh
   (below). Searching every timeframe and bar type at once no longer runs the phone out of memory.
 - **Odds** (the Odds trader, below): a trader of its own that reads the Odds chart of many markets and
   trades their calls, with its own start and stop, risk, caps and log.
+- **Gainers** (the Gainers trader, below): a trader of its own that reads the Gainers radar (the
+  chance of a +10% day, from what came before past gainers) on many markets and buys the likeliest,
+  with a stop, a trailing stop and a 24-hour limit.
 - **Ask AI** (on the chart): an analysis of the chart, or a strategy with past example trades that
   are checked against the real candles and can be drawn on the chart. A suggested strategy has an
   **Auto-trade this strategy** button (see below). **Settings > AI > Use AI** turns every AI feature
@@ -428,6 +431,53 @@ counts; that costs about half of the thin edge measured with the tight stop (+0.
 0.8.0 carries on as the Odds trader. On a VPS the Odds tab needs server 0.9.0 or later (0.9.1 to move
 it there with your setup, 0.11.0 for the loss control; an older one trades with the wide stop and the
 tab says so); it offers the update command when the server is older.
+
+## The Gainers trader
+
+Every day some coins top the gainers list with +10% or more. The study behind this tab went through
+the hourly history of every Binance USDT-M perpetual since 2020, delisted ones included (678
+contracts), and compared the hours before a +10% day with all the others:
+
+- hourly swings were bigger (1.5% an hour against 1.05%) and rising over the last day;
+- 24h volume was back near its 30-day normal (0.95-0.99x, against 0.75-0.79x for the rest);
+- the coins were younger (about 300-370 days listed, against 490-570) and busier;
+- slightly more often they had run up and stood near the top of their week's range.
+
+The same signs came before **-10%** days about as often: they mark coins about to move a lot, not
+which way. Funding did not help.
+
+The **Gainer odds** indicator (Indicators, in its own pane, on 1h bars) is that pattern as a model
+fitted on 2020-2023: the chance of +10% within 24 hours in green and of -10% in red, with a line at
+the 4.6% of any coin. On 2024-2026, which it never saw, its chances held: when it said 10-20%,
+12.3% rose 10%; 20-30%: 18.9%; 30% or more: 26.5%. Coins trading under 2M USDT a day are marked too
+quiet.
+
+The **Gainers** tab is the Gainers trader, separate from the Auto Trader and the Odds trader, with its
+own **Start**, settings, caps, log and saved state. Every hour it reads the radar on the N most traded
+USDT perpetuals (30 by default) or **My list**, and buys each coin whose +10% chance reaches **15%**:
+at market, a stop **0.75 day moves** below (a day move: the coin's typical move in a day), a
+**trailing stop** 1 day move below the best price since, and out at market after **24 h** if neither
+stop is hit. No target. A coin then waits **48 h** before its next trade. Right after a start it also
+buys a setup of the latest close, if the price is still within a quarter of a day move of that close.
+**How it trades** changes the markets, the buy line (10-30%), the stop, the trailing stop, the hold,
+the wait, trades at once, risk per trade, leverage and caps; values other than the tested ones are
+shown in orange, with a note that the measured results do not apply to them.
+
+**What the history showed** (tap it) gives the honest record, with 0.2% costs a trade: **+0.33% a
+trade on 2020-2023 and +0.18% on 2024-2026, 39% of trades won, and the median trade lost 2.6%.** By
+year: 2020 +0.30%, 2021 +0.60%, 2022 -0.11%, 2023 -0.27%, 2024 +0.69%, 2025 +0.20%, 2026 so far
+-0.18%. A few big gainers paid for many small losses; without the best 1% of trades it lost. Expect
+long runs of small losses, and years that lose.
+
+**Scan now (no trading)** lists the markets, the likeliest first, each with its +10% and -10% chances,
+its day move and what the radar sees ("swings 2.38% an hour, 1.1x the month's; 74% up its 7-day
+range"). **Watched markets** shows the running trader's markets, its trades (**IN LONG**) and why a
+setup was not bought. **Stop taking trades** lets open trades run to their stops or 24 hours; **Stop
+now** stops at once (open trades keep their stop on the exchange, but the trailing stop and the time
+limit stop too). Tapping its position on the Trade tab opens 1h candles with the Gainer odds pane.
+On a VPS the tab needs server 0.12.0 or later and offers the update command when it is older.
+
+![The Gainers trader's record: how often +10% came for each chance the radar gave, and its average trade by year](docs/gainers-record.png)
 
 ## Risk setup
 

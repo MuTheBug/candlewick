@@ -43,7 +43,9 @@ object VpsSetup {
     suspend fun moveToServer(cfg: VpsConfig, replace: Boolean, serverVersion: String = ""): String = withContext(Dispatchers.IO) {
         // A server older than 0.9.1 refuses the Odds trader's files: then it stops here, to be started there after an update.
         val oddsMoves = !ServerVersion.older(serverVersion, ServerVersion.MOVE_ODDS)
-        val export = Repo.call("exportSetup", "odds" to oddsMoves)
+        // A server older than 0.12.0 has no Gainers trader: it stops here the same way.
+        val gainersMoves = !ServerVersion.older(serverVersion, ServerVersion.GAINERS)
+        val export = Repo.call("exportSetup", "odds" to oddsMoves, "gainers" to gainersMoves)
         if (export.has("error")) return@withContext "This phone could not pack its setup: ${export.optString("error")}"
         val body = JSONObject().put("files", export.getJSONObject("files")).put("replace", replace)
         val r = RemoteClient(cfg).post("/v1/import", body.toString(), timeoutSec = 120)
@@ -54,7 +56,7 @@ object VpsSetup {
             // What was trading here before the move (an older engine says only "trading": the Auto Trader).
             val auto = if (export.has("autoTrading")) export.optBoolean("autoTrading") else export.optBoolean("trading")
             Repo.call("resumeTrading", "env" to export.optInt("env"), "scanPairs" to export.optBoolean("scanPairs", true),
-                "auto" to auto, "odds" to export.optBoolean("oddsTrading"))
+                "auto" to auto, "odds" to export.optBoolean("oddsTrading"), "gainers" to export.optBoolean("gainersTrading"))
             return "$error. Trading carries on on this phone."
         }
         // The request never left the phone, or the server said no: trading goes on here as before.
@@ -88,7 +90,9 @@ object VpsSetup {
                 return@withContext "Could not save ${f.name} on this phone"
             }
         }
-        if (!files.has("data/candlewick/keep_running.json")) File(root, "data/candlewick/keep_running.json").delete()
+        // What was not trading on the server does not start here either.
+        for (k in listOf("keep_running.json", "odds_keep_running.json", "gainers_keep_running.json"))
+            if (!files.has("data/candlewick/$k")) File(root, "data/candlewick/$k").delete()
         ""
     }
 

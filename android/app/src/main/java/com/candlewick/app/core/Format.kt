@@ -15,6 +15,12 @@ fun Double.price(decimals: Int): String {
 
 fun Double.fixed(decimals: Int): String = if (isNaN()) "-" else String.format(US, "%.${decimals}f", this)
 
+/** A position size without float noise: 15.600000000000001 -> "15.6", 748.0 -> "748". */
+fun Double.qty(): String {
+    if (isNaN() || isInfinite()) return "-"
+    return java.math.BigDecimal(this).round(java.math.MathContext(10)).stripTrailingZeros().toPlainString()
+}
+
 /** "+1.23%" */
 fun Double.pct(decimals: Int = 2, sign: Boolean = true): String =
     if (isNaN()) "-" else String.format(US, if (sign) "%+.${decimals}f%%" else "%.${decimals}f%%", this)

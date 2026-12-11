@@ -146,6 +146,8 @@ private:
     void drawOddsWatch();
     void startAutoTrader();
     void startOddsWatch();  // starts the Odds trader (or applies its settings while it runs)
+    void drawGainersWatch();
+    void startGainersWatch();  // starts the Gainers trader (or applies its settings while it runs)
     void stopAuto(const std::string& reason);
     bt::ScanSettings scanSettingsFromConfig() const;
 
@@ -260,6 +262,9 @@ private:
     AutoStatus oddsLast_;
     std::shared_ptr<SymbolClaims> claims_ = std::make_shared<SymbolClaims>();
     void stopOdds(const std::string& reason);
+    std::unique_ptr<AutoTrader> gainers_;  // the Gainers trader: buys the Gainers radar's setups
+    AutoStatus gainersLast_;
+    void stopGainers(const std::string& reason);
     bt::Scanner scanner_;
     // Risk setup: every risk setting from one mode and the balance (AI or rules).
     RiskTuner riskTuner_;
@@ -277,6 +282,12 @@ private:
     bool watchUseList_ = false;
     bool watchListLoaded_ = false;
     bool armWatchOpen_ = false;
+    // The Gainers trader's scan, symbols and LIVE confirmation.
+    oddswatch::Scanner gainersScan_;
+    std::string gainersListEdit_;
+    bool gainersUseList_ = false;
+    bool gainersListLoaded_ = false;
+    bool armGainersOpen_ = false;
 
     // Declared last: destroyed first, so queued jobs finish before the
     // objects they reference go away.

@@ -238,6 +238,28 @@ Config loadConfig() {
                 t.watch.maxSideRiskPct = std::clamp(w.value("maxSideRiskPct", t.maxSameSideRiskPct), 0.1, 100.0);
                 if (w.contains("dailyLossPct") && w["dailyLossPct"].is_number()) watchDailyLoss = w["dailyLossPct"].get<double>();
             }
+            if (a.contains("gainers") && a["gainers"].is_object()) {
+                const auto& w = a["gainers"];
+                auto& g = t.gainers;
+                const OddsWatchSettings d = gainersDefaults();
+                g.on = w.value("on", false);
+                g.count = std::clamp(w.value("count", d.count), 1, 100);
+                g.list = w.value("list", std::string());
+                g.tfIndex = 5;  // it reads 1h bars
+                g.maxTrades = std::clamp(w.value("maxTrades", d.maxTrades), 1, 20);
+                g.riskPct = std::clamp(w.value("riskPct", d.riskPct), 0.05, 100.0);
+                g.maxLeverage = std::clamp(w.value("maxLeverage", d.maxLeverage), 1, 100);
+                g.joinOpen = false;
+                g.capsOn = w.value("capsOn", true);
+                g.maxTotalRiskPct = std::clamp(w.value("maxTotalRiskPct", d.maxTotalRiskPct), 0.1, 100.0);
+                g.maxSideRiskPct = std::clamp(w.value("maxSideRiskPct", d.maxSideRiskPct), 0.1, 100.0);
+                g.dailyLossPct = std::clamp(w.value("dailyLossPct", d.dailyLossPct), 0.1, 100.0);
+                g.stopMoves = std::clamp(w.value("stopMoves", d.stopMoves), 0.5, 2.0);
+                g.pauseHours = std::clamp(w.value("pauseHours", d.pauseHours), 0.0, 168.0);
+                g.minChance = std::clamp(w.value("minChance", d.minChance), 0.05, 0.40);
+                g.trailMoves = std::clamp(w.value("trailMoves", d.trailMoves), 0.0, 3.0);
+                g.holdHours = std::clamp(w.value("holdHours", d.holdHours), 1, 168);
+            }
         }
         if (j.contains("riskSetup") && j["riskSetup"].is_object()) {
             const auto& r = j["riskSetup"];
@@ -388,7 +410,23 @@ std::string serializeConfig(const Config& c) {
                         {"maxSideRiskPct", t.watch.maxSideRiskPct},
                         {"dailyLossPct", t.watch.dailyLossPct},
                         {"stopMoves", t.watch.stopMoves},
-                        {"pauseHours", t.watch.pauseHours}}}};
+                        {"pauseHours", t.watch.pauseHours}}},
+                      {"gainers",
+                       {{"on", t.gainers.on},
+                        {"count", t.gainers.count},
+                        {"list", t.gainers.list},
+                        {"maxTrades", t.gainers.maxTrades},
+                        {"riskPct", t.gainers.riskPct},
+                        {"maxLeverage", t.gainers.maxLeverage},
+                        {"capsOn", t.gainers.capsOn},
+                        {"maxTotalRiskPct", t.gainers.maxTotalRiskPct},
+                        {"maxSideRiskPct", t.gainers.maxSideRiskPct},
+                        {"dailyLossPct", t.gainers.dailyLossPct},
+                        {"stopMoves", t.gainers.stopMoves},
+                        {"pauseHours", t.gainers.pauseHours},
+                        {"minChance", t.gainers.minChance},
+                        {"trailMoves", t.gainers.trailMoves},
+                        {"holdHours", t.gainers.holdHours}}}};
     const auto& R = c.riskSetup;
     j["riskSetup"] = {{"on", R.on},
                       {"mode", static_cast<int>(R.mode)},

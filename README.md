@@ -181,10 +181,10 @@ same engine and a touch interface: see [android/README.md](android/README.md).
 
 <sub>The desktop Pulse chart, rendered from its draw lists with simulated market data.</sub>
 
-**25 indicators** (all parameters editable, any number of copies)
+**26 indicators** (all parameters editable, any number of copies)
 - On the price chart: SMA, EMA, WMA, Hull MA, VWAP (daily), Bollinger Bands, Keltner Channels,
   Donchian Channels, Supertrend, Parabolic SAR, the Proof chart's fair value and noise band, Ichimoku Cloud.
-- In their own pane: Volume, Tide strength, Compass reading, Odds chances, RSI, MACD, Stochastic, Stochastic RSI, ATR, ADX/DMI, CCI,
+- In their own pane: Volume, Tide strength, Compass reading, Odds chances, Gainer odds (the Gainers radar, below), RSI, MACD, Stochastic, Stochastic RSI, ATR, ADX/DMI, CCI,
   OBV, Money Flow Index, Williams %R.
 
 **Trading** (USDT perpetuals, one-way position mode)
@@ -338,6 +338,46 @@ same engine and a touch interface: see [android/README.md](android/README.md).
   `--odds-watch-risk 0.5`, `--odds-watch-stop tight|medium|wide`, `--odds-watch-rest 48`, and
   `--no-scan` to run only the Odds trader and your own strategies).
   Odds watch slots saved by 0.8.0 move to the Odds trader's state file on the first start.
+- **Gainers radar and Gainers trader** (since 0.12.0). Every day some coins top the gainers list
+  with +10% or more. To see what came before, the study took the 1h history of every Binance USDT-M
+  perpetual since 2020, delisted ones included (678 crypto contracts, so no survivor bias), kept
+  the ones listed for 30 days or more and trading 2M USDT a day or more, and compared the hours
+  before a +10% day with all the others. What came before (medians, others vs. future gainers):
+  hourly swings 1.05% vs. 1.5% and rising over the last day; 24h volume back near its 30-day
+  normal (0.75-0.79x vs. 0.95-0.99x); younger contracts (about 490-570 vs. 300-370 days listed);
+  busier markets; a
+  slight run-up near the top of the week's range. The catch: **the same pattern came before -10%
+  days about as often**. It finds coins about to move a lot, not which way. Funding did not help
+  (negative funding was followed by more falls, not squeezes).
+  The **Gainer odds** indicator (1h; own pane) is that pattern as a model: 16 inputs from 30 days
+  of hourly bars (moves, swings, volume against its normal, place in the range, turnover), each in
+  10 bins, fitted on 2020-2023 and checked on 2024-2026, which it never saw. It draws the chance
+  of +10% within 24 hours (green) and of -10% (red), against the 4.6% of any coin. Its chances
+  held up out of sample: when it said 10-20%, 12.3% rose 10%; 20-30%: 18.9%; 30% or more: 26.5%.
+  The -10% chance is just as calibrated and usually as high. Coins trading under 2M USDT a day are
+  flagged "too quiet" (it was not measured on them).
+  The **Gainers trader** (its own tab on Android, a panel in the Auto Trader window, its own state
+  file `gainers_state_<env>.json`) reads the radar every hour on the N most traded USDT perpetuals
+  (30 by default, up to 100) or your list, and buys each coin whose +10% chance reaches 15%: in at
+  market, a stop 0.75 day moves below (a day move: the coin's typical move in a day), a trailing
+  stop 1 day move below the best price since, closed at market after 24 hours, and no second trade
+  on that coin for 48 hours. No target. After a start it also buys a setup of the latest close
+  while the price is within a quarter of a day move of it (with its stop measured from where it
+  buys). Trades at once, risk per trade, leverage and caps as in the Odds trader; it runs beside
+  the Auto Trader and the Odds trader and none of them trades a coin another holds. What it did on
+  the history, with 0.2% costs per trade: **+0.33% a trade on 2020-2023 and +0.18% on 2024-2026,
+  39% of trades won, the median trade lost 2.6%**. By year: 2020 +0.30%, 2021 +0.60%, 2022
+  -0.11%, 2023 -0.27%, 2024 +0.69%, 2025 +0.20%, 2026 (to date) -0.18%. A few big gainers paid
+  for many small losses; without the best 1% of trades it lost. Following breakouts and fading
+  them both lost money, and so did shorting the radar's coins (in plain returns). Treat it as a
+  thin, lumpy edge that can lose for a year, not a money machine. **Scan now** lists the markets,
+  the likeliest first, each with its chances and what it sees ("swings 2.4% an hour, 1.1x the
+  month's; 74% up its 7-day range"). An open Gainers trade opens on 1h candles with the radar
+  under them. In a terminal: `--auto --gainers 30` (or `--gainers-symbols SOLUSDT,DOGEUSDT`,
+  `--gainers-at 15`, `--gainers-trades 3`, `--gainers-risk 0.5`, `--gainers-stop 0.75`,
+  `--gainers-trail 1.0`, `--gainers-hold 24`, `--gainers-wait 48`, `--no-scan` to run only the
+  traders). The study's scripts are not part of the app; its numbers are in the app beside the
+  settings.
 - **Risk setup** (since 0.10.0, off by default): one choice of how much risk to take sets every
   risk setting for the balance you have. **Conservative**, **Balanced**, **Aggressive** or
   **Gambler** decides the Auto Trader's risk per trade, Kelly fraction, pairs at once, max
@@ -445,8 +485,9 @@ execution result is written to `journal.jsonl`.
 The `android/` folder holds Candlewick for Android: charts (all fifteen chart types, including
 the Odds, Compass and Tide charts, pulse candles, the Proof chart and equal-volume candles, in full
 screen and landscape if you like), Paper / Demo / Testnet / Live trading, the Strategy Lab and
-the Auto Trader and the Odds trader (many markets' Odds calls traded automatically, a set number
-at once, in a tab of its own) running in the background, the risk setup's four modes, a tap on a
+the Auto Trader, the Odds trader (many markets' Odds calls traded automatically, a set number
+at once, in a tab of its own) and the Gainers trader (buys the coins the Gainers radar finds likely
+to rise 10% in a day, in a tab of its own) running in the background, the risk setup's four modes, a tap on a
 position to open its chart with its strategy, built on the same C++ engine as this app
 with a Kotlin + Jetpack Compose interface. It opens where you left off, also after the phone
 restarts: the tab, the sheet or ticket that was open, how far each screen was scrolled, your forms,
@@ -608,6 +649,8 @@ alternative domain: `export CANDLEWICK_BYBIT_REST=https://api.bytick.com` and
 | `~/.local/share/candlewick/paper_account.json` | Paper balance, positions, history |
 | `~/.local/share/candlewick/paper_auto.json` | Paper account used by `--auto` in the terminal |
 | `~/.local/share/candlewick/auto_state_<env>.json` | Auto Trader pairs, open trades, live records, pauses, high-water mark |
+| `~/.local/share/candlewick/odds_state_<env>.json` | The Odds trader's markets, open trades and records |
+| `~/.local/share/candlewick/gainers_state_<env>.json` | The Gainers trader's markets, open trades, records and waits |
 | `~/.local/share/candlewick/journal.jsonl` | Every autopilot decision and outcome |
 | `~/.local/share/candlewick/analyses.md` | Every Claude analysis and strategy (readable text) |
 | `~/.local/share/candlewick/claude_history.json` | Claude results reopened by the app |

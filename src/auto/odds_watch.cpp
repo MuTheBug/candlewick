@@ -74,9 +74,63 @@ Reading read(const std::string& symbol, int tfIndex, const std::vector<Candle>& 
     return r;
 }
 
+Reading readGainers(const std::string& symbol, const std::vector<Candle>& closed, double minChance, double stopMoves) {
+    Reading r;
+    r.gainers = true;
+    r.symbol = symbol;
+    r.tfIndex = 5;
+    r.bars = static_cast<int>(closed.size());
+    r.shortOn = false;
+    const gainers::Reading g = gainers::read(closed);
+    r.barTime = g.barTime;
+    r.price = g.price;
+    r.error = g.error;
+    if (!g.ok) {
+        r.reason = g.error;
+        return r;
+    }
+    r.movePct = g.movePct;
+    r.chanceLong = g.up;
+    r.chanceShort = g.down;
+    r.turnover24h = g.turnover24h;
+    r.reason = g.pattern;
+    for (const auto& p : g.parts) r.parts.push_back(p.text);
+    const bool setup = g.error.empty() && g.up >= minChance;
+    r.verdict = setup ? "GAINER " + gainers::chanceText(g.up) : "no setup";
+    r.longOn = true;
+    if (setup) {
+        r.newCall = true;
+        r.call.side = 1;
+        r.call.chance = g.up;
+        r.call.entry = g.price;
+        r.call.stop = gainers::stopFor(g.price, g.movePct, stopMoves);
+        r.call.target = 0;  // no target: a trailing stop and 24 hours
+        r.call.madeAt = g.barTime;
+        r.call.open = true;
+    }
+    return r;
+}
+
 json toJson(const Reading& r) {
     auto r2 = [](double v) { return std::round(v * 100.0) / 100.0; };
     auto r3 = [](double v) { return std::round(v * 1000.0) / 1000.0; };
+    if (r.gainers)
+        return {{"kind", "gainers"},
+                {"symbol", r.symbol},
+                {"tf", "1h"},
+                {"bars", r.bars},
+                {"barTime", r.barTime},
+                {"price", r.price},
+                {"move", r2(r.movePct)},
+                {"up", r.chanceLong < 0 ? -1.0 : r3(r.chanceLong)},
+                {"down", r.chanceShort < 0 ? -1.0 : r3(r.chanceShort)},
+                {"setup", r.newCall},
+                {"verdict", r.verdict},
+                {"pattern", r.reason},
+                {"parts", r.parts},
+                {"stop", r.call.stop},
+                {"turnover", std::round(r.turnover24h)},
+                {"error", r.error}};
     const odds::Record& rec = r.record;
     json call = nullptr;
     if (r.call.side != 0)
@@ -157,6 +211,15 @@ std::vector<std::string> pickSymbols(const std::vector<Ticker>& tickers, const s
 }
 
 void sortRows(std::vector<Reading>& rows) {
+    if (!rows.empty() && rows.front().gainers) {
+        std::stable_sort(rows.begin(), rows.end(), [](const Reading& a, const Reading& b) {
+            const double ca = a.chanceLong, cb = b.chanceLong;
+            if ((ca >= 0) != (cb >= 0)) return ca >= 0;
+            if (ca != cb) return ca > cb;
+            return a.symbol < b.symbol;
+        });
+        return;
+    }
     std::stable_sort(rows.begin(), rows.end(), [](const Reading& a, const Reading& b) {
         const bool ca = a.call.open, cb = b.call.open;
         if (ca != cb) return ca;
@@ -183,6 +246,15 @@ std::optional<Scanner::Result> Scanner::result() const {
 }
 
 void Scanner::start(std::string marketRest, int count, std::string list, int tfIndex, odds::Settings os) {
+    run(std::move(marketRest), count, std::move(list), tfIndex, os, false, 0, 0);
+}
+
+void Scanner::startGainers(std::string marketRest, int count, std::string list, double minChance, double stopMoves) {
+    run(std::move(marketRest), count, std::move(list), 5, {}, true, minChance, stopMoves);
+}
+
+void Scanner::run(std::string marketRest, int count, std::string list, int tfIndex, odds::Settings os, bool gainers, double minChance,
+                  double stopMoves) {
     if (busy_) return;
     if (th_.joinable()) th_.join();
     cancel_ = false;
@@ -192,7 +264,7 @@ void Scanner::start(std::string marketRest, int count, std::string list, int tfI
         std::lock_guard lock(mu_);
         status_ = "loading the list of USDT perpetuals...";
     }
-    th_ = std::thread([this, marketRest = std::move(marketRest), count, list = std::move(list), tfIndex, os] {
+    th_ = std::thread([this, marketRest = std::move(marketRest), count, list = std::move(list), tfIndex, os, gainers, minChance, stopMoves] {
         Result res;
         res.tfIndex = tfIndex;
         auto setStatus = [&](const std::string& s) {
@@ -209,7 +281,7 @@ void Scanner::start(std::string marketRest, int count, std::string list, int tfI
         if (res.error.empty() && symbols.empty()) res.error = "no market to read (check the symbols)";
         // Each market's history, a few at a time.
         const Timeframe& tf = kTimeframes[static_cast<size_t>(tfIndex)];
-        const int want = historyBars(tfIndex);
+        const int want = gainers ? gainers::kHistoryHours : historyBars(tfIndex);
         std::vector<Reading> rows(symbols.size());
         std::atomic<size_t> next{0}, done{0};
         auto work = [&] {
@@ -217,10 +289,13 @@ void Scanner::start(std::string marketRest, int count, std::string list, int tfI
                 std::string e;
                 auto bars = bt::fetchHistory(marketRest, Category::Linear, symbols[k], tf, want, &cancel_, &e);
                 while (!bars.empty() && bars.back().t + tf.seconds > nowSeconds()) bars.pop_back();  // forming bar
-                if (bars.size() < 300) {
+                if (gainers && (!bars.empty() || e.empty())) {
+                    rows[k] = readGainers(symbols[k], bars, minChance, stopMoves);
+                } else if (bars.size() < 300) {
                     rows[k].symbol = symbols[k];
                     rows[k].tfIndex = tfIndex;
                     rows[k].bars = static_cast<int>(bars.size());
+                    rows[k].gainers = gainers;
                     rows[k].error = "could not download its history" + (e.empty() ? std::string() : ": " + e);
                 } else {
                     rows[k] = read(symbols[k], tfIndex, bars, os);

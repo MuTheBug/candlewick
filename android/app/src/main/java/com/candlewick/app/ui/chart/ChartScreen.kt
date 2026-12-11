@@ -81,6 +81,7 @@ import com.candlewick.app.core.compact
 import com.candlewick.app.core.objects
 import com.candlewick.app.core.pct
 import com.candlewick.app.core.price
+import com.candlewick.app.core.qty
 import com.candlewick.app.core.signed
 import com.candlewick.app.core.time
 import com.candlewick.app.ui.components.Chip
@@ -302,7 +303,7 @@ fun ChartScreen(
                 .padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Pill(if (p.isLong) "LONG ${p.leverage.toInt()}x" else "SHORT ${p.leverage.toInt()}x", if (p.isLong) Palette.Up else Palette.Down)
                 Spacer(Modifier.width(10.dp))
-                Text("${kotlin.math.abs(p.size)} @ ${p.entry.price(p.pd)}", style = MaterialTheme.typography.bodyMedium.merge(Numbers),
+                Text("${kotlin.math.abs(p.size).qty()} @ ${p.entry.price(p.pd)}", style = MaterialTheme.typography.bodyMedium.merge(Numbers),
                     modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("${p.upnl.signed(2)} (${p.pnlPct.pct(1)})", color = Palette.change(p.upnl),
                     style = MaterialTheme.typography.bodyMedium.merge(Numbers), fontWeight = FontWeight.SemiBold)

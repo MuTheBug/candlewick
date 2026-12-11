@@ -44,6 +44,7 @@ import com.candlewick.app.core.TradeEnv
 import com.candlewick.app.core.fixed
 import com.candlewick.app.core.pct
 import com.candlewick.app.core.price
+import com.candlewick.app.core.qty
 import com.candlewick.app.core.signed
 import com.candlewick.app.core.time
 import com.candlewick.app.ui.components.ConfirmDialog
@@ -207,7 +208,7 @@ private fun PositionCard(p: Position, onStops: () -> Unit, onClose: () -> Unit, 
         Spacer(Modifier.height(8.dp))
         Row {
             Column(Modifier.weight(1f)) {
-                KeyValue("Size", abs(p.size).toString())
+                KeyValue("Size", abs(p.size).qty())
                 KeyValue("Entry", p.entry.price(p.pd))
                 KeyValue("Mark", p.mark.price(p.pd))
             }

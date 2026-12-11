@@ -8,6 +8,7 @@
 #include "indicators/proof.hpp"
 #include "indicators/tide.hpp"
 #include "indicators/compass.hpp"
+#include "indicators/gainers.hpp"
 #include "indicators/odds.hpp"
 
 namespace cw::ind {
@@ -841,6 +842,35 @@ std::vector<IndicatorDef> buildRegistry() {
                      o.fixedMax = 100;
                      return o;
                  }});
+    r.push_back({"gainers", "Gainer odds",
+                 "The Gainers radar on 1h bars (shorter bars are read as whole hours; longer ones show nothing): the chance "
+                 "(%) of +10% or more within the next 24 hours (green) and of -10% or worse (red), from the pattern that came "
+                 "before the day's top gainers on every USDT perpetual since 2020: volume waking up against its own normal, "
+                 "swings growing, a busy and younger market. Any market's chance is about 4.6%. Fitted on 2020-2023 and on "
+                 "2024-2026 its chances held (said 10-20%, came 12%), but the red line rises with the green: it finds big "
+                 "movers, not their direction. Setup is 1 where the green line is at or above Buy at (the Gainers trader's "
+                 "line), 0 elsewhere.",
+                 Pane::Separate, {{"Buy at %", 15, 5, 40, true}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     gainers::Series gs = gainers::series(c);
+                     const double at = P(p, 0);
+                     Output o;
+                     Series up(gs.up.size()), dn(gs.down.size()), setup(gs.up.size());
+                     for (size_t i = 0; i < up.size(); ++i) {
+                         up[i] = std::isfinite(gs.up[i]) ? gs.up[i] * 100.0 : kNaN;
+                         dn[i] = std::isfinite(gs.down[i]) ? gs.down[i] * 100.0 : kNaN;
+                         setup[i] = std::isfinite(up[i]) ? (up[i] >= at ? 1.0 : 0.0) : kNaN;
+                     }
+                     o.lines.push_back(line("+10% chance", up, col, 1.5f));
+                     o.lines.push_back(line("-10% chance", dn, rgba(235, 95, 95), 1.2f));
+                     auto hidden = line("Setup", setup, kGray);
+                     hidden.hidden = true;
+                     o.lines.push_back(std::move(hidden));
+                     o.levels = {gainers::kBaseChance * 100.0, at};
+                     o.fixedMin = 0;
+                     o.fixedMax = 40;
+                     return o;
+                 }});
     r.push_back({"rsi", "Relative Strength Index", "Momentum oscillator 0-100; >70 overbought, <30 oversold.",
                  Pane::Separate, {{"Length", 14, 2, 500, true}},
                  [](const auto& c, const auto& p, uint32_t col) {
@@ -977,7 +1007,7 @@ std::string label(const Instance& inst) {
         {"adx", "ADX"}, {"cci", "CCI"}, {"obv", "OBV"}, {"mfi", "MFI"}, {"willr", "%R"},
         {"psar", "SAR"}, {"vwap", "VWAP"}, {"ichimoku", "Ichimoku"}, {"supertrend", "Supertrend"},
         {"macd", "MACD"}, {"volume", "Vol"}, {"proof", "Proof"}, {"tide", "Tide"}, {"compass", "Compass"},
-        {"odds", "Odds"},
+        {"odds", "Odds"}, {"gainers", "Gainers"},
     };
     for (const auto& [id, name] : shortNames)
         if (inst.id == id) s = name;

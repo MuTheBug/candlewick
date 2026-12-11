@@ -37,6 +37,12 @@
 // watches (see odds_watch.hpp): no scans, no AI, no drawdown scaling, no
 // watchdog. Each trader manages only the trades it opened itself; a shared
 // SymbolClaims tells each which symbols the other holds.
+//
+// In its Gainers role it is the Gainers trader, built the same way as the Odds
+// trader (state gainers_state_<env>.json): it reads the Gainers radar on the 1h
+// bars of the markets it watches and buys a market whose chance of +10% within
+// 24 hours reaches its line, with a stop below, a trailing stop and a time limit
+// (see indicators/gainers.hpp for what was measured).
 #pragma once
 
 #include <atomic>
@@ -66,8 +72,8 @@ namespace cw {
 // Auto Trader and the terminal).
 bt::ScanSettings scanSettingsFrom(const Config& cfg);
 
-enum class TraderRole { Auto, Odds };
-const char* traderName(TraderRole role);  // "Auto Trader" or "Odds trader"
+enum class TraderRole { Auto, Odds, Gainers };
+const char* traderName(TraderRole role);  // "Auto Trader", "Odds trader" or "Gainers trader"
 
 // The symbols each trader has a trade open on, shared by the two traders so
 // neither manages, adopts or trades over the other's positions.
@@ -112,6 +118,7 @@ struct AutoSlot {
     double entryBarTime = 0;
     double tradedCallAt = 0;  // the Odds trader: when the last call it traded here was made (never traded twice)
     double restUntil = 0;     // the Odds trader: after a trade here lost, no new one before this time
+                              // (the Gainers trader: after any trade here, from its entry)
     int trades = 0;
     std::string state = "waiting for the next bar";
     std::deque<std::string> aiMemory;  // recent AI decisions for this pair
@@ -193,7 +200,7 @@ public:
     // open no new trades; their open trades are managed until they close.
     void setWatch(OddsWatchSettings w);
     // Stops the Odds trader's watch in its saved state (while it is not running). Returns false when nothing changed.
-    static bool stopWatchSaved(TradeEnv env);
+    static bool stopWatchSaved(TradeEnv env, TraderRole role = TraderRole::Odds);
     // New risk settings for a running trader (the caps, the daily loss limit, risk per trade).
     void setLimits(const Config& cfg);
     void resetHighWater() { resetHwm_ = true; }
@@ -257,7 +264,10 @@ private:
     bool watchEntry(AutoSlot& slot, const WatchCall& k, int* openNow);
     int openWatchTrades() const;
     void readUnreadWatch();  // a first reading of markets just added, before their next bar close
-    bool odds() const { return role_ == TraderRole::Odds; }
+    // The Odds and Gainers traders: a watch of markets, no scans, no AI.
+    bool watcher() const { return role_ != TraderRole::Auto; }
+    bool gainers() const { return role_ == TraderRole::Gainers; }
+    void manageGainersOpen(AutoSlot& slot, const Position& pos, const std::vector<Candle>& closed);
     // How its Odds calls end: the stop and the rest after a loss it is set to.
     odds::Settings oddsExits() const {
         return oddswatch::exits(cfg_.autoTrade.watch.stopMoves, cfg_.autoTrade.watch.pauseHours);

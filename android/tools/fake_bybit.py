@@ -15,7 +15,10 @@ from urllib.parse import urlparse, parse_qs
 SYMBOLS = {"BTCUSDT": (97000, 0.01, "0.001"), "ETHUSDT": (3600, 0.01, "0.01"), "SOLUSDT": (210, 0.001, "0.1"),
            "XRPUSDT": (2.4, 0.0001, "1"), "DOGEUSDT": (0.38, 0.00001, "1"), "BNBUSDT": (690, 0.01, "0.01"),
            "ADAUSDT": (1.05, 0.0001, "1"), "AVAXUSDT": (42, 0.001, "0.1"), "LINKUSDT": (24, 0.001, "0.1"),
-           "SUIUSDT": (4.2, 0.0001, "1")}
+           "SUIUSDT": (4.2, 0.0001, "1"), "WIFUSDT": (2.1, 0.0001, "1"), "ORDIUSDT": (38, 0.001, "0.1")}
+# Two lively coins for the Gainers radar: turnover in USDT an hour (10M a day and more), swings
+# that grew over the last three days, and volume back at its normal after a quiet month.
+HOT = {"WIFUSDT": 450_000.0, "ORDIUSDT": 350_000.0}
 IV = {"1": 60, "3": 180, "5": 300, "15": 900, "30": 1800, "60": 3600, "120": 7200, "240": 14400, "360": 21600,
       "720": 43200, "D": 86400, "W": 604800, "M": 2592000}
 NBARS = 12000
@@ -31,18 +34,24 @@ def series(sym, iv):
     vol = 0.0055 * math.sqrt(iv / 3600)
     px = p0 * math.exp(-0.15)  # end near p0
     out, drift, regime = [], 0.0, 0
-    base_turn = p0 * 40 * (iv / 3600) * (1 if sym == "BTCUSDT" else 0.3)
+    hot = HOT.get(sym)
+    base_turn = hot * (iv / 3600) if hot else p0 * 40 * (iv / 3600) * (1 if sym == "BTCUSDT" else 0.3)
     for k in range(NBARS):
         t = start + k * iv
         if regime <= 0:
             drift = rng.gauss(0, vol * 0.25); regime = rng.randint(80, 400)
         regime -= 1
-        r = drift + rng.gauss(0, vol)
+        hours_left = (now - t) / 3600
+        v = vol
+        if hot: v = vol * (6.0 if hours_left < 24 else 4.0)
+        r = ((0.002 if hours_left < 120 else 0.0) if hot and hours_left < 240 else drift) + rng.gauss(0, v)
         o = px; c = px * math.exp(r)
-        h = max(o, c) * (1 + abs(rng.gauss(0, vol * 0.5))); l = min(o, c) * (1 - abs(rng.gauss(0, vol * 0.5)))
+        sp = v if hot else vol
+        h = max(o, c) * (1 + abs(rng.gauss(0, sp * 0.5))); l = min(o, c) * (1 - abs(rng.gauss(0, sp * 0.5)))
         hour = (t % 86400) / 3600
         cycle = 1 + 0.65 * math.sin(2 * math.pi * (hour - 9) / 24)
         turn = base_turn * cycle * math.exp(rng.gauss(0, 0.45)) * (1 + 18 * abs(r))
+        if hot: turn *= 0.7 if hours_left < 24 else 1.0
         out.append([t, o, h, l, c, turn / ((o + c) / 2), turn])
         px = c
     f = p0 / out[-1][4]  # the latest price ends near today's level
@@ -72,7 +81,8 @@ def live_step():
                     bars.append([t, prev, max(prev, px), min(prev, px), px, 0.0, 0.0])
                 b = bars[-1]
                 b[2] = max(b[2], px); b[3] = min(b[3], px); b[4] = px
-                turn = SYMBOLS[sym][0] * rng.uniform(0.5, 4) * (1 if sym == "BTCUSDT" else 0.3)
+                turn = (HOT[sym] / 7200 * rng.uniform(0.5, 1.5) if sym in HOT else
+                        SYMBOLS[sym][0] * rng.uniform(0.5, 4) * (1 if sym == "BTCUSDT" else 0.3))
                 b[6] += turn; b[5] += turn / px
 
 def start_live():

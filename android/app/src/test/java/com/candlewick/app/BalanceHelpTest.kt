@@ -7,6 +7,7 @@ import com.candlewick.app.core.ChartType
 import com.candlewick.app.core.Position
 import com.candlewick.app.core.ServerVersion
 import com.candlewick.app.core.TradeEnv
+import com.candlewick.app.core.qty
 import com.candlewick.app.ui.trade.BalanceFix
 import com.candlewick.app.ui.trade.balanceProblem
 import org.junit.Assert.assertEquals
@@ -97,6 +98,25 @@ class BalanceHelpTest {
         // The Odds stop choice and the rest after a loss came with 0.11.0.
         assertTrue(ServerVersion.older("0.10.0", ServerVersion.ODDS_EXITS))
         assertTrue(!ServerVersion.older("0.11.0", ServerVersion.ODDS_EXITS))
+        // The Gainers radar and trader came with 0.12.0.
+        assertTrue(ServerVersion.older("0.11.0", ServerVersion.GAINERS))
+        assertTrue(!ServerVersion.older("0.12.0", ServerVersion.GAINERS))
+    }
+
+    @Test
+    fun sizes_and_chances_read_cleanly() {
+        assertEquals("15.6", (15.6 + 1e-15).qty())
+        assertEquals("748", 748.0.qty())
+        assertEquals("0.001", 0.001.qty())
+        assertEquals("18%", com.candlewick.app.ui.auto.chancePct(0.189))
+        assertEquals("<1%", com.candlewick.app.ui.auto.chancePct(0.004))
+        assertEquals("-", com.candlewick.app.ui.auto.chancePct(-1.0))
+        // The Gainers trader in the VPS status line, beside another trader or alone.
+        val alone = com.candlewick.app.core.ServerSummary(gainersRunning = true, gainersOpen = 2)
+        assertTrue(alone.trading)
+        assertTrue(alone.line(), alone.line().startsWith("Gainers trader on PAPER · 2 trades open"))
+        val both = com.candlewick.app.core.ServerSummary(oddsRunning = true, oddsOpen = 1, gainersRunning = true, gainersOpen = 1)
+        assertTrue(both.line(), both.line().contains("Odds trader") && both.line().contains("Gainers trader 1 open"))
     }
 
     @Test

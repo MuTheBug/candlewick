@@ -177,6 +177,22 @@ AutoArgs parseAutoArgs(int argc, char** argv, int from, cw::Config& cfg) {
             else a.error = "--odds-watch-stop must be tight (0.75 day moves), medium (1.0) or wide (1.5)";
         } else if (k == "--odds-watch-rest") t.watch.pauseHours = std::clamp(std::atof(val().c_str()), 0.0, 168.0);
         else if (k == "--no-odds-watch") t.watch.on = false;
+        else if (k == "--gainers") {
+            t.gainers.on = true;
+            t.gainers.count = std::clamp(std::atoi(val().c_str()), 1, 100);
+            t.gainers.list.clear();
+        } else if (k == "--gainers-symbols") {
+            t.gainers.on = true;
+            t.gainers.list = val();
+            if (oddswatch::parseList(t.gainers.list).empty()) a.error = "--gainers-symbols needs symbols, like SOLUSDT,DOGEUSDT";
+        } else if (k == "--gainers-at") t.gainers.minChance = std::clamp(std::atof(val().c_str()), 5.0, 40.0) / 100.0;
+        else if (k == "--gainers-trades") t.gainers.maxTrades = std::clamp(std::atoi(val().c_str()), 1, 20);
+        else if (k == "--gainers-risk") t.gainers.riskPct = std::clamp(std::atof(val().c_str()), 0.05, 100.0);
+        else if (k == "--gainers-stop") t.gainers.stopMoves = std::clamp(std::atof(val().c_str()), 0.5, 2.0);
+        else if (k == "--gainers-trail") t.gainers.trailMoves = std::clamp(std::atof(val().c_str()), 0.0, 3.0);
+        else if (k == "--gainers-hold") t.gainers.holdHours = std::clamp(std::atoi(val().c_str()), 1, 168);
+        else if (k == "--gainers-wait") t.gainers.pauseHours = std::clamp(std::atof(val().c_str()), 0.0, 168.0);
+        else if (k == "--no-gainers") t.gainers.on = false;
         else if (k == "--no-scan") t.scanPairs = false;
         else if (k == "--no-watchdog") t.watchdog = false;
         else if (k == "--resume-paused") a.resumePaused = true;
@@ -266,8 +282,15 @@ int runAuto(int argc, char** argv, int from, bool scanOnly) {
                                          : t.watch.list.c_str(),
                     kTimeframes[static_cast<size_t>(t.watch.tfIndex)].label, t.watch.maxTrades, fmt(t.watch.riskPct, 2).c_str(),
                     t.scanPairs ? "" : " (no pair scanning)");
-    else if (!t.scanPairs)
+    else if (!t.scanPairs && !t.gainers.on)
         std::printf("  no pair scanning: only the strategies you pinned in the app\n");
+    if (t.gainers.on)
+        std::printf("  Gainers trader (separate): %s on 1h, buys at a +10%% chance of %s%%, stop %s / trailing %s day moves, out after %d h, "
+                    "at most %d trades at once, %s%% risk each\n",
+                    t.gainers.list.empty() ? ("the " + std::to_string(t.gainers.count) + " most traded USDT perpetuals").c_str()
+                                           : t.gainers.list.c_str(),
+                    fmt(t.gainers.minChance * 100, 0).c_str(), fmt(t.gainers.stopMoves, 2).c_str(), fmt(t.gainers.trailMoves, 2).c_str(),
+                    t.gainers.holdHours, t.gainers.maxTrades, fmt(t.gainers.riskPct, 2).c_str());
     std::printf("  drawdown from the high: risk x0.5 at %s%%, x0.25 at %s%%, no new trades at %s%%; watchdog %s; Telegram %s\n",
                 fmt(t.ddHalfPct, 0).c_str(), fmt(t.ddQuarterPct, 0).c_str(), fmt(t.ddStopPct, 0).c_str(),
                 t.watchdog ? "on" : "off",
@@ -339,11 +362,21 @@ int runAuto(int argc, char** argv, int from, bool scanOnly) {
             std::fflush(stdout);
         });
     }
+    // So does the Gainers trader.
+    std::unique_ptr<AutoTrader> gainers;
+    if (t.gainers.on) {
+        gainers = std::make_unique<AutoTrader>(broker, bybit::endpointsFor(args.env).marketRest, cfg, TraderRole::Gainers, claims);
+        gainers->setLogSink([](const std::string& line) {
+            std::printf("[gainers] %s\n", line.c_str());
+            std::fflush(stdout);
+        });
+    }
     std::printf("Running. Press Ctrl+C to stop (positions keep their stop-loss / take-profit on the exchange).\n\n");
-    if (t.scanPairs || !t.watch.on) at.start();
+    if (t.scanPairs || (!t.watch.on && !t.gainers.on)) at.start();
     if (odds) odds->start();
+    if (gainers) gainers->start();
     double lastReport = monoSeconds();
-    while (!g_stopRequested && (at.running() || (odds && odds->running()))) {
+    while (!g_stopRequested && (at.running() || (odds && odds->running()) || (gainers && gainers->running()))) {
         SDL_Delay(500);
         if (monoSeconds() - lastReport > 900) {
             lastReport = monoSeconds();
@@ -363,6 +396,7 @@ int runAuto(int argc, char** argv, int from, bool scanOnly) {
     std::printf("\nStopping...\n");
     at.stop();
     if (odds) odds->stop();
+    if (gainers) gainers->stop();
     return 0;
 }
 
@@ -651,6 +685,10 @@ int main(int argc, char** argv) {
                         "        (open at once) --odds-watch-risk 0.5 (%% of equity at each stop); --no-odds-watch\n"
                         "        --odds-watch-stop tight|medium|wide (0.75, 1.0 or 1.5 day moves; default tight)\n"
                         "        --odds-watch-rest 48 (hours a market rests after a losing trade; 0: no rest)\n"
+                        "      --gainers 30 (buy the Gainers radar's setups on the 30 most traded USDT perpetuals, 1h)\n"
+                        "        or --gainers-symbols SOLUSDT,DOGEUSDT; --gainers-at 15 (%% chance of +10%% in 24 h to buy at)\n"
+                        "        --gainers-trades 3 --gainers-risk 0.5 --gainers-stop 0.75 --gainers-trail 1.0 (day moves)\n"
+                        "        --gainers-hold 24 (hours) --gainers-wait 48 (hours before a coin's next trade); --no-gainers\n"
                         "      --no-scan (no pair scanning: the Odds watch and the strategies you pinned only)\n"
                         "      --telegram-chat ID --test-alert   (bot token: CANDLEWICK_TELEGRAM_TOKEN or the app's Alerts settings)\n"
                         "      (defaults come from the app's Auto Trader settings)\n"

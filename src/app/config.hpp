@@ -104,8 +104,26 @@ struct OddsWatchSettings {
     // 1.0 medium, 1.5 wide as before 0.11.0) and the rest on a market after a call that lost.
     double stopMoves = 0.75;
     double pauseHours = 48;        // 0: no rest
+    // The Gainers trader (which uses these settings too, for its own markets): it buys when a
+    // market's chance of +10% in 24 h is at least `minChance`, trails its stop `trailMoves` day
+    // moves below the best price since (0: no trailing), and closes after `holdHours`. Its
+    // `stopMoves` is the first stop and `pauseHours` the wait before a market's next trade.
+    double minChance = 0.15;
+    double trailMoves = 1.0;
+    int holdHours = 24;
     bool operator==(const OddsWatchSettings&) const = default;
 };
+
+// The Gainers trader's settings as measured: 30 most traded markets on 1h, a buy at a 15%
+// chance of +10% in 24 h, stop 0.75 day moves, trailing 1 day move, out after 24 h, and no
+// second trade on a market within 48 h of its last.
+inline OddsWatchSettings gainersDefaults() {
+    OddsWatchSettings g;
+    g.count = 30;
+    g.tfIndex = 5;
+    g.joinOpen = false;
+    return g;
+}
 
 struct AutoSettings {
     AutoMode mode = AutoMode::Rules;
@@ -146,6 +164,7 @@ struct AutoSettings {
     // The Odds trader's settings (it trades on its own, beside the Auto Trader; kept here
     // so settings from before it was separate carry over).
     OddsWatchSettings watch;
+    OddsWatchSettings gainers = gainersDefaults();  // the Gainers trader's
 };
 
 // Optional Telegram alerts. The bot token is a secret and lives with the

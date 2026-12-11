@@ -28,6 +28,7 @@ import com.candlewick.app.ui.ai.AiTradeSheet
 import com.candlewick.app.ui.trade.OrderPreset
 import com.candlewick.app.ui.settings.SettingsScreen
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performScrollToKey
@@ -908,6 +909,121 @@ class ScreensTest {
     }
 
     @Test
+    fun a40_gainers_trader() {
+        // The test server's most traded markets: BTC and two lively coins (the others trade under 5M a day).
+        val hotOnes = setOf("WIFUSDT", "ORDIUSDT")
+        try {
+            assertEquals(true, call("gainersScan", "gainersCount" to 30, "gainersList" to "").optBoolean("ok"))
+            assertTrue(waitFor(300_000) { call("gainersStatus").optJSONObject("scan")?.let { it.has("finishedAt") && !it.optBoolean("busy") } == true })
+            val rows = call("gainersStatus").getJSONObject("scan").optJSONArray("rows").objects()
+            println("gainers scan: " + rows.joinToString(" | ") { "${it.optString("symbol")} up ${it.optDouble("up")} down ${it.optDouble("down")} " +
+                "${it.optString("verdict")} ${it.optString("pattern")} ${it.optString("error")}" })
+            assertEquals(setOf("BTCUSDT") + hotOnes, rows.map { it.optString("symbol") }.toSet())
+            assertTrue(rows.zipWithNext().all { (x, y) -> x.optDouble("up") >= y.optDouble("up") })  // the likeliest first
+            for (r in rows) {
+                assertEquals("gainers", r.optString("kind"))
+                assertEquals("1h", r.optString("tf"))
+                assertTrue(r.optString("error"), r.optString("error").isEmpty())
+            }
+            val setups = rows.filter { it.optDouble("up") >= 0.15 }
+            assertTrue("no setup in " + rows, setups.isNotEmpty())
+            for (r in setups) {
+                assertTrue(r.optString("symbol") in hotOnes)
+                assertTrue(r.optBoolean("setup") && r.optString("verdict").startsWith("GAINER") && r.optString("pattern").isNotEmpty())
+                assertTrue(r.optDouble("stop") < r.optDouble("price"))
+            }
+            assertTrue(rows.first { it.optString("symbol") == "BTCUSDT" }.optDouble("up") < 0.05)
+            runBlocking { Repo.loadSettings() }
+            show(Tab.Gainers)
+            settle(3000)
+            compose.onAllNodesWithText("Start the Gainers trader").onFirst().assertExists()
+            compose.onAllNodesWithText("Gainers").onFirst().assertExists()  // its tab
+            compose.onNode(hasScrollAction()).performScrollToKey("gScanRows")
+            settle(1500)
+            compose.onAllNodesWithText("+10% ", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("swings", substring = true).onFirst().assertExists()
+            compose.onRoot().captureRoboImage("screens/45_gainers_scan.png")
+
+            // The trader: it buys the setups of the latest close soon after it starts.
+            assertEquals(true, call("gainersStart", "gainersCount" to 30, "gainersList" to "", "gainersMaxTrades" to 3,
+                "gainersRiskPct" to 0.5).optBoolean("ok"))
+            assertTrue(waitFor(300_000) {
+                val o = call("gainersStatus")
+                o.optBoolean("running") && o.optBoolean("taking") && o.optJSONArray("markets").objects().let { m -> m.size == 3 && m.all { !it.isNull("reading") } }
+            })
+            assertTrue(waitFor(60_000) { call("gainersStatus").optJSONObject("status")?.optInt("open", 0)?.let { it > 0 } == true })
+            val g = call("gainersStatus")
+            val st = g.getJSONObject("status")
+            println("gainers trader: ${st.optInt("open")} open; " + st.optJSONArray("log").strings().take(10).joinToString(" | "))
+            val held = g.optJSONArray("markets").objects().filter { it.optBoolean("open") }.map { it.optString("symbol") }
+            assertTrue(held.isNotEmpty() && held.all { it in hotOnes })
+            assertTrue(st.optInt("open") <= 3)
+            assertEquals(false, call("autoStatus").optBoolean("running"))
+            assertEquals(true, call("state").optJSONObject("gainers")?.optBoolean("running"))
+            assertTrue(waitFor(20_000) { runBlocking { Repo.refreshState() }; Repo.state.value.positions.any { it.symbol == held.first() } })
+            val pos = Repo.state.value.positions.first { it.symbol == held.first() }
+            assertTrue(pos.toString(), pos.size > 0 && pos.sl > 0 && pos.sl < pos.entry && pos.tp == 0.0)
+            assertTrue(Repo.state.value.gainersRunning)
+            runBlocking { Repo.loadSettings() }
+            compose.onNode(hasScrollAction()).performScrollToKey("gStatus")
+            settle(3000)
+            compose.onAllNodesWithText("RUNNING").onFirst().assertExists()
+            compose.onAllNodesWithText("Stop taking trades").onFirst().assertExists()
+            compose.onRoot().captureRoboImage("screens/46_gainers_trader.png")
+            compose.onNode(hasScrollAction()).performScrollToKey("gWatchMarkets")
+            settle(1500)
+            compose.onAllNodesWithText("IN LONG").onFirst().assertExists()
+            compose.onRoot().captureRoboImage("screens/47_gainers_markets.png")
+            // What the history showed, honestly: the chances that came true and the losing years.
+            compose.onNode(hasScrollAction()).performScrollToKey("gMeasured")
+            settle(1000)
+            compose.onAllNodesWithText("What the history showed").onFirst().performClick()
+            settle(1500)
+            compose.onAllNodesWithText("Radar said 20-30%").onFirst().assertExists()
+            compose.onAllNodesWithText("2022").onFirst().assertExists()
+            compose.onAllNodesWithText("not a promise", substring = true).onFirst().assertExists()
+            compose.onRoot().captureRoboImage("screens/48_gainers_record.png")
+            // Its settings: another line is kept by the engine and said not to be the tested one.
+            compose.onNode(hasScrollAction()).performScrollToKey("gSetup")
+            settle(1000)
+            compose.onAllNodesWithText("How it trades").onFirst().performClick()
+            settle(1500)
+            compose.onNode(hasScrollAction()).performScrollToNode(hasTestTag("gainersChance"))
+            settle(1000)
+            compose.onAllNodesWithText("20%").onFirst().performClick()
+            assertTrue(waitFor(10_000) { call("settings").optJSONObject("auto")?.optDouble("gainersMinChance") == 0.2 })
+            assertEquals(0.2, call("gainersStatus").getJSONObject("settings").optDouble("minChance"), 1e-9)
+            settle(2000)
+            compose.onAllNodesWithText("differ from the tested ones", substring = true).onFirst().assertExists()
+            compose.onRoot().captureRoboImage("screens/49_gainers_settings.png")
+            call("setSettings", "auto" to mapOf("gainersMinChance" to 0.15))
+
+            // Its trade opens on 1h candles with the Gainers radar under them.
+            call("setSeries", "cat" to 1, "symbol" to "BTCUSDT", "tf" to 3)
+            show(Tab.Chart)
+            settle(2000)
+            val tc = call("openTradeChart", "symbol" to held.first())
+            assertEquals(tc.toString(), true, tc.optBoolean("ok"))
+            assertTrue(call("settings").optJSONObject("chart")?.optJSONArray("indicators").objects().any { it.optString("id") == "gainers" })
+            assertTrue(waitUi(30_000) { Repo.chart.value?.let { it.symbol == held.first() && it.strategy?.role == "Gainers trader" } == true })
+            settle(4000)
+            assertEquals("1h", Repo.chart.value?.tf)
+            compose.onAllNodesWithText("GAINERS TRADER").onFirst().assertExists()
+            compose.onRoot().captureRoboImage("screens/50_gainers_chart.png")
+        } finally {
+            call("gainersStopNow")
+            call("closeTradeChart")
+            for (i in call("settings").optJSONObject("chart")?.optJSONArray("indicators").objects())
+                if (i.optString("id") == "gainers") call("removeIndicator", "uid" to i.optInt("uid"))
+            call("setSettings", "auto" to mapOf("gainersMinChance" to 0.15))
+            for (p in call("state").optJSONArray("positions").objects()) if (p.optString("symbol") in hotOnes)
+                call("close", "symbol" to p.optString("symbol"))
+            call("setChart", "type" to 0)
+            call("setSeries", "cat" to 1, "symbol" to "BTCUSDT", "tf" to 5)
+        }
+    }
+
+    @Test
     fun a36_paper_order_from_the_chart() {
         // On Paper, Buy on the chart opens the ticket; the order fills and the sheet closes, or says why not.
         call("env", "env" to com.candlewick.app.core.TradeEnv.Paper.ordinal)
@@ -1035,7 +1151,7 @@ class ScreensTest {
             // Only the paired key and token get in.
             val (good, err) = runBlocking { VpsSetup.check(cfg) }
             assertNotNull(err, good)
-            assertEquals("0.11.0", good!!.version)
+            assertEquals("0.12.0", good!!.version)
             val wrongPin = runBlocking { VpsSetup.check(cfg.copy(pin = "A".repeat(43))) }
             assertEquals(PinnedTrust.MISMATCH, wrongPin.second)
             val wrongToken = runBlocking { VpsSetup.check(cfg.copy(token = "B".repeat(43))) }

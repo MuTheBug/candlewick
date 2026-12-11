@@ -41,6 +41,7 @@
 #include "core/util.hpp"
 #include "indicators/indicators.hpp"
 #include "indicators/compass.hpp"
+#include "indicators/gainers.hpp"
 #include "indicators/odds.hpp"
 #include "indicators/proof.hpp"
 #include "indicators/pulse.hpp"
@@ -485,8 +486,9 @@ TEST(supertrend_direction) {
 }
 
 TEST(registry_all_indicators) {
-    auto c = randomCandles(400);
     for (const auto& def : ind::registry()) {
+        // The Gainer odds read 30 days of 1h bars.
+        auto c = randomCandles(std::string(def.id) == "gainers" ? 800 : 400);
         auto inst = ind::makeInstance(def, 1, ind::rgba(255, 255, 255));
         auto out = def.compute(c, inst.params, inst.color);
         CHECK(!out.lines.empty());
@@ -3174,7 +3176,7 @@ TEST(odds_watch_trades_the_most_likely_calls) {
     pick.tfIndex = 5;
     pick.riskPct = 0.3;
     autoT.testHandleBar(pick, bars[order[1]]);
-    CHECK(!pick.open.active && pick.state.find("the Odds trader has a trade open on it") != std::string::npos);
+    CHECK(!pick.open.active && pick.state.find("another trader (Odds or Gainers) has a trade open on it") != std::string::npos);
     CHECK(paper->positionsFor(order[1]).size() == 1);
 
     // A trade that loses: its market rests 48 h, and the trader says so.
@@ -3244,6 +3246,336 @@ TEST(odds_watch_trades_the_most_likely_calls) {
     CHECK(saved["autoTrade"]["watch"]["joinOpen"] == false && saved["autoTrade"]["watch"]["maxLeverage"] == 25);
     CHECK(saved["autoTrade"]["watch"]["dailyLossPct"] == 40.0 && saved["autoTrade"]["capsOn"] == false);
     CHECK(saved["aiEnabled"] == false);
+}
+
+// ---- Gainers radar -------------------------------------------------------------------
+
+namespace {
+// The made-up market the study's script (ref.py) reads too: its numbers are the Python ones.
+std::vector<Candle> gainersReference() {
+    std::vector<Candle> c;
+    for (int k = 0; k < 900; ++k) {
+        const double i = k;
+        Candle b;
+        b.t = 1700000000.0 + i * 3600;
+        b.c = 100 * std::exp(0.02 * std::sin(i / 7.0) + 0.0003 * i + 0.01 * std::sin(i / 2.3));
+        b.o = c.empty() ? b.c : c.back().c;
+        b.h = std::max(b.o, b.c) * (1.004 + 0.002 * std::pow(std::sin(i / 3.1), 2));
+        b.l = std::min(b.o, b.c) * (0.996 - 0.002 * std::pow(std::cos(i / 4.7), 2));
+        b.turnover = 5e6 * (1.5 + std::sin(i / 11.0)) * (k >= 880 ? 3.0 : 1.0);
+        b.v = b.turnover / b.c;
+        c.push_back(b);
+    }
+    return c;
+}
+
+// Calm, then from `hotFrom` big swings on `vol1` USDT an hour (the study's hot.py).
+std::vector<Candle> gainersMarket(int n, int hotFrom, double amp0, double amp1, double vol0, double vol1, double lastOpen) {
+    std::vector<Candle> c;
+    double cum = 0;
+    for (int k = 0; k < n; ++k) {
+        const double i = k, amp = k >= hotFrom ? amp1 : amp0;
+        cum += amp * std::sin(i * 1.7 + 3.0 * std::sin(i * 0.31));
+        Candle b;
+        b.t = lastOpen - (n - 1 - k) * 3600.0;
+        b.c = 10 * std::exp(cum);
+        b.o = c.empty() ? b.c : c.back().c;
+        b.h = std::max(b.o, b.c) * (1 + 0.5 * amp);
+        b.l = std::min(b.o, b.c) * (1 - 0.5 * amp);
+        b.turnover = (k >= hotFrom ? vol1 : vol0) * (1.2 + 0.5 * std::sin(i * 0.9));
+        b.v = b.turnover / b.c;
+        c.push_back(b);
+    }
+    return c;
+}
+}  // namespace
+
+TEST(gainers_radar_matches_the_study) {
+    auto c = gainersReference();
+    struct Want {
+        int at;
+        double up, down;
+    };
+    for (const Want& w : {Want{720, 0.010489813944, 0.003355134470}, Want{850, 0.009032227181, 0.004054317497},
+                          Want{899, 0.009122681719, 0.007629784074}}) {
+        auto r = gainers::read(c, w.at);
+        CHECK(r.ok && r.error.empty());
+        CHECK_NEAR(r.up, w.up, 1e-9);
+        CHECK_NEAR(r.down, w.down, 1e-9);
+    }
+    // Its inputs, as the study computed them at the last hour.
+    auto r = gainers::read(c);
+    const double want[16] = {-0.08283662606, 0.8570877378, 2.259601069, 1.57238354, 1.8276848, 1.073930122, 0.9820110677, 0.3964048376,
+                             0.04128148986, -0.1037506642, -0.01856127044, 0.9236322677, -0.4636192477, 14.2755955, -5.635149349, 19.41838022};
+    for (int j = 0; j < 16; ++j) CHECK_NEAR(r.inputs[j], want[j], 1e-8 * std::max(1.0, std::fabs(want[j])));
+    CHECK_NEAR(r.movePct, std::exp(want[14]) * std::sqrt(24.0) * 100.0, 1e-9);
+    // Too little history: it says how much it has.
+    auto shortR = gainers::read(std::vector<Candle>(c.begin(), c.begin() + 700));
+    CHECK(!shortR.ok && shortR.error.find("700 of 721") != std::string::npos);
+
+    // A market waking up: big swings on growing volume. The radar rates it as the study did.
+    auto hot = gainersMarket(800, 740, 0.004, 0.06, 2e5, 8e5, 1700000000.0);
+    auto h = gainers::read(hot);
+    CHECK(h.ok && h.error.empty());
+    CHECK_NEAR(h.up, 0.245592036557, 1e-9);
+    CHECK_NEAR(h.down, 0.181782433934, 1e-9);
+    CHECK(h.up >= gainers::kDefaultMinChance && h.down > 0.1);  // a big move either way
+    CHECK(!h.parts.empty() && h.pattern.find("swings") != std::string::npos);
+    CHECK(gainers::chanceText(h.up) == "24%" && gainers::chanceText(0.004) == "<1%" && gainers::chanceText(-1) == "-");
+    CHECK_NEAR(gainers::stopFor(100, 10), 100 * std::exp(-0.075), 1e-12);
+    // A quiet one reads, but is not one of the markets it was measured on.
+    auto quiet = gainersMarket(800, 0, 0.004, 0.004, 2e4, 2e4, 1700000000.0);
+    auto q = gainers::read(quiet);
+    CHECK(q.ok && q.error.find("too quiet") != std::string::npos && q.up < 0.05);
+}
+
+TEST(gainers_hours_from_shorter_bars_and_the_indicator) {
+    // 15m bars make the same hours as 1h bars (on whole UTC hours).
+    auto hourly = gainersMarket(760, 740, 0.004, 0.06, 2e5, 8e5, 1699999200.0);
+    std::vector<Candle> quarter;
+    for (const auto& hb : hourly)
+        for (int k = 0; k < 4; ++k) {
+            Candle b;
+            b.t = hb.t + 900.0 * k;
+            b.o = k == 0 ? hb.o : quarter.back().c;
+            b.c = k == 3 ? hb.c : hb.o + (hb.c - hb.o) * (k + 1) / 4.0;
+            b.h = k == 1 ? hb.h : std::max(b.o, b.c);
+            b.l = k == 2 ? hb.l : std::min(b.o, b.c);
+            b.turnover = hb.turnover / 4;
+            b.v = hb.v / 4;
+            quarter.push_back(b);
+        }
+    quarter.pop_back();  // the last hour is not complete: left out
+    bool ok = false;
+    auto back = gainers::toHourly(quarter, &ok);
+    CHECK(ok && back.size() == hourly.size() - 1);
+    for (size_t i = 0; i < back.size(); ++i) {
+        CHECK(back[i].t == hourly[i].t);
+        CHECK_NEAR(back[i].h, hourly[i].h, 1e-12);
+        CHECK_NEAR(back[i].l, hourly[i].l, 1e-12);
+        CHECK_NEAR(back[i].c, hourly[i].c, 1e-12);
+        CHECK_NEAR(back[i].turnover, hourly[i].turnover, 1e-6);
+    }
+    auto longer = gainers::toHourly(std::vector<Candle>{{0, 1, 1, 1, 1, 1, 1}, {14400, 1, 1, 1, 1, 1, 1}}, &ok);
+    CHECK(!ok && longer.empty());
+    // The indicator: each bar shows the last whole hour its close ended.
+    auto sh = gainers::series(hourly);
+    CHECK(sh.hourly && sh.up.size() == hourly.size());
+    CHECK(!std::isfinite(sh.up[719]) && std::isfinite(sh.up[720]));
+    CHECK_NEAR(sh.up.back(), gainers::read(hourly).up, 1e-12);
+    auto sq = gainers::series(quarter);
+    CHECK(sq.up.size() == quarter.size());
+    // The 15m bar that closes hour 758 shows its reading; the next three bars still show it.
+    const size_t closing = 758 * 4 + 3;
+    CHECK_NEAR(sq.up[closing], gainers::read(hourly, 758).up, 1e-9);
+    CHECK_NEAR(sq.up[closing + 2], sq.up[closing], 1e-15);
+    const auto* def = ind::find("gainers");
+    CHECK(def != nullptr);
+    if (def) {
+        auto out = def->compute(hourly, {20}, ind::rgba(0, 255, 0));
+        CHECK(out.lines.size() == 3 && out.lines[2].hidden && out.lines[2].name == "Setup");
+        CHECK_NEAR(out.lines[0].v.back(), sh.up.back() * 100.0, 1e-9);
+        CHECK(out.lines[2].v.back() == (sh.up.back() * 100.0 >= 20 ? 1.0 : 0.0));
+        CHECK(out.levels.size() == 2 && out.levels[1] == 20);
+        CHECK(ind::label(ind::makeInstance(*def, 1, 0)) == "Gainers 15");
+    }
+    // On 4h bars it reads nothing.
+    std::vector<Candle> four;
+    for (size_t i = 0; i + 4 <= hourly.size(); i += 4) four.push_back({hourly[i].t, hourly[i].o, hourly[i].h, hourly[i].l, hourly[i + 3].c, 1, 1});
+    auto s4 = gainers::series(four);
+    CHECK(!s4.hourly && !std::isfinite(s4.up.back()));
+}
+
+TEST(gainers_trader_buys_setups_trails_and_waits) {
+    auto paper = std::make_shared<PaperBroker>("", 10000);
+    Config cfg;
+    auto claims = std::make_shared<SymbolClaims>();
+    const std::string path = AutoTrader::statePath(TradeEnv::Paper, TraderRole::Gainers);
+    CHECK(path.find("/gainers_state_paper.json") != std::string::npos);
+    CHECK(std::string(traderName(TraderRole::Gainers)) == "Gainers trader");
+    std::remove(path.c_str());
+    AutoTrader at(paper, "http://127.0.0.1:9", cfg, TraderRole::Gainers, claims);
+    CHECK(at.role() == TraderRole::Gainers);
+    // A market waking up and a calm one, their last hour closed a moment ago.
+    const double lastOpen = std::floor(nowSeconds()) - 3605;
+    std::map<std::string, std::vector<Candle>> bars;
+    bars["HOTUSDT"] = gainersMarket(800, 740, 0.004, 0.06, 2e5, 8e5, lastOpen);
+    bars["CALMUSDT"] = gainersMarket(800, 0, 0.004, 0.004, 3e5, 3e5, lastOpen);
+    std::vector<Instrument> ins;
+    std::vector<Ticker> tk;
+    for (const char* sym : {"HOTUSDT", "CALMUSDT"}) {
+        ins.push_back(watchInstrument(sym));
+        Ticker t;
+        t.symbol = sym;
+        t.turnover24h = 1e8;
+        tk.push_back(t);
+    }
+    OddsWatchSettings g = gainersDefaults();
+    CHECK(g.count == 30 && g.tfIndex == 5 && !g.joinOpen && g.minChance == 0.15 && g.stopMoves == 0.75 && g.trailMoves == 1.0 &&
+          g.holdHours == 24 && g.pauseHours == 48);
+    g.on = true;
+    g.maxTrades = 2;
+    g.riskPct = 0.5;
+    at.testApplyWatch(g, tk, ins);
+    auto st = at.status();
+    CHECK(st.watch == g && st.slots.size() == 2);
+    for (const auto& s : st.slots) {
+        CHECK(s.watch && s.pinned && s.tfIndex == 5 && s.historyBars == gainers::kHistoryHours);
+        CHECK(s.spec.maxBars == 24 && s.verdict == "Gainers trader");
+    }
+    // The hot one is a setup: bought, with its stop 0.75 day moves below and no target.
+    at.testWatchBars(bars);
+    const double entry = bars["HOTUSDT"].back().c;
+    const auto reading = gainers::read(bars["HOTUSDT"]);
+    const double stop0 = entry * std::exp(-0.75 * reading.movePct / 100.0);
+    auto pos = paper->positionsFor("HOTUSDT");
+    CHECK(pos.size() == 1);
+    if (pos.empty()) return;
+    CHECK(pos[0].size > 0 && pos[0].takeProfit == 0);
+    CHECK_NEAR(pos[0].stopLoss, stop0, 2e-4);
+    CHECK_NEAR(pos[0].size * (pos[0].entry - pos[0].stopLoss), 50.0, 2.0);  // 0.5% of equity at the stop
+    CHECK(claims->heldByOther(TraderRole::Odds, "HOTUSDT") && claims->heldByOther(TraderRole::Auto, "HOTUSDT"));
+    CHECK(paper->positionsFor("CALMUSDT").empty());
+    for (const auto& s : at.status().slots) {
+        if (s.symbol == "HOTUSDT") {
+            CHECK(s.open.active && s.entryBarTime == lastOpen);
+            CHECK_NEAR(s.restUntil, lastOpen + 3600 + 48 * 3600.0, 1e-6);  // no second trade here for 48 h
+            CHECK(s.odds && s.odds->gainers && s.odds->newCall && s.odds->chanceLong >= 0.15);
+        }
+        if (s.symbol == "CALMUSDT") CHECK(s.state.find("no setup: +10% chance") != std::string::npos);
+    }
+    // The next hour runs up: the stop follows, 1 day move below the best price.
+    auto& hot = bars["HOTUSDT"];
+    Candle up = hot.back();
+    up.t += 3600;
+    up.o = hot.back().c;
+    up.c = up.o * 1.15;
+    up.h = up.o * 1.2;
+    up.l = up.o;
+    hot.push_back(up);
+    at.testWatchBars({{"HOTUSDT", hot}});
+    pos = paper->positionsFor("HOTUSDT");
+    CHECK(pos.size() == 1);
+    if (pos.empty()) return;
+    // At the day move it was bought with (the first stop's distance), as the study did.
+    const double entryMove = std::log(pos[0].entry / stop0) / 0.75;
+    CHECK_NEAR(pos[0].stopLoss, up.h * std::exp(-entryMove), 2e-4);
+    const double trailed = pos[0].stopLoss;
+    CHECK(pos[0].stopLoss > stop0);
+    // Flat hours: the stop stays; after 24 hours in the trade it is closed at market.
+    for (int k = 1; k <= 23; ++k) {
+        Candle f = hot.back();
+        f.t += 3600;
+        f.o = f.h = f.l = f.c = up.c;
+        hot.push_back(f);
+        at.testWatchBars({{"HOTUSDT", hot}});
+        CHECK(paper->positionsFor("HOTUSDT").size() == (k < 23 ? 1u : 0u));
+        if (k < 23 && !paper->positionsFor("HOTUSDT").empty()) CHECK(paper->positionsFor("HOTUSDT")[0].stopLoss == trailed);
+    }
+    at.testTrackClosed();
+    for (const auto& s : at.status().slots)
+        if (s.symbol == "HOTUSDT") {
+            CHECK(!s.open.active && s.live.trades == 1 && s.live.sumR > 0);
+            CHECK(s.state.find("held 24 h; closed") != std::string::npos);
+        }
+    CHECK(!claims->heldByOther(TraderRole::Odds, "HOTUSDT"));
+    // Still a setup within 48 h of its trade: it waits.
+    auto again = gainersMarket(800, 740, 0.004, 0.06, 2e5, 8e5, lastOpen);
+    at.testWatchBars({{"HOTUSDT", again}});
+    CHECK(paper->positionsFor("HOTUSDT").empty());
+    for (const auto& s : at.status().slots)
+        if (s.symbol == "HOTUSDT") CHECK(s.state.find("traded lately; next trade here after") != std::string::npos);
+    // Its state is its own file and comes back.
+    at.testSave();
+    CHECK(readFile(path).has_value());
+    AutoTrader back(paper, "http://127.0.0.1:9", cfg, TraderRole::Gainers, claims);
+    back.testLoad();
+    int watched = 0;
+    for (const auto& s : back.status().slots) watched += s.watch;
+    CHECK(watched == 2);
+    std::remove(path.c_str());
+}
+
+TEST(gainers_trader_buys_a_fresh_setup_after_a_start) {
+    // Started 40 minutes after a close that made a setup: too late to trade it as made at the
+    // close, but bought then while the price is still near that close.
+    auto paper = std::make_shared<PaperBroker>("", 10000);
+    Config cfg;
+    auto claims = std::make_shared<SymbolClaims>();
+    std::remove(AutoTrader::statePath(TradeEnv::Paper, TraderRole::Gainers).c_str());
+    AutoTrader at(paper, "http://127.0.0.1:9", cfg, TraderRole::Gainers, claims);
+    const double lastOpen = std::floor(nowSeconds()) - 3600 - 2400;  // its last hour closed 40 minutes ago
+    std::map<std::string, std::vector<Candle>> bars;
+    bars["HOTUSDT"] = gainersMarket(800, 740, 0.004, 0.06, 2e5, 8e5, lastOpen);
+    bars["OLDUSDT"] = gainersMarket(800, 740, 0.004, 0.06, 2e5, 8e5, lastOpen - 2 * 3600);
+    std::vector<Instrument> ins;
+    std::vector<Ticker> tk;
+    for (const char* sym : {"HOTUSDT", "OLDUSDT"}) {
+        ins.push_back(watchInstrument(sym));
+        Ticker t;
+        t.symbol = sym;
+        t.turnover24h = 1e8;
+        tk.push_back(t);
+    }
+    OddsWatchSettings g = gainersDefaults();
+    g.on = true;
+    at.testApplyWatch(g, tk, ins);
+    const double late = nowSeconds() - (lastOpen + 3600);
+    CHECK(late > 900 && late < 3600);
+    at.testWatchBars({{"HOTUSDT", bars["HOTUSDT"]}});
+    CHECK(paper->positionsFor("HOTUSDT").empty());  // not as a setup of the close: it was made too long ago
+    at.testJoinOpenCalls();
+    auto pos = paper->positionsFor("HOTUSDT");
+    CHECK(pos.size() == 1);
+    if (!pos.empty()) {
+        CHECK(pos[0].size > 0 && pos[0].takeProfit == 0 && pos[0].stopLoss < pos[0].entry);
+        // Its stop 0.75 day moves below where it was bought.
+        CHECK_NEAR(pos[0].stopLoss, gainers::stopFor(pos[0].entry, gainers::read(bars["HOTUSDT"]).movePct), pos[0].entry * 2e-4);
+    }
+    // A setup two closes old is not bought: the next reading decides.
+    at.testWatchBars({{"OLDUSDT", bars["OLDUSDT"]}});
+    at.testJoinOpenCalls();
+    CHECK(paper->positionsFor("OLDUSDT").empty());
+    std::remove(AutoTrader::statePath(TradeEnv::Paper, TraderRole::Gainers).c_str());
+}
+
+TEST(gainers_settings_round_trip) {
+    Config cfg;
+    cfg.autoTrade.gainers.on = true;
+    cfg.autoTrade.gainers.count = 60;
+    cfg.autoTrade.gainers.minChance = 0.2;
+    cfg.autoTrade.gainers.trailMoves = 0;
+    cfg.autoTrade.gainers.holdHours = 48;
+    cfg.autoTrade.gainers.stopMoves = 1.5;
+    cfg.autoTrade.gainers.riskPct = 1;
+    auto saved = json::parse(serializeConfig(cfg));
+    CHECK(saved["autoTrade"]["gainers"]["minChance"] == 0.2 && saved["autoTrade"]["gainers"]["holdHours"] == 48);
+    char tmpl[] = "/tmp/cw_cfg_XXXXXX";
+    const std::string dir = mkdtemp(tmpl);
+    const char* oldHome = std::getenv("XDG_CONFIG_HOME");
+    const std::string keep = oldHome ? oldHome : "";
+    setenv("XDG_CONFIG_HOME", dir.c_str(), 1);
+    std::filesystem::create_directories(dir + "/candlewick");
+    writeFile(dir + "/candlewick/config.json", saved.dump());
+    Config back = loadConfig();
+    const auto& g = back.autoTrade.gainers;
+    CHECK(g.on && g.count == 60 && g.minChance == 0.2 && g.trailMoves == 0 && g.holdHours == 48 && g.stopMoves == 1.5 && g.riskPct == 1);
+    CHECK(g.tfIndex == 5 && !g.joinOpen);
+    CHECK(back.autoTrade.watch.count == 10);  // the Odds trader's own settings stay apart
+    // Out of range values are pulled in; a config from before gets the measured defaults.
+    json file = saved;
+    file["autoTrade"]["gainers"]["minChance"] = 0.9;
+    file["autoTrade"]["gainers"]["holdHours"] = 0;
+    writeFile(dir + "/candlewick/config.json", file.dump());
+    back = loadConfig();
+    CHECK(back.autoTrade.gainers.minChance == 0.40 && back.autoTrade.gainers.holdHours == 1);
+    file["autoTrade"].erase("gainers");
+    writeFile(dir + "/candlewick/config.json", file.dump());
+    back = loadConfig();
+    CHECK(back.autoTrade.gainers == gainersDefaults());
+    if (oldHome) setenv("XDG_CONFIG_HOME", keep.c_str(), 1);
+    else unsetenv("XDG_CONFIG_HOME");
+    std::filesystem::remove_all(dir);
 }
 
 TEST(odds_watch_moves_out_of_the_auto_trader) {

@@ -126,7 +126,11 @@ off), and the VPS notification's status line names its mode. 0.11.0 brings the O
 the Odds chart and the Odds trader use a tight stop (0.75 day moves) by default and rest a market for
 48 hours after a losing trade; an older server keeps trading with the wide stop (1.5 day moves),
 where one broken call costs about five kept ones. The stop and the rest are set in the app's Odds
-tab (or with `watchStop` and `watchPause` in the settings).
+tab (or with `watchStop` and `watchPause` in the settings). 0.12.0 brings the Gainers radar and the
+Gainers trader (the app's Gainers tab): the server reads the radar every hour, buys the setups and
+moves the trailing stops while the phone is off, and the VPS status line names it when it runs. It
+moves to the server with your setup like the Odds trader; a server older than 0.12.0 has none, so
+the phone stops it on the way and the tab offers the update command.
 
 `git pull` updates the branch your copy was cloned from. If the server's code came from
 another branch, fetch and switch to it first, for example
