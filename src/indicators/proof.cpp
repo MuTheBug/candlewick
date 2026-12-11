@@ -357,13 +357,14 @@ Output compute(const std::vector<Candle>& c, const Settings& sIn) {
                     double move = std::log(c[i].c / c[j].c);
                     fwdSum[o.state[j] + 1] += move;
                     ++fwdN[o.state[j] + 1];
-                    if (ok(sdAt[j]) && sdAt[j] > 0) {
-                        double z = std::fabs(move - muAt[j]) / sdAt[j];
+                    double z = (ok(sdAt[j]) && sdAt[j] > 0) ? std::fabs(move - muAt[j]) / sdAt[j] : kNaN;
+                    if (z >= 0) {  // not NaN
                         // Did the cone drawn at bar j, from what was known then, hold the price?
                         ++tests;
                         in50 += z <= q50At[j];
                         in90 += z <= q90At[j];
-                        ++hist[std::min(kBins - 1, static_cast<int>(z / kZMax * kBins))];
+                        // A near-flat market can make z huge: clamp before the cast, never a bad bin.
+                        ++hist[static_cast<int>(std::min(z / kZMax * kBins, kBins - 1.0))];
                         ++histN;
                     }
                 }

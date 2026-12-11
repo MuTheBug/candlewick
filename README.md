@@ -377,7 +377,14 @@ same engine and a touch interface: see [android/README.md](android/README.md).
   `--gainers-at 15`, `--gainers-trades 3`, `--gainers-risk 0.5`, `--gainers-stop 0.75`,
   `--gainers-trail 1.0`, `--gainers-hold 24`, `--gainers-wait 48`, `--no-scan` to run only the
   traders). The study's scripts are not part of the app; its numbers are in the app beside the
-  settings.
+  settings. A later check: those numbers count every setup, crash days with dozens at once
+  included; taken in time order with at most 3 trades open it made +0.23% a trade on 2024-2026,
+  with 5, -0.27%: both within noise of zero.
+- **Multi-timeframe study** (no new indicator). Every indicator and chart reading of the app was
+  read on 1h, 4h and daily bars of 678 perpetuals since 2020 and judged on what a trade earns after
+  costs and funding, out of sample and with a few trades open at a time. Nothing held up better
+  than the existing traders, so nothing was added; [docs/mtf-study.md](docs/mtf-study.md) has the
+  numbers. It did find and fix a crash in the Proof chart on markets that sat almost flat.
 - **Risk setup** (since 0.10.0, off by default): one choice of how much risk to take sets every
   risk setting for the balance you have. **Conservative**, **Balanced**, **Aggressive** or
   **Gambler** decides the Auto Trader's risk per trade, Kelly fraction, pairs at once, max

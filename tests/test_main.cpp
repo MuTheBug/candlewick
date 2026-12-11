@@ -3902,6 +3902,32 @@ TEST(proof_chart_cone_is_calibrated) {
     CHECK(proof::compute({}).state.empty());
 }
 
+TEST(proof_chart_survives_a_market_that_sat_flat) {
+    // A market that barely traded for a long stretch, then moved: its near-zero noise made one
+    // past move look like billions of noise units, and the cone's histogram was written far
+    // outside its bins (found by running every indicator over 678 markets' history).
+    std::vector<Candle> c;
+    double p = 1.0;
+    for (int i = 0; i < 600; ++i) {
+        Candle k;
+        k.t = 3600.0 * i;
+        if (i < 400) p = 1.0 + ((i % 2) ? 1e-12 : 0.0);
+        else p *= std::exp(0.02 * std::sin(i * 0.7));
+        double w = i < 400 ? 0.0 : 0.003;
+        k.o = k.c = p;
+        k.h = p * (1 + w);
+        k.l = p * (1 - w);
+        k.v = 1;
+        k.turnover = p;
+        c.push_back(k);
+    }
+    auto o = proof::compute(c);
+    CHECK(o.state.size() == c.size());
+    CHECK(o.coneTests > 100);
+    CHECK(o.cone50Hit >= 0 && o.cone50Hit <= 1);
+    CHECK(o.cone90Hit >= o.cone50Hit && o.cone90Hit <= 1);
+}
+
 TEST(proof_chart_strategy_backtests) {
     auto lib = bt::libraryStrategies();
     int found = 0;
