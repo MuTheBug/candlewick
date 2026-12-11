@@ -232,7 +232,7 @@ fun AutoScreen(state: AppState, onStart: () -> Unit, beforeTrading: (() -> Unit)
                             Chip("Tide turns", a.optBoolean("tide", true), { setAuto("tide", !a.optBoolean("tide", true)) })
                             Chip("Proof signals", a.optBoolean("proof", true), { setAuto("proof", !a.optBoolean("proof", true)) })
                         }
-                        Text("Odds: its calls, a near target before a far stop, SHORT only until LONG calls pay on that " +
+                        Text("Odds: its calls, a target before a farther stop, SHORT only until LONG calls pay on that " +
                             "market (from 15m bars up). Compass: LONG while the trend over 4 to 30 days is clearly up, SHORT while it is clearly down where its " +
                             "short calls have paid on that market, out when the trend fades. Tide: its turns, " +
                             "followed, faded and the strong ones. Proof: its strong signals. Line, area and the other candle styles " +

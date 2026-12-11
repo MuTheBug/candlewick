@@ -524,8 +524,10 @@ class ScreensTest {
         assertTrue("warm-up ${o.warm} bars", o.warm in 300 until f.n)
         assertTrue(f.chanceLong(f.n - 1).isFinite() && f.chanceShort(f.n - 1).isFinite() && f.oddsMove(f.n - 1) > 0)
         assertTrue((0 until o.warm).all { f.chanceLong(it).isNaN() && f.chanceShort(it).isNaN() })
-        // One call at a time, each a near target before a farther stop on its side, answered where it says.
-        // The stop is the Odds trader's: tight (0.75 day moves) with a 48 h rest after a loss, unless changed.
+        // One call at a time, each a target before a farther stop on its side, answered where it says.
+        // On 1h bars the target is 0.6 day moves (since 0.13.0). The stop is the Odds trader's: tight
+        // (0.75 day moves) with a 48 h rest after a loss, unless changed.
+        assertEquals(0.6, o.targetMoves, 1e-9)
         assertEquals(0.75, o.stopMoves, 1e-9)
         assertEquals(48.0, o.pauseHours, 1e-9)
         assertTrue(o.calls.isNotEmpty())
@@ -534,19 +536,20 @@ class ScreensTest {
         assertTrue(o.calls.dropLast(1).none { it.open })
         for (k in o.calls) {
             assertTrue(k.side * (k.target - k.entry) > 0 && k.side * (k.entry - k.stop) > 0)
-            assertTrue(kotlin.math.abs(k.stop - k.entry) > 2 * kotlin.math.abs(k.target - k.entry))
+            assertTrue(kotlin.math.abs(k.stop - k.entry) > 1.1 * kotlin.math.abs(k.target - k.entry))
             assertTrue(k.chance >= (if (k.side > 0) o.callLong else o.callShort) - 1e-3)
             if (k.result > 0) assertEquals(k.target, k.exit, k.entry * 1e-6)
             if (k.result < 0) assertEquals(k.stop, k.exit, k.entry * 1e-6)
         }
         // After a call that lost, the next one comes 48 h after it ended at the earliest.
         for ((a, b) in o.calls.zipWithNext()) if (!a.open && a.pct < 0) assertTrue(f.t(b.start) - f.t(a.end) >= 48 * 3600 - 1)
-        // The chances shown are measured for this stop: the thresholds are lower than the model's own.
-        assertTrue(o.callShort in 0.65..0.8 && o.callLong in 0.6..0.8)
+        // The chances shown are measured for this target and stop: the thresholds are lower than the model's own.
+        assertTrue("${o.callShort} ${o.callLong}", o.callShort in 0.55..0.65 && o.callLong in 0.5..0.65)
         assertEquals(o.now, o.calls.lastOrNull()?.takeIf { it.open }?.side ?: 0)
         assertEquals(o.now != 0, o.open != null)
         assertTrue(o.verdict.isNotEmpty() && o.reason.isNotEmpty())
-        assertTrue(o.chanceAllShort in 0.5..1.0 && o.chanceAllLong in 0.5..1.0)
+        // The same call at every bar: with the 0.6 target only a little nearer than the stop, about half come true.
+        assertTrue("${o.chanceAllShort} ${o.chanceAllLong}", o.chanceAllShort in 0.3..0.9 && o.chanceAllLong in 0.3..0.9)
         assertEquals(o.record.calls, o.calls.count { !it.open })
         assertEquals(o.record.kept, o.calls.count { !it.open && it.result > 0 })
         println("odds: ${o.calls.size} calls, record ${o.record}, longs ${o.longs} on=${o.longOn}, shorts ${o.shorts} " +
@@ -558,7 +561,7 @@ class ScreensTest {
         compose.onAllNodesWithText("CHANCE ALONE").onFirst().assertExists()
         compose.onAllNodesWithText("needs no skill", substring = true).onFirst().assertExists()
         compose.onAllNodesWithText("ITS STOP AND ITS REST").onFirst().assertExists()
-        compose.onAllNodesWithText("Tight stop: a broken call costs about three kept ones", substring = true).onFirst().assertExists()
+        compose.onAllNodesWithText("Tight stop: a broken call costs about 1.4 kept ones", substring = true).onFirst().assertExists()
         captureScreenRoboImage("screens/35_odds_explained.png")
     }
 
@@ -613,7 +616,7 @@ class ScreensTest {
         val j = call("aiTrade")
         assertEquals("Odds", j.optString("chart"))
         assertEquals("", j.optString("error"))
-        assertEquals("Odds calls (target 0.3, stop 0.75 day moves)", j.optJSONObject("result")?.optString("name"))
+        assertEquals("Odds calls (the chart's target, stop 0.75 day moves)", j.optJSONObject("result")?.optString("name"))
         println("odds auto-trade: ${j.optJSONObject("result")?.optString("verdict")}")
         settle(3000)
         compose.onAllNodesWithText("Auto-trade the Odds chart").onFirst().assertExists()
@@ -714,11 +717,11 @@ class ScreensTest {
             settle(1000)
             compose.onAllNodesWithText("Tight").onFirst().assertExists()
             compose.onAllNodesWithText("48 h").onFirst().assertExists()
-            compose.onAllNodesWithText("About 3 in 4 calls come true", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("About 3 in 5 calls come true", substring = true).onFirst().assertExists()
             compose.onAllNodesWithText("Wide").onFirst().performClick()
             assertTrue(waitFor(10_000) { call("settings").optJSONObject("auto")?.optDouble("watchStop") == 1.5 })
             settle(1500)
-            compose.onAllNodesWithText("the losses ate all the wins", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("less than tight", substring = true).onFirst().assertExists()
             assertEquals(1.5, call("oddsStatus").getJSONObject("settings").optDouble("stopMoves"), 1e-9)
             compose.onNode(hasScrollAction()).performScrollToNode(hasText("72 h"))
             settle(500)
@@ -1151,7 +1154,7 @@ class ScreensTest {
             // Only the paired key and token get in.
             val (good, err) = runBlocking { VpsSetup.check(cfg) }
             assertNotNull(err, good)
-            assertEquals("0.12.0", good!!.version)
+            assertEquals("0.13.0", good!!.version)
             val wrongPin = runBlocking { VpsSetup.check(cfg.copy(pin = "A".repeat(43))) }
             assertEquals(PinnedTrust.MISMATCH, wrongPin.second)
             val wrongToken = runBlocking { VpsSetup.check(cfg.copy(token = "B".repeat(43))) }

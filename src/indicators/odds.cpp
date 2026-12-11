@@ -217,18 +217,30 @@ std::string callText(int side, double chance) {
     return b;
 }
 
-// The model's chance recalibrated to a nearer stop: kept = sigmoid(a + b * logit(model)), fitted per side on
-// every candidate call of 2020-2023 (8 coins, 1h) for each stop; between them, interpolated.
-double keptChance(int side, double model, double stopMoves) {
+double targetFor(double barSeconds) { return barSeconds >= 3600 - 1 ? kTargetFar : kTargetNear; }
+
+// The model's chance recalibrated to the stop and target in use: kept = sigmoid(a + b * logit(model)), fitted per
+// side on every candidate call (chance 80% or more) of 2020-2023 (8 coins, 1h) for each stop and target; between
+// them, interpolated. Checked on 2024-2026: far target, tight stop, SHORT calls given 58-60% came true 57-64%.
+double keptChance(int side, double model, double stopMoves, double targetMoves) {
     struct Fit { double stop, a, b; };
-    static const Fit kLongFit[] = {{kStopTight, -0.1345, 0.6303}, {kStopMedium, 0.0054, 0.7249}, {kStopWide, 0, 1}};
-    static const Fit kShortFit[] = {{kStopTight, 0.3050, 0.3941}, {kStopMedium, 0.0939, 0.7010}, {kStopWide, 0, 1}};
+    static const Fit kNearLong[] = {{kStopTight, -0.1345, 0.6303}, {kStopMedium, 0.0054, 0.7249}, {kStopWide, 0, 1}};
+    static const Fit kNearShort[] = {{kStopTight, 0.3050, 0.3941}, {kStopMedium, 0.0939, 0.7010}, {kStopWide, 0, 1}};
+    static const Fit kFarLong[] = {{kStopTight, -0.6657, 0.5315}, {kStopMedium, -0.4991, 0.6122}, {kStopWide, -0.1050, 0.6332}};
+    static const Fit kFarShort[] = {{kStopTight, -0.5231, 0.4761}, {kStopMedium, -0.6111, 0.7023}, {kStopWide, -0.4430, 0.8436}};
     if (!std::isfinite(model)) return model;
-    const Fit* f = side > 0 ? kLongFit : kShortFit;
     const double st = std::clamp(stopMoves, kStopTight, kStopWide);
-    int k = st <= kStopMedium ? 0 : 1;
-    const double w = (st - f[k].stop) / (f[k + 1].stop - f[k].stop);
-    const double a = f[k].a + w * (f[k + 1].a - f[k].a), b = f[k].b + w * (f[k + 1].b - f[k].b);
+    const int k = st <= kStopMedium ? 0 : 1;
+    auto at = [&](const Fit* f, double* a, double* b) {
+        const double w = (st - f[k].stop) / (f[k + 1].stop - f[k].stop);
+        *a = f[k].a + w * (f[k + 1].a - f[k].a);
+        *b = f[k].b + w * (f[k + 1].b - f[k].b);
+    };
+    double an, bn, af, bf;
+    at(side > 0 ? kNearLong : kNearShort, &an, &bn);
+    at(side > 0 ? kFarLong : kFarShort, &af, &bf);
+    const double wt = (std::clamp(targetMoves, kTargetNear, kTargetFar) - kTargetNear) / (kTargetFar - kTargetNear);
+    const double a = an + wt * (af - an), b = bn + wt * (bf - bn);
     if (a == 0 && b == 1) return model;
     const double m = std::clamp(model, 1e-6, 1 - 1e-6);
     return 1.0 / (1.0 + std::exp(-(a + b * std::log(m / (1 - m)))));
@@ -270,6 +282,8 @@ Output compute(const std::vector<Candle>& c, double barSeconds, const Settings& 
     o.shortOn = s.shortPrior;
     const size_t n = c.size();
     if (barSeconds <= 0) barSeconds = compass::guessBarSeconds(c);
+    const double target = s.targetMoves > 0 ? s.targetMoves : targetFor(barSeconds);
+    o.targetMoves = target;
     Prep p = prepare(c, barSeconds);
     o.warmBars = static_cast<size_t>(p.sp.warm);
     o.move.assign(n, kNaNf);
@@ -279,11 +293,11 @@ Output compute(const std::vector<Candle>& c, double barSeconds, const Settings& 
         if (std::isfinite(p.move[i])) o.move[i] = static_cast<float>(p.move[i]);
     const size_t maxBars = static_cast<size_t>(std::max(1L, std::lround(s.maxDays * p.sp.perDay)));
     const size_t pauseBars = s.pauseHours > 0 ? static_cast<size_t>(std::max(1L, std::lround(s.pauseHours * p.sp.perDay / 24))) : 0;
-    o.callLong = keptChance(1, s.callLong, s.stopMoves);
-    o.callShort = keptChance(-1, s.callShort, s.stopMoves);
+    o.callLong = keptChance(1, s.callLong, s.stopMoves, target);
+    o.callShort = keptChance(-1, s.callShort, s.stopMoves, target);
     const size_t lastClosed = lastForming ? (n >= 2 ? n - 2 : 0) : (n ? n - 1 : 0);
-    auto levels = [&](size_t i, int side, double* target, double* stop) {
-        *target = c[i].c * std::exp(side * s.targetMoves * p.move[i]);
+    auto levels = [&](size_t i, int side, double* tg, double* stop) {
+        *tg = c[i].c * std::exp(side * target * p.move[i]);
         *stop = c[i].c * std::exp(-side * s.stopMoves * p.move[i]);
     };
 
@@ -326,8 +340,8 @@ Output compute(const std::vector<Candle>& c, double barSeconds, const Settings& 
     for (size_t i = o.warmBars; n && i < n; ++i) {
         if (!p.ok[i]) continue;
         const double pl = chanceOf(1, p.f[i]), ps = chanceOf(-1, p.f[i]);
-        o.chanceLong[i] = static_cast<float>(keptChance(1, pl, s.stopMoves));
-        o.chanceShort[i] = static_cast<float>(keptChance(-1, ps, s.stopMoves));
+        o.chanceLong[i] = static_cast<float>(keptChance(1, pl, s.stopMoves, target));
+        o.chanceShort[i] = static_cast<float>(keptChance(-1, ps, s.stopMoves, target));
         if (i > lastClosed) continue;
         int bestShown = -1;
         double bestMargin = -1;
@@ -343,7 +357,7 @@ Output compute(const std::vector<Candle>& c, double barSeconds, const Settings& 
             call.start = i;
             call.entry = c[i].c;
             call.model = ch;
-            call.chance = keptChance(side, ch, s.stopMoves);
+            call.chance = keptChance(side, ch, s.stopMoves, target);
             levels(i, side, &call.target, &call.stop);
             Answer a = race(c, i, side, call.target, call.stop, maxBars, lastForming);
             call.end = a.end;

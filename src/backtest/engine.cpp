@@ -5,6 +5,7 @@
 #include <numeric>
 
 #include "core/util.hpp"
+#include "indicators/compass.hpp"
 #include "indicators/odds.hpp"
 
 namespace cw::bt {
@@ -97,6 +98,11 @@ double Evaluator::dayMove(size_t bar) {
     return bar < dayMove_.size() ? dayMove_[bar] : kNaN;
 }
 
+double Evaluator::oddsTarget() {
+    if (oddsTarget_ < 0) oddsTarget_ = odds::targetFor(compass::guessBarSeconds(c_));
+    return oddsTarget_;
+}
+
 double Evaluator::atr(int period, size_t bar) {
     const ind::OutLine* l = line("atr", {static_cast<double>(period)}, 0);
     if (!l || bar >= l->v.size()) return kNaN;
@@ -142,9 +148,10 @@ bool tradeLevels(const Spec& s, Evaluator& ev, size_t i, bool isLong, double ent
             break;
         }
         case TargetRule::Type::Percent: tg = entry * (1 + dir * s.target.value / 100.0); break;
-        case TargetRule::Type::Move: {
+        case TargetRule::Type::Move: {  // 0 day moves: the Odds chart's own target for these bars
             double m = ev.dayMove(i);
-            if (isNum(m) && m > 0) tg = entry * std::exp(dir * s.target.value * m);
+            const double moves = s.target.value > 0 ? s.target.value : ev.oddsTarget();
+            if (isNum(m) && m > 0) tg = entry * std::exp(dir * moves * m);
             break;
         }
     }

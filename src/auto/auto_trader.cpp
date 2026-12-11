@@ -1503,8 +1503,9 @@ void AutoTrader::applyWatch(const OddsWatchSettings& w, const std::vector<Ticker
         log("watching on " + tf + ": " + (list.empty() ? std::string("no market to watch") : list) + "; at most " +
             std::to_string(w.maxTrades) + " trade" + (w.maxTrades == 1 ? "" : "s") + " at once, risk " + fmt(w.riskPct, 2) +
             "% of equity each, leverage up to " + std::to_string(w.maxLeverage) + "x, " +
-            (w.joinOpen ? "joins open calls" : "new calls only") + ", stop " + fmt(w.stopMoves, 2) + " day moves (" +
-            odds::stopName(w.stopMoves) + "), " +
+            (w.joinOpen ? "joins open calls" : "new calls only") + ", target " +
+            fmt(odds::targetFor(kTimeframes[static_cast<size_t>(w.tfIndex)].seconds), 2) + " and stop " + fmt(w.stopMoves, 2) +
+            " day moves (" + odds::stopName(w.stopMoves) + "), " +
             (w.pauseHours > 0 ? "rests " + fmt(w.pauseHours, 0) + " h on a market after a loss" : std::string("no rest after a loss")) +
             ", " + caps + (note.empty() ? "" : " (" + note + ")"));
         if (!was.on) alert(1, std::string(traderName(role_)) + " started: " + std::to_string(symbols.size() - others.size()) + " markets on " + tf +

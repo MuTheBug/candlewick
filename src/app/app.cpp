@@ -1417,9 +1417,11 @@ void App::drawModals() {
         ImGui::TextColored(theme::v4(theme::kDown), "The Odds trader will trade your LIVE account by itself.");
         ImGui::TextWrapped(
             "Every new Odds call on the markets it watches becomes a trade, until you stop it. A call's target is nearer than "
-            "its stop: most calls come true, and a broken one costs several of them. Only risk money you can afford to lose. "
-            "Limits that apply:");
-        ImGui::BulletText("stop %s day moves (%s), %s", fmt(w.stopMoves, 2).c_str(), odds::stopName(w.stopMoves).c_str(),
+            "its stop: more calls come true than not, and a broken one costs more than a kept one earns. Only risk money you "
+            "can afford to lose. Limits that apply:");
+        ImGui::BulletText("target %s and stop %s day moves (%s), %s",
+                          fmt(odds::targetFor(kTimeframes[static_cast<size_t>(std::clamp(w.tfIndex, 0, 12))].seconds), 2).c_str(),
+                          fmt(w.stopMoves, 2).c_str(), odds::stopName(w.stopMoves).c_str(),
                           w.pauseHours > 0 ? ("a market rests " + fmt(w.pauseHours, 0) + " h after a loss").c_str()
                                            : "no rest after a loss");
         ImGui::BulletText("%s on %s, at most %d trades at once", w.list.empty() ? ("the " + std::to_string(w.count) + " most traded USDT perpetuals").c_str()

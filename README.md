@@ -25,9 +25,10 @@ same engine and a touch interface: see [android/README.md](android/README.md).
 - **Full screen** (toolbar button or F11): the chart alone, with the window in full screen. Esc
   leaves.
 - The **Odds chart** makes calls that likely come true and says how likely, in big letters:
-  **SHORT 74%**, **LONG 71%**, or **NEUTRAL** with the reason. A call is a promise made at a bar's
-  close: price touches a near target (0.3 of a typical day's move from the entry) before a farther
-  stop (0.75 day moves the other way by default; see the loss control below). The typical day move is the standard deviation of the
+  **SHORT 60%**, **LONG 58%**, or **NEUTRAL** with the reason. A call is a promise made at a bar's
+  close: price touches a target (0.6 of a typical day's move from the entry on 1h bars and longer,
+  0.3 on shorter ones; see the farther target below) before a farther stop (0.75 day moves the other
+  way by default; see the loss control below). The typical day move is the standard deviation of the
   bar-to-bar moves over the last 7 days, scaled to a day. The chart has no candles. Around each close
   a glow is as bright as the chance that price touches that level within a day, and past the last
   bar the glow shows where price can reach next. Each call is drawn as a green box from its entry to
@@ -37,10 +38,11 @@ same engine and a touch interface: see [android/README.md](android/README.md).
   the trend over 4 to 30 days, where price sits in its 7-day range, the moves over the last bar, 4
   bars and a day, the volume, and the last day's noise. A model fitted on 2020-2023 turns them into a
   chance, and a side calls when its chance is in the top tenth of the bars. The model was fitted
-  with a stop of 1.5 day moves; the chance shown is measured again for the stop in use (a closer stop
-  is touched more often), so with the tight stop a call shows about 74% where the wide one showed 87%.
-  Measured out of sample, SHORT calls at the tight stop came true 72.8% of the time where it said
-  73.3%. One call is shown at a time, and **after a call that lost it rests 48 hours** on that market:
+  with the near target and a stop of 1.5 day moves; the chance shown is measured again for the target
+  and stop in use (a closer stop is touched more often, a farther target less often), so on 1h a call
+  shows about 60% where the near target showed 74% and the wide stop 87%. Measured out of sample
+  (2024-2026), SHORT calls given 58-60% came true 57-64% of the time (with the near target: 72.8%
+  where it said 73.3%). One call is shown at a time, and **after a call that lost it rests 48 hours** on that market:
   broken calls come in runs. The reason line says how long the rest has left. It is **strict** like Compass: every candidate call is paper-traded,
   with the target as a resting limit order, the stop as a market order with 0.05% slippage,
   0.055% taker fees, and funding. After 30 answered paper calls a side switches on at an evidence of
@@ -66,14 +68,43 @@ same engine and a touch interface: see [android/README.md](android/README.md).
   number of hours, when the chance fell, on a close against the call, or moving the stop to
   break-even. LONG calls stay off until their own record says otherwise. The Odds trader's stop
   setting (tight, medium or wide) and its rest after a loss (off, 24, 48 or 72 h) also set this
-  chart, so it shows the calls that trader makes. **The edge is thin**: Bybit fills a take-profit as
-  a market order, which costs about half of it (+0.008 R a call), and most of the hit rate is
-  chance: the target is 2.5 times closer than the tight stop, so a call has to come true about 74%
-  of the time just to break even. Nothing promises that the next call comes true.
+  chart, so it shows the calls that trader makes.
+  **Farther target (since 0.13.0).** On 1h bars and longer the target is twice as far, 0.6 day moves
+  instead of 0.3: fewer calls come true (61% instead of 75%), but a kept call now earns about as much
+  as a broken one costs (one loss costs 1.4 wins instead of 2.9), and fees take a smaller share. The
+  same 8 coins, tight stop and 48 h rest, replayed the way the app runs (each month's calls from the
+  year of bars before it, as the chart and the trader load a year), R a call after costs:
+
+  | Target (1h bars) | Came true | 1 loss costs | 2020-2023 | 2024-2026 | 2024 / 2025 / 2026 | Worst run 2024-2026 | Coins ahead |
+  |---|---|---|---|---|---|---|---|
+  | Near 0.3 (before 0.13.0) | 75% | 2.7 wins | +0.014 R (3,929 calls) | +0.016 R (2,789) | +0.002 / +0.005 / +0.039 | −47 R | 5 of 8 |
+  | 0.45 | 68% | 1.8 wins | +0.025 R | +0.045 R | +0.051 / +0.011 / +0.074 | −38 R | 5 of 8 |
+  | **Far 0.6 (default)** | 61% | 1.4 wins | **+0.039 R** (2,558) | **+0.063 R** (1,921) | +0.049 / −0.006 / +0.145 | −45 R | 5 of 8 |
+  | 0.9 | 52% | 0.9 wins | +0.067 R | +0.089 R | +0.044 / +0.038 / +0.176 | −43 R | 6 of 8 |
+
+  The settings were chosen on 2020-2023 alone. The test that decided it is the Odds trader as it
+  runs: on 678 Binance USDT perpetuals since 2020 (delisted ones included, so no survivor bias),
+  the 10 most traded at each hour, 3 trades open at once, the most likely calls first. There the far
+  target made +0.075 R a call in 2020-2023 and +0.057 R in 2024-2026, about 33 and 26 R a year,
+  against +0.008 R and +0.021 R (5 and 14 R a year) with the near one; it was ahead in every year
+  from 2020 to 2026 and its worst run was shorter (24 R against 33 R). Targets of 0.9 and 1.2 made
+  more in 2024-2026 but less in 2020-2023, so 0.6 it is. It won at every chance bar from 85% to 88%,
+  and on 2h and 4h bars too (4h: +0.021 R a call in 2024-2026 against −0.008 R). On 15m bars it did
+  worse (+0.004 R against +0.019 R a call in 2024-2026), so bars shorter than 1h keep the near target;
+  on 30m the two were even on 2020-2023. With the farther target the medium stop made +0.045 R a call
+  in both periods and the wide one +0.022 R and +0.039 R: no stop loses money any more on 1h, and
+  tight stays the default. Filters from other timeframes and the market (trend, tide, RSI, funding,
+  the market's own move, volatility) did not help: most turned from good to bad between the two
+  periods. More markets and more open trades made more R a year but with much deeper runs (top 50
+  with 10 open: −96 R). The whole study: [docs/odds-target-study.md](docs/odds-target-study.md).
+  **The edge is thin**: Bybit fills a take-profit as a market order, which costs part of it (on 1h
+  +0.055 R a call in 2024-2026 instead of +0.063 R; with the near target most of it), and part of
+  the hit rate is chance: with the far target and the tight stop a call has to come true about 57% of
+  the time just to break even (74% with the near one). Nothing promises that the next call comes true.
 
   ![The Odds chart on the desktop: a blue glow around each close, green target boxes and faint red stop boxes for each call, the chance of each call, ticks and crosses where calls ended, and the summary with the call now, the chart's record and chance alone](docs/odds-chart.png)
 
-  <sub>The desktop Odds chart on real BTCUSDT 1h history (Binance futures), shifted in time so that the last bar is today, rendered from its draw lists: the tight stop, and the chart resting after its last call lost. On this stretch its calls lost a little after costs: a market's own record can be negative.</sub>
+  <sub>The desktop Odds chart on real BTCUSDT 1h history (Binance futures), shifted in time so that the last bar is today, rendered from its draw lists: the far target (0.6 day moves) with the tight stop, and the chart resting after its last call lost. On this stretch its calls lost after costs (BTC is one of the 3 coins of 8 where it lost on 2024-2026): a market's own record can be negative.</sub>
 
 - The **Compass chart** says one word in big letters, **LONG**, **SHORT** or **NEUTRAL**, with what the
   call has made so far. For every bar it takes the move over the last 4, 7, 14 and 30 days, each
@@ -331,7 +362,8 @@ same engine and a touch interface: see [android/README.md](android/README.md).
   (no new trade there) for 48 hours by default (off, 24, 48 or 72 h). With the wide stop a broken
   call cost about five kept ones and the losses ate all the wins on 2024-2026; tight with the rest
   made one loss cost about three kept ones and was ahead in each of those years (see the table
-  above). A running trader follows a new stop on its next trades; open trades keep theirs. The
+  above). Since 0.13.0 its calls on 1h bars and longer aim at the farther target (0.6 day moves),
+  which on 678 markets made about 26 R a year in 2024-2026 against 14 R with the near one. A running trader follows a new stop on its next trades; open trades keep theirs. The
   rest shows on the market's line ("resting after a loss until …") and in its log. Nothing promises
   that the next call comes true. In a terminal: `--auto --odds-watch 10` runs it beside the Auto
   Trader (or `--odds-watch-symbols BTCUSDT,ETHUSDT`, `--odds-watch-tf 1h`, `--odds-watch-trades 3`,

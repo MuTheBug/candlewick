@@ -130,7 +130,10 @@ tab (or with `watchStop` and `watchPause` in the settings). 0.12.0 brings the Ga
 Gainers trader (the app's Gainers tab): the server reads the radar every hour, buys the setups and
 moves the trailing stops while the phone is off, and the VPS status line names it when it runs. It
 moves to the server with your setup like the Odds trader; a server older than 0.12.0 has none, so
-the phone stops it on the way and the tab offers the update command.
+the phone stops it on the way and the tab offers the update command. 0.13.0 moves the Odds target
+on 1h bars and longer from 0.3 to 0.6 day moves (shorter bars keep 0.3): on 2024-2026 history it
+made about four times as much a call. An older server keeps the near target, and the Odds tab says
+so under the stop.
 
 `git pull` updates the branch your copy was cloned from. If the server's code came from
 another branch, fetch and switch to it first, for example

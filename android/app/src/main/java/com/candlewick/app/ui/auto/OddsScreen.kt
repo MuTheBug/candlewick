@@ -297,6 +297,8 @@ private fun OddsSettingsPanel(odds: JSONObject?, a: JSONObject, settings: JSONOb
     val pause = RESTS.minBy { abs(it - a.optDouble("watchPause", 48.0)) }
     val remoteStatus by com.candlewick.app.core.RemoteLink.status.collectAsState()
     val oldExits = Repo.remote && ServerVersion.older(remoteStatus.version, ServerVersion.ODDS_EXITS)
+    val oldTarget = Repo.remote && ServerVersion.older(remoteStatus.version, ServerVersion.ODDS_TARGET)
+    val farTarget = tf >= 5 && !oldTarget  // 1h bars and longer aim at the far target (0.13.0)
     val savedList = a.optString("watchList")
     var listMode by rememberSaved("oddsWatch.listMode", savedList.isNotEmpty())
     var listText by rememberSaved("oddsWatch.list", savedList)
@@ -368,8 +370,12 @@ private fun OddsSettingsPanel(odds: JSONObject?, a: JSONObject, settings: JSONOb
                     Spacer(Modifier.height(4.dp))
                     Segmented(STOPS, stop, { stopLabel(it) }, { set("watchStop", it) }, Modifier.fillMaxWidth().testTag("oddsStop"),
                         colorOf = { if (it > 1.0) Palette.Warn else Palette.Accent })
-                    Text(stopNote(stop), color = if (stop > 1.0) Palette.Warn else Palette.Faint,
+                    Text(stopNote(stop, farTarget), color = if (stop > 1.0) Palette.Warn else Palette.Faint,
                         style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+                    if (oldTarget && tf >= 5) Text("Your VPS runs ${remoteStatus.version}: update it to ${ServerVersion.ODDS_TARGET} " +
+                        "for the farther target on 1h bars (0.6 day moves instead of 0.3), which made about four times as much a " +
+                        "call on 2024-2026 history.", color = Palette.Warn, style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 6.dp))
                     Spacer(Modifier.height(10.dp))
                     Text("Rest a market after a loss", color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.height(4.dp))
@@ -420,15 +426,24 @@ private fun stopLabel(stop: Double) = when {
     else -> "Wide"
 }
 
-/** What each stop did on 2020-2026 history (8 coins, 1h bars, one call at a time per coin). */
-private fun stopNote(stop: Double) = when {
-    stop < 0.9 -> "0.75 day moves (a day move: how far the market typically moves in a day; the target is 0.3 of one). About 3 " +
-        "in 4 calls come true and a loss costs about 3 kept ones. With the 48 h rest it was ahead in 2020-2023 and in each of " +
-        "2024, 2025 and 2026: +0.017 R a call, worst run -38 R. A thin edge, not a promise."
-    stop < 1.25 -> "1.0 day moves: a loss costs about 4 kept ones. It was ahead on 2024-2026 history too, by less than tight " +
-        "(+0.007 R a call with a 72 h rest)."
-    else -> "1.5 day moves, the old stop: most calls come true, but a loss costs about 5 kept ones. On 2024-2026 history the " +
-        "losses ate all the wins (-0.01 R a call, worst run -80 R)."
+/** What each stop did on 2020-2026 history (8 coins, one call at a time per coin, replayed as it runs). */
+private fun stopNote(stop: Double, far: Boolean) = if (far) when {
+    stop < 0.9 -> "0.75 day moves (a day move: how far the market typically moves in a day; on 1h bars and longer the target " +
+        "is 0.6 of one). About 3 in 5 calls come true and a loss costs about 1.4 kept ones. With the 48 h rest, on 1h: +0.039 R " +
+        "a call in 2020-2023 and +0.063 R in 2024-2026 (the near target before 0.13.0: +0.016 R), worst run -45 R; 2025 was " +
+        "about flat. An edge, not a promise."
+    stop < 1.25 -> "1.0 day moves: 2 in 3 come true and a loss costs about 1.8 kept ones. On 1h: +0.045 R a call in 2020-2023 " +
+        "and in 2024-2026, worst run -52 R."
+    else -> "1.5 day moves, the old stop: 3 in 4 come true and a loss costs about 2.6 kept ones. On 1h: +0.022 R a call in " +
+        "2020-2023 and +0.039 R in 2024-2026, worst run -31 R: less than tight."
+} else when {
+    stop < 0.9 -> "0.75 day moves (a day move: how far the market typically moves in a day; on bars shorter than 1h the " +
+        "target is 0.3 of one). About 3 in 4 calls come true and a loss costs about 3 kept ones. With the 48 h rest, on 15m " +
+        "(5 coins): +0.019 R a call in 2024-2026, worst run -30 R. A thin edge, not a promise."
+    stop < 1.25 -> "1.0 day moves: a loss costs about 3.5 kept ones. With the near target it was ahead on 2024-2026 history " +
+        "too, by less than tight."
+    else -> "1.5 day moves, the old stop: most calls come true, but with the near target a loss costs about 5 kept ones. On " +
+        "2024-2026 history the losses ate all the wins (-0.01 R a call, worst run -80 R)."
 }
 
 private fun callColor(side: Int) = if (side > 0) Palette.Up else if (side < 0) Palette.Down else Palette.Dim

@@ -52,9 +52,11 @@ def series(sym, iv):
         cycle = 1 + 0.65 * math.sin(2 * math.pi * (hour - 9) / 24)
         turn = base_turn * cycle * math.exp(rng.gauss(0, 0.45)) * (1 + 18 * abs(r))
         if hot: turn *= 0.7 if hours_left < 24 else 1.0
+        if k == NBARS - 1:  # the forming bar: still at the last close, having swung a little around it
+            c = o; h = o * (1 + sp * 0.2); l = o * (1 - sp * 0.2)
         out.append([t, o, h, l, c, turn / ((o + c) / 2), turn])
         px = c
-    f = p0 / out[-1][4]  # the latest price ends near today's level
+    f = live_px.get(sym, p0) / out[-1][4]  # the latest price ends at today's level (the live one once it moves)
     out = [[b[0], b[1] * f, b[2] * f, b[3] * f, b[4] * f, b[6] / ((b[1] + b[4]) / 2 * f), b[6]] for b in out]
     cache[key] = out
     return out

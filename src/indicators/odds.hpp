@@ -2,12 +2,13 @@
 // and how often the same call would have come true by chance.
 //
 // A call is a promise made at a bar's close: "price touches the target before
-// the stop". The target is close (0.3 of a typical day's move from the entry)
-// and the stop further (0.75 day moves the other way; 1.5 before 0.11.0), so
-// most calls come true within hours. A call is answered when price touches one
-// of them (both in one bar counts as the stop), or ends at the close after 7
-// days. After a call that lost, the chart rests on that market: no new call
-// for 48 hours (broken calls come in runs, when the market trends against them).
+// the stop". The target is 0.6 of a typical day's move from the entry on 1h
+// bars and longer (0.3 before 0.13.0, and still on shorter bars), and the stop
+// 0.75 day moves the other way (1.5 before 0.11.0), so most calls are answered
+// within a day. A call is answered when price touches one of them (both in one
+// bar counts as the stop), or ends at the close after 7 days. After a call that
+// lost, the chart rests on that market: no new call for 48 hours (broken calls
+// come in runs, when the market trends against them).
 //
 // The typical day move is the standard deviation of the bar-to-bar log moves
 // over the last 7 days, scaled to a day. Each call's chance comes from seven
@@ -15,10 +16,12 @@
 // where price sits in its 7-day range, the move over the last bar, 4 bars and
 // a day, the last bar's volume against its 7-day average, and the last day's
 // noise against the 7-day noise. A side calls when its chance clears its bar.
-// The model was fitted for the 1.5 stop; with a nearer stop fewer calls come
-// true, so the chance shown is recalibrated to the stop in use (fitted on
-// 2020-2023, checked on 2024-2026: SHORT calls given 73% came true 73% of the
-// time with the 0.75 stop, on 1h and on 15m bars alike).
+// The model was fitted for the near target and the 1.5 stop; with a nearer stop
+// or a farther target fewer calls come true, so the chance shown is
+// recalibrated to the target and stop in use (fitted on 2020-2023, checked on
+// 2024-2026: near target, 0.75 stop, SHORT calls given 73% came true 73% of the
+// time on 1h and 15m alike; far target, SHORT calls given 58-60% came true
+// 57-64% of the time on 1h).
 //
 // Strict: every candidate call of each side is traded on paper (in at the
 // close, the target as a resting order, the stop as a market order with
@@ -47,6 +50,24 @@
 //    settings (stop 0.75-0.9, rest 24-72 hours) did about as well. On Bybit the
 //    take-profit fills as a market order: that halves it (+0.008 a call in each
 //    period), still against -0.012 with the 1.5 stop.
+//  * The far target (0.13.0), 0.6 day moves on 1h bars, with the same stop and
+//    rest: 61% kept, and one broken call costs about 1.4 kept ones. Replayed as
+//    the app runs (each month's calls from the year of bars before it) on the
+//    8 coins: +0.039 of the risk a call in 2020-2023 and +0.063 in 2024-2026
+//    (2,558 and 1,921 calls) against +0.014 and +0.016 with the near target,
+//    ahead on 5 of the 8 coins, worst run 45 times the risk (47 near); 2025
+//    about flat (-0.006), 2024 +0.049, 2026 +0.145. With a market-order
+//    take-profit +0.055 in 2024-2026: fees eat less of a farther target. On
+//    678 Binance USDT perpetuals (those that died included), as the Odds
+//    trader runs (the 10 most traded at each hour, 3 open at once): +0.075 of
+//    the risk a call in 2020-2023 and +0.057 in 2024-2026, about 26 times the
+//    risk a year, against +0.008 and +0.021 (14 a year) near, ahead in every
+//    year from 2020 to 2026, worst run 24 times the risk (33 near). It won at
+//    every chance bar from 85% to 88% and on 2h and 4h bars too; targets of
+//    0.9 and 1.2 made more in 2024-2026 but less in 2020-2023, where it was
+//    chosen; 0.45 less in both. On 15m bars it did
+//    worse (+0.004 a call in 2024-2026 against +0.019), so they keep the near
+//    target; on 30m the two were even in 2020-2023.
 //  * Cutting calls earlier instead (at a close against the entry, when the
 //    chance falls, after 12-48 hours, or moving the stop to the entry) made each
 //    loss smaller but turned too many calls that would have come true into
@@ -67,9 +88,14 @@ namespace cw::odds {
 
 // The stops the chance is calibrated for (day moves): tight, medium and wide (the original).
 inline constexpr double kStopTight = 0.75, kStopMedium = 1.0, kStopWide = 1.5;
+// The targets it is calibrated for (day moves): near (the original) and far (1h bars and longer since 0.13.0).
+inline constexpr double kTargetNear = 0.3, kTargetFar = 0.6;
+
+// The target for a timeframe: far on 1h bars and longer, near on shorter ones (on 15m the far one did worse).
+double targetFor(double barSeconds);
 
 struct Settings {
-    double targetMoves = 0.3;    // the target: this many typical day moves from the entry
+    double targetMoves = 0;      // the target: this many typical day moves from the entry (0: targetFor the timeframe)
     double stopMoves = kStopTight;  // the stop: this many day moves the other way (0.75 to 1.5)
     double pauseHours = 48;      // after a call that lost, no new call on this market for this long (0: none)
     double callLong = 0.851;     // a LONG call needs at least this chance of being kept
@@ -115,6 +141,7 @@ struct Record {
 
 struct Output {
     size_t warmBars = 0;              // bars before the first chance
+    double targetMoves = 0;           // the target in use (day moves)
     std::vector<float> move;          // typical day move at each bar, as a fraction of the price (NaN warming up)
     std::vector<float> chanceLong;    // per bar, the chance a LONG call made there is kept with this stop (NaN warming up)
     std::vector<float> chanceShort;   // the same for SHORT
@@ -147,8 +174,9 @@ bool features(const std::vector<Candle>& c, size_t i, double barSeconds, Feature
 // The chance (0-1) that a call of `side` made with these readings is kept (the model, for the 1.5 stop).
 double chanceOf(int side, const Features& f);
 
-// The model's chance recalibrated to a stop of `stopMoves` day moves (identity at 1.5).
-double keptChance(int side, double model, double stopMoves);
+// The model's chance recalibrated to a stop of `stopMoves` and a target of `targetMoves` day moves (identity at
+// the near target with the wide stop, which the model was fitted for).
+double keptChance(int side, double model, double stopMoves, double targetMoves);
 
 // "tight", "medium" or "wide" for a stop, and a sentence on what a broken call costs.
 std::string stopName(double stopMoves);

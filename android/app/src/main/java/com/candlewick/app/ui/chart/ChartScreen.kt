@@ -212,8 +212,8 @@ fun ChartScreen(
                         onTrade(OrderPreset(k.side > 0, note =
                             "From the Odds chart: ${oddsCallText(k.side, k.chance)}, made ${f.t(k.start).time()} at " +
                                 "${k.entry.price(f.pd)}. Target ${k.target.price(f.pd)}, stop ${k.stop.price(f.pd)}: a broken " +
-                                "call costs ${if (f.odds.stopMoves > 1.25) "about five" else if (f.odds.stopMoves > 0.9) "about four" else "about three"} " +
-                                "kept ones.", slPrice = k.stop, tpPrice = k.target))
+                                "call costs about ${oddsLossInWins(f.odds.targetMoves, f.odds.stopMoves)} kept ones.",
+                            slPrice = k.stop, tpPrice = k.target))
                         pickedKey = null
                     },
                     onClose = { pickedKey = null })
@@ -931,6 +931,17 @@ private fun OddsCallCard(k: OddsCall, f: ChartFrame, o: OddsData, modifier: Modi
     }
 }
 
+/** About how many kept calls one broken call costs, for a target and stop in day moves (8 coins, 1h, after costs). */
+internal fun oddsLossInWins(target: Double, stop: Double): String = if (target >= 0.45) when {
+    stop > 1.25 -> "2.6"
+    stop > 0.9 -> "1.8"
+    else -> "1.4"
+} else when {
+    stop > 1.25 -> "5"
+    stop > 0.9 -> "3.5"
+    else -> "3"
+}
+
 /** What the Odds chart shows, its rule, its record here against chance, and what was measured before it was built. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -944,7 +955,7 @@ private fun OddsSheet(frame: ChartFrame?, onClose: () -> Unit) {
         Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp).navigationBarsPadding().verticalScroll(rememberScrollState())) {
             Text("Odds chart", style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(6.dp))
-            Text("Calls that likely come true: LONG or SHORT with their chance, like SHORT 74%.",
+            Text("Calls that likely come true: LONG or SHORT with their chance, like SHORT 60%.",
                 style = MaterialTheme.typography.bodyMedium)
             for (line in listOf(
                 "No candles. Around each close, a glow as bright as the chance price touches that level within a day. " +
@@ -961,25 +972,26 @@ private fun OddsSheet(frame: ChartFrame?, onClose: () -> Unit) {
             }
             SectionTitle("The call")
             Text("A call is made at a bar's close and promises one thing: price touches the target before the stop. The " +
-                "target is close, ${"%.1f".format(tm)} of a typical day's move from the entry; the stop is farther, " +
-                "${"%.2f".format(sm).trimEnd('0').trimEnd('.')} day moves the other way. So most calls come true within hours, " +
-                "usually long before the chart has drawn many bars. The chart never looks ahead: each call uses only what was " +
-                "known at its close.", style = MaterialTheme.typography.bodySmall)
+                "target is ${"%.2f".format(tm).trimEnd('0').trimEnd('.')} of a typical day's move from the entry (0.6 on 1h bars " +
+                "and longer, 0.3 on shorter ones); the stop is ${if (sm / tm < 1.5) "a little farther" else "farther"}, " +
+                "${"%.2f".format(sm).trimEnd('0').trimEnd('.')} day moves the other way. So most calls are answered within a " +
+                "day. The chart never looks ahead: each call uses only what was known at its close.",
+                style = MaterialTheme.typography.bodySmall)
             SectionTitle("Its stop and its rest")
             Text("The stop and the rest are the Odds trader's (Odds tab, How it trades, Loss control), so this chart shows the " +
-                "calls that trader makes. " + (if (sm > 1.25) "Wide stop: a broken call costs about five kept ones. "
-                else if (sm > 0.9) "Medium stop: a broken call costs about four kept ones. "
-                else "Tight stop: a broken call costs about three kept ones, and fewer calls come true than with a wide one. ") +
+                "calls that trader makes. " + (if (sm > 1.25) "Wide" else if (sm > 0.9) "Medium" else "Tight") +
+                " stop: a broken call costs about ${oddsLossInWins(tm, sm)} kept ones" +
+                (if (sm <= 0.9) ", and fewer calls come true than with a wide one. " else ". ") +
                 (if (rest > 0) "After a call that lost, it makes no new call here for ${"%.0f".format(rest)} hours: broken calls " +
                     "come in runs." else "No rest after a call that lost."),
                 style = MaterialTheme.typography.bodySmall)
             SectionTitle("Its chance")
             Text("Each call's chance comes from seven readings, all in units of the market's own noise: the trend over 4 to 30 " +
                 "days, where price sits in its 7-day range, the move over the last bar, 4 bars and a day, the last bar's " +
-                "volume and the last day's noise. They were fitted with the wide stop, then measured again for the stop in use, so " +
-                "the chance shown is how often such a call came true with this stop. A LONG call needs " +
-                "${"%.0f".format(kotlin.math.floor((o?.callLong ?: 0.72) * 100))}% or more, a SHORT call " +
-                "${"%.0f".format(kotlin.math.floor((o?.callShort ?: 0.74) * 100))}%: the most likely tenth of the bars when it " +
+                "volume and the last day's noise. They were fitted with the near target and the wide stop, then measured again for " +
+                "the target and stop in use, so the chance shown is how often such a call came true with them. A LONG call needs " +
+                "${"%.0f".format(kotlin.math.floor((o?.callLong ?: 0.58) * 100))}% or more, a SHORT call " +
+                "${"%.0f".format(kotlin.math.floor((o?.callShort ?: 0.59) * 100))}%: the most likely tenth of the bars when it " +
                 "was fitted. One call is shown at a time.", style = MaterialTheme.typography.bodySmall)
             SectionTitle("Strict")
             Text("Every candidate call of each side is also traded on paper: in at the close, the target as a resting " +
@@ -1015,20 +1027,25 @@ private fun OddsSheet(frame: ChartFrame?, onClose: () -> Unit) {
             }
             SectionTitle("Tested before it was built")
             Text("On 8 coins (BTC, ETH, SOL, BNB, XRP, DOGE, ADA, LINK), Binance 1h bars, one call at a time per coin, " +
-                "results in R (the loss at the stop). The chances were fitted on 2020 to 2023 and judged on 2024 to 2026, which " +
-                "played no part in fitting them. With the old wide stop (1.5 day moves) 84% came true, but a broken call cost " +
-                "5.5 kept ones and the losses ate all the wins: −0.012 R a call, a worst run of −80 R, ahead on 2 coins of 8. " +
-                "With the tight stop (0.75) and a 48-hour rest after a loss, 75% came true (2,926 calls) and a broken call cost " +
-                "2.9 kept ones: +0.017 R a call (+0.10% after fees), ahead in 2024, 2025 and 2026 and on 5 coins of 8 (it lost " +
-                "on BTC, ETH and BNB), worst run −38 R. On 15m bars (5 coins) the same made +0.029 R a call. Rules that closed " +
-                "trades early (after some hours, when the chance fell, or at break-even) all did worse.",
+                "results in R (the loss at the stop) after fees and funding. The chances were fitted on 2020 to 2023 and judged " +
+                "on 2024 to 2026, which played no part in fitting them. With the old wide stop (1.5 day moves) and the near " +
+                "target (0.3), 84% came true, but a broken call cost 5.5 kept ones and the losses ate all the wins: −0.012 R a " +
+                "call. The tight stop (0.75) with a 48-hour rest made one loss cost 2.9 kept ones: +0.017 R a call. Since 0.13.0 " +
+                "the target on 1h bars and longer is twice as far (0.6): 61% come true and a loss costs 1.4 kept ones. Replayed " +
+                "as it runs (each month from the year of bars before it) it made +0.039 R a call in 2020-2023 and +0.063 R in " +
+                "2024-2026 (1,921 calls), against +0.014 R and +0.016 R with the near target; ahead in 2024 and 2026, about " +
+                "flat in 2025, on 5 coins of 8, worst run −45 R. On 678 Binance markets, as the Odds trader runs (the 10 most " +
+                "traded, 3 trades open), about 26 R a year in 2024-2026 against 14 R, ahead in every year since 2020. On 15m " +
+                "bars the far target did worse, so they keep the near one (+0.019 R a call). Rules that closed trades early " +
+                "all did worse.",
                 style = MaterialTheme.typography.bodySmall)
             SectionTitle("Be careful")
-            Text("A call that comes true earns a third to a fifth of what a broken one costs, so it has to be right most of the " +
-                "time just to break even (about 74% with the tight stop, 85% with the wide one). Most of its hit rate is chance, " +
-                "and the edge over chance is thin: a run of broken calls can wipe out weeks of kept ones. Bybit fills a " +
-                "take-profit as a market order, which costs about half of that edge. 1m to 5m charts do not have the history " +
-                "it needs. Nothing here promises that the next call comes true.",
+            Text("A broken call costs more than a kept one earns (about 1.4 times with the far target and the tight stop, 3 " +
+                "times with the near one), so it has to come true often just to break even: about 57% on 1h bars, 74% on " +
+                "shorter ones. Part of its hit rate is chance, and the edge over chance is thin: a run of broken calls can wipe " +
+                "out weeks of kept ones. Bybit fills a take-profit as a market order, which costs part of the edge (about an " +
+                "eighth on 1h, most of it with the near target). 1m to 5m charts do not have the history it needs. Nothing " +
+                "here promises that the next call comes true.",
                 style = MaterialTheme.typography.bodySmall, color = Palette.Dim)
         }
     }

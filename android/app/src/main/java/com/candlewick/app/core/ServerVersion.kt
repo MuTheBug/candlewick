@@ -28,6 +28,9 @@ object ServerVersion {
     /** The first server with the Gainers radar and the Gainers trader. */
     const val GAINERS = "0.12.0"
 
+    /** The first server whose Odds calls aim at the far target (0.6 day moves) on 1h bars and longer. */
+    const val ODDS_TARGET = "0.13.0"
+
     val app: String get() = BuildConfig.VERSION_NAME
 
     /** Dotted versions compared number by number: 0.5.0 < 0.6.0 < 0.10.0; missing parts count as 0. */

@@ -5,7 +5,7 @@ the same C++ trading engine as the desktop app (backtester, luck checks, risk ma
 Bybit brokers, watchdog) and a native Kotlin + Jetpack Compose interface designed for touch. It can
 also run everything on your own VPS, with the phone as its screen and remote control (below).
 
-![The Gainers tab's scan with ORDIUSDT and WIFUSDT at a 22% and 19% chance of +10% and what the radar sees in each; the Gainers trader running on Paper with ORDIUSDT bought; what the history showed: how often +10% came for each chance and the average trade by year, with 2022, 2023 and 2026 below zero; its settings with the buy line moved to 20% and the warning that the results do not apply; and ORDIUSDT's trade on 1h candles with the Gainer odds pane under it](docs/screenshots.png)
+![The Odds chart on BTCUSDT 1h: NEUTRAL, LONG 53% and SHORT 57% against the 56% and 59% a call needs, and its record (31 calls, 52% came true); how it works, with the 0.6 day-move target and the stop a little farther at 0.75; the Odds trader's loss control with the tight stop (about 3 in 5 calls come true, a loss costs about 1.4 kept ones, +0.039 R a call in 2020-2023 and +0.063 R in 2024-2026 on 1h); the Odds trader running on Paper; and its watched markets with the log line "target 0.60 and stop 0.75 day moves"](docs/screenshots.png)
 
 <sub>Rendered by the screenshot test. All market data is simulated.</sub>
 
@@ -72,22 +72,23 @@ Seven tabs at the bottom (Markets, Chart, Trade, Lab, Auto, Odds and Gainers), s
 
 ## The Odds chart
 
-Calls that likely come true, with how likely, in big letters above the chart: **SHORT 74%**,
-**LONG 71%**, or **NEUTRAL** with the reason. Pick **Odds** in the chart-type menu (it is first).
+Calls that likely come true, with how likely, in big letters above the chart: **SHORT 60%**,
+**LONG 58%**, or **NEUTRAL** with the reason. Pick **Odds** in the chart-type menu (it is first).
 
 ![The Odds chart on the desktop: a blue glow around each close, green target boxes and faint red stop boxes, the chance of each call, ticks and crosses where calls ended, and the summary with the call now, the chart's record and chance alone](../docs/odds-chart.png)
 
 A call is one promise, made at a bar's close: **price touches the target before the stop**. The target
-is near (0.3 of a typical day's move from the entry), the stop is farther (0.75 day moves the other way
-with the default tight stop), so most calls are answered within hours. The typical day move is how much the price moved bar to bar over
+is 0.6 of a typical day's move from the entry on 1h bars and longer (0.3 on shorter ones), the stop is
+farther (0.75 day moves the other way with the default tight stop), so most calls are answered within a
+day. The typical day move is how much the price moved bar to bar over
 the last 7 days, scaled to a day.
 
 - **No candles.** Around each close, a glow is as bright as the chance that price touches that level
   within a day. Past the last bar, the glow shows where price can reach next.
 - **Each call**: a green box from its entry to its target, a faint red box to its stop, and its chance
-  (such as **74%**) where it was made. Where it ended: **✓** the target came first, **✗** the stop
+  (such as **60%**) where it was made. Where it ended: **✓** the target came first, **✗** the stop
   came first, **–** neither within 7 days. The call that is still open has its word at the right edge,
-  by its target, such as **SHORT 74%**.
+  by its target, such as **SHORT 60%**.
 - **Tap a chance or a mark** for the call's card: when and where it was made, its target and stop, how
   long it took and what it made after fees and funding. The open call has **Trade this call** (the order
   ticket with the call's own target and stop), and the box above the chart has **Auto-trade** (below).
@@ -100,9 +101,10 @@ the last 7 days, scaled to a day.
 where price sits in its 7-day range, the moves over the last bar, 4 bars and a day, the last bar's volume
 against its average, and the last day's noise against the week's. A model fitted on 2020 to 2023 turns
 them into a chance; a side calls when its chance is in the top tenth of the bars. The model was fitted
-with a stop of 1.5 day moves, and the chance shown is measured again for the stop in use: a closer stop
-is touched more often, so with the tight stop a call shows about 74% where the wide one showed 87% (out
-of sample, SHORT calls came true 72.8% of the time where it said 73.3%). One call is shown at a time,
+with the near target and a stop of 1.5 day moves, and the chance shown is measured again for the target
+and stop in use: a closer stop is touched more often and a farther target less often, so on 1h a call
+shows about 60% where the near target showed 74% and the wide stop 87% (out of sample, SHORT calls given
+58-60% came true 57-64% of the time). One call is shown at a time,
 the chart never looks ahead, and **after a call that lost it rests 48 hours** on that market (the reason
 line says how long is left): broken calls come in runs.
 
@@ -130,9 +132,27 @@ Tight with the rest was ahead in 2020-2023 (+0.018 R) and in each unseen year: 2
 the call, or at break-even) did worse on the unseen years every time. The stop and the rest are the Odds
 trader's settings (**Odds** tab, **How it trades**, **Loss control**) and the chart follows them.
 
-**Be careful.** Most of the hit rate is chance: the target is 2.5 times closer than the tight stop, so a
-call has to come true about 74% of the time just to break even (85% with the wide stop). The edge is
-thin: Bybit fills a take-profit as a market order, which costs about half of it, and a run of broken
+**Why the target is farther (0.13.0).** On 1h bars and longer the target is 0.6 day moves instead of
+0.3: fewer calls come true (61% instead of 75%), but one broken call now costs about 1.4 kept ones
+instead of 2.9. The same 8 coins with the tight stop and the 48 h rest, replayed the way the app runs
+(each month's calls from the year of bars before it):
+
+| Target (1h bars) | Came true | 1 loss costs | 2020-2023 | 2024-2026 | Worst run | Coins ahead |
+|---|---|---|---|---|---|---|
+| Near 0.3 (before 0.13.0) | 75% | 2.7 wins | +0.014 R | +0.016 R | −47 R | 5 of 8 |
+| **Far 0.6 (default)** | 61% | 1.4 wins | **+0.039 R** | **+0.063 R** | −45 R | 5 of 8 |
+
+It was ahead in 2024 (+0.049 R) and 2026 (+0.145 R) and about flat in 2025 (−0.006 R). On 678 Binance
+USDT perpetuals since 2020 (delisted ones included), traded the way the Odds trader runs (the 10 most
+traded at each hour, 3 trades open), it made about 26 R a year in 2024-2026 against 14 R with the near
+target, ahead in every year from 2020 to 2026, with a shorter worst run (24 R against 33 R). It was chosen
+on 2020-2023 alone: farther targets (0.9, 1.2) made more in 2024-2026 but less in 2020-2023. On 15m bars
+it did worse (+0.004 R against +0.019 R a call), so bars shorter than 1h keep the near target.
+
+**Be careful.** Part of the hit rate is chance: with the far target and the tight stop a call has to come
+true about 57% of the time just to break even (74% with the near target, 85% with the near target and the
+wide stop). The edge is thin: Bybit fills a take-profit as a market order, which costs part of it (about
+an eighth on 1h, most of it with the near target), and a run of broken
 calls can wipe out weeks of kept ones. It needs a 15m chart or longer. Nothing promises that the next
 call comes true.
 
@@ -396,7 +416,8 @@ Trader. It uses no AI. **How it trades** (tap it to change) says what it is set 
   **Off**, **24 h**, **48 h** (the default) or **72 h**. With the wide stop one broken call cost about
   five kept ones and on 2024-2026 history the losses ate all the wins; tight with the 48 h rest made a
   loss cost about three kept ones and was ahead in each of those years (the table under the Odds chart
-  above). After a trade loses, its market shows **resting after a loss until …** and gets no new
+  above). Since 0.13.0 the calls on 1h bars and longer aim at a target twice as far (0.6 day moves),
+  where a loss costs about 1.4 kept ones; the note under the stop says what each stop did with it. After a trade loses, its market shows **resting after a loss until …** and gets no new
   trade until then; the log says so too. The Odds chart uses the same stop and rest. The risk setup
   leaves these two alone.
 
@@ -426,11 +447,12 @@ the Auto Trader leaves its trades alone. Changes to its settings apply to the ru
 once. Odds calls are mostly SHORT (LONG switches on only on markets where LONG calls have paid), so
 with the caps on they share one side, and the settings say how many trades fit. On Bybit the
 take-profit fills as a market order, a little dearer than the resting limit order the chart's record
-counts; that costs about half of the thin edge measured with the tight stop (+0.017 R a call on
-2024-2026, mixed per coin). Nothing promises that the next call comes true. An Odds watch started with
+counts; with the far target on 1h that costs about an eighth of the edge (+0.055 R instead of +0.063 R
+a call on 2024-2026, mixed per coin). Nothing promises that the next call comes true. An Odds watch started with
 0.8.0 carries on as the Odds trader. On a VPS the Odds tab needs server 0.9.0 or later (0.9.1 to move
-it there with your setup, 0.11.0 for the loss control; an older one trades with the wide stop and the
-tab says so); it offers the update command when the server is older.
+it there with your setup, 0.11.0 for the loss control, 0.13.0 for the farther target on 1h; an older one
+trades with the wide stop or the near target and the tab says so); it offers the update command when the
+server is older.
 
 ## The Gainers trader
 
@@ -557,7 +579,7 @@ Isolated-margin accounts are read from the USDT balance, the only margin there.
 **When the VPS server is older than the app**, the bar at the top says so, and Settings > Run on my VPS
 shows the command that updates it (`cd candlewick && git pull && sudo sh server/install.sh`), with a
 copy button. Until then, charts the server does not have yet (Compass needs 0.6.0, Odds 0.7.0) say "update VPS" in
-the chart menu instead of switching to another chart, the Odds tab needs 0.9.0, the risk setup 0.10.0 and the Odds loss control 0.11.0. Server 0.9.1 also
+the chart menu instead of switching to another chart, the Odds tab needs 0.9.0, the risk setup 0.10.0, the Odds loss control 0.11.0 and its farther target 0.13.0. Server 0.9.1 also
 takes the Odds trader over when the setup moves there (and hands it back), puts it in the VPS
 notification's status line, and stops it with the notification's **Stop trading on the VPS**.
 

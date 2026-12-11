@@ -3131,7 +3131,7 @@ void Engine::rebuildChart() {
                  {"chanceAll", {{"long", r3(oo.chanceAllLong)}, {"short", r3(oo.chanceAllShort)},
                                 {"racesLong", oo.racesLong}, {"racesShort", oo.racesShort}}},
                  {"verdict", oo.verdict}, {"reason", oo.reason}, {"warm", oo.warmBars},
-                 {"targetMoves", os.targetMoves}, {"stopMoves", os.stopMoves}, {"stopName", odds::stopName(os.stopMoves)},
+                 {"targetMoves", oo.targetMoves}, {"stopMoves", os.stopMoves}, {"stopName", odds::stopName(os.stopMoves)},
                  {"pauseHours", os.pauseHours}, {"restUntil", oo.restUntil}, {"callLong", r3(oo.callLong)},
                  {"callShort", r3(oo.callShort)}, {"taker", os.takerPct}, {"maker", os.makerPct}, {"slip", os.slipPct},
                  {"funding", os.fundingPct8h}, {"maxDays", os.maxDays}, {"minCalls", os.minCalls},

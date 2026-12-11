@@ -101,6 +101,9 @@ class BalanceHelpTest {
         // The Gainers radar and trader came with 0.12.0.
         assertTrue(ServerVersion.older("0.11.0", ServerVersion.GAINERS))
         assertTrue(!ServerVersion.older("0.12.0", ServerVersion.GAINERS))
+        // The far Odds target on 1h bars and longer came with 0.13.0.
+        assertTrue(ServerVersion.older("0.12.0", ServerVersion.ODDS_TARGET))
+        assertTrue(!ServerVersion.older("0.13.0", ServerVersion.ODDS_TARGET))
     }
 
     @Test

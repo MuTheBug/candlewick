@@ -112,6 +112,8 @@ public:
     double atr(int period, size_t bar);
     // The typical day move at a bar as a fraction of the price (the Odds chart's unit), NaN warming up.
     double dayMove(size_t bar);
+    // The Odds chart's target for these bars, in day moves (far on 1h bars and longer, near below).
+    double oddsTarget();
     const std::vector<Candle>& candles() const { return c_; }
     // Forget operand shortcuts (operands of a finished strategy may be freed).
     void resetShortcuts() { shortcut_.clear(); }
@@ -124,6 +126,7 @@ private:
     const std::vector<size_t>* map_ = nullptr;
     std::vector<double> realAtr_;
     std::vector<double> dayMove_;
+    double oddsTarget_ = -1;
     std::map<std::string, ind::Output> cache_;
     std::unordered_map<const Operand*, const ind::OutLine*> shortcut_;  // per-strategy lookup cache
 };

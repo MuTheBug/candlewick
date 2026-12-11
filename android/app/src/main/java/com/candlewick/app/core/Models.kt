@@ -31,7 +31,7 @@ enum class ChartType(val id: Int, val label: String, val hint: String) {
         "every time scale at once, from minutes to months"),
     Compass(13, "Compass", "LONG, SHORT or NEUTRAL and what its calls made: a pearl at every close in the color of the " +
         "call. A side only calls while its own past calls on this market paid"),
-    Odds(14, "Odds", "Calls made at a close that are very likely to come true: price touches a near target before a far " +
+    Odds(14, "Odds", "Calls made at a close that are likely to come true: price touches a target before a farther " +
         "stop. No candles: a glow shows where price can reach within a day, each call shows its chance, and a tick or a " +
         "cross shows how it ended");
 

@@ -819,7 +819,8 @@ std::vector<IndicatorDef> buildRegistry() {
                  }});
     r.push_back({"odds", "Odds chances",
                  "The chance (%) that a LONG or a SHORT call made at this bar's close comes true: price touches a target "
-                 "0.3 typical day moves away before a stop 0.75 day moves the other way. A side calls above its line "
+                 "0.6 typical day moves away on 1h bars and longer (0.3 on shorter ones) before a stop 0.75 day moves the "
+                 "other way. A side calls above its line "
                  "(the most likely tenth of 2020-2023), only while its own paper record on these bars allows it (SHORT on "
                  "and LONG off until 30 answered calls say otherwise), one call at a time, and none for 48 hours after a "
                  "call that lost. Call is +1 or -1 at the bar a call is made, 0 elsewhere.",

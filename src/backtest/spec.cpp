@@ -292,7 +292,11 @@ std::string describe(const Spec& s, bool withRisk) {
         case TargetRule::Type::R: out += num(s.target.value) + " times the stop distance"; break;
         case TargetRule::Type::Atr: out += num(s.target.value) + " x ATR(" + std::to_string(s.target.period) + ")"; break;
         case TargetRule::Type::Percent: out += num(s.target.value) + "% from the entry"; break;
-        case TargetRule::Type::Move: out += numShort(s.target.value) + " typical day moves from the entry"; break;
+        case TargetRule::Type::Move:
+            out += s.target.value > 0 ? numShort(s.target.value) + " typical day moves from the entry"
+                                      : std::string("the Odds chart's target (0.6 typical day moves from the entry on 1h bars and "
+                                                    "longer, 0.3 on shorter ones)");
+            break;
     }
     out += ".\n";
     if (!s.exitLong.empty()) out += "Close a long early when " + groupText(s.exitLong) + ".\n";

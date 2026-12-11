@@ -2578,7 +2578,8 @@ TEST(odds_calls_are_answered_by_the_first_touch) {
         st.callLong = st.callShort = 0.80;   // plenty of calls on a random walk
         st.longPrior = st.shortPrior = true;
         st.minCalls = 1000000;                // and no gating
-        st.stopMoves = odds::kStopWide;       // the wide stop, whose chances are the model's own
+        st.stopMoves = odds::kStopWide;       // the wide stop and the near target, whose chances are the model's own
+        st.targetMoves = odds::kTargetNear;
         st.pauseHours = 0;                    // and no rest after a loss
         auto o = odds::compute(c, 3600, st);
         CHECK(o.calls.size() > 50);
@@ -2712,29 +2713,44 @@ TEST(odds_never_looks_ahead) {
 }
 
 TEST(odds_chances_are_measured_for_the_stop) {
-    // The wide stop is what the model was fitted on: its chances are the model's own.
+    // The near target with the wide stop is what the model was fitted on: its chances are the model's own.
     for (double m : {0.5, 0.7, 0.85, 0.95}) {
-        CHECK_NEAR(odds::keptChance(1, m, odds::kStopWide), m, 1e-12);
-        CHECK_NEAR(odds::keptChance(-1, m, odds::kStopWide), m, 1e-12);
+        CHECK_NEAR(odds::keptChance(1, m, odds::kStopWide, odds::kTargetNear), m, 1e-12);
+        CHECK_NEAR(odds::keptChance(-1, m, odds::kStopWide, odds::kTargetNear), m, 1e-12);
     }
     // A closer stop is touched more often: the same call comes true less often, and more so the closer it is.
     for (int side : {1, -1}) {
         for (double m : {0.8, 0.85, 0.9}) {
-            const double t = odds::keptChance(side, m, odds::kStopTight);
-            const double md = odds::keptChance(side, m, odds::kStopMedium);
+            const double t = odds::keptChance(side, m, odds::kStopTight, odds::kTargetNear);
+            const double md = odds::keptChance(side, m, odds::kStopMedium, odds::kTargetNear);
             CHECK(t < md && md < m);
             CHECK(t > 0.6 && t < 0.8);  // about 3 in 4 at the call thresholds
-            CHECK(odds::keptChance(side, m, 0.9) > t && odds::keptChance(side, m, 0.9) < md);  // between the fits
+            CHECK(odds::keptChance(side, m, 0.9, odds::kTargetNear) > t && odds::keptChance(side, m, 0.9, odds::kTargetNear) < md);  // between the fits
         }
         // A likelier call stays likelier.
-        CHECK(odds::keptChance(side, 0.9, odds::kStopTight) > odds::keptChance(side, 0.85, odds::kStopTight));
+        CHECK(odds::keptChance(side, 0.9, odds::kStopTight, odds::kTargetNear) > odds::keptChance(side, 0.85, odds::kStopTight, odds::kTargetNear));
         // Out of range stops take the nearest fit.
-        CHECK_NEAR(odds::keptChance(side, 0.87, 0.5), odds::keptChance(side, 0.87, odds::kStopTight), 1e-12);
-        CHECK_NEAR(odds::keptChance(side, 0.87, 3.0), 0.87, 1e-12);
+        CHECK_NEAR(odds::keptChance(side, 0.87, 0.5, odds::kTargetNear), odds::keptChance(side, 0.87, odds::kStopTight, odds::kTargetNear), 1e-12);
+        CHECK_NEAR(odds::keptChance(side, 0.87, 3.0, odds::kTargetNear), 0.87, 1e-12);
     }
     // Out of sample (2024-2026, 8 coins, 1h) SHORT calls at the tight stop came true 72.8% of the time
     // when this said 73.3%; at the default threshold it says about that.
-    CHECK_NEAR(odds::keptChance(-1, 0.872, odds::kStopTight), 0.74, 0.02);
+    CHECK_NEAR(odds::keptChance(-1, 0.872, odds::kStopTight, odds::kTargetNear), 0.74, 0.02);
+    // The far target (1h bars and longer) is reached less often than the near one, with any stop, and a target
+    // between them gets a chance between theirs.
+    for (int side : {1, -1})
+        for (double st : {odds::kStopTight, odds::kStopMedium, odds::kStopWide})
+            for (double m : {0.8, 0.85, 0.9}) {
+                const double near = odds::keptChance(side, m, st, odds::kTargetNear), far = odds::keptChance(side, m, st, odds::kTargetFar);
+                CHECK(far < near && far > 0.45);
+                const double mid = odds::keptChance(side, m, st, 0.45);
+                CHECK(mid < near && mid > far);
+                CHECK(odds::keptChance(side, m + 0.05, st, odds::kTargetFar) > far);  // still likelier for likelier calls
+                CHECK_NEAR(odds::keptChance(side, m, st, 2.0), far, 1e-12);  // beyond the fits: the nearest
+            }
+    // Out of sample (2024-2026, 8 coins, 1h) SHORT calls with the far target and tight stop given 58-60% came
+    // true 57-64% of the time; at the default threshold it says about 60%.
+    CHECK_NEAR(odds::keptChance(-1, 0.872, odds::kStopTight, odds::kTargetFar), 0.60, 0.02);
     CHECK(odds::stopName(odds::kStopTight) == "tight");
     CHECK(odds::stopName(odds::kStopMedium) == "medium");
     CHECK(odds::stopName(odds::kStopWide) == "wide");
@@ -2743,29 +2759,31 @@ TEST(odds_chances_are_measured_for_the_stop) {
 TEST(odds_tight_stop_and_rest_after_a_loss) {
     for (unsigned seed : {1u, 2u, 5u}) {
         auto c = oddsBars(4000, seed, 0.008);
-        odds::Settings st;  // the defaults: stop 0.75 day moves, 48 h rest after a loss
+        odds::Settings st;  // the defaults: stop 0.75 day moves, 48 h rest after a loss, the target by the timeframe
         CHECK_NEAR(st.stopMoves, 0.75, 1e-12);
+        CHECK(st.targetMoves == 0);
         CHECK_NEAR(st.pauseHours, 48, 1e-12);
         st.callLong = st.callShort = 0.80;
         st.longPrior = st.shortPrior = true;
         st.minCalls = 1000000;
         auto o = odds::compute(c, 3600, st);
         CHECK(o.calls.size() > 50);
-        CHECK_NEAR(o.callLong, odds::keptChance(1, 0.80, 0.75), 1e-12);
-        CHECK_NEAR(o.callShort, odds::keptChance(-1, 0.80, 0.75), 1e-12);
+        CHECK_NEAR(o.targetMoves, odds::kTargetFar, 1e-12);  // 1h bars: the far target
+        CHECK_NEAR(o.callLong, odds::keptChance(1, 0.80, 0.75, odds::kTargetFar), 1e-12);
+        CHECK_NEAR(o.callShort, odds::keptChance(-1, 0.80, 0.75, odds::kTargetFar), 1e-12);
         const odds::Call* prev = nullptr;
         int rests = 0, losses = 0;
         for (const auto& k : o.calls) {
             const double m = o.move[k.start];
             CHECK(k.model >= 0.80);
-            CHECK_NEAR(k.chance, odds::keptChance(k.side, k.model, 0.75), 1e-12);
+            CHECK_NEAR(k.chance, odds::keptChance(k.side, k.model, 0.75, odds::kTargetFar), 1e-12);
             CHECK(k.chance < k.model);
             CHECK_NEAR(k.stop, k.entry * std::exp(-k.side * 0.75 * m), 1e-6 * k.entry);
-            CHECK_NEAR(k.target, k.entry * std::exp(k.side * 0.3 * m), 1e-6 * k.entry);
-            // A broken call now costs a few kept ones, not five.
+            CHECK_NEAR(k.target, k.entry * std::exp(k.side * 0.6 * m), 1e-6 * k.entry);
+            // A broken call costs a little more than a kept one earns, not five kept ones.
             if (k.result < 0) {
                 ++losses;
-                CHECK(k.pnlPct < -2 * 0.3 * m * 100 && k.pnlPct > -0.75 * m * 100 - 0.5);
+                CHECK(k.pnlPct < -0.6 * m * 100 && k.pnlPct > -0.75 * m * 100 - 0.5);
             }
             if (!k.shown) continue;
             // After a shown call that lost, no shown call for 48 bars.
@@ -2798,6 +2816,41 @@ TEST(odds_tight_stop_and_rest_after_a_loss) {
     }
 }
 
+
+TEST(odds_target_follows_the_timeframe) {
+    // Far on 1h bars and longer, near below: on 15m the far target did worse on 2024-2026.
+    CHECK(odds::targetFor(900) == odds::kTargetNear && odds::targetFor(1800) == odds::kTargetNear);
+    CHECK(odds::targetFor(3600) == odds::kTargetFar && odds::targetFor(14400) == odds::kTargetFar);
+    CHECK(odds::targetFor(86400) == odds::kTargetFar);
+    auto c = oddsBars(4000, 3, 0.008);
+    odds::Settings st;
+    st.callLong = st.callShort = 0.80;
+    st.longPrior = st.shortPrior = true;
+    st.minCalls = 1000000;
+    for (double bar : {900.0, 3600.0}) {
+        auto o = odds::compute(c, bar, st);
+        const double tg = odds::targetFor(bar);
+        CHECK_NEAR(o.targetMoves, tg, 1e-12);
+        CHECK(o.calls.size() > 20);
+        for (const auto& k : o.calls) {
+            CHECK_NEAR(k.target, k.entry * std::exp(k.side * tg * o.move[k.start]), 1e-6 * k.entry);
+            CHECK_NEAR(k.chance, odds::keptChance(k.side, k.model, st.stopMoves, tg), 1e-12);
+        }
+    }
+    // A target set by hand is used as it is.
+    st.targetMoves = 0.45;
+    auto o = odds::compute(c, 3600, st);
+    CHECK_NEAR(o.targetMoves, 0.45, 1e-12);
+    for (const auto& k : o.calls) CHECK_NEAR(k.target, k.entry * std::exp(k.side * 0.45 * o.move[k.start]), 1e-6 * k.entry);
+    // The farther target is answered later and kept less often than the near one on the same bars.
+    st.targetMoves = odds::kTargetNear;
+    auto n = odds::compute(c, 3600, st);
+    st.targetMoves = odds::kTargetFar;
+    auto f = odds::compute(c, 3600, st);
+    auto rate = [](const odds::Record& r) { return r.calls ? static_cast<double>(r.kept) / r.calls : 0.0; };
+    CHECK(rate(f.shorts) < rate(n.shorts) && rate(f.longs) < rate(n.longs));
+    CHECK(f.chanceAllShort < n.chanceAllShort && f.chanceAllLong < n.chanceAllLong);
+}
 TEST(odds_indicator_and_strategy_levels) {
     auto c = oddsBars(2500, 8, 0.008);
     const auto* def = ind::find("odds");
@@ -2821,29 +2874,45 @@ TEST(odds_indicator_and_strategy_levels) {
     if (!sp) return;
     CHECK(sp->stop.type == bt::StopRule::Type::Move && sp->target.type == bt::TargetRule::Type::Move);
     CHECK_NEAR(sp->stop.value, odds::kStopTight, 1e-12);
-    CHECK_NEAR(sp->target.value, 0.3, 1e-12);
+    CHECK_NEAR(sp->target.value, 0, 1e-12);  // 0 day moves: the chart's own target for the bars
     bt::Evaluator ev(c);
     const auto moves = odds::dayMoves(c);
     const size_t i = 2000;
     double st = 0, tg = 0;
+    CHECK_NEAR(ev.oddsTarget(), odds::kTargetFar, 1e-12);  // 1h bars: the far target
     CHECK(bt::tradeLevels(*sp, ev, i, true, 100.0, &st, &tg));
     CHECK_NEAR(st, 100.0 * std::exp(-0.75 * moves[i]), 1e-9);
-    CHECK_NEAR(tg, 100.0 * std::exp(0.3 * moves[i]), 1e-9);
+    CHECK_NEAR(tg, 100.0 * std::exp(0.6 * moves[i]), 1e-9);
     CHECK(bt::tradeLevels(*sp, ev, i, false, 100.0, &st, &tg));
     CHECK_NEAR(st, 100.0 * std::exp(0.75 * moves[i]), 1e-9);
-    CHECK_NEAR(tg, 100.0 * std::exp(-0.3 * moves[i]), 1e-9);
+    CHECK_NEAR(tg, 100.0 * std::exp(-0.6 * moves[i]), 1e-9);
     CHECK(!bt::tradeLevels(*sp, ev, 10, true, 100.0, &st, &tg));  // no day move yet: no trade
+    {
+        // The same bars every 15 minutes: the near target, as the chart uses there.
+        auto q = c;
+        for (size_t k = 0; k < q.size(); ++k) q[k].t = q[0].t + static_cast<double>(k) * 900;
+        bt::Evaluator eq(q);
+        CHECK_NEAR(eq.oddsTarget(), odds::kTargetNear, 1e-12);
+        const auto mq = odds::dayMoves(q);
+        CHECK(bt::tradeLevels(*sp, eq, i, true, 100.0, &st, &tg));
+        CHECK_NEAR(tg, 100.0 * std::exp(0.3 * mq[i]), 1e-9);
+        // A target set in day moves is used as it is.
+        bt::Spec fixed = *sp;
+        fixed.target.value = 0.45;
+        CHECK(bt::tradeLevels(fixed, ev, i, true, 100.0, &st, &tg));
+        CHECK_NEAR(tg, 100.0 * std::exp(0.45 * moves[i]), 1e-9);
+    }
     // "move" survives the strategy's JSON and reads in plain words.
     std::string err;
     auto back = bt::parseSpec(bt::toJson(*sp), &err);
     CHECK(back.has_value());
     if (back) {
         CHECK(back->stop.type == bt::StopRule::Type::Move && back->target.type == bt::TargetRule::Type::Move);
-        CHECK_NEAR(back->target.value, 0.3, 1e-12);
+        CHECK_NEAR(back->target.value, 0, 1e-12);
     }
     const std::string words = bt::describe(*sp, false);
     CHECK(words.find("0.75 typical day moves") != std::string::npos);
-    CHECK(words.find("0.3 typical day moves") != std::string::npos);
+    CHECK(words.find("the Odds chart's target (0.6 typical day moves") != std::string::npos);
 }
 
 // ---- The Odds watch ------------------------------------------------------------------------

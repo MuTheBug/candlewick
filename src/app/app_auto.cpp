@@ -264,9 +264,10 @@ void App::drawAutoWindow() {
         ImGui::SameLine();
         ImGui::Checkbox("Odds calls", &a.searchOdds);
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Also try the Odds chart's calls as a strategy: in at each call with its target (0.3 typical\n"
-                              "day moves) and stop (0.75 day moves), resting 48 h after a loss. About 3 in 4 come true,\n"
-                              "and a broken one costs about three kept ones: it pays only where more come true than that.");
+            ImGui::SetTooltip("Also try the Odds chart's calls as a strategy: in at each call with its target (0.6 typical\n"
+                              "day moves on 1h bars and longer, 0.3 on shorter ones) and stop (0.75 day moves), resting 48 h\n"
+                              "after a loss. On 1h about 3 in 5 come true and a broken one costs about 1.4 kept ones: it\n"
+                              "pays only where more come true than that.");
         ImGui::SameLine();
         ImGui::TextDisabled("(?)");
         if (ImGui::IsItemHovered())
@@ -729,17 +730,22 @@ void App::drawOddsWatch() {
     ImGui::SameLine();
     ImGui::TextDisabled("(?)");
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Day moves: a typical day's move of the market. The target stays 0.3 of one.\n"
-                          "With the wide stop (1.5) a broken call cost about five kept ones, and in 2024-2026 the\n"
-                          "losses ate all the wins (8 coins, 1h: -0.01 R a call, worst run -80 R).\n"
-                          "Tight (0.75) with a 48 h rest: a loss costs about three wins, it was ahead in 2020-2023\n"
-                          "and in each of 2024, 2025 and 2026 (+0.017 R a call, worst run -38 R). Fewer calls come\n"
-                          "true (about 3 in 4), so the chances shown are lower; they are measured for the stop in use.\n"
+        ImGui::SetTooltip("Day moves: a typical day's move of the market. The target is 0.6 of one on 1h bars and\n"
+                          "longer and 0.3 on shorter ones (0.3 everywhere before 0.13.0).\n"
+                          "With the near target and the wide stop (1.5) a broken call cost about five kept ones, and in\n"
+                          "2024-2026 the losses ate all the wins (8 coins, 1h: -0.01 R a call, worst run -80 R).\n"
+                          "Tight (0.75) with a 48 h rest and the far target: about 3 in 5 come true and a loss costs\n"
+                          "about 1.4 wins. Replayed as it runs on 8 coins, 1h: +0.039 R a call in 2020-2023 and +0.063 R\n"
+                          "in 2024-2026 (the near target: +0.014 R and +0.016 R), worst run -45 R. The chances shown are\n"
+                          "measured for the target and stop in use.\n"
                           "The rest: broken calls come in runs, so after one a market gets no new trade for a while.\n"
-                          "Thin edge: a take-profit filled as a market order costs about half of it.");
+                          "A take-profit filled as a market order costs some of it (+0.055 R a call in 2024-2026).");
+    const bool farTarget = odds::targetFor(kTimeframes[static_cast<size_t>(std::clamp(w.tfIndex, 0, 12))].seconds) == odds::kTargetFar;
     if (w.stopMoves > odds::kStopMedium + 1e-6)
-        wrappedColored(warn, "Wide stop: one broken call costs about five kept ones. It lost money on 2024-2026 history; "
-                             "Tight with a 48 h rest held up better.");
+        wrappedColored(warn, farTarget ? "Wide stop: one broken call costs about 2.6 kept ones. On 1h history it made less than Tight "
+                                         "with a 48 h rest (+0.039 R a call against +0.063 R in 2024-2026)."
+                                       : "Wide stop: one broken call costs about five kept ones. It lost money on 2024-2026 history; "
+                                         "Tight with a 48 h rest held up better.");
     else if (w.pauseHours <= 0)
         wrappedColored(warn, "No rest after a loss: broken calls come in runs, and the rest kept the worst runs shorter.");
     w.stopMoves = std::clamp(w.stopMoves, odds::kStopTight, odds::kStopWide);

@@ -261,13 +261,14 @@ std::vector<Spec> libraryStrategies() {
         out.push_back(s);
     }
     // 18. Odds calls: at the bar the Odds chart makes a call, in on its side with its
-    // target (0.3 typical day moves) and stop (0.75 day moves), out at either. SHORT
-    // calls only, unless LONG calls have paid on these bars; none for 48 hours after a
-    // call that lost (the chart rests).
+    // target (0.6 typical day moves on 1h bars and longer, 0.3 on shorter ones: a target
+    // of 0 day moves means the chart's own) and stop (0.75 day moves), out at either.
+    // SHORT calls only, unless LONG calls have paid on these bars; none for 48 hours
+    // after a call that lost (the chart rests).
     {
         Spec s = base(kOddsStrategy, 2.0, 0);
         s.stop = {StopRule::Type::Move, odds::kStopTight, 14};
-        s.target = {TargetRule::Type::Move, 0.3, 14};
+        s.target = {TargetRule::Type::Move, 0, 14};
         Operand call = I("odds", {}, 2);
         s.entryLong = all({C(call, Op::Gt, V(0.5))});
         s.entryShort = all({C(call, Op::Lt, V(-0.5))});

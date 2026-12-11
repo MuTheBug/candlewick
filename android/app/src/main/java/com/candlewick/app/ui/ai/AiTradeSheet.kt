@@ -160,8 +160,9 @@ fun AiTradeSheet(index: Int, state: AppState, beforeTrading: (() -> Unit) -> Uni
                 if (j.optString("chart") == "Compass") Text("It holds each call until the trend fades, days to weeks: few trades, " +
                     "mostly small losses and a few big wins. The stop is a wide safety net (8 ATR).", color = Palette.Dim,
                     style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
-                if (j.optString("chart") == "Odds") Text("Each call aims at a near target with a farther stop: most come true " +
-                    "within hours, and one broken call costs about three kept ones (tight stop). It needs about 3 in 4 right to break even.",
+                if (j.optString("chart") == "Odds") Text("Each call aims at a target nearer than its stop (0.6 day moves on 1h " +
+                    "bars and longer, 0.3 on shorter ones, stop 0.75): on 1h about 3 in 5 come true and one broken call costs about " +
+                    "1.4 kept ones, so it needs about 57% right to break even (74% on shorter bars).",
                     color = Palette.Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
                 val notes = j.optString("notes")
                 if (notes.isNotBlank()) {
