@@ -61,6 +61,7 @@ void App::shutdown() {
     stopAuto("app closing");
     stopOdds("app closing");
     stopGainers("app closing");
+    stopEcho("app closing");
     saveConfig(cfg_);
     saveKeys(keys_, rememberKeys_);
 }
@@ -126,6 +127,8 @@ void App::switchEnv(TradeEnv env) {
     stopAuto("trading environment changed");
     stopOdds("trading environment changed");
     stopGainers("trading environment changed");
+    stopEcho("trading environment changed");
+    echoLast_.reset();
     cfg_.env = env;
     if (env == TradeEnv::Paper) {
         broker_ = paper_;
@@ -190,7 +193,17 @@ void App::openTradeChart(const std::string& symbol) {
     if (gainers_)
         for (const auto& s : gainers_->status().slots)
             if (s.symbol == symbol && s.open.active) gainersSlot = true;
-    if (gainersSlot) {
+    bool echoHolds = false;
+    if (echo_)
+        for (const auto& h : echo_->status().holdings)
+            if (h.symbol == symbol && h.qty != 0) echoHolds = true;
+    if (echoHolds) {
+        tf = 10;  // it trades daily closes
+        static const ChartType candleStyles[] = {ChartType::Candles, ChartType::HollowCandles, ChartType::Bars,
+                                                 ChartType::Line, ChartType::StepLine, ChartType::Area, ChartType::Baseline};
+        if (std::find(std::begin(candleStyles), std::end(candleStyles), ch.type) == std::end(candleStyles)) ch.type = ChartType::Candles;
+        logInfo(symbol + ": chart as the Echo trader trades it (1D, echobot trend book)");
+    } else if (gainersSlot) {
         tf = 5;
         ch.type = ChartType::Candles;
         if (std::none_of(ch.indicators.begin(), ch.indicators.end(), [](const ind::Instance& i) { return i.id == "gainers"; }))
@@ -720,7 +733,8 @@ void App::drawToolbar() {
     ImGui::PopStyleColor();
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Backtest strategies on this market, let the AI propose better ones, and trade the best");
-    bool autoOn = (auto_ && auto_->running()) || (odds_ && odds_->running()) || (gainers_ && gainers_->running());
+    bool autoOn = (auto_ && auto_->running()) || (odds_ && odds_->running()) || (gainers_ && gainers_->running()) ||
+                  (echo_ && echo_->running());
     const char* autoLabel = autoOn ? "Auto Trader (running)" : "Auto Trader";
     flow(buttonW(autoLabel), st.ItemSpacing.x);
     ImGui::PushStyleColor(ImGuiCol_Button, theme::v4(autoOn ? IM_COL32(40, 120, 90, 255) : IM_COL32(60, 70, 120, 255)));
@@ -1307,6 +1321,10 @@ void App::drawModals() {
         ImGui::OpenPopup("Start the Gainers trader with REAL money?");
         armGainersOpen_ = false;
     }
+    if (armEchoOpen_) {
+        ImGui::OpenPopup("Start the Echo trader with REAL money?");
+        armEchoOpen_ = false;
+    }
     if (confirmOrderOpen_) {
         ImGui::OpenPopup("Confirm LIVE order");
         confirmOrderOpen_ = false;
@@ -1467,6 +1485,29 @@ void App::drawModals() {
         }
         if (ImGui::Button("Start the Gainers trader with real money", ImVec2(320, 0))) {
             startGainersWatch();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Start the Echo trader with REAL money?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        const auto& e = cfg_.echo;
+        ImGui::TextColored(theme::v4(theme::kDown), "The Echo trader will trade your LIVE account by itself.");
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 34);
+        ImGui::TextWrapped(
+            "It opens long and short positions on up to %d coins at once, up to %s times its budget in total, with no stops, and moves "
+            "them once a day. In echobot's replay it fell 54%% from a high in 2025-26 and lost 63%% in one day in March 2020. Only "
+            "risk money you can afford to lose.",
+            e.topN, fmt(e.maxGross, 0).c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::BulletText("budget %s USDT; it sizes on that plus what it made or lost", fmt(e.budget, 2).c_str());
+        ImGui::BulletText("%s%% target volatility, rebalanced every day at 00:%02d UTC, leverage %dx on its markets",
+                          fmt(e.targetVol * 100, 0).c_str(), e.rebalanceMinute, e.leverage);
+        if (ImGui::Button("Start the Echo trader with real money", ImVec2(320, 0))) {
+            startEcho();
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();

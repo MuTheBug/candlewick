@@ -34,7 +34,7 @@ CORE_SRC := \
 	src/ai/claude_cli.cpp src/ai/api_client.cpp src/ai/prompt.cpp src/ai/autopilot.cpp src/ai/strategy.cpp \
 	src/market/market_data.cpp src/app/config.cpp \
 	src/backtest/bars.cpp src/backtest/spec.cpp src/backtest/engine.cpp src/backtest/library.cpp src/backtest/lab.cpp src/backtest/lab_store.cpp src/backtest/runner.cpp src/backtest/scanner.cpp \
-	src/news/news.cpp src/auto/auto_trader.cpp src/auto/odds_watch.cpp src/auto/watchdog.cpp src/notify/notifier.cpp src/notify/feed.cpp
+	src/news/news.cpp src/auto/auto_trader.cpp src/auto/odds_watch.cpp src/auto/watchdog.cpp src/auto/echo.cpp src/auto/echo_trader.cpp src/notify/notifier.cpp src/notify/feed.cpp
 
 # The VPS server: the Android app's engine behind HTTPS.
 SERVER_SRC := src/engine/engine.cpp src/server/identity.cpp src/server/https.cpp src/server/frame_delta.cpp \

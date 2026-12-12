@@ -131,6 +131,7 @@ void Engine::init(const std::string& filesDir, const std::string& platform) {
     resumeIfWanted();
     resumeOddsIfWanted(legacyWatch);
     resumeGainersIfWanted();
+    resumeEchoIfWanted();
     th_ = std::thread([this] { loop(); });
 }
 
@@ -158,6 +159,11 @@ void Engine::shutdown() {
             gainersLast_ = gainers_->status();
             gainers_->stop(false);
             gainers_.reset();
+        }
+        if (echo_) {
+            echoLast_ = echo_->status();
+            echo_->stop(false);
+            echo_.reset();
         }
         runner_.stop(appWord() + " stopped");
         saveConfig(cfg_);
@@ -265,6 +271,8 @@ void Engine::switchEnv(TradeEnv env) {
     stopAuto("trading environment changed");
     stopOdds("trading environment changed");
     stopGainers("trading environment changed");
+    stopEcho("trading environment changed");
+    echoLast_.reset();
     cfg_.env = env;
     if (env == TradeEnv::Paper) {
         broker_ = paper_;
@@ -324,7 +332,18 @@ json Engine::openTradeChart(const std::string& symbolIn) {
     const AutoSlot* autoSlot = findSlot(autoSt);
     // A trade open in one wins over a market only watched in the other.
     if (oddsSlot && autoSlot && autoSlot->open.active && !oddsSlot->open.active) oddsSlot = nullptr;
-    if (gainersSlot) {
+    std::optional<EchoStatus> echoSt = echo_ ? std::optional<EchoStatus>(echo_->status()) : echoLast_;
+    const bool echoHolds = echoSt && std::any_of(echoSt->holdings.begin(), echoSt->holdings.end(),
+                                                 [&](const EchoHolding& h) { return h.symbol == symbol && h.qty != 0; });
+    if (echoHolds) {
+        // The Echo trader's position: its daily candles (it trades daily closes).
+        tc.role = "Echo trader";
+        tc.name = "echobot trend book";
+        tc.tfIndex = 10;
+        static const ChartType candleStyles[] = {ChartType::Candles, ChartType::HollowCandles, ChartType::Bars,
+                                                 ChartType::Line, ChartType::StepLine, ChartType::Area, ChartType::Baseline};
+        if (std::find(std::begin(candleStyles), std::end(candleStyles), ch.type) == std::end(candleStyles)) ch.type = ChartType::Candles;
+    } else if (gainersSlot) {
         tc.role = "Gainers trader";
         tc.name = "Gainers radar";
         tc.tfIndex = 5;
@@ -486,6 +505,19 @@ void Engine::periodic() {
         logWarn("the Gainers trader had stopped; restarting it (it stays on until you stop it)");
         startGainers();
     }
+    if (echo_ && !echo_->running() && echo_->finished()) {
+        // It closed its positions as asked and stopped.
+        echoLast_ = echo_->status();
+        echo_.reset();
+        forgetEchoKeepRunning();
+        claimSaved(TraderRole::Auto);
+        notice("The Echo trader closed its positions and stopped");
+    }
+    if (echoKeepRunning_ && !quit_ && (!echo_ || !echo_->running()) && now - lastEchoRestart_ > 60.0) {
+        lastEchoRestart_ = now;
+        logWarn("the Echo trader had stopped; restarting it (it stays on until you stop it)");
+        startEcho();
+    }
     if (broker_->env() != TradeEnv::Paper && now - lastRefresh_ > 3.0) requestRefresh();
     if (now - lastSave_ > 5.0) {
         lastSave_ = now;
@@ -511,6 +543,7 @@ namespace {
 std::string keepRunningPath() { return dataDir() + "/keep_running.json"; }
 std::string oddsKeepRunningPath() { return dataDir() + "/odds_keep_running.json"; }
 std::string gainersKeepRunningPath() { return dataDir() + "/gainers_keep_running.json"; }
+std::string echoKeepRunningPath() { return dataDir() + "/echo_keep_running.json"; }
 }  // namespace
 
 void Engine::claimSaved(TraderRole except) {
@@ -520,6 +553,58 @@ void Engine::claimSaved(TraderRole except) {
         claims_->set(TraderRole::Odds, AutoTrader::savedOpenSymbols(cfg_.env, TraderRole::Odds));
     if (except != TraderRole::Gainers && (!gainers_ || !gainers_->running()))
         claims_->set(TraderRole::Gainers, AutoTrader::savedOpenSymbols(cfg_.env, TraderRole::Gainers));
+    if (except != TraderRole::Echo && (!echo_ || !echo_->running()))
+        claims_->set(TraderRole::Echo, EchoTrader::savedOpenSymbols(cfg_.env));
+}
+
+void Engine::stopEcho(const std::string& reason) {
+    if (!echo_) return;
+    if (echo_->running() && !reason.empty()) logInfo("Echo trader stopped: " + reason);
+    echoLast_ = echo_->status();
+    echo_->stop();
+    echo_.reset();
+}
+
+void Engine::startEcho() {
+    stopEcho("");
+    claimSaved(TraderRole::Echo);
+    echo_ = std::make_unique<EchoTrader>(broker_, bybit::endpointsFor(cfg_.env).marketRest, cfg_, claims_);
+    echo_->start();
+    echoLast_.reset();
+    // Survives the app being closed, killed or the phone restarting, until you stop it.
+    writeFile(echoKeepRunningPath(), json{{"env", static_cast<int>(cfg_.env)}, {"since", nowSeconds()}}.dump());
+    echoKeepRunning_ = true;
+    logInfo(std::string("Echo trader started on ") + envLabel(cfg_.env));
+}
+
+void Engine::forgetEchoKeepRunning() {
+    std::remove(echoKeepRunningPath().c_str());
+    echoKeepRunning_ = false;
+}
+
+void Engine::resumeEchoIfWanted() {
+    auto text = readFile(echoKeepRunningPath());
+    if (!text) return;
+    TradeEnv env = cfg_.env;
+    try {
+        env = static_cast<TradeEnv>(std::clamp(json::parse(*text).value("env", 0), 0, 3));
+    } catch (...) {
+        forgetEchoKeepRunning();
+        return;
+    }
+    if (env != cfg_.env) {
+        if (keepRunning_ || oddsKeepRunning_ || gainersKeepRunning_) {
+            // The traders share the account in use: the one that came back first keeps it.
+            logWarn(std::string("the Echo trader ran on ") + envLabel(env) + " and another trader on " + envLabel(cfg_.env) +
+                    "; the Echo trader stays off (start it again on this account)");
+            forgetEchoKeepRunning();
+            return;
+        }
+        switchEnv(env);
+    }
+    startEcho();
+    logWarn(std::string("the Echo trader resumed after ") + appWord() + " restarted (" + envLabel(env) + ")");
+    feed::publish(1, std::string("[") + envLabel(env) + "] Echo trader resumed after " + appWord() + " restarted");
 }
 
 void Engine::stopGainers(const std::string& reason) {
@@ -1152,6 +1237,190 @@ json Engine::gainersStopNow() {
     return {{"ok", true}};
 }
 
+void Engine::setEchoSettings(const json& a) {
+    auto& e = cfg_.echo;
+    const EchoSettings was = e;
+    if (a.contains("echoBudget") && a["echoBudget"].is_number()) e.budget = std::clamp(a["echoBudget"].get<double>(), 10.0, 1e9);
+    if (e == was) return;
+    saveConfig(cfg_);
+    savedConfig_ = serializeConfig(cfg_);
+    // A running Echo trader takes a new budget at once (its positions follow at the next rebalance).
+    if (echo_ && echo_->running()) echo_->setSettings(e);
+}
+
+json Engine::echoStart(const json& j) {
+    setEchoSettings(j);
+    auto& e = cfg_.echo;
+    const bool wasRunning = echo_ && echo_->running();
+    e.on = true;
+    saveConfig(cfg_);
+    savedConfig_ = serializeConfig(cfg_);
+    if (wasRunning) return {{"ok", true}};
+    startEcho();
+    notice("The Echo trader trades echobot's daily trend book with a budget of " + fmt(e.budget, 2) + " USDT on " + envLabel(cfg_.env) +
+           ": it rebalances now, then every day at 00:05 UTC.");
+    return {{"ok", true}};
+}
+
+json Engine::echoStop() {
+    auto& e = cfg_.echo;
+    e.on = false;
+    saveConfig(cfg_);
+    savedConfig_ = serializeConfig(cfg_);
+    if (echo_ && echo_->running()) {
+        echo_->closeAll();  // it stops by itself once they are closed
+    } else {
+        const auto held = EchoTrader::savedOpenSymbols(cfg_.env);
+        if (held.empty()) {
+            forgetEchoKeepRunning();
+            notice("The Echo trader is off and holds no positions.");
+            return {{"ok", true}};
+        }
+        stopEcho("");
+        claimSaved(TraderRole::Echo);
+        echo_ = std::make_unique<EchoTrader>(broker_, bybit::endpointsFor(cfg_.env).marketRest, cfg_, claims_);
+        echo_->startClosing();
+        echoLast_.reset();
+    }
+    notice("The Echo trader closes its positions, then stops.");
+    return {{"ok", true}};
+}
+
+json Engine::echoPause() {
+    auto& e = cfg_.echo;
+    e.on = false;
+    saveConfig(cfg_);
+    savedConfig_ = serializeConfig(cfg_);
+    const size_t held = echo_ ? echo_->status().holdings.size() : EchoTrader::savedOpenSymbols(cfg_.env).size();
+    stopEcho("paused by you");
+    forgetEchoKeepRunning();
+    notice("The Echo trader stopped. " +
+           (held ? std::to_string(held) + " positions stay open without stops: start it again to carry on, or close them."
+                 : std::string("It holds no positions.")));
+    return {{"ok", true}};
+}
+
+json Engine::echoJson() const {
+    std::optional<EchoStatus> st;
+    if (echo_) st = echo_->status();
+    else if (echoLast_) st = echoLast_;
+    else st = EchoTrader::savedStatus(cfg_.env, cfg_.echo);
+    const auto& e = cfg_.echo;
+    const bool running = echo_ && echo_->running();
+    const auto& m = echo::kMeasured;
+    json o = {{"running", running},
+              {"env", static_cast<int>(cfg_.env)},
+              {"keepRunning", echoKeepRunning_},
+              {"settings",
+               {{"on", e.on},
+                {"budget", e.budget},
+                {"targetVol", e.targetVol},
+                {"topN", e.topN},
+                {"maxGross", e.maxGross},
+                {"leverage", e.leverage},
+                {"band", e.band},
+                {"minOrder", e.minOrder},
+                {"maxLotPct", e.maxLotPct},
+                {"minDollarVolM", e.minDollarVolM},
+                {"rebalanceMinute", e.rebalanceMinute}}},
+              // What echobot's replay measured, for the screens to show beside the settings.
+              {"measured",
+               {{"yearlyPct", m.yearlyPct},
+                {"sharpe", m.sharpe},
+                {"maxDrawdownPct", m.maxDrawdownPct},
+                {"heldOutYearlyPct", m.heldOutYearlyPct},
+                {"heldOutSharpe", m.heldOutSharpe},
+                {"worstDayPct", m.worstDayPct},
+                {"usd200PerDay", m.usd200PerDay},
+                {"usd200WorstDay", m.usd200WorstDay},
+                {"usd200WorstMonth", m.usd200WorstMonth},
+                {"usd200AfterYear", m.usd200AfterYear},
+                {"usd200DaysOver2Pct", m.usd200DaysOver2Pct},
+                {"usd200MonthsOver2Pct", m.usd200MonthsOver2Pct}}}};
+    json holdings = json::array();
+    if (st) {
+        const double money = st->value;
+        for (const auto& h : st->holdings) {
+            const double mark = h.mark > 0 ? h.mark : h.entry;
+            holdings.push_back({{"symbol", h.symbol},
+                                {"qty", h.qty},
+                                {"target", h.target},
+                                {"targetUsdt", h.target * money},
+                                {"usdt", h.qty * mark},
+                                {"mark", mark},
+                                {"entry", h.entry},
+                                {"upnl", h.upnl}});
+        }
+        json log = json::array();
+        for (size_t i = st->log.size(); i-- > 0 && log.size() < 120;) log.push_back(st->log[i]);
+        json hist = json::array();
+        for (const auto& [t, v] : st->history) hist.push_back(json::array({t, v}));
+        const auto& t = st->targets;
+        json targets = json::array();
+        {
+            std::vector<std::pair<std::string, double>> w(t.weights.begin(), t.weights.end());
+            std::sort(w.begin(), w.end(), [](const auto& a, const auto& b) { return std::fabs(a.second) > std::fabs(b.second); });
+            for (const auto& [sym, x] : w) targets.push_back({{"symbol", sym}, {"weight", x}});
+        }
+        const double budget = st->settings.budget;
+        o["status"] = {{"phase", st->phase},
+                       {"closing", st->closing},
+                       {"value", money},
+                       {"cash", st->cash},
+                       {"budget", budget},
+                       {"pnl", money - budget},
+                       {"pnlPct", budget > 0 ? (money / budget - 1) * 100 : 0.0},
+                       {"highValue", st->highValue},
+                       {"drawdownPct", st->highValue > 0 ? std::max(0.0, (st->highValue - money) / st->highValue * 100) : 0.0},
+                       {"fundingPaid", st->fundingPaid},
+                       {"feesPaid", st->feesPaid},
+                       {"startedAt", st->startedAt},
+                       {"lastRebalance", st->lastRebalance},
+                       {"nextRebalance", running ? st->nextRebalance : 0.0},
+                       {"asof", t.asof},
+                       {"universe", t.universe},
+                       {"eligible", t.eligible},
+                       {"longs", t.longs},
+                       {"shorts", t.shorts},
+                       {"gross", t.gross},
+                       {"net", t.net},
+                       {"scale", t.scale},
+                       {"skipped", t.skipped},
+                       {"targets", targets},
+                       {"orders", st->lastOrders.size()},
+                       {"failed", st->lastFailed},
+                       {"equity", st->account.equity},
+                       {"available", st->account.available},
+                       {"accountError", st->account.error},
+                       {"history", hist},
+                       {"log", log}};
+    }
+    o["holdings"] = holdings;
+    json preview = {{"busy", echoPreview_.busy()}, {"progress", echoPreview_.progress()}, {"status", echoPreview_.status()}};
+    if (auto r = echoPreview_.result()) {
+        const auto& t = r->targets;
+        json rows = json::array();
+        std::vector<std::pair<std::string, double>> w(t.weights.begin(), t.weights.end());
+        std::sort(w.begin(), w.end(), [](const auto& a, const auto& b) { return std::fabs(a.second) > std::fabs(b.second); });
+        for (const auto& [sym, x] : w) {
+            const double px = r->prices.count(sym) ? r->prices.at(sym) : 0.0;
+            rows.push_back({{"symbol", sym}, {"weight", x}, {"usdt", x * r->money}, {"price", px}});
+        }
+        preview["rows"] = rows;
+        preview["money"] = r->money;
+        preview["asof"] = t.asof;
+        preview["error"] = t.error;
+        preview["universe"] = t.universe;
+        preview["eligible"] = t.eligible;
+        preview["gross"] = t.gross;
+        preview["scale"] = t.scale;
+        preview["skipped"] = t.skipped;
+        preview["finishedAt"] = r->finishedAt;
+    }
+    o["preview"] = preview;
+    return o;
+}
+
 json Engine::oddsWatchStart(const json& j) {
     setWatchSettings(j);
     auto& w = cfg_.autoTrade.watch;
@@ -1218,6 +1487,9 @@ void Engine::stopAll() {
     stopGainers("stop-all pressed");
     forgetGainersKeepRunning();
     cfg_.autoTrade.gainers.on = false;
+    stopEcho("stop-all pressed");
+    forgetEchoKeepRunning();
+    cfg_.echo.on = false;
     auto b = broker_;
     std::vector<std::pair<std::string, Instrument>> syms;
     for (const auto& p : b->positions()) {
@@ -1547,6 +1819,7 @@ json Engine::handle(const json& req) {
         if (static_cast<TradeEnv>(e) != cfg_.env && auto_ && auto_->running()) forgetKeepRunning();
         if (static_cast<TradeEnv>(e) != cfg_.env && odds_ && odds_->running()) forgetOddsKeepRunning();
         if (static_cast<TradeEnv>(e) != cfg_.env && gainers_ && gainers_->running()) forgetGainersKeepRunning();
+        if (static_cast<TradeEnv>(e) != cfg_.env && echo_ && echo_->running()) forgetEchoKeepRunning();
         switchEnv(static_cast<TradeEnv>(e));
         return ok();
     }
@@ -1603,6 +1876,11 @@ json Engine::handle(const json& req) {
             stopOdds("paper account reset");
             if (gainers_ && gainers_->running()) forgetGainersKeepRunning();
             stopGainers("paper account reset");
+            if (echo_ && echo_->running()) forgetEchoKeepRunning();
+            stopEcho("paper account reset");
+            // Its paper positions are gone with the account: it starts again from its budget.
+            std::remove(EchoTrader::statePath(TradeEnv::Paper).c_str());
+            echoLast_.reset();
         }
         paper_->reset(bal);
         cfg_.paperStartBalance = bal;
@@ -1723,7 +2001,8 @@ json Engine::handle(const json& req) {
     }
     // "odds": false when the other side is older than 0.9.1 and would refuse the Odds trader's files.
     // "gainers": false when it is older than 0.12.0 and would refuse the Gainers trader's files.
-    if (op == "exportSetup") return exportSetup(req.value("odds", true), req.value("gainers", true));
+    // "echo": false when it is older than 0.14.0 and would refuse the Echo trader's files.
+    if (op == "exportSetup") return exportSetup(req.value("odds", true), req.value("gainers", true), req.value("echo", true));
     if (op == "resumeTrading") {
         // Undoes exportSetup when the move to the VPS did not go through.
         TradeEnv env = static_cast<TradeEnv>(std::clamp(req.value("env", static_cast<int>(cfg_.env)), 0, 3));
@@ -1731,6 +2010,7 @@ json Engine::handle(const json& req) {
         if (req.value("auto", true)) startAuto(req.value("scanPairs", true));
         if (req.value("odds", false)) startOdds();
         if (req.value("gainers", false)) startGainers();
+        if (req.value("echo", false)) startEcho();
         return ok();
     }
     if (op == "aiTradePrepare") return aiTradePrepare(req.value("index", -1));
@@ -1769,6 +2049,32 @@ json Engine::handle(const json& req) {
     }
     if (op == "gainersScanCancel") {
         gainersScan_.cancel();
+        return ok();
+    }
+    if (op == "echoStart") return echoStart(req);
+    if (op == "echoStop") return echoStop();
+    if (op == "echoPause") return echoPause();
+    if (op == "echoStatus") return echoJson();
+    if (op == "echoSettings") {
+        setEchoSettings(req);
+        return ok();
+    }
+    if (op == "echoRebalance") {
+        if (!echo_ || !echo_->running()) return {{"error", "Start the Echo trader first."}};
+        echo_->rebalanceNow();
+        notice("The Echo trader rebalances now");
+        return ok();
+    }
+    if (op == "echoPreview") {
+        setEchoSettings(req);
+        double money = cfg_.echo.budget;
+        const Account a = broker_->account();
+        if (a.valid && a.equity > 0) money = std::min(money, a.equity);
+        if (!echoPreview_.busy()) echoPreview_.start(bybit::endpointsFor(cfg_.env).marketRest, cfg_.echo, money);
+        return ok();
+    }
+    if (op == "echoPreviewCancel") {
+        echoPreview_.cancel();
         return ok();
     }
     if (op == "gainersStart") return gainersStart(req);
@@ -1902,6 +2208,7 @@ json Engine::state() {
         {"keepRunning", keepRunning_},
         {"odds", {{"running", odds_ && odds_->running()}, {"keepRunning", oddsKeepRunning_}}},
         {"gainers", {{"running", gainers_ && gainers_->running()}, {"keepRunning", gainersKeepRunning_}}},
+        {"echo", {{"running", echo_ && echo_->running()}, {"keepRunning", echoKeepRunning_}}},
         {"aiEnabled", cfg_.aiEnabled},
         {"riskSetup", {{"on", cfg_.riskSetup.on}, {"mode", riskModeName(cfg_.riskSetup.mode)}, {"busy", riskTuner_.busy()}}},
         {"resumed", resumed_},
@@ -1939,6 +2246,11 @@ json Engine::state() {
         AutoStatus st = gainers_->status();
         s["gainers"] = {{"running", true}, {"keepRunning", gainersKeepRunning_}, {"phase", st.phase}, {"open", st.watchOpen},
                         {"taking", st.watch.on}};
+    }
+    if (echo_ && echo_->running()) {
+        EchoStatus st = echo_->status();
+        s["echo"] = {{"running", true}, {"keepRunning", echoKeepRunning_}, {"phase", st.phase}, {"open", st.holdings.size()},
+                     {"value", st.value}, {"budget", st.settings.budget}};
     }
     return s;
 }
@@ -2667,6 +2979,10 @@ const std::vector<std::string>& Engine::setupFiles() {
         "data/candlewick/gainers_keep_running.json",
         "data/candlewick/gainers_state_paper.json", "data/candlewick/gainers_state_demo.json",
         "data/candlewick/gainers_state_testnet.json", "data/candlewick/gainers_state_live.json",
+        // The Echo trader (server 0.14.0 and later).
+        "data/candlewick/echo_keep_running.json",
+        "data/candlewick/echo_state_paper.json", "data/candlewick/echo_state_demo.json",
+        "data/candlewick/echo_state_testnet.json", "data/candlewick/echo_state_live.json",
     };
     return files;
 }
@@ -2679,7 +2995,11 @@ bool Engine::isGainersSetupFile(const std::string& rel) {
     return rel.find("/gainers_") != std::string::npos;
 }
 
-json Engine::exportSetup(bool withOdds, bool withGainers) {
+bool Engine::isEchoSetupFile(const std::string& rel) {
+    return rel.find("/echo_") != std::string::npos;
+}
+
+json Engine::exportSetup(bool withOdds, bool withGainers, bool withEcho) {
     // Hands trading over (to the VPS, or from it back to a phone): stop here first (without
     // forgetting that it was on, which travels in keep_running.json and odds_keep_running.json),
     // save everything, then return the files.
@@ -2690,7 +3010,17 @@ json Engine::exportSetup(bool withOdds, bool withGainers) {
     const bool oddsTrading = oddsKeepRunning_ || (odds_ && odds_->running());
     std::optional<std::string> gainersKeep = readFile(gainersKeepRunningPath());
     const bool gainersTrading = gainersKeepRunning_ || (gainers_ && gainers_->running());
+    std::optional<std::string> echoKeep = readFile(echoKeepRunningPath());
+    const bool echoTrading = echoKeepRunning_ || (echo_ && echo_->running());
     stopAuto(where);
+    if (echo_ || echoKeepRunning_) {
+        // Its positions stay open meanwhile (it rebalances once a day).
+        stopEcho(std::string("trading ") + where);
+        forgetEchoKeepRunning();
+        if (!withEcho)
+            logWarn(std::string("the Echo trader stopped: trading ") + where + "; the other side is too old to take it over, " +
+                    "start it there after updating");
+    }
     if (gainers_ || gainersKeepRunning_) {
         // Its open trades keep their stop on the exchange meanwhile.
         stopGainers(std::string("trading ") + where);
@@ -2717,14 +3047,17 @@ json Engine::exportSetup(bool withOdds, bool withGainers) {
     for (const auto& rel : setupFiles()) {
         if (!withOdds && isOddsSetupFile(rel)) continue;
         if (!withGainers && isGainersSetupFile(rel)) continue;
+        if (!withEcho && isEchoSetupFile(rel)) continue;
         std::optional<std::string> text = rel == "data/candlewick/keep_running.json"           ? keep
                                           : rel == "data/candlewick/odds_keep_running.json"    ? oddsKeep
                                           : rel == "data/candlewick/gainers_keep_running.json" ? gainersKeep
+                                          : rel == "data/candlewick/echo_keep_running.json"    ? echoKeep
                                                                                                 : readFile(filesDir_ + "/" + rel);
         if (!text) continue;
         // Big extras (a Lab run on many bars, a long journal) stay behind on slow connections.
         const bool essential = rel.find("config/") == 0 || rel.find("auto_state_") != std::string::npos ||
                                rel.find("odds_state_") != std::string::npos || rel.find("gainers_state_") != std::string::npos ||
+                               rel.find("echo_state_") != std::string::npos ||
                                rel.find("keep_running") != std::string::npos ||
                                rel.find("paper_account") != std::string::npos;
         if (!essential && text->size() > 1'000'000) continue;
@@ -2733,12 +3066,13 @@ json Engine::exportSetup(bool withOdds, bool withGainers) {
     }
     const bool oddsMoves = oddsTrading && withOdds;
     const bool gainersMoves = gainersTrading && withGainers;
+    const bool echoMoves = echoTrading && withEcho;
     logInfo(std::string("setup exported (") + where + ", " + std::to_string(files.size()) + " files, " + std::to_string(total / 1024) +
             " KB" + (trading ? ", the Auto Trader moves along" : "") + (oddsMoves ? ", the Odds trader moves along" : "") +
-            (gainersMoves ? ", the Gainers trader moves along" : "") + ")");
-    return {{"ok", true}, {"files", files}, {"trading", trading || oddsTrading || gainersTrading}, {"autoTrading", trading},
-            {"oddsTrading", oddsTrading}, {"gainersTrading", gainersTrading}, {"env", static_cast<int>(cfg_.env)},
-            {"scanPairs", autoScanPairs_}};
+            (gainersMoves ? ", the Gainers trader moves along" : "") + (echoMoves ? ", the Echo trader moves along" : "") + ")");
+    return {{"ok", true}, {"files", files}, {"trading", trading || oddsTrading || gainersTrading || echoTrading}, {"autoTrading", trading},
+            {"oddsTrading", oddsTrading}, {"gainersTrading", gainersTrading}, {"echoTrading", echoTrading},
+            {"env", static_cast<int>(cfg_.env)}, {"scanPairs", autoScanPairs_}};
 }
 
 void Engine::saveLabResult() const {

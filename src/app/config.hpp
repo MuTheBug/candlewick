@@ -167,6 +167,23 @@ struct AutoSettings {
     OddsWatchSettings gainers = gainersDefaults();  // the Gainers trader's
 };
 
+// The Echo trader: echobot 2.0.1's daily trend book (see auto/echo.hpp) on a budget of
+// its own. The strategy settings are echobot's defaults; only the budget is meant to change.
+struct EchoSettings {
+    bool on = false;            // trading now (kept across restarts)
+    double budget = 200;        // USDT it trades with; its book is sized on this plus what it made or lost
+    double targetVol = 0.80;    // yearly volatility the book aims at
+    int topN = 8;               // coins held
+    double maxGross = 3.0;      // positions at most this many times its money
+    int leverage = 5;           // exchange leverage on its markets (margin), not its exposure
+    double band = 0.10;         // a position is resized only when it is this far from its target
+    double minOrder = 5;        // USDT, or the market's own minimum when higher
+    double maxLotPct = 0.10;    // coins whose smallest order is above this share of its money are skipped
+    double minDollarVolM = 20;  // 30-day median daily volume, million USDT
+    int rebalanceMinute = 5;    // minutes after 00:00 UTC
+    bool operator==(const EchoSettings&) const = default;
+};
+
 // Optional Telegram alerts. The bot token is a secret and lives with the
 // other keys (keys.json or CANDLEWICK_TELEGRAM_TOKEN), not in config.json.
 struct AlertSettings {
@@ -223,6 +240,7 @@ struct Config {
     AutoSettings autoTrade;
     RiskSetupSettings riskSetup;
     AlertSettings alerts;
+    EchoSettings echo;
     std::string telegramToken;  // runtime only, never written to config.json
 };
 

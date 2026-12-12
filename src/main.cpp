@@ -23,6 +23,7 @@
 #include "ai/claude_cli.hpp"
 #include "ai/prompt.hpp"
 #include "auto/auto_trader.hpp"
+#include "auto/echo_trader.hpp"
 #include "notify/notifier.hpp"
 #include "backtest/lab.hpp"
 #include "backtest/scanner.hpp"
@@ -193,6 +194,10 @@ AutoArgs parseAutoArgs(int argc, char** argv, int from, cw::Config& cfg) {
         else if (k == "--gainers-hold") t.gainers.holdHours = std::clamp(std::atoi(val().c_str()), 1, 168);
         else if (k == "--gainers-wait") t.gainers.pauseHours = std::clamp(std::atof(val().c_str()), 0.0, 168.0);
         else if (k == "--no-gainers") t.gainers.on = false;
+        else if (k == "--echo") {
+            cfg.echo.on = true;
+            cfg.echo.budget = std::clamp(std::atof(val().c_str()), 10.0, 1e9);
+        } else if (k == "--no-echo") cfg.echo.on = false;
         else if (k == "--no-scan") t.scanPairs = false;
         else if (k == "--no-watchdog") t.watchdog = false;
         else if (k == "--resume-paused") a.resumePaused = true;
@@ -291,6 +296,10 @@ int runAuto(int argc, char** argv, int from, bool scanOnly) {
                                            : t.gainers.list.c_str(),
                     fmt(t.gainers.minChance * 100, 0).c_str(), fmt(t.gainers.stopMoves, 2).c_str(), fmt(t.gainers.trailMoves, 2).c_str(),
                     t.gainers.holdHours, t.gainers.maxTrades, fmt(t.gainers.riskPct, 2).c_str());
+    if (cfg.echo.on)
+        std::printf("  Echo trader (separate): echobot's daily trend book on a budget of %s USDT (%s%% target volatility, %d coins, "
+                    "rebalanced daily at 00:%02d UTC)\n",
+                    fmt(cfg.echo.budget, 2).c_str(), fmt(cfg.echo.targetVol * 100, 0).c_str(), cfg.echo.topN, cfg.echo.rebalanceMinute);
     std::printf("  drawdown from the high: risk x0.5 at %s%%, x0.25 at %s%%, no new trades at %s%%; watchdog %s; Telegram %s\n",
                 fmt(t.ddHalfPct, 0).c_str(), fmt(t.ddQuarterPct, 0).c_str(), fmt(t.ddStopPct, 0).c_str(),
                 t.watchdog ? "on" : "off",
@@ -371,12 +380,22 @@ int runAuto(int argc, char** argv, int from, bool scanOnly) {
             std::fflush(stdout);
         });
     }
+    // And the Echo trader.
+    std::unique_ptr<EchoTrader> echoT;
+    if (cfg.echo.on) {
+        echoT = std::make_unique<EchoTrader>(broker, bybit::endpointsFor(args.env).marketRest, cfg, claims);
+        echoT->setLogSink([](const std::string& line) {
+            std::printf("[echo] %s\n", line.c_str());
+            std::fflush(stdout);
+        });
+    }
     std::printf("Running. Press Ctrl+C to stop (positions keep their stop-loss / take-profit on the exchange).\n\n");
-    if (t.scanPairs || (!t.watch.on && !t.gainers.on)) at.start();
+    if (t.scanPairs || (!t.watch.on && !t.gainers.on && !cfg.echo.on)) at.start();
     if (odds) odds->start();
     if (gainers) gainers->start();
+    if (echoT) echoT->start();
     double lastReport = monoSeconds();
-    while (!g_stopRequested && (at.running() || (odds && odds->running()) || (gainers && gainers->running()))) {
+    while (!g_stopRequested && (at.running() || (odds && odds->running()) || (gainers && gainers->running()) || (echoT && echoT->running()))) {
         SDL_Delay(500);
         if (monoSeconds() - lastReport > 900) {
             lastReport = monoSeconds();
@@ -397,6 +416,7 @@ int runAuto(int argc, char** argv, int from, bool scanOnly) {
     at.stop();
     if (odds) odds->stop();
     if (gainers) gainers->stop();
+    if (echoT) echoT->stop();
     return 0;
 }
 
@@ -689,6 +709,7 @@ int main(int argc, char** argv) {
                         "        or --gainers-symbols SOLUSDT,DOGEUSDT; --gainers-at 15 (%% chance of +10%% in 24 h to buy at)\n"
                         "        --gainers-trades 3 --gainers-risk 0.5 --gainers-stop 0.75 --gainers-trail 1.0 (day moves)\n"
                         "        --gainers-hold 24 (hours) --gainers-wait 48 (hours before a coin's next trade); --no-gainers\n"
+                        "      --echo 200 (trade echobot's daily trend book with a budget of 200 USDT); --no-echo\n"
                         "      --no-scan (no pair scanning: the Odds watch and the strategies you pinned only)\n"
                         "      --telegram-chat ID --test-alert   (bot token: CANDLEWICK_TELEGRAM_TOKEN or the app's Alerts settings)\n"
                         "      (defaults come from the app's Auto Trader settings)\n"

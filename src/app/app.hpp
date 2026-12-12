@@ -13,6 +13,7 @@
 #include "ai/prompt.hpp"
 #include "ai/strategy.hpp"
 #include "auto/auto_trader.hpp"
+#include "auto/echo_trader.hpp"
 #include "backtest/lab.hpp"
 #include "backtest/scanner.hpp"
 #include "backtest/runner.hpp"
@@ -148,6 +149,8 @@ private:
     void startOddsWatch();  // starts the Odds trader (or applies its settings while it runs)
     void drawGainersWatch();
     void startGainersWatch();  // starts the Gainers trader (or applies its settings while it runs)
+    void drawEchoTrader();
+    void startEcho();          // starts the Echo trader (or gives it the new budget while it runs)
     void stopAuto(const std::string& reason);
     bt::ScanSettings scanSettingsFromConfig() const;
 
@@ -265,6 +268,11 @@ private:
     std::unique_ptr<AutoTrader> gainers_;  // the Gainers trader: buys the Gainers radar's setups
     AutoStatus gainersLast_;
     void stopGainers(const std::string& reason);
+    std::unique_ptr<EchoTrader> echo_;  // the Echo trader: echobot's daily trend book on a budget
+    std::optional<EchoStatus> echoLast_;
+    EchoPreview echoPreview_;
+    bool armEchoOpen_ = false;
+    void stopEcho(const std::string& reason);
     bt::Scanner scanner_;
     // Risk setup: every risk setting from one mode and the balance (AI or rules).
     RiskTuner riskTuner_;

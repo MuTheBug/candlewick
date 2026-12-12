@@ -72,8 +72,9 @@ namespace cw {
 // Auto Trader and the terminal).
 bt::ScanSettings scanSettingsFrom(const Config& cfg);
 
-enum class TraderRole { Auto, Odds, Gainers };
-const char* traderName(TraderRole role);  // "Auto Trader", "Odds trader" or "Gainers trader"
+enum class TraderRole { Auto, Odds, Gainers, Echo };
+// "Auto Trader", "Odds trader", "Gainers trader" or "Echo trader" (auto/echo_trader.hpp)
+const char* traderName(TraderRole role);
 
 // The symbols each trader has a trade open on, shared by the two traders so
 // neither manages, adopts or trades over the other's positions.

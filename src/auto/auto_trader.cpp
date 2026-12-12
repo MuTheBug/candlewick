@@ -125,7 +125,10 @@ bt::ScanSettings scanSettingsFrom(const Config& cfg) {
 }
 
 const char* traderName(TraderRole role) {
-    return role == TraderRole::Odds ? "Odds trader" : role == TraderRole::Gainers ? "Gainers trader" : "Auto Trader";
+    return role == TraderRole::Odds      ? "Odds trader"
+           : role == TraderRole::Gainers ? "Gainers trader"
+           : role == TraderRole::Echo    ? "Echo trader"
+                                         : "Auto Trader";
 }
 
 void SymbolClaims::set(TraderRole who, std::set<std::string> symbols) {
@@ -871,8 +874,8 @@ void AutoTrader::handleBar(AutoSlot& slot, const std::vector<Candle>& closed) {
     std::optional<Position> pos;
     for (auto& p : broker_->positionsFor(slot.symbol)) pos = p;
     if (pos && !slot.open.active && heldByOther(slot.symbol)) {
-        // The Odds or Gainers trader's trade: it manages it; no new trade here until it closes.
-        slot.state = "another trader (Odds or Gainers) has a trade open on it; waiting until it closes";
+        // Another trader's trade (Odds, Gainers or Echo): it manages it; no new trade here until it closes.
+        slot.state = "another trader (Odds, Gainers or Echo) has a trade open on it; waiting until it closes";
         return;
     }
     if (pos) manageOpen(slot, *pos, ev, closed);

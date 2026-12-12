@@ -56,6 +56,13 @@ def eligibility(close: pd.DataFrame, qvol: pd.DataFrame, p: Params) -> pd.DataFr
     return has & hist & (liq >= p.min_dollar_vol)
 
 
+def _vol_or_nan(sd: pd.DataFrame) -> pd.DataFrame:
+    """A volatility that is (almost) zero means the price stopped moving: halted or being
+    delisted. pandas' rolling std leaves a ~1e-9 residue there instead of 0, which made
+    1/vol huge and put most of the book on a dead coin."""
+    return sd.where(sd > 1e-6)
+
+
 def _normalize(w: pd.DataFrame) -> pd.DataFrame:
     s = w.abs().sum(axis=1).replace(0.0, np.nan)
     return w.div(s, axis=0).fillna(0.0)
@@ -94,7 +101,7 @@ def raw_book(close: pd.DataFrame, qvol: pd.DataFrame, p: Params = Params()):
     vol = ret.rolling(p.strength_vol, min_periods=p.strength_vol // 2).std()
     sig = sum(np.tanh(p.k * close.pct_change(L, fill_method=None) / (vol * np.sqrt(L)))
               for L in p.lookbacks) / len(p.lookbacks)
-    inv = sum(1.0 / ret.rolling(L, min_periods=L // 2).std().replace(0.0, np.nan)
+    inv = sum(1.0 / _vol_or_nan(ret.rolling(L, min_periods=L // 2).std())
               for L in p.inv_vol_windows) / len(p.inv_vol_windows)
     w = _normalize((sig * inv).where(elig, 0.0))
     w = sum(w.ewm(span=s).mean() for s in p.spans) / len(p.spans)

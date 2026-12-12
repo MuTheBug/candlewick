@@ -47,6 +47,8 @@ add_library(candlewick SHARED
     ${CW_SRC}/auto/auto_trader.cpp
     ${CW_SRC}/auto/odds_watch.cpp
     ${CW_SRC}/auto/watchdog.cpp
+    ${CW_SRC}/auto/echo.cpp
+    ${CW_SRC}/auto/echo_trader.cpp
     ${CW_SRC}/notify/notifier.cpp
     ${CW_SRC}/notify/feed.cpp
     # The engine the UI talks to (the VPS server runs the same one).

@@ -279,6 +279,22 @@ Config loadConfig() {
                 for (const auto& x : r["lastChanges"])
                     if (x.is_string()) R.lastChanges.push_back(x.get<std::string>());
         }
+        if (j.contains("echo") && j["echo"].is_object()) {
+            const auto& e = j["echo"];
+            auto& E = c.echo;
+            const EchoSettings d;
+            E.on = e.value("on", false);
+            E.budget = std::clamp(e.value("budget", d.budget), 10.0, 1e9);
+            E.targetVol = std::clamp(e.value("targetVol", d.targetVol), 0.1, 2.0);
+            E.topN = std::clamp(e.value("topN", d.topN), 1, 30);
+            E.maxGross = std::clamp(e.value("maxGross", d.maxGross), 0.5, 10.0);
+            E.leverage = std::clamp(e.value("leverage", d.leverage), 1, 50);
+            E.band = std::clamp(e.value("band", d.band), 0.0, 0.5);
+            E.minOrder = std::clamp(e.value("minOrder", d.minOrder), 1.0, 1000.0);
+            E.maxLotPct = std::clamp(e.value("maxLotPct", d.maxLotPct), 0.01, 1.0);
+            E.minDollarVolM = std::clamp(e.value("minDollarVolM", d.minDollarVolM), 0.0, 10000.0);
+            E.rebalanceMinute = std::clamp(e.value("rebalanceMinute", d.rebalanceMinute), 1, 600);
+        }
         if (j.contains("alerts")) {
             const auto& al = j["alerts"];
             c.alerts.telegramChatId = al.value("telegramChatId", std::string());
@@ -440,6 +456,18 @@ std::string serializeConfig(const Config& c) {
                       {"lastBy", R.lastBy},
                       {"lastReason", R.lastReason},
                       {"lastChanges", R.lastChanges}};
+    const auto& E = c.echo;
+    j["echo"] = {{"on", E.on},
+                 {"budget", E.budget},
+                 {"targetVol", E.targetVol},
+                 {"topN", E.topN},
+                 {"maxGross", E.maxGross},
+                 {"leverage", E.leverage},
+                 {"band", E.band},
+                 {"minOrder", E.minOrder},
+                 {"maxLotPct", E.maxLotPct},
+                 {"minDollarVolM", E.minDollarVolM},
+                 {"rebalanceMinute", E.rebalanceMinute}};
     j["alerts"] = {{"telegramChatId", c.alerts.telegramChatId},
                    {"trades", c.alerts.trades},
                    {"problems", c.alerts.problems},

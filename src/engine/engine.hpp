@@ -25,6 +25,7 @@
 #include "ai/strategy.hpp"
 #include "app/config.hpp"
 #include "auto/auto_trader.hpp"
+#include "auto/echo_trader.hpp"
 #include "backtest/lab.hpp"
 #include "backtest/runner.hpp"
 #include "backtest/scanner.hpp"
@@ -62,6 +63,8 @@ public:
     static bool isOddsSetupFile(const std::string& rel);
     // The Gainers trader's files among them (a server older than 0.12.0 refuses those).
     static bool isGainersSetupFile(const std::string& rel);
+    // The Echo trader's files among them (a server older than 0.14.0 refuses those).
+    static bool isEchoSetupFile(const std::string& rel);
 
     // Stops for good (the server shuts down or restarts): trading pauses
     // without forgetting that it was on, so the next start carries on, and
@@ -139,6 +142,16 @@ private:
     void forgetGainersKeepRunning();
     void resumeGainersIfWanted();
     void setGainersSettings(const nlohmann::json& a);
+    // The Echo trader: echobot's daily trend book on a budget of its own (auto/echo_trader.hpp).
+    nlohmann::json echoStart(const nlohmann::json& j);
+    nlohmann::json echoStop();     // closes its positions, then stops
+    nlohmann::json echoPause();    // stops at once; its positions stay open (no stops)
+    nlohmann::json echoJson() const;
+    void startEcho();
+    void stopEcho(const std::string& reason);
+    void forgetEchoKeepRunning();
+    void resumeEchoIfWanted();
+    void setEchoSettings(const nlohmann::json& a);
     // Before a trader starts, the trades in the other traders' saved states are theirs.
     void claimSaved(TraderRole except);
     void pushLimits();  // risk settings to the running traders
@@ -167,7 +180,7 @@ private:
     void saveAiTradeJob();
     void saveSessionIfChanged();
     nlohmann::json scanJson(const bt::ScanResult& scan) const;
-    nlohmann::json exportSetup(bool withOdds, bool withGainers);
+    nlohmann::json exportSetup(bool withOdds, bool withGainers, bool withEcho);
     void notice(const std::string& text, bool ok = true);
 
     // Chart (computed on the engine thread).
@@ -264,6 +277,11 @@ private:
     bool gainersKeepRunning_ = false;  // gainers_keep_running.json exists
     double lastGainersRestart_ = 0;
     oddswatch::Scanner gainersScan_;  // the Gainers scan: many markets' radar read once, no trading
+    std::unique_ptr<EchoTrader> echo_;  // the Echo trader
+    std::optional<EchoStatus> echoLast_;
+    bool echoKeepRunning_ = false;  // echo_keep_running.json exists
+    double lastEchoRestart_ = 0;
+    EchoPreview echoPreview_;  // today's picks without trading
     bt::Scanner scanner_;
     oddswatch::Scanner oddsScan_;  // the Odds scan: many markets read once, no trading
     std::optional<bt::ScanResult> scanResult_;

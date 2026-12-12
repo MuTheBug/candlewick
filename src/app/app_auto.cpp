@@ -79,6 +79,33 @@ void App::startGainersWatch() {
     logInfo(std::string("Gainers trader started on ") + envLabel(cfg_.env));
 }
 
+void App::startEcho() {
+    auto& e = cfg_.echo;
+    e.on = true;
+    saveConfig(cfg_);
+    savedConfig_ = serializeConfig(cfg_);
+    if (echo_ && echo_->running()) {
+        echo_->setSettings(e);
+        return;
+    }
+    stopEcho("");
+    if (!auto_ || !auto_->running()) claims_->set(TraderRole::Auto, AutoTrader::savedOpenSymbols(cfg_.env, TraderRole::Auto));
+    if (!odds_ || !odds_->running()) claims_->set(TraderRole::Odds, AutoTrader::savedOpenSymbols(cfg_.env, TraderRole::Odds));
+    if (!gainers_ || !gainers_->running()) claims_->set(TraderRole::Gainers, AutoTrader::savedOpenSymbols(cfg_.env, TraderRole::Gainers));
+    echo_ = std::make_unique<EchoTrader>(broker_, bybit::endpointsFor(cfg_.env).marketRest, cfg_, claims_);
+    echo_->start();
+    echoLast_.reset();
+    logInfo(std::string("Echo trader started on ") + envLabel(cfg_.env));
+}
+
+void App::stopEcho(const std::string& reason) {
+    if (!echo_) return;
+    if (echo_->running() && !reason.empty()) logInfo("Echo trader stopped: " + reason);
+    echoLast_ = echo_->status();
+    echo_->stop();
+    echo_.reset();
+}
+
 void App::stopGainers(const std::string& reason) {
     if (!gainers_) return;
     if (gainers_->running() && !reason.empty()) logInfo("Gainers trader stopped: " + reason);
@@ -408,6 +435,8 @@ void App::drawAutoWindow() {
     drawOddsWatch();
     // ---- The Gainers trader (a trader of its own) ----
     drawGainersWatch();
+    // ---- The Echo trader (a trader of its own) ----
+    drawEchoTrader();
 
     // ---- Pairs being traded ----
     if (std::any_of(st.slots.begin(), st.slots.end(), [](const AutoSlot& s) { return !s.watch; })) {
@@ -1235,6 +1264,189 @@ void App::drawGainersWatch() {
                 ImGui::PopID();
             }
             ImGui::EndTable();
+        }
+    }
+    ImGui::PopID();
+}
+
+void App::drawEchoTrader() {
+    auto& e = cfg_.echo;
+    if (echo_ && !echo_->running() && echo_->finished()) {
+        echoLast_ = echo_->status();
+        echo_.reset();
+    }
+    const bool running = echo_ && echo_->running();
+    std::optional<EchoStatus> st = echo_ ? std::optional<EchoStatus>(echo_->status()) : echoLast_;
+    if (!st) st = EchoTrader::savedStatus(cfg_.env, e);
+    const ImU32 warn = IM_COL32(230, 170, 60, 255);
+    if (!ImGui::CollapsingHeader("Echo trader: echobot's daily trend book on a budget of its own (separate)",
+                                 running || e.on ? ImGuiTreeNodeFlags_DefaultOpen : 0))
+        return;
+    ImGui::PushID("echotrader");
+    if (running) {
+        badge(st->closing ? "CLOSING" : "RUNNING", st->closing ? theme::kWarn : theme::kUp);
+        ImGui::SameLine();
+        ImGui::TextWrapped("%s", st->phase.c_str());
+    }
+    ImGui::PushStyleColor(ImGuiCol_Text, theme::v4(theme::kTextDim));
+    ImGui::TextWrapped(
+        "echobot 2.0's strategy, with its default settings. Every day after the 00:00 UTC close it ranks the USDT perpetuals "
+        "with 60 days of history and $20M of daily volume by their trend over 7 to 56 days, and holds the 8 strongest (long the "
+        "risers, short the fallers), each sized by its own volatility. The whole book is scaled so it moves about 80%% a year, "
+        "at most 3 times its money. It sizes on its budget plus what it made or lost, skips coins whose smallest order is over "
+        "10%% of that (on 200 USDT: BTC, ETH and a few others), and holds only coins no other trader holds. No stops: it rebalances daily.");
+    ImGui::PopStyleColor();
+    const auto& m = echo::kMeasured;
+    wrappedColored(warn, "echobot's replay on Binance USDT perpetuals (7 bps a side, real funding): " + fmt(m.yearlyPct, 0) + "% a year "
+                         "from April 2020, " + fmt(m.heldOutYearlyPct, 0) + "% a year in 2025-26, which the choices never saw "
+                         "(Sharpe " + fmt(m.heldOutSharpe, 2) + "), with falls of 54% from a high and a 63% loss in one day (March 2020). "
+                         "A 200 USDT book since 2022 made about " + fmt(m.usd200PerDay, 2) + " USDT a day at first, 2 USDT or more on " +
+                         std::to_string(m.usd200DaysOver2Pct) + "% of days; its worst day lost " + fmt(-m.usd200WorstDay, 0) +
+                         " USDT. Bybit has less volume than Binance, so fewer coins pass the volume line here.");
+
+    ImGui::SetNextItemWidth(160);
+    ImGui::InputDouble("Budget (USDT)", &e.budget, 10, 100, "%.2f");
+    e.budget = std::clamp(e.budget, 10.0, 1e9);
+    ImGui::SameLine();
+    ImGui::TextDisabled("echobot's defaults: %s%% target volatility, %d coins, daily at 00:%02d UTC, up to %sx in positions, leverage %dx",
+                        fmt(e.targetVol * 100, 0).c_str(), e.topN, e.rebalanceMinute, fmt(e.maxGross, 0).c_str(), e.leverage);
+
+    // ---- Actions
+    if (echoPreview_.busy()) {
+        ImGui::ProgressBar(echoPreview_.progress(), ImVec2(-90, 0), echoPreview_.status().c_str());
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(-1, 0))) echoPreview_.cancel();
+    } else {
+        if (ImGui::Button("Today's picks (no trading)")) {
+            double money = e.budget;
+            const Account a = broker_->account();
+            if (a.valid && a.equity > 0) money = std::min(money, a.equity);
+            echoPreview_.start(bybit::endpointsFor(cfg_.env).marketRest, e, money);
+        }
+        ImGui::SameLine();
+        if (running) {
+            if (st->settings.budget != e.budget) {
+                if (ImGui::Button("Apply the budget")) echo_->setSettings(e);
+                ImGui::SameLine();
+            }
+            if (ImGui::Button("Rebalance now")) echo_->rebalanceNow();
+            ImGui::SameLine();
+            ImGui::PushStyleColor(ImGuiCol_Button, theme::v4(IM_COL32(150, 50, 50, 255)));
+            if (ImGui::Button("Stop and close its positions")) {
+                e.on = false;
+                echo_->closeAll();
+            }
+            ImGui::PopStyleColor();
+            ImGui::SameLine();
+            if (ImGui::Button("Pause (keep positions)")) {
+                e.on = false;
+                stopEcho("paused by you");
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Its positions stay open without stops until you start it again or close them.");
+        } else {
+            std::string label = std::string("Start the Echo trader on ") + envLabel(cfg_.env);
+            ImGui::PushStyleColor(ImGuiCol_Button, theme::v4(cfg_.env == TradeEnv::Live ? IM_COL32(150, 50, 50, 255)
+                                                                                         : IM_COL32(40, 120, 90, 255)));
+            if (ImGui::Button(label.c_str())) {
+                if (cfg_.env == TradeEnv::Live) armEchoOpen_ = true;
+                else startEcho();
+            }
+            ImGui::PopStyleColor();
+            if (st && !st->holdings.empty()) {
+                ImGui::SameLine();
+                if (ImGui::Button("Close its positions")) {
+                    stopEcho("");
+                    echo_ = std::make_unique<EchoTrader>(broker_, bybit::endpointsFor(cfg_.env).marketRest, cfg_, claims_);
+                    echo_->startClosing();
+                }
+            }
+        }
+    }
+
+    ImGuiTableFlags tflags = ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerV;
+    if (st) {
+        const double budget = st->settings.budget;
+        const double pnl = st->value - budget;
+        ImGui::SeparatorText("Its money");
+        ImGui::TextColored(theme::v4(pnl >= 0 ? theme::kUp : theme::kDown), "%s USDT (%s%s USDT, %s%% on its budget of %s)",
+                           fmt(st->value, 2).c_str(), pnl >= 0 ? "+" : "", fmt(pnl, 2).c_str(),
+                           (budget > 0 ? (pnl >= 0 ? "+" : "") + fmt(pnl / budget * 100, 1) : std::string("0")).c_str(),
+                           fmt(budget, 2).c_str());
+        const double dd = st->highValue > 0 ? std::max(0.0, (st->highValue - st->value) / st->highValue * 100) : 0.0;
+        ImGui::TextDisabled("High %s USDT, %s%% below it; fees about %s USDT%s", fmt(st->highValue, 2).c_str(), fmt(dd, 1).c_str(),
+                            fmt(st->feesPaid, 2).c_str(),
+                            cfg_.env == TradeEnv::Paper ? "" : (", funding about " + fmt(st->fundingPaid, 2) + " USDT").c_str());
+        const auto& t = st->targets;
+        if (st->lastRebalance > 0)
+            ImGui::TextDisabled("Last rebalance %s on the %s close: %d of %d markets passed, %d long, %d short, %sx its money, "
+                                "volatility scale %s%s",
+                                fmtTime(st->lastRebalance, true).c_str(), t.asof.c_str(), t.eligible, t.universe, t.longs, t.shorts,
+                                fmt(t.gross, 2).c_str(), fmt(t.scale, 2).c_str(),
+                                st->lastFailed ? (", " + std::to_string(st->lastFailed) + " orders FAILED").c_str() : "");
+        if (!t.skipped.empty()) {
+            std::string list;
+            for (size_t i = 0; i < t.skipped.size() && i < 12; ++i) list += (i ? ", " : "") + t.skipped[i];
+            if (t.skipped.size() > 12) list += ", ...";
+            ImGui::TextDisabled("Left out: %s", list.c_str());
+        }
+        if (running && st->nextRebalance > 0)
+            ImGui::TextDisabled("Next rebalance %s", fmtTime(st->nextRebalance, true).c_str());
+        if (!st->holdings.empty() && ImGui::BeginTable("##echoholds", 5, tflags)) {
+            for (const char* h : {"Market", "Side", "Value (USDT)", "Target (USDT)", "P&L"}) ImGui::TableSetupColumn(h);
+            ImGui::TableHeadersRow();
+            for (const auto& h : st->holdings) {
+                ImGui::PushID(h.symbol.c_str());
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                if (ImGui::Selectable((h.symbol + " 1D").c_str(), false, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap) &&
+                    !autopilot_.enabled() && !runner_.running())
+                    openTradeChart(h.symbol);
+                ImGui::TableNextColumn();
+                ImGui::TextColored(theme::v4(h.qty > 0 ? theme::kUp : theme::kDown), "%s", h.qty > 0 ? "long" : "short");
+                ImGui::TableNextColumn();
+                const double mark = h.mark > 0 ? h.mark : h.entry;
+                ImGui::Text("%s", fmt(std::fabs(h.qty * mark), 2).c_str());
+                ImGui::TableNextColumn();
+                ImGui::Text("%s", fmt(std::fabs(h.target * st->value), 2).c_str());
+                ImGui::TableNextColumn();
+                ImGui::TextColored(theme::v4(h.upnl >= 0 ? theme::kUp : theme::kDown), "%s%s", h.upnl >= 0 ? "+" : "", fmt(h.upnl, 2).c_str());
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+        if (!st->log.empty() && ImGui::TreeNode("Its log")) {
+            ImGui::BeginChild("##echolog", ImVec2(0, 180), ImGuiChildFlags_Borders);
+            for (size_t i = st->log.size(); i-- > 0;) ImGui::TextWrapped("%s", st->log[i].c_str());
+            ImGui::EndChild();
+            ImGui::TreePop();
+        }
+    }
+
+    // ---- Today's picks
+    if (auto r = echoPreview_.result()) {
+        const auto& t = r->targets;
+        ImGui::SeparatorText(("Today's picks for " + fmt(r->money, 2) + " USDT, " + fmtTime(r->finishedAt, true)).c_str());
+        if (!t.error.empty()) {
+            ImGui::TextColored(theme::v4(theme::kDown), "%s", t.error.c_str());
+        } else {
+            ImGui::TextDisabled("On the %s close: %d of %d markets passed, %sx its money in positions, volatility scale %s, %zu coins left out",
+                                t.asof.c_str(), t.eligible, t.universe, fmt(t.gross, 2).c_str(), fmt(t.scale, 2).c_str(), t.skipped.size());
+            std::vector<std::pair<std::string, double>> w(t.weights.begin(), t.weights.end());
+            std::sort(w.begin(), w.end(), [](const auto& a, const auto& b) { return std::fabs(a.second) > std::fabs(b.second); });
+            if (!w.empty() && ImGui::BeginTable("##echopicks", 3, tflags)) {
+                for (const char* h : {"Market", "Side", "Size (USDT)"}) ImGui::TableSetupColumn(h);
+                ImGui::TableHeadersRow();
+                for (const auto& [sym, x] : w) {
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(sym.c_str());
+                    ImGui::TableNextColumn();
+                    ImGui::TextColored(theme::v4(x > 0 ? theme::kUp : theme::kDown), "%s", x > 0 ? "long" : "short");
+                    ImGui::TableNextColumn();
+                    ImGui::Text("%s", fmt(std::fabs(x) * r->money, 2).c_str());
+                }
+                ImGui::EndTable();
+            }
         }
     }
     ImGui::PopID();

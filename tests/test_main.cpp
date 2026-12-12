@@ -28,6 +28,8 @@
 #include "ai/prompt.hpp"
 #include "ai/strategy.hpp"
 #include "auto/auto_trader.hpp"
+#include "auto/echo.hpp"
+#include "auto/echo_trader.hpp"
 #include "auto/watchdog.hpp"
 #include "backtest/engine.hpp"
 #include "backtest/lab.hpp"
@@ -3245,7 +3247,7 @@ TEST(odds_watch_trades_the_most_likely_calls) {
     pick.tfIndex = 5;
     pick.riskPct = 0.3;
     autoT.testHandleBar(pick, bars[order[1]]);
-    CHECK(!pick.open.active && pick.state.find("another trader (Odds or Gainers) has a trade open on it") != std::string::npos);
+    CHECK(!pick.open.active && pick.state.find("another trader (Odds, Gainers or Echo) has a trade open on it") != std::string::npos);
     CHECK(paper->positionsFor(order[1]).size() == 1);
 
     // A trade that loses: its market rests 48 h, and the trader says so.
@@ -4801,6 +4803,297 @@ TEST(websocket_client_talks_to_a_server) {
     if (got.size() == 4) {
         CHECK(got[0] == "{\"a\":1}" && got[1] == "{\"b\":2}");
         CHECK(got[2] == "{\"a\":1}" && got[3] == "{\"b\":2}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The Echo trader (echobot 2.0's strategy)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// A deterministic panel that research/... mirrors in Python (echobot's strategy.py gives
+// the expected weights below): late starts, gaps, a coin that stops, a frozen price, and
+// coins under the volume line.
+echo::Panel echoSynthPanel() {
+    const int N = 24, T = 200;
+    echo::Panel p;
+    for (int t = 0; t < T; ++t) p.days.push_back(1700006400.0 + t * 86400.0);
+    for (int j = 0; j < N; ++j) {
+        const double drift = 0.004 * ((j % 7) - 3);
+        std::vector<double> c(T), q(T);
+        for (int t = 0; t < T; ++t) {
+            c[t] = 100.0 * std::exp(drift * t + 0.03 * (std::sin(0.37 * t * (j + 1)) + 0.5 * std::sin(1.3 * t + j)));
+            q[t] = 30e6 * (1 + 0.5 * std::sin(0.11 * t + j)) * (j % 5 == 0 ? 0.3 : 1.0);
+        }
+        const int start = j == 23 ? 160 : (j % 4 == 1 ? 20 + j : 0);
+        for (int t = 0; t < T; ++t) {
+            if (t < start || (j == 3 && t % 37 == 0) || (j == 5 && t >= 196)) c[t] = q[t] = kNaN;
+        }
+        if (j == 7)
+            for (int t = 151; t < 176; ++t) c[t] = c[150];
+        char name[8];
+        std::snprintf(name, sizeof name, "C%02d", j);
+        p.coins.push_back(name);
+        p.close.push_back(c);
+        p.qvol.push_back(q);
+    }
+    return p;
+}
+
+void checkWeights(const std::vector<double>& got, const echo::Panel& p, const std::map<std::string, double>& want) {
+    for (size_t j = 0; j < p.coins.size(); ++j) {
+        auto it = want.find(p.coins[j]);
+        const double w = it == want.end() ? 0.0 : it->second;
+        CHECK(std::fabs(got[j] - w) < 1e-9);
+    }
+}
+
+EchoMarketData echoMarket(const echo::Panel& p, const std::string& coarse = "") {
+    EchoMarketData d;
+    for (size_t j = 0; j < p.coins.size(); ++j) {
+        const std::string base = p.coins[j], sym = base + "USDT";
+        Instrument ins;
+        ins.symbol = sym;
+        ins.base = base;
+        ins.quote = "USDT";
+        ins.status = "Trading";
+        ins.contractType = "LinearPerpetual";
+        ins.qtyStep = 0.001;
+        ins.qtyStepStr = "0.001";
+        ins.minOrderQty = base == coarse ? 10 : 0.001;  // 10 coins: far over 10% of 200 USDT
+        ins.minNotional = 5;
+        ins.maxLeverage = 25;
+        d.instruments[sym] = ins;
+        d.symbols[base] = sym;
+        std::vector<Candle> bars;
+        for (size_t t = 0; t < p.rows(); ++t) {
+            if (std::isnan(p.close[j][t])) continue;
+            Candle c;
+            c.t = p.days[t];
+            c.o = c.h = c.l = c.c = p.close[j][t];
+            c.turnover = p.qvol[j][t];
+            bars.push_back(c);
+        }
+        if (!bars.empty()) d.prices[sym] = bars.back().c;
+        if (bars.size() >= 60) d.bars[base] = bars;
+    }
+    return d;
+}
+
+}  // namespace
+
+TEST(echo_strategy_matches_echobot) {
+    const echo::Panel p = echoSynthPanel();
+    std::vector<std::vector<double>> all;
+    echo::Book b = echo::targetWeights(p, echo::Params{}, {}, &all);
+    CHECK(std::fabs(b.scale - 4.31988773283826) < 1e-9);
+    CHECK(b.eligibleCount == 13);
+    checkWeights(b.weights, p,
+                 {{"C01", -0.415745296729333}, {"C12", 0.237447104579998}, {"C13", 0.4606054654772}, {"C14", -0.459124923511356},
+                  {"C17", -0.358860056885837}, {"C18", 0.374512569349114}, {"C19", 0.450171012729596}, {"C21", -0.243533570737564}});
+    checkWeights(all[170], p,
+                 {{"C02", -0.284694278094843}, {"C04", 0.230603644950572}, {"C11", 0.22371036528813}, {"C14", -0.459841004402295},
+                  {"C16", -0.814497757394642}, {"C18", 0.442294196862905}, {"C21", -0.298274566181299}, {"C22", -0.246084186825313}});
+    double gross = 0;
+    int held = 0;
+    for (double w : b.weights) {
+        gross += std::fabs(w);
+        held += std::fabs(w) > 1e-12;
+    }
+    CHECK(std::fabs(gross - 3.0) < 1e-9);  // the gross cap
+    CHECK(held == 8);
+    // A coin left out is treated as absent on every day: the next best is held.
+    echo::Book x = echo::targetWeights(p, echo::Params{}, {"C13"});
+    CHECK(std::fabs(x.scale - 4.06789881153263) < 1e-9);
+    CHECK(x.eligibleCount == 12);
+    checkWeights(x.weights, p,
+                 {{"C01", -0.455309421716302}, {"C06", 0.219081757485247}, {"C12", 0.260031453330509}, {"C14", -0.502748248153361},
+                  {"C17", -0.392700287953096}, {"C18", 0.410102321399034}, {"C19", 0.493307379923181}, {"C21", -0.26671913003927}});
+    // The coin whose price froze (halted or being delisted) is never held while frozen.
+    for (size_t t = 160; t < 176; ++t) CHECK(all[t][7] == 0.0);
+    // computeTargets: symbols, the stale coin dropped, counts.
+    std::map<std::string, std::string> syms;
+    for (const auto& c : p.coins) syms[c] = c + "USDT";
+    echo::Targets t = echo::computeTargets(p, syms, echo::Params{}, {});
+    CHECK(t.error.empty());
+    CHECK(t.weights.size() == 8 && t.longs == 4 && t.shorts == 4);
+    CHECK(std::fabs(t.weights["C13USDT"] - 0.4606054654772) < 1e-9);
+    CHECK(t.asof == "2024-06-01");
+    CHECK(!t.weights.count("C05USDT"));
+    CHECK(std::fabs(t.gross - 3.0) < 1e-9);
+    // Too little data: no targets.
+    echo::Panel small = p;
+    small.days.resize(40);
+    for (auto& c : small.close) c.resize(40);
+    for (auto& q : small.qvol) q.resize(40);
+    CHECK(!echo::computeTargets(small, syms, echo::Params{}, {}).error.empty());
+    // The universe: USDT perpetuals that are crypto and not on echobot's exclude list.
+    Instrument ins;
+    ins.base = "SOL";
+    ins.quote = "USDT";
+    ins.status = "Trading";
+    ins.contractType = "LinearPerpetual";
+    CHECK(echo::inUniverse(ins));
+    ins.contractType = "LinearFutures";
+    CHECK(!echo::inUniverse(ins));
+    ins.contractType = "LinearPerpetual";
+    ins.symbolType = "commodity";
+    CHECK(!echo::inUniverse(ins));
+    ins.symbolType = "";
+    ins.base = "XAUT";
+    CHECK(!echo::inUniverse(ins));
+    ins.base = "SOL";
+    ins.quote = "USDC";
+    CHECK(!echo::inUniverse(ins));
+    ins.minNotional = 5;
+    ins.minOrderQty = 0.001;
+    ins.qtyStep = 0.001;
+    CHECK(std::fabs(echo::minTradeUsdt(ins, 100000) - 100) < 1e-9);  // BTC-like: 0.001 x 100,000
+    CHECK(std::fabs(echo::minTradeUsdt(ins, 150) - 5) < 1e-9);
+}
+
+TEST(echo_reconcile_rules) {
+    Instrument a;
+    a.qtyStep = 0.01;
+    a.minOrderQty = 0.01;
+    a.minNotional = 5;
+    std::map<std::string, Instrument> ins = {{"AUSDT", a}, {"BUSDT", a}, {"CUSDT", a}, {"DUSDT", a}, {"EUSDT", a}};
+    std::map<std::string, double> px = {{"AUSDT", 10}, {"BUSDT", 10}, {"CUSDT", 10}, {"DUSDT", 10}, {"EUSDT", 10}};
+    // A: new long 0.25 x 200 = 50 USDT -> buy 5. B: held 3, target 3.2 (within 10%): kept.
+    // C: held 2, not wanted: closed (reduce-only). D: held long 4, target short 2: sell 6, not reduce-only.
+    // E: new position of 0.02 x 200 = 4 USDT: under the 5 USDT minimum, skipped.
+    std::map<std::string, double> w = {{"AUSDT", 0.25}, {"BUSDT", 0.16}, {"DUSDT", -0.1}, {"EUSDT", 0.02}};
+    std::map<std::string, double> pos = {{"BUSDT", 3}, {"CUSDT", 2}, {"DUSDT", 4}};
+    auto orders = echo::reconcile(w, 200, pos, px, ins, 5, 0.10);
+    std::map<std::string, echo::PlannedOrder> by;
+    for (const auto& o : orders) by[o.symbol] = o;
+    CHECK(orders.size() == 3);
+    CHECK(by.count("AUSDT") && by["AUSDT"].buy && std::fabs(by["AUSDT"].qty - 5) < 1e-9 && !by["AUSDT"].reduceOnly &&
+          by["AUSDT"].reason == "open");
+    CHECK(!by.count("BUSDT"));
+    CHECK(by.count("CUSDT") && !by["CUSDT"].buy && std::fabs(by["CUSDT"].qty - 2) < 1e-9 && by["CUSDT"].reduceOnly &&
+          by["CUSDT"].reason == "close");
+    CHECK(by.count("DUSDT") && !by["DUSDT"].buy && std::fabs(by["DUSDT"].qty - 6) < 1e-9 && !by["DUSDT"].reduceOnly &&
+          by["DUSDT"].reason == "adjust");
+    CHECK(!by.count("EUSDT"));
+    // A shrink on the same side is reduce-only ("trim"); the band is 10% of the target.
+    pos = {{"BUSDT", 5}};
+    orders = echo::reconcile({{"BUSDT", 0.16}}, 200, pos, px, ins, 5, 0.10);
+    CHECK(orders.size() == 1 && orders[0].reduceOnly && orders[0].reason == "trim" && std::fabs(orders[0].qty - 1.8) < 1e-9);
+    // Quantities round down to the step; under the minimum quantity nothing is sent.
+    ins["AUSDT"].qtyStep = 1;
+    ins["AUSDT"].minOrderQty = 1;
+    orders = echo::reconcile({{"AUSDT", 0.33}}, 200, {}, px, ins, 5, 0.10);
+    CHECK(orders.size() == 1 && std::fabs(orders[0].qty - 6) < 1e-9);  // 6.6 -> 6
+    // No price: left alone.
+    orders = echo::reconcile({{"ZUSDT", 0.5}}, 200, {}, px, ins, 5, 0.10);
+    CHECK(orders.empty());
+}
+
+TEST(echo_trader_trades_its_budget_on_paper) {
+    auto paper = std::make_shared<PaperBroker>("", 10000);
+    Config cfg;
+    cfg.echo.budget = 200;
+    auto claims = std::make_shared<SymbolClaims>();
+    const std::string path = EchoTrader::statePath(TradeEnv::Paper);
+    CHECK(path.find("/echo_state_paper.json") != std::string::npos);
+    CHECK(std::string(traderName(TraderRole::Echo)) == "Echo trader");
+    std::remove(path.c_str());
+    const echo::Panel p = echoSynthPanel();
+    // C13 (the biggest pick) is too coarse for 200 USDT: the book holds the next best instead.
+    const EchoMarketData d = echoMarket(p, "C13");
+    {
+        EchoTrader et(paper, "http://127.0.0.1:9", cfg, claims);
+        et.testLoad();
+        CHECK(std::fabs(et.status().value - 200) < 1e-9);
+        CHECK(et.testRebalance(d));
+        EchoStatus st = et.status();
+        CHECK(st.targets.error.empty());
+        CHECK(std::find(st.targets.skipped.begin(), st.targets.skipped.end(), "C13") != st.targets.skipped.end());
+        CHECK(std::fabs(st.targets.weights["C14USDT"] - (-0.502748248153361)) < 1e-9);
+        CHECK(st.holdings.size() == 8);
+        // Each position is its target for 200 USDT, rounded down to the step.
+        double fees = 0;
+        for (const auto& h : st.holdings) {
+            const double px = d.prices.at(h.symbol);
+            const double want = st.targets.weights[h.symbol] * 200 / px;
+            CHECK(std::fabs(h.qty - want) <= 0.001 + 1e-9);
+            CHECK((h.qty > 0) == (want > 0));
+            fees += std::fabs(h.qty) * px * PaperBroker::kTakerFee;
+            bool onPaper = false;
+            for (const auto& q : paper->positions())
+                if (q.symbol == h.symbol && std::fabs(q.size - h.qty) < 1e-12) onPaper = true;
+            CHECK(onPaper);
+        }
+        CHECK(std::fabs(st.value - (200 - fees)) < 1e-6);
+        CHECK(std::fabs(st.feesPaid - fees) < 1e-9);
+        CHECK(st.history.size() == 1);
+        // Its symbols are claimed: the other traders leave them alone.
+        CHECK(claims->heldByOther(TraderRole::Odds, "C14USDT"));
+        // Prices move: its money follows its positions.
+        const auto before = st;
+        const EchoHolding h0 = st.holdings[0];
+        paper->onPrice(h0.symbol, d.prices.at(h0.symbol) * 1.10);
+        et.testSync();
+        st = et.status();
+        CHECK(std::fabs(st.value - (before.value + h0.qty * d.prices.at(h0.symbol) * 0.10)) < 1e-6);
+        // A position closed by hand: counted at the mark, its money stays put.
+        Instrument insC = d.instruments.at(h0.symbol);
+        CHECK(paper->closePosition(h0.symbol, insC).ok);
+        const double v1 = st.value;
+        et.testSync();
+        st = et.status();
+        CHECK(st.holdings.size() == 7);
+        CHECK(std::fabs(st.value - v1) < 1e-6);
+        CHECK(!claims->heldByOther(TraderRole::Odds, h0.symbol));
+        // A bigger budget: its money moves by the change.
+        EchoSettings s2 = cfg.echo;
+        s2.budget = 300;
+        et.testApplySettings(s2);
+        CHECK(std::fabs(et.status().value - (v1 + 100)) < 1e-6);
+        // Saved and read back.
+        et.testSave();
+        CHECK(EchoTrader::savedOpenSymbols(TradeEnv::Paper).size() == 7);
+        auto saved = EchoTrader::savedStatus(TradeEnv::Paper, s2);
+        CHECK(saved && saved->holdings.size() == 7 && std::fabs(saved->cash - et.status().cash) < 1e-9);
+    }
+    {
+        // A restart carries on; closing ends flat with its money in cash.
+        Config c2 = cfg;
+        c2.echo.budget = 300;
+        EchoTrader et(paper, "http://127.0.0.1:9", c2, claims);
+        et.testLoad();
+        EchoStatus st = et.status();
+        CHECK(st.holdings.size() == 7);
+        et.testClose();
+        st = et.status();
+        CHECK(st.holdings.empty());
+        CHECK(std::fabs(st.value - st.cash) < 1e-12);
+        CHECK(paper->positions().empty());
+        CHECK(EchoTrader::savedOpenSymbols(TradeEnv::Paper).empty());
+    }
+    {
+        // A coin another trader holds, or a position it did not open, is left out.
+        std::remove(path.c_str());
+        auto paper2 = std::make_shared<PaperBroker>("", 10000);
+        auto claims2 = std::make_shared<SymbolClaims>();
+        claims2->set(TraderRole::Odds, {"C14USDT"});
+        paper2->onPrice("C01USDT", d.prices.at("C01USDT"));
+        OrderRequest r;
+        r.symbol = "C01USDT";
+        r.side = Side::Buy;
+        r.qty = 0.5;
+        CHECK(paper2->placeOrder(r, d.instruments.at("C01USDT")).ok);
+        EchoTrader et(paper2, "http://127.0.0.1:9", cfg, claims2);
+        et.testLoad();
+        CHECK(et.testRebalance(d));
+        EchoStatus st = et.status();
+        CHECK(!st.targets.weights.count("C14USDT") && !st.targets.weights.count("C01USDT"));
+        CHECK(st.targets.weights.size() == 8);
+        for (const auto& q : paper2->positions())
+            if (q.symbol == "C01USDT") CHECK(std::fabs(q.size - 0.5) < 1e-12);  // left alone
+        std::remove(path.c_str());
     }
 }
 
