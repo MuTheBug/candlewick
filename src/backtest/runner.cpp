@@ -168,7 +168,7 @@ void Runner::tick(Inputs in) {
     }
 
     if (!anyNew) {
-        status_ = "no new " + std::string(source_.kind == BarSource::Kind::Renko ? "brick" : "bar") + " on the last candle - waiting";
+        status_ = "no new " + source_.barWord() + " on the last candle - waiting";
         return;
     }
     int signal = 0;

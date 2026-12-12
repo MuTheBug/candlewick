@@ -13,6 +13,7 @@
 #include "ai/prompt.hpp"
 #include "ai/strategy.hpp"
 #include "auto/auto_trader.hpp"
+#include "auto/echo_trader.hpp"
 #include "backtest/lab.hpp"
 #include "backtest/scanner.hpp"
 #include "backtest/runner.hpp"
@@ -22,6 +23,7 @@
 #include "market/market_data.hpp"
 #include "trading/broker.hpp"
 #include "trading/paper_broker.hpp"
+#include "trading/risk_setup.hpp"
 
 struct SDL_Window;
 
@@ -134,14 +136,21 @@ private:
     void pollLab();
     void startRunner();
     bool labMatchesChart() const;
-    // The bars the chart shows, for the Strategy Lab: candles, Heikin-Ashi or
-    // Renko (with the chart's box). Other chart types draw the same candles.
+    // The bars the chart shows, for the Strategy Lab: candles, Heikin-Ashi,
+    // Renko (with the chart's box) or equal-volume candles (with the chart's
+    // volume). Other chart types draw the same candles.
     bt::BarSource chartBarSource() const;
     void appendLabOverlay(StrategyOverlay& o) const;
 
     // ---- Auto Trader (app_auto.cpp)
     void drawAutoWindow();
+    void drawOddsWatch();
     void startAutoTrader();
+    void startOddsWatch();  // starts the Odds trader (or applies its settings while it runs)
+    void drawGainersWatch();
+    void startGainersWatch();  // starts the Gainers trader (or applies its settings while it runs)
+    void drawEchoTrader();
+    void startEcho();          // starts the Echo trader (or gives it the new budget while it runs)
     void stopAuto(const std::string& reason);
     bt::ScanSettings scanSettingsFromConfig() const;
 
@@ -149,6 +158,8 @@ private:
     void badge(const char* text, ImU32 bg, ImU32 fg = IM_COL32(12, 14, 18, 255));
     ImU32 envColor(TradeEnv e) const;
     static void keepWindowOnScreen();
+    // The chart alone (only the toolbar above it), with the window in full screen.
+    void setChartFull(bool on);
 
     SDL_Window* window_;
     theme::Fonts fonts_;
@@ -203,6 +214,7 @@ private:
     float bottomHeight_ = -1;  // set from the window height on the first frame
     bool showSettings_ = false;
     bool showIndicators_ = false;
+    bool chartFull_ = false;  // the chart alone, filling the screen (F11)
     bool openSymbolSearch_ = false;
     std::string symbolQuery_;
     std::string newWatch_;
@@ -212,7 +224,6 @@ private:
     bool panicOpen_ = false;
     bool resetPaperOpen_ = false;
     double resetBalance_ = 10000;
-    std::string confirmText_;
     std::string keyEdit_, secretEdit_;
     TradeEnv keyEnv_ = TradeEnv::Testnet;
     std::string keyTestResult_;
@@ -250,10 +261,41 @@ private:
     // Auto Trader.
     std::unique_ptr<AutoTrader> auto_;
     AutoStatus autoLast_;  // last status after stopping, still shown
+    std::unique_ptr<AutoTrader> odds_;  // the Odds trader, beside the Auto Trader
+    AutoStatus oddsLast_;
+    std::shared_ptr<SymbolClaims> claims_ = std::make_shared<SymbolClaims>();
+    void stopOdds(const std::string& reason);
+    std::unique_ptr<AutoTrader> gainers_;  // the Gainers trader: buys the Gainers radar's setups
+    AutoStatus gainersLast_;
+    void stopGainers(const std::string& reason);
+    std::unique_ptr<EchoTrader> echo_;  // the Echo trader: echobot's daily trend book on a budget
+    std::optional<EchoStatus> echoLast_;
+    EchoPreview echoPreview_;
+    bool armEchoOpen_ = false;
+    void stopEcho(const std::string& reason);
     bt::Scanner scanner_;
+    // Risk setup: every risk setting from one mode and the balance (AI or rules).
+    RiskTuner riskTuner_;
+    double riskCheckAt_ = 0;
+    void pollRiskSetup();
+    // A position's chart on the timeframe and bars of the trader that holds it.
+    void openTradeChart(const std::string& symbol);
+    void drawRiskSetup();
     std::optional<bt::ScanResult> scanResult_;
     bool showAuto_ = false;
     bool armAutoOpen_ = false;
+    // The Odds watch: its one-off scan, the symbols being typed, the LIVE confirmation.
+    oddswatch::Scanner oddsScan_;
+    std::string watchListEdit_;
+    bool watchUseList_ = false;
+    bool watchListLoaded_ = false;
+    bool armWatchOpen_ = false;
+    // The Gainers trader's scan, symbols and LIVE confirmation.
+    oddswatch::Scanner gainersScan_;
+    std::string gainersListEdit_;
+    bool gainersUseList_ = false;
+    bool gainersListLoaded_ = false;
+    bool armGainersOpen_ = false;
 
     // Declared last: destroyed first, so queued jobs finish before the
     // objects they reference go away.

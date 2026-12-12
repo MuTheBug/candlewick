@@ -1,5 +1,7 @@
 #include "backtest/library.hpp"
 
+#include "indicators/odds.hpp"
+
 #include <cstdio>
 #include <string>
 
@@ -209,7 +211,85 @@ std::vector<Spec> libraryStrategies() {
         s.entryShort = all({C(close, Op::Lt, I("dc", {n}, 2, 1))});
         out.push_back(s);
     }
+    // 15. The Proof chart's strong signals: setups that already had a clear
+    // walk-forward record on this market, traded the way they were graded.
+    for (double t : {1.5, 2.0, 2.5}) {
+        Spec s = base(f("Proof chart strong signals (evidence %g)", t), 1.5, 2.0);
+        s.maxBars = 30;
+        Operand sig = I("proof", {20, t}, 3);
+        s.entryLong = all({C(sig, Op::Gt, V(0.5))});
+        s.entryShort = all({C(sig, Op::Lt, V(-0.5))});
+        out.push_back(s);
+    }
+    // 16. Tide turns: the trend lines up at almost every time scale from 4 to
+    // 128 bars. Followed; faded (some markets snap back after them); and only
+    // the turns whose direction already had a clear walk-forward record.
+    {
+        Spec s = base("Tide turns, followed (out after 10 bars)", 2.0, 0);
+        s.maxBars = 10;
+        Operand turn = I("tide", {10, 2.0}, 1);
+        s.entryLong = all({C(turn, Op::Gt, V(0.5))});
+        s.entryShort = all({C(turn, Op::Lt, V(-0.5))});
+        out.push_back(s);
+    }
+    {
+        Spec s = base("Tide turns, faded (out after 10 bars)", 2.0, 0);
+        s.maxBars = 10;
+        Operand turn = I("tide", {10, 2.0}, 1);
+        s.entryLong = all({C(turn, Op::Lt, V(-0.5))});
+        s.entryShort = all({C(turn, Op::Gt, V(0.5))});
+        out.push_back(s);
+    }
+    {
+        Spec s = base("Tide strong turns (evidence 2, out after 10 bars)", 2.0, 0);
+        s.maxBars = 10;
+        Operand sig = I("tide", {10, 2.0}, 2);
+        s.entryLong = all({C(sig, Op::Gt, V(0.5))});
+        s.entryShort = all({C(sig, Op::Lt, V(-0.5))});
+        out.push_back(s);
+    }
+    // 17. Compass calls: LONG while the trend over 4 to 30 days is clearly up, out
+    // once it fades; SHORT the mirror way, only where SHORT calls have paid on
+    // these bars. A wide stop guards against a crash between two bars.
+    {
+        Spec s = base("Compass calls (LONG, SHORT or out)", 8.0, 0);
+        Operand call = I("compass", {}, 1);
+        s.entryLong = all({C(call, Op::Gt, V(0.5))});
+        s.exitLong = all({C(call, Op::Lt, V(0.5))});
+        s.entryShort = all({C(call, Op::Lt, V(-0.5))});
+        s.exitShort = all({C(call, Op::Gt, V(-0.5))});
+        out.push_back(s);
+    }
+    // 18. Odds calls: at the bar the Odds chart makes a call, in on its side with its
+    // target (0.6 typical day moves on 1h bars and longer, 0.3 on shorter ones: a target
+    // of 0 day moves means the chart's own) and stop (0.75 day moves), out at either.
+    // SHORT calls only, unless LONG calls have paid on these bars; none for 48 hours
+    // after a call that lost (the chart rests).
+    {
+        Spec s = base(kOddsStrategy, 2.0, 0);
+        s.stop = {StopRule::Type::Move, odds::kStopTight, 14};
+        s.target = {TargetRule::Type::Move, 0, 14};
+        Operand call = I("odds", {}, 2);
+        s.entryLong = all({C(call, Op::Gt, V(0.5))});
+        s.entryShort = all({C(call, Op::Lt, V(-0.5))});
+        out.push_back(s);
+    }
     return out;
+}
+
+std::optional<Spec> libraryStrategy(const std::string& name) {
+    for (auto& s : libraryStrategies())
+        if (s.name == name) return s;
+    return std::nullopt;
+}
+
+std::string chartSignalOf(const Spec& s) {
+    for (const Group* g : {&s.entryLong, &s.entryShort, &s.exitLong, &s.exitShort})
+        for (const Condition& c : g->conditions)
+            for (const Operand* o : {&c.left, &c.right})
+                if (o->kind == Operand::Kind::Indicator && (o->id == "compass" || o->id == "tide" || o->id == "proof" || o->id == "odds"))
+                    return o->id;
+    return "";
 }
 
 }  // namespace cw::bt

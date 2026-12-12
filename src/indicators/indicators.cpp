@@ -5,6 +5,11 @@
 #include <ctime>
 
 #include "core/util.hpp"
+#include "indicators/proof.hpp"
+#include "indicators/tide.hpp"
+#include "indicators/compass.hpp"
+#include "indicators/gainers.hpp"
+#include "indicators/odds.hpp"
 
 namespace cw::ind {
 
@@ -552,6 +557,48 @@ double renkoAtrBox(const std::vector<Candle>& c, int atrLength) {
     return 0;
 }
 
+std::vector<Candle> volumeCandles(const std::vector<Candle>& c, double perCandle, std::vector<size_t>* completedAt,
+                                  bool includeForming, size_t maxCandles) {
+    std::vector<Candle> out;
+    if (completedAt) completedAt->clear();
+    if (c.empty() || !(perCandle > 0)) return out;
+    Candle cur;
+    bool open = false;
+    double acc = 0;
+    for (size_t i = 0; i < c.size() && out.size() < maxCandles; ++i) {
+        const Candle& k = c[i];
+        if (!open) {
+            cur = k;
+            open = true;
+        } else {
+            cur.h = std::max(cur.h, k.h);
+            cur.l = std::min(cur.l, k.l);
+            cur.c = k.c;
+            cur.v += k.v;
+            cur.turnover += k.turnover;
+        }
+        acc += candleVolume(k);
+        if (acc >= perCandle) {
+            out.push_back(cur);
+            if (completedAt) completedAt->push_back(i);
+            open = false;
+            acc = 0;
+        }
+    }
+    if (open && includeForming && out.size() < maxCandles) {
+        out.push_back(cur);
+        if (completedAt) completedAt->push_back(c.size() - 1);
+    }
+    return out;
+}
+
+double averageCandleVolume(const std::vector<Candle>& c) {
+    if (c.empty()) return 0;
+    double sum = 0;
+    for (const auto& k : c) sum += candleVolume(k);
+    return sum / static_cast<double>(c.size());
+}
+
 // ---- Registry ------------------------------------------------------------------
 
 namespace {
@@ -670,6 +717,31 @@ std::vector<IndicatorDef> buildRegistry() {
                      o.lines.push_back(std::move(l));
                      return o;
                  }});
+    r.push_back({"proof", "Proof chart",
+                 "Fair value and noise band, with signals graded by their own walk-forward record. "
+                 "Signal is +1 / -1 on bars with a strong long / short signal.",
+                 Pane::Overlay, {{"Fair length", 20, 5, 200, true}, {"Evidence", 2.0, 0.5, 6, false}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     proof::Settings s;
+                     s.fairLength = P(p, 0);
+                     s.strongT = p[1];
+                     proof::Output pr = proof::compute(c, s);
+                     Output o;
+                     o.lines.push_back(line("Fair", pr.fair, col, 1.8f));
+                     o.lines.push_back(line("Upper", pr.bandHi, withAlpha(col, 110), 1.0f));
+                     o.lines.push_back(line("Lower", pr.bandLo, withAlpha(col, 110), 1.0f));
+                     o.bands.push_back({1, 2, withAlpha(col, 20), withAlpha(col, 20)});
+                     Series state(c.size()), clarity(c.size());
+                     for (size_t i = 0; i < c.size(); ++i) {
+                         state[i] = pr.state[i];
+                         clarity[i] = pr.strength[i];
+                     }
+                     auto hide = [](OutLine l) { l.hidden = true; return l; };
+                     o.lines.push_back(hide(line("Signal", proof::strongSignalSeries(pr, c.size()), kGray)));
+                     o.lines.push_back(hide(line("State", std::move(state), kGray)));
+                     o.lines.push_back(hide(line("Clarity", std::move(clarity), kGray)));
+                     return o;
+                 }});
     r.push_back({"ichimoku", "Ichimoku Cloud", "Conversion/base lines, leading spans (cloud) and lagging span.",
                  Pane::Overlay,
                  {{"Conversion", 9, 1, 200, true}, {"Base", 26, 1, 200, true}, {"Span B", 52, 1, 400, true},
@@ -704,6 +776,100 @@ std::vector<IndicatorDef> buildRegistry() {
                      for (size_t i = 0; i < c.size(); ++i) v.sign[i] = c[i].c >= c[i].o ? 1 : -1;
                      o.lines.push_back(std::move(v));
                      o.lines.push_back(line("MA", sma(volumes(c), P(p, 0)), kOrange, 1.2f));
+                     return o;
+                 }});
+    r.push_back({"tide", "Tide strength",
+                 "How much the trend agrees across time scales from 4 to 128 bars, each measured against noise "
+                 "(-1 down everywhere, +1 up everywhere). Turn is +1 / -1 where the tide turns up / down; Signal "
+                 "only on turns whose direction already had a clear walk-forward record.",
+                 Pane::Separate, {{"Hold", 10, 1, 200, true}, {"Evidence", 2.0, 0.5, 6, false}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     tide::Settings s;
+                     s.hold = P(p, 0);
+                     s.strongT = p[1];
+                     tide::Output td = tide::compute(c, s);
+                     Output o;
+                     o.lines.push_back(line("Strength", td.strength, col, 1.6f));
+                     auto hide = [](OutLine l) { l.hidden = true; return l; };
+                     o.lines.push_back(hide(line("Turn", tide::turnSeries(td, c.size(), false), kGray)));
+                     o.lines.push_back(hide(line("Signal", tide::turnSeries(td, c.size(), true), kGray)));
+                     o.levels = {-0.6, 0, 0.6};
+                     o.fixedMin = -1;
+                     o.fixedMax = 1;
+                     return o;
+                 }});
+    r.push_back({"compass", "Compass reading",
+                 "The trend over the last 4, 7, 14 and 30 days in noise units, averaged. A LONG call starts above "
+                 "+0.5 and ends below 0, a SHORT call the mirror way, and a side only calls while its own paper record "
+                 "on these bars pays (LONG on and SHORT off until 5 finished calls say otherwise). Call is +1 while "
+                 "LONG, -1 while SHORT, 0 while NEUTRAL.",
+                 Pane::Separate, {},
+                 [](const auto& c, const auto&, uint32_t col) {
+                     compass::Output co = compass::compute(c);
+                     Output o;
+                     Series reading(co.reading.begin(), co.reading.end());
+                     o.lines.push_back(line("Reading", reading, col, 1.6f));
+                     auto hidden = line("Call", compass::callSeries(co), kGray);
+                     hidden.hidden = true;
+                     o.lines.push_back(std::move(hidden));
+                     o.levels = {-0.5, 0, 0.5};
+                     o.fixedMin = -2.5;
+                     o.fixedMax = 2.5;
+                     return o;
+                 }});
+    r.push_back({"odds", "Odds chances",
+                 "The chance (%) that a LONG or a SHORT call made at this bar's close comes true: price touches a target "
+                 "0.6 typical day moves away on 1h bars and longer (0.3 on shorter ones) before a stop 0.75 day moves the "
+                 "other way. A side calls above its line "
+                 "(the most likely tenth of 2020-2023), only while its own paper record on these bars allows it (SHORT on "
+                 "and LONG off until 30 answered calls say otherwise), one call at a time, and none for 48 hours after a "
+                 "call that lost. Call is +1 or -1 at the bar a call is made, 0 elsewhere.",
+                 Pane::Separate, {},
+                 [](const auto& c, const auto&, uint32_t col) {
+                     odds::Output oo = odds::compute(c);
+                     Output o;
+                     Series lo(oo.chanceLong.size()), sh(oo.chanceShort.size());
+                     for (size_t i = 0; i < lo.size(); ++i) {
+                         lo[i] = std::isfinite(oo.chanceLong[i]) ? oo.chanceLong[i] * 100.0 : kNaN;
+                         sh[i] = std::isfinite(oo.chanceShort[i]) ? oo.chanceShort[i] * 100.0 : kNaN;
+                     }
+                     o.lines.push_back(line("LONG chance", lo, col, 1.4f));
+                     o.lines.push_back(line("SHORT chance", sh, rgba(235, 95, 95), 1.4f));
+                     auto hidden = line("Call", odds::callSeries(oo), kGray);
+                     hidden.hidden = true;
+                     o.lines.push_back(std::move(hidden));
+                     o.levels = {oo.callLong * 100, oo.callShort * 100};
+                     o.fixedMin = 50;
+                     o.fixedMax = 100;
+                     return o;
+                 }});
+    r.push_back({"gainers", "Gainer odds",
+                 "The Gainers radar on 1h bars (shorter bars are read as whole hours; longer ones show nothing): the chance "
+                 "(%) of +10% or more within the next 24 hours (green) and of -10% or worse (red), from the pattern that came "
+                 "before the day's top gainers on every USDT perpetual since 2020: volume waking up against its own normal, "
+                 "swings growing, a busy and younger market. Any market's chance is about 4.6%. Fitted on 2020-2023 and on "
+                 "2024-2026 its chances held (said 10-20%, came 12%), but the red line rises with the green: it finds big "
+                 "movers, not their direction. Setup is 1 where the green line is at or above Buy at (the Gainers trader's "
+                 "line), 0 elsewhere.",
+                 Pane::Separate, {{"Buy at %", 15, 5, 40, true}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     gainers::Series gs = gainers::series(c);
+                     const double at = P(p, 0);
+                     Output o;
+                     Series up(gs.up.size()), dn(gs.down.size()), setup(gs.up.size());
+                     for (size_t i = 0; i < up.size(); ++i) {
+                         up[i] = std::isfinite(gs.up[i]) ? gs.up[i] * 100.0 : kNaN;
+                         dn[i] = std::isfinite(gs.down[i]) ? gs.down[i] * 100.0 : kNaN;
+                         setup[i] = std::isfinite(up[i]) ? (up[i] >= at ? 1.0 : 0.0) : kNaN;
+                     }
+                     o.lines.push_back(line("+10% chance", up, col, 1.5f));
+                     o.lines.push_back(line("-10% chance", dn, rgba(235, 95, 95), 1.2f));
+                     auto hidden = line("Setup", setup, kGray);
+                     hidden.hidden = true;
+                     o.lines.push_back(std::move(hidden));
+                     o.levels = {gainers::kBaseChance * 100.0, at};
+                     o.fixedMin = 0;
+                     o.fixedMax = 40;
                      return o;
                  }});
     r.push_back({"rsi", "Relative Strength Index", "Momentum oscillator 0-100; >70 overbought, <30 oversold.",
@@ -841,7 +1007,8 @@ std::string label(const Instance& inst) {
         {"dc", "DC"}, {"rsi", "RSI"}, {"stoch", "Stoch"}, {"stochrsi", "StochRSI"}, {"atr", "ATR"},
         {"adx", "ADX"}, {"cci", "CCI"}, {"obv", "OBV"}, {"mfi", "MFI"}, {"willr", "%R"},
         {"psar", "SAR"}, {"vwap", "VWAP"}, {"ichimoku", "Ichimoku"}, {"supertrend", "Supertrend"},
-        {"macd", "MACD"}, {"volume", "Vol"},
+        {"macd", "MACD"}, {"volume", "Vol"}, {"proof", "Proof"}, {"tide", "Tide"}, {"compass", "Compass"},
+        {"odds", "Odds"}, {"gainers", "Gainers"},
     };
     for (const auto& [id, name] : shortNames)
         if (inst.id == id) s = name;

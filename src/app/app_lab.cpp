@@ -23,6 +23,12 @@ bt::BarSource App::chartBarSource() const {
     } else if (cfg_.chart.type == ChartType::Renko) {
         s.kind = bt::BarSource::Kind::Renko;
         s.renkoBox = chart_.renkoBox();
+    } else if (cfg_.chart.type == ChartType::VolumeCandles && cfg_.chart.volumeEqual) {
+        s.kind = bt::BarSource::Kind::Volume;
+        s.barVolume = chart_.barVolume();
+    } else if (cfg_.chart.type == ChartType::Pulse) {
+        s.kind = bt::BarSource::Kind::Pulse;
+        s.pulseUnit = chart_.pulseUnit();
     }
     return s;
 }
@@ -35,6 +41,14 @@ void App::startLab() {
         labNotice_ = "The Renko chart has no box size yet: wait until it shows bricks.";
         return;
     }
+    if (req.source.kind == bt::BarSource::Kind::Volume && req.source.barVolume <= 0) {
+        labNotice_ = "The volume candles chart has no volume per candle yet: wait until it shows candles.";
+        return;
+    }
+    if (req.source.kind == bt::BarSource::Kind::Pulse && req.source.pulseUnit <= 0) {
+        labNotice_ = "The Pulse chart has no candle size yet: wait until it shows candles.";
+        return;
+    }
     req.marketRest = bybit::endpointsFor(cfg_.env).marketRest;
     req.category = md_.category();
     req.symbol = md_.symbol();
@@ -43,7 +57,7 @@ void App::startLab() {
     // Reuse the chart's candles when there are enough (closed bars only).
     const auto& c = md_.candles();
     if (c.size() > static_cast<size_t>(labBars_)) req.candles.assign(c.end() - labBars_ - 1, c.end() - 1);
-    req.aiRounds = labRounds_;
+    req.aiRounds = cfg_.aiEnabled ? labRounds_ : 0;  // AI off: built-in strategies only
     req.ai = aiRequest(cfg_);
     req.aiName = aiName(cfg_);
     req.snapshot = marketSnapshot();
@@ -118,7 +132,11 @@ void App::drawLabWindow() {
     {
         bt::BarSource src = chartBarSource();
         ImGui::Text("Backtest bars: %s", src.kind == bt::BarSource::Kind::Renko && src.renkoBox <= 0 ? "Renko (waiting for the chart's box)"
-                                                                                                   : src.label().c_str());
+                                         : src.kind == bt::BarSource::Kind::Volume && src.barVolume <= 0
+                                             ? "volume candles (waiting for the chart's volume)"
+                                         : src.kind == bt::BarSource::Kind::Pulse && src.pulseUnit <= 0
+                                             ? "pulse candles (waiting for the chart's size)"
+                                             : src.label().c_str());
         ImGui::SameLine();
         ImGui::TextDisabled("(%s chart%s)", chartTypeName(cfg_.chart.type),
                             src.plain() && cfg_.chart.type != ChartType::Candles ? ": it draws these same candles" : "");
@@ -141,7 +159,15 @@ void App::drawLabWindow() {
     ImGui::SameLine();
     const char* rounds[] = {"Built-in strategies only", "+ 1 round of AI ideas", "+ 2 rounds (AI refines its ideas)"};
     ImGui::SetNextItemWidth(260);
-    ImGui::Combo("##rounds", &labRounds_, rounds, 3);
+    ImGui::BeginDisabled(!cfg_.aiEnabled);
+    if (!cfg_.aiEnabled) {
+        int none = 0;
+        const char* off[] = {"Built-in strategies only (AI is off)"};
+        ImGui::Combo("##rounds", &none, off, 1);
+    } else {
+        ImGui::Combo("##rounds", &labRounds_, rounds, 3);
+    }
+    ImGui::EndDisabled();
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("The AI (%s) sees the best built-in results and proposes strategies to beat them.\n"
                           "Each round is one AI request and can take a few minutes.",
@@ -182,7 +208,7 @@ void App::drawLabWindow() {
         if (!lab_.busy()) {
             ImGui::Spacing();
             ImGui::TextWrapped(
-                "The lab backtests about 90 built-in strategy variants on this market's history, then (optionally) "
+                "The lab backtests about 100 built-in strategy variants on this market's history, then (optionally) "
                 "asks %s to design better ones, and backtests those too.\n\n"
                 "How results are judged: strategies are ranked on the development part of the history (the first "
                 "80%%) only. To count as 'validated' a strategy must (1) make money with at least 20 trades and in at "
@@ -329,7 +355,6 @@ void App::drawLabWindow() {
                                                                                  : IM_COL32(40, 120, 90, 255)));
     if (ImGui::Button(label.c_str(), ImVec2(260, 0))) {
         if (cfg_.env == TradeEnv::Live) {
-            confirmText_.clear();
             armRunnerOpen_ = true;
         } else {
             startRunner();

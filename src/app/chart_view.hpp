@@ -23,6 +23,11 @@
 
 #include "app/config.hpp"
 #include "indicators/indicators.hpp"
+#include "indicators/proof.hpp"
+#include "indicators/compass.hpp"
+#include "indicators/odds.hpp"
+#include "indicators/pulse.hpp"
+#include "indicators/tide.hpp"
 #include "market/market_data.hpp"
 
 namespace cw {
@@ -65,6 +70,11 @@ public:
     void draw(MarketData& md, ChartSettings& s, const std::vector<PriceLine>& lines,
               const std::vector<ChartMarker>& markers, const StrategyOverlay* overlay);
     void resetView() { needsInitialView_ = true; }
+    // How the Odds chart's calls end (the Odds trader's setting): stop in day moves, rest after a loss.
+    void setOddsExits(double stopMoves, double pauseHours) {
+        oddsStop_ = stopMoves;
+        oddsPause_ = pauseHours;
+    }
     void goToLatest() { goLatest_ = true; }
     // Centers the view on a time window (unix seconds) on the next frame.
     void focusTime(double t0, double t1) {
@@ -72,6 +82,10 @@ public:
         focusT1_ = t1;
     }
     double renkoBox() const { return renkoBox_; }
+    // Volume in one equal-volume candle (0 unless the chart shows them).
+    double barVolume() const { return barVolume_; }
+    // Movement in one pulse candle (0 unless the chart shows them).
+    double pulseUnit() const { return pulseUnit_; }
     std::pair<double, double> viewRange() const { return {xMin_, xMax_}; }
 
 private:
@@ -89,6 +103,27 @@ private:
     void drawPane(const Ind& ind, bool bottom);
     void drawLines(const ind::Output& out, size_t i0, size_t i1, int uid);
     void drawOverlay(const StrategyOverlay& o);
+    // The Proof chart: trend tint, noise band and fair value under the candles
+    // (`under`), graded signals, the cone and the verdict over them.
+    void drawProof(bool under, size_t i0, size_t i1);
+    // The Pulse chart: the forming candle's progress and what the candles say, bottom left.
+    void drawPulse(const MarketData& md, size_t i0, size_t i1);
+    // The Tide chart: the price as a line colored by the tide, where it turned and the
+    // verdict (in the main pane), and the spectrum of time scales in a pane of its own.
+    void drawTideLine(size_t i0, size_t i1, float halfW);
+    void drawTideTurns(size_t i0, size_t i1);
+    void drawTideSpectrum(bool bottom);
+    // The Compass chart: each call's lane (green or red against its entry), the path through
+    // the closes in the color of the call, pearls at the closes and the entry marks (`under`);
+    // then the results, the call now and its record over them.
+    void drawCompass(size_t i0, size_t i1, float halfW);
+    void drawCompassMarks(size_t i0, size_t i1);
+    // The Odds chart: where price could reach within a day of each bar (a glow, brightest
+    // at the close, as wide as the typical day move), each call as a box from its target
+    // (green) to its stop (red), and the reach ahead of the last bar; then each call's
+    // chance and result, the call now and its record over them.
+    void drawOdds(size_t i0, size_t i1, float halfW);
+    void drawOddsMarks(size_t i0, size_t i1);
     void drawCrosshair(bool hoveredHere, bool bottom, bool pricePane);
     void setupX(bool bottom);
     bool chip(const char* text, float right, float bottom, bool active);
@@ -108,11 +143,33 @@ private:
     std::vector<double> times_;  // real time of each drawn element (bar open / brick completion)
     std::vector<Ind> inds_;
     std::vector<double> shiftBuf_;
-    bool indexMode_ = false;      // Renko: x is the brick number, not time
+    bool indexMode_ = false;      // Renko, equal-volume and pulse candles: x is the bar number, not time
+    bool volumeMode_ = false;     // equal-volume candles
+    bool pulseMode_ = false;      // pulse candles
     bool dateOnlyLabels_ = false; // Renko axis: dates only when zoomed out
     double renkoBox_ = 0;
     std::string renkoKey_;        // series + Renko settings the box was computed for
+    double barVolume_ = 0;        // equal-volume candles: volume in one candle
+    std::string volumeKey_;       // series + volume settings it was computed for
+    double pulseUnit_ = 0;        // pulse candles: movement in one candle
+    std::string pulseKey_;        // series + pulse size it was computed for
+    double pulseSizeUsed_ = 0;    // the size it was computed with
+    std::vector<pulse::Info> pulseInfo_;  // one per pulse candle in disp_
+    pulse::Character pulseChar_;  // over the finished pulse candles
+    pulse::Quality pulseQuality_;
+    std::string pulseQualityKey_; // series, size and candle count the comparison is for
     double cacheFirstRawT_ = 0;
+    proof::Output proof_;         // Proof chart, for the bars in disp_
+    proof::Luck proofLuck_;       // the same rules on shuffled prices
+    std::string proofLuckKey_;    // series and bar count the luck baseline is for
+    tide::Output tide_;           // Tide chart, for the bars in disp_
+    tide::Luck tideLuck_;         // the same chart on shuffled prices
+    std::string tideLuckKey_;     // series and bar count the luck baseline is for
+    compass::Output compass_;     // Compass chart, for the bars in disp_
+    compass::Luck compassLuck_;   // the same calls on shuffled moves
+    std::string compassLuckKey_;  // series and bar count the luck baseline is for
+    double oddsStop_ = 0.75, oddsPause_ = 48;
+    odds::Output odds_;           // Odds chart, for the bars in disp_
 
     // View state shared by all panes.
     double xMin_ = 0, xMax_ = 1;
@@ -126,9 +183,10 @@ private:
     int priceDecimals_ = 2;
     char yFmt_[16] = "%.2f";
     std::vector<float> rowRatios_;
+    std::string rowsKey_;         // the layout rowRatios_ was set up for
 
     // Layer switches copied from the settings each frame.
-    bool showGrid_ = true, showCrosshair_ = true, showLegend_ = true;
+    bool showGrid_ = true, showCrosshair_ = true, showLegend_ = true, showSummary_ = true;
 
     // Input state carried from the previous frame.
     bool anyHovered_ = false, mainHovered_ = false, priceAxisHovered_ = false;

@@ -18,3 +18,4 @@ imgui.ini
 .vscode/
 .idea/
 *.swp
+build-server/

@@ -11,6 +11,7 @@
 #pragma once
 
 #include <atomic>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -83,6 +84,12 @@ private:
     std::optional<LabResult> result_;
 };
 
+// A finished result as JSON and back, so an app can show it again after a
+// restart: the candles and the best `maxEntries` strategies with their trades,
+// equity curves and checks.
+nlohmann::json labResultToJson(const LabResult& r, size_t maxEntries = 30);
+std::optional<LabResult> labResultFromJson(const nlohmann::json& j, std::string* err = nullptr);
+
 // Downloads up to `bars` closed candles, newest last (several REST pages).
 std::vector<Candle> fetchHistory(const std::string& marketRest, Category cat, const std::string& symbol,
                                  const Timeframe& tf, int bars, const std::atomic<bool>* cancel, std::string* err);
@@ -109,5 +116,29 @@ std::string tailorPrompt(const std::string& symbol, const Timeframe& tf, const s
                          const std::vector<Candidate>& ranked, int ideas, const BarSource& src = {});
 std::string labPrompt(const LabRequest& req, const std::vector<Candle>& candles, const std::vector<LabEntry>& ranked,
                       const std::vector<LabEntry>& previousAi, int round);
+
+// ---- Trading a strategy written in words ------------------------------------------
+
+// Asks the AI to turn a strategy described in words (for example its own
+// "suggest a strategy" answer) into exactly one strategy in the engine's JSON
+// format, as faithfully as the format allows. Reply schema: proposalSchema().
+std::string ideaToRulesSystemPrompt();
+std::string ideaToRulesPrompt(const std::string& idea, const std::string& symbol, const Timeframe& tf);
+
+// One given strategy backtested on fresh history of a USDT perpetual with the
+// Lab's costs (fees, slippage, real funding) and checks: the luck bar of the
+// built-in library on the same prices, nudged settings and the holdout.
+struct StrategyTest {
+    std::string error;              // empty when the backtest ran
+    LabEntry entry;                 // the strategy and its checked result
+    Instrument ins;
+    std::vector<Candle> candles;
+    double luckThreshold = 0;
+    bool fundingIncluded = false;
+    std::vector<std::string> warnings;
+};
+StrategyTest testStrategy(const std::string& marketRest, const std::string& symbol, const Timeframe& tf, int bars,
+                          const Spec& spec, Config cfg, const std::atomic<bool>* cancel,
+                          const std::function<void(const std::string&)>& status = {});
 
 }  // namespace cw::bt

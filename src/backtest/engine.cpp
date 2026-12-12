@@ -5,6 +5,8 @@
 #include <numeric>
 
 #include "core/util.hpp"
+#include "indicators/compass.hpp"
+#include "indicators/odds.hpp"
 
 namespace cw::bt {
 
@@ -91,6 +93,16 @@ double Evaluator::realAtr(size_t realBar) {
     return realBar < realAtr_.size() ? realAtr_[realBar] : kNaN;
 }
 
+double Evaluator::dayMove(size_t bar) {
+    if (dayMove_.size() != c_.size()) dayMove_ = odds::dayMoves(c_);
+    return bar < dayMove_.size() ? dayMove_[bar] : kNaN;
+}
+
+double Evaluator::oddsTarget() {
+    if (oddsTarget_ < 0) oddsTarget_ = odds::targetFor(compass::guessBarSeconds(c_));
+    return oddsTarget_;
+}
+
 double Evaluator::atr(int period, size_t bar) {
     const ind::OutLine* l = line("atr", {static_cast<double>(period)}, 0);
     if (!l || bar >= l->v.size()) return kNaN;
@@ -117,6 +129,11 @@ bool tradeLevels(const Spec& s, Evaluator& ev, size_t i, bool isLong, double ent
             st = ext * (1 - dir * s.stop.value / 100.0);
             break;
         }
+        case StopRule::Type::Move: {
+            double m = ev.dayMove(i);
+            if (isNum(m) && m > 0) st = entry * std::exp(-dir * s.stop.value * m);
+            break;
+        }
     }
     if (!isNum(st) || (isLong ? st >= entry : st <= entry)) return false;
     double risk = std::fabs(entry - st);
@@ -131,6 +148,12 @@ bool tradeLevels(const Spec& s, Evaluator& ev, size_t i, bool isLong, double ent
             break;
         }
         case TargetRule::Type::Percent: tg = entry * (1 + dir * s.target.value / 100.0); break;
+        case TargetRule::Type::Move: {  // 0 day moves: the Odds chart's own target for these bars
+            double m = ev.dayMove(i);
+            const double moves = s.target.value > 0 ? s.target.value : ev.oddsTarget();
+            if (isNum(m) && m > 0) tg = entry * std::exp(dir * moves * m);
+            break;
+        }
     }
     if (tg != 0 && (isLong ? tg <= entry : tg >= entry)) tg = 0;
     if (tg < 0) tg = 0;
@@ -315,7 +338,8 @@ Result run(const Spec& s, Evaluator& ev, const Config& cfg) {
         }
 
         // 3) On this candle's close: the signal bars it completed (one for
-        //    ordinary or Heikin-Ashi candles; none or several Renko bricks).
+        //    ordinary or Heikin-Ashi candles; none or several Renko bricks; none
+        //    or one volume candle).
         const size_t firstNew = sp;
         while (sp < nSig && ev.realIndex(sp) <= i) ++sp;
         if (sp > firstNew) {
@@ -430,7 +454,7 @@ double luckThreshold(const std::vector<Candle>& c, const std::vector<Spec>& lib,
     double worstCase = 0;
     for (int k = 0; k < shuffles; ++k) {
         auto fake = shuffledBars(c, seed + static_cast<unsigned>(k) * 7919u);
-        // The same kind of bars (Heikin-Ashi, Renko) built from the shuffled prices.
+        // The same kind of bars (Heikin-Ashi, Renko, volume) built from the shuffled prices.
         SignalSeries sig = src.plain() ? SignalSeries{} : makeSignalSeries(fake, src);
         Evaluator ev = src.plain() ? Evaluator(fake) : Evaluator(sig.bars, fake, sig.realIndex);
         double best = 0;

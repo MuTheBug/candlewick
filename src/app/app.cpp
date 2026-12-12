@@ -1,4 +1,5 @@
 #include "app/app.hpp"
+#include "backtest/library.hpp"
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
@@ -11,6 +12,7 @@
 #include "bybit/rest.hpp"
 #include "core/log.hpp"
 #include "core/util.hpp"
+#include "indicators/pulse.hpp"
 #include "notify/notifier.hpp"
 #include "trading/bybit_broker.hpp"
 
@@ -57,6 +59,9 @@ void App::shutdown() {
     autopilot_.disable("app closing");
     runner_.stop("app closing");
     stopAuto("app closing");
+    stopOdds("app closing");
+    stopGainers("app closing");
+    stopEcho("app closing");
     saveConfig(cfg_);
     saveKeys(keys_, rememberKeys_);
 }
@@ -74,6 +79,11 @@ void App::keepWindowOnScreen() {
     ImVec2 np(std::clamp(pos.x, vp->WorkPos.x, vp->WorkPos.x + vp->WorkSize.x - size.x),
               std::clamp(pos.y, vp->WorkPos.y, vp->WorkPos.y + vp->WorkSize.y - size.y));
     if (np.x != pos.x || np.y != pos.y) ImGui::SetWindowPos(np);
+}
+
+void App::setChartFull(bool on) {
+    chartFull_ = on;
+    if (window_) SDL_SetWindowFullscreen(window_, on);
 }
 
 ImU32 App::envColor(TradeEnv e) const {
@@ -115,6 +125,10 @@ void App::switchEnv(TradeEnv env) {
     autopilot_.disable("trading environment changed");
     runner_.stop("trading environment changed");
     stopAuto("trading environment changed");
+    stopOdds("trading environment changed");
+    stopGainers("trading environment changed");
+    stopEcho("trading environment changed");
+    echoLast_.reset();
     cfg_.env = env;
     if (env == TradeEnv::Paper) {
         broker_ = paper_;
@@ -129,8 +143,109 @@ void App::switchEnv(TradeEnv env) {
     logInfo(std::string("trading environment: ") + envLabel(env));
 }
 
+void App::openTradeChart(const std::string& symbol) {
+    int tf = md_.tfIndex();
+    auto& ch = cfg_.chart;
+    auto look = [&](const std::unique_ptr<AutoTrader>& t, bool odds) {
+        if (!t) return false;
+        auto st = t->status();
+        for (const auto& s : st.slots) {
+            if (s.symbol != symbol) continue;
+            tf = s.tfIndex;
+            if (odds) {
+                ch.type = ChartType::Odds;
+                return true;
+            }
+            const std::string chart = bt::chartSignalOf(s.spec);
+            if (chart == "compass") ch.type = ChartType::Compass;
+            else if (chart == "tide") ch.type = ChartType::Tide;
+            else if (chart == "proof") ch.type = ChartType::Proof;
+            else if (chart == "odds") ch.type = ChartType::Odds;
+            else if (s.source.kind == bt::BarSource::Kind::HeikinAshi) ch.type = ChartType::HeikinAshi;
+            else if (s.source.kind == bt::BarSource::Kind::Renko) {
+                ch.type = ChartType::Renko;
+                if (s.source.renkoBox > 0) {
+                    ch.renkoUseAtr = false;
+                    ch.renkoBox = s.source.renkoBox;
+                }
+            } else if (s.source.kind == bt::BarSource::Kind::Volume) {
+                ch.type = ChartType::VolumeCandles;
+                ch.volumeEqual = true;
+                if (s.source.barVolume > 0) {
+                    ch.volumeUseAverage = false;
+                    ch.volumePerCandle = s.source.barVolume;
+                }
+            } else if (s.source.kind == bt::BarSource::Kind::Pulse) {
+                ch.type = ChartType::Pulse;
+            } else if (ch.type == ChartType::Renko || ch.type == ChartType::VolumeCandles || ch.type == ChartType::Pulse ||
+                       ch.type == ChartType::HeikinAshi || ch.type == ChartType::Proof || ch.type == ChartType::Tide ||
+                       ch.type == ChartType::Compass || ch.type == ChartType::Odds) {
+                ch.type = ChartType::Candles;
+            }
+            logInfo(symbol + ": chart as the " + std::string(s.pinned ? "strategy you pinned" : "Auto Trader") + " trades it (" +
+                    kTimeframes[static_cast<size_t>(s.tfIndex)].label + (s.source.plain() ? "" : " " + s.source.label()) + ", " +
+                    s.spec.name + ")");
+            return true;
+        }
+        return false;
+    };
+    bool gainersSlot = false;
+    if (gainers_)
+        for (const auto& s : gainers_->status().slots)
+            if (s.symbol == symbol && s.open.active) gainersSlot = true;
+    bool echoHolds = false;
+    if (echo_)
+        for (const auto& h : echo_->status().holdings)
+            if (h.symbol == symbol && h.qty != 0) echoHolds = true;
+    if (echoHolds) {
+        tf = 10;  // it trades daily closes
+        static const ChartType candleStyles[] = {ChartType::Candles, ChartType::HollowCandles, ChartType::Bars,
+                                                 ChartType::Line, ChartType::StepLine, ChartType::Area, ChartType::Baseline};
+        if (std::find(std::begin(candleStyles), std::end(candleStyles), ch.type) == std::end(candleStyles)) ch.type = ChartType::Candles;
+        logInfo(symbol + ": chart as the Echo trader trades it (1D, echobot trend book)");
+    } else if (gainersSlot) {
+        tf = 5;
+        ch.type = ChartType::Candles;
+        if (std::none_of(ch.indicators.begin(), ch.indicators.end(), [](const ind::Instance& i) { return i.id == "gainers"; }))
+            if (const ind::IndicatorDef* d = ind::find("gainers")) ch.indicators.push_back(ind::makeInstance(*d, ch.nextUid++, ind::rgba(70, 200, 120)));
+        logInfo(symbol + ": chart as the Gainers trader trades it (1h, Gainers radar)");
+    } else if (!look(odds_, true)) {
+        look(auto_, false);
+    }
+    changeSeries(Category::Linear, symbol, tf);
+}
+
+void App::pollRiskSetup() {
+    const double now = monoSeconds();
+    if (!riskTuner_.busy() && now - riskCheckAt_ < 3) return;
+    riskCheckAt_ = now;
+    if (!cfg_.riskSetup.on && !riskTuner_.busy()) return;
+    RiskInputs in;
+    in.env = cfg_.env;
+    Account a = broker_->account();
+    if (a.valid) {
+        in.equity = a.equity;
+        in.available = a.available;
+    }
+    in.openPositions = static_cast<int>(broker_->positions().size());
+    in.autoRunning = auto_ && auto_->running();
+    in.oddsRunning = odds_ && odds_->running();
+    if (in.autoRunning) {
+        auto st = auto_->status();
+        in.drawdownPct = st.drawdownPct;
+        if (st.dayStartEquity > 0 && in.equity > 0) in.todayPnlPct = (in.equity / st.dayStartEquity - 1.0) * 100.0;
+    }
+    if (!riskTuner_.tick(cfg_, in)) return;
+    // The settings changed: the running traders follow at once.
+    if (auto_ && auto_->running()) auto_->setLimits(cfg_);
+    if (odds_ && odds_->running()) odds_->setWatch(cfg_.autoTrade.watch);
+    const auto& R = cfg_.riskSetup;
+    logInfo(std::string("Risk setup (") + riskModeName(R.mode) + ", by " + R.lastBy + "): " + R.lastReason);
+}
+
 void App::periodic() {
     double now = monoSeconds();
+    pollRiskSetup();
     if (broker_->env() != TradeEnv::Paper && now - lastRefresh_ > 3.0) requestRefresh();
     if (now - lastSave_ > 5.0) {
         lastSave_ = now;
@@ -214,8 +329,41 @@ void App::frame() {
                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::PopStyleVar(2);
 
-    drawTopBar();
+    // F11: the chart alone, full screen; Esc leaves it (unless a popup or a text field has the key).
+    if (ImGui::IsKeyPressed(ImGuiKey_F11, false)) setChartFull(!chartFull_);
+    else if (chartFull_ && ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::GetIO().WantTextInput &&
+             !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
+        setChartFull(false);
+
+    if (!chartFull_) drawTopBar();
     drawToolbar();
+
+    auto drawChart = [&](ImVec2 size) {
+        ImGui::BeginChild("##chartArea", size, ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        std::vector<PriceLine> lines;
+        std::vector<ChartMarker> markers;
+        collectChartAnnotations(lines, markers);
+        ensureVerified();
+        StrategyOverlay overlay;
+        bool hasOverlay = buildOverlay(overlay);
+        size_t aiTrades = overlay.trades.size();
+        appendLabOverlay(overlay);
+        hasOverlay = hasOverlay || overlay.trades.size() > aiTrades;
+        chart_.setOddsExits(cfg_.autoTrade.watch.stopMoves, cfg_.autoTrade.watch.pauseHours);
+        chart_.draw(md_, cfg_.chart, lines, markers, hasOverlay ? &overlay : nullptr);
+        ImGui::EndChild();
+    };
+    if (chartFull_) {
+        drawChart(ImGui::GetContentRegionAvail());
+        drawSymbolSearch();
+        ImGui::End();
+        drawIndicatorWindow();
+        drawLabWindow();
+        drawAutoWindow();
+        drawSettingsWindow();
+        drawModals();
+        return;
+    }
 
     ImVec2 avail = ImGui::GetContentRegionAvail();
     if (bottomHeight_ < 0) bottomHeight_ = std::clamp(avail.y * 0.22f, 120.0f, 260.0f);
@@ -224,19 +372,7 @@ void App::frame() {
     bottomHeight_ = std::clamp(bottomHeight_, 110.0f, std::max(110.0f, avail.y * 0.6f));
     float mainH = avail.y - bottomHeight_ - 6;
 
-    ImGui::BeginChild("##chartArea", ImVec2(avail.x - sideWidth_ - 6, mainH), ImGuiChildFlags_None,
-                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    std::vector<PriceLine> lines;
-    std::vector<ChartMarker> markers;
-    collectChartAnnotations(lines, markers);
-    ensureVerified();
-    StrategyOverlay overlay;
-    bool hasOverlay = buildOverlay(overlay);
-    size_t aiTrades = overlay.trades.size();
-    appendLabOverlay(overlay);
-    hasOverlay = hasOverlay || overlay.trades.size() > aiTrades;
-    chart_.draw(md_, cfg_.chart, lines, markers, hasOverlay ? &overlay : nullptr);
-    ImGui::EndChild();
+    drawChart(ImVec2(avail.x - sideWidth_ - 6, mainH));
     ImGui::SameLine(0, 0);
     ImGui::BeginGroup();
     {
@@ -463,8 +599,35 @@ void App::drawToolbar() {
         for (ChartType t : chartTypeMenu()) {
             if (ImGui::Selectable(chartTypeName(t), static_cast<int>(t) == type)) cfg_.chart.type = t;
             if (ImGui::IsItemHovered()) {
-                if (t == ChartType::VolumeCandles) ImGui::SetTooltip("Candle width follows the bar's volume");
+                if (t == ChartType::VolumeCandles)
+                    ImGui::SetTooltip("Candle width follows the bar's volume; with Volume... > Equal volume,\n"
+                                      "each candle closes after the same volume has traded");
                 if (t == ChartType::Renko) ImGui::SetTooltip("Fixed-size bricks that ignore time; set the box with Box...");
+                if (t == ChartType::Pulse)
+                    ImGui::SetTooltip("Candles on the market's own clock: each one closes once the price has\n"
+                                      "moved a fixed amount, so every candle carries the same weight. Quiet hours\n"
+                                      "merge into one candle and a burst of news unfolds over several");
+                if (t == ChartType::Tide)
+                    ImGui::SetTooltip("Tide bars instead of candles: each bar's range and close, gray unless its\n"
+                                      "own move beat noise. A line colored by the tide runs through the closes,\n"
+                                      "and under it one row per time scale shows whether the move over that\n"
+                                      "span was bigger than noise (gray: it was not)");
+                if (t == ChartType::Compass)
+                    ImGui::SetTooltip("LONG, SHORT or NEUTRAL, and what its calls made. A pearl at every close in\n"
+                                      "the color of the call; each call's lane fills green or red against its entry.\n"
+                                      "It follows the trend over 4 to 30 days, and a side only calls while its own\n"
+                                      "past calls on this market paid (after fees and funding)");
+                if (t == ChartType::Odds)
+                    ImGui::SetTooltip("Calls that likely come true: price touches a near target before a farther\n"
+                                      "stop. A glow shows where price could reach within a day of each bar; each\n"
+                                      "call is a box from its target (green) to its stop (red) with how it ended.\n"
+                                      "It also shows how often the same call came true at every bar (chance)\n"
+                                      "and what its calls made after fees. Its stop and its rest after a loss are\n"
+                                      "the Odds trader's (tight 0.75 day moves and 48 h unless you change them)");
+                if (t == ChartType::Proof)
+                    ImGui::SetTooltip("Real candles read by evidence: fair value, a noise band, the trend state,\n"
+                                      "candles faded by how little they say, signals graded by their own\n"
+                                      "walk-forward record on this market, and a calibrated price cone");
             }
         }
         ImGui::EndCombo();
@@ -492,6 +655,50 @@ void App::drawToolbar() {
             ImGui::EndPopup();
         }
     }
+    if (cfg_.chart.type == ChartType::Pulse) {
+        flow(buttonW("Size..."), st.ItemSpacing.x);
+        if (ImGui::Button("Size...")) ImGui::OpenPopup("##pulsesize");
+        if (ImGui::BeginPopup("##pulsesize")) {
+            auto& c = cfg_.chart;
+            ImGui::TextDisabled("One pulse candle moves as much as");
+            for (double v : {2.0, 3.0, 4.0, 6.0, 8.0}) {
+                std::string label = fmt(v, 0) + " average candles" + (v == pulse::kDefaultSize ? " (default)" : "");
+                if (ImGui::RadioButton(label.c_str(), c.pulseSize == v)) c.pulseSize = v;
+            }
+            ImGui::TextDisabled("In use: about %s%% of the price per candle", fmt(pulse::unitPct(chart_.pulseUnit()), 2).c_str());
+            ImGui::TextDisabled("Smaller: more, finer candles. Larger: fewer, calmer ones.\n"
+                                "The Strategy Lab backtests on these candles and the\n"
+                                "Auto Trader can trade on them.");
+            ImGui::EndPopup();
+        }
+    }
+    if (cfg_.chart.type == ChartType::VolumeCandles) {
+        flow(buttonW("Volume..."), st.ItemSpacing.x);
+        if (ImGui::Button("Volume...")) ImGui::OpenPopup("##volcandles");
+        if (ImGui::BeginPopup("##volcandles")) {
+            auto& c = cfg_.chart;
+            ImGui::TextDisabled("Each volume candle is");
+            if (ImGui::RadioButton("One time period (width = volume)", !c.volumeEqual)) c.volumeEqual = false;
+            if (ImGui::RadioButton("Equal volume (closes after a fixed volume)", c.volumeEqual)) c.volumeEqual = true;
+            if (c.volumeEqual) {
+                ImGui::Indent();
+                if (ImGui::RadioButton("Average candle volume", c.volumeUseAverage)) c.volumeUseAverage = true;
+                if (ImGui::RadioButton("Fixed", !c.volumeUseAverage)) {
+                    c.volumeUseAverage = false;
+                    if (c.volumePerCandle <= 0) c.volumePerCandle = chart_.barVolume();
+                }
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(150);
+                if (ImGui::InputDouble("USDT", &c.volumePerCandle, 0, 0, "%.6g")) c.volumePerCandle = std::max(0.0, c.volumePerCandle);
+                ImGui::TextDisabled("Volume in use: %s", fmtCompact(chart_.barVolume()).c_str());
+                ImGui::Unindent();
+                ImGui::TextDisabled("Quiet hours merge into one candle; a busy candle stands\n"
+                                    "alone. The Strategy Lab backtests on these candles and the\n"
+                                    "Auto Trader can trade on them.");
+            }
+            ImGui::EndPopup();
+        }
+    }
     std::string indLabel = "Indicators (" + std::to_string(cfg_.chart.indicators.size()) + ")";
     flow(buttonW(indLabel.c_str()), st.ItemSpacing.x);
     if (ImGui::Button(indLabel.c_str())) showIndicators_ = !showIndicators_;
@@ -506,10 +713,15 @@ void App::drawToolbar() {
     flow(buttonW("Reset view"), st.ItemSpacing.x);
     if (ImGui::Button("Reset view")) chart_.resetView();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Or double-click the chart");
-    std::string askText = analyst_.busy() ? aiName(cfg_) + " is working..." : "Ask " + aiName(cfg_);
+    const char* fullLabel = chartFull_ ? "Leave full screen" : "Full screen";
+    flow(buttonW(fullLabel), st.ItemSpacing.x);
+    if (ImGui::Button(fullLabel)) setChartFull(!chartFull_);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip(chartFull_ ? "Back to the panels (F11 or Esc)" : "The chart alone, filling the screen (F11; Esc leaves)");
+    std::string askText = !cfg_.aiEnabled ? std::string("AI is off") : analyst_.busy() ? aiName(cfg_) + " is working..." : "Ask " + aiName(cfg_);
     const char* askLabel = askText.c_str();
     flow(buttonW(askLabel), 14);
-    ImGui::BeginDisabled(analyst_.busy());
+    ImGui::BeginDisabled(analyst_.busy() || !cfg_.aiEnabled);
     if (ImGui::Button(askLabel)) startAnalysis();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("Send this chart to %s for an analysis", aiName(cfg_).c_str());
@@ -521,7 +733,8 @@ void App::drawToolbar() {
     ImGui::PopStyleColor();
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Backtest strategies on this market, let the AI propose better ones, and trade the best");
-    bool autoOn = auto_ && auto_->running();
+    bool autoOn = (auto_ && auto_->running()) || (odds_ && odds_->running()) || (gainers_ && gainers_->running()) ||
+                  (echo_ && echo_->running());
     const char* autoLabel = autoOn ? "Auto Trader (running)" : "Auto Trader";
     flow(buttonW(autoLabel), st.ItemSpacing.x);
     ImGui::PushStyleColor(ImGuiCol_Button, theme::v4(autoOn ? IM_COL32(40, 120, 90, 255) : IM_COL32(60, 70, 120, 255)));
@@ -543,19 +756,20 @@ void App::drawShowMenu() {
     if (!ImGui::BeginPopup("##showmenu")) return;
     auto& c = cfg_.chart;
     if (ImGui::Button("Show everything")) {
-        c.showVolume = c.showLegend = c.showGrid = c.showCrosshair = c.showLastPrice = true;
+        c.showVolume = c.showLegend = c.showSummary = c.showGrid = c.showCrosshair = c.showLastPrice = true;
         c.showPositions = c.showFills = c.showAiLevels = c.showAiTrades = c.showAiSetup = c.showBacktestTrades = true;
         for (auto& in : c.indicators) in.visible = true;
     }
     ImGui::SameLine();
     if (ImGui::Button("Clean chart (candles only)")) {
-        c.showVolume = c.showLegend = c.showGrid = c.showLastPrice = false;
+        c.showVolume = c.showLegend = c.showSummary = c.showGrid = c.showLastPrice = false;
         c.showPositions = c.showFills = c.showAiLevels = c.showAiTrades = c.showAiSetup = c.showBacktestTrades = false;
         for (auto& in : c.indicators) in.visible = false;
     }
     ImGui::SeparatorText("Chart");
     ImGui::Checkbox("Volume bars", &c.showVolume);
-    ImGui::Checkbox("Legend (OHLC and indicator values)", &c.showLegend);
+    ImGui::Checkbox("Legend (OHLC, readings and indicator values)", &c.showLegend);
+    ImGui::Checkbox("Chart summary (Compass, Tide, Pulse, Proof: what it says, its record)", &c.showSummary);
     ImGui::Checkbox("Grid lines", &c.showGrid);
     ImGui::Checkbox("Crosshair", &c.showCrosshair);
     ImGui::Checkbox("Last price line", &c.showLastPrice);
@@ -743,7 +957,6 @@ void App::drawSettingsWindow() {
                 if (ImGui::RadioButton(envLabel(envs[i]), sel) && !sel) {
                     if (envs[i] == TradeEnv::Live) {
                         pendingEnv_ = TradeEnv::Live;
-                        confirmText_.clear();
                         confirmLiveOpen_ = true;
                     } else {
                         switchEnv(envs[i]);
@@ -841,6 +1054,11 @@ void App::drawSettingsWindow() {
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("AI")) {
+            ImGui::Checkbox("Use AI", &cfg_.aiEnabled);
+            ImGui::SameLine();
+            ImGui::TextDisabled(cfg_.aiEnabled ? "(off: no AI anywhere: Ask, the autopilot, AI checks in scans and trading)"
+                                               : "AI is OFF: nothing is sent to an AI; scans and the Auto Trader use the rules alone");
+            ImGui::Separator();
             ImGui::TextWrapped("Which AI reads the chart for Ask, the Strategy Lab and the autopilot:");
             if (ImGui::RadioButton("Claude, through the Claude Code CLI on this computer", !cfg_.useApi)) cfg_.useApi = false;
             if (ImGui::RadioButton("Your own AI: any OpenAI-compatible API (Qwen, DeepSeek, OpenRouter, Ollama...)",
@@ -888,6 +1106,7 @@ void App::drawSettingsWindow() {
                     const char* model;
                 };
                 static const Preset presets[] = {
+                    {"Claude - Anthropic API (API key)", "Claude", "https://api.anthropic.com/v1", "claude-opus-5-5"},
                     {"Qwen - Model Studio Token Plan, Singapore", "Qwen",
                      "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1", "qwen4-max"},
                     {"Qwen - Model Studio pay-as-you-go, Singapore", "Qwen",
@@ -913,7 +1132,17 @@ void App::drawSettingsWindow() {
                 ImGui::InputText("Base URL", &cfg_.api.baseUrl);
                 ImGui::SetNextItemWidth(380);
                 ImGui::InputText("Model", &cfg_.api.model);
+                if (isAnthropicApi(cfg_.api.baseUrl)) {
+                    static const char* apiEfforts[] = {"low", "medium", "high", "xhigh", "max"};
+                    ImGui::SetNextItemWidth(380);
+                    if (ImGui::BeginCombo("Effort##api", cfg_.claude.effort.empty() ? "high" : cfg_.claude.effort.c_str())) {
+                        for (const char* e : apiEfforts)
+                            if (ImGui::Selectable(e, cfg_.claude.effort == e)) cfg_.claude.effort = e;
+                        ImGui::EndCombo();
+                    }
+                }
                 ImGui::TextDisabled(
+                    "Claude API: an API key from platform.claude.com (models claude-opus-5-5, claude-sonnet-5-5...).\n"
                     "Qwen Token Plan: keys start with sk-sp- and only work with the token-plan base URL.\n"
                     "Copy the exact base URL and model name from Model Studio > My Subscriptions.");
 
@@ -1084,6 +1313,18 @@ void App::drawModals() {
         ImGui::OpenPopup("Start the Auto Trader with REAL money?");
         armAutoOpen_ = false;
     }
+    if (armWatchOpen_) {
+        ImGui::OpenPopup("Start the Odds trader with REAL money?");
+        armWatchOpen_ = false;
+    }
+    if (armGainersOpen_) {
+        ImGui::OpenPopup("Start the Gainers trader with REAL money?");
+        armGainersOpen_ = false;
+    }
+    if (armEchoOpen_) {
+        ImGui::OpenPopup("Start the Echo trader with REAL money?");
+        armEchoOpen_ = false;
+    }
     if (confirmOrderOpen_) {
         ImGui::OpenPopup("Confirm LIVE order");
         confirmOrderOpen_ = false;
@@ -1110,15 +1351,10 @@ void App::drawModals() {
             "Leveraged futures can lose more than you expect, quickly. Test your setup in Paper, Demo or Testnet "
             "first. Use an API key without withdrawal permission.");
         if (!keys_.keys[TradeEnv::Live].valid()) ImGui::TextColored(theme::v4(theme::kWarn), "No LIVE API key set yet.");
-        ImGui::Text("Type LIVE to confirm:");
-        ImGui::SetNextItemWidth(200);
-        ImGui::InputText("##confirm", &confirmText_);
-        ImGui::BeginDisabled(confirmText_ != "LIVE");
         if (ImGui::Button("Switch to LIVE", ImVec2(160, 0))) {
             switchEnv(TradeEnv::Live);
             ImGui::CloseCurrentPopup();
         }
-        ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button("Cancel", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
@@ -1139,17 +1375,12 @@ void App::drawModals() {
                           l.requireStopLoss ? "required" : "optional");
         ImGui::BulletText("Max %d trades/day, halt after %s%% daily loss", l.maxTradesPerDay,
                           fmt(l.maxDailyLossPct, 2).c_str());
-        ImGui::Text("Type %s to arm the autopilot:", md_.symbol().c_str());
-        ImGui::SetNextItemWidth(200);
-        ImGui::InputText("##arm", &confirmText_);
-        ImGui::BeginDisabled(toUpper(trim(confirmText_)) != md_.symbol());
         if (ImGui::Button("Start LIVE autopilot", ImVec2(200, 0))) {
             runner_.stop("the AI autopilot took over");
             stopAuto("the AI autopilot took over");
             autopilot_.enable(md_, broker_->account().equity);
             ImGui::CloseCurrentPopup();
         }
-        ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button("Cancel", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
@@ -1167,15 +1398,10 @@ void App::drawModals() {
         ImGui::BulletText("Max position %s USDT, max leverage %dx", fmt(l.maxPositionUsdt, 2).c_str(), l.maxLeverage);
         ImGui::BulletText("Max loss per trade %s%% of equity", fmt(l.maxRiskPerTradePct, 2).c_str());
         ImGui::BulletText("Max %d trades/day, stop after %s%% daily loss", l.maxTradesPerDay, fmt(l.maxDailyLossPct, 2).c_str());
-        ImGui::Text("Type %s to start:", md_.symbol().c_str());
-        ImGui::SetNextItemWidth(200);
-        ImGui::InputText("##armrunner", &confirmText_);
-        ImGui::BeginDisabled(toUpper(trim(confirmText_)) != md_.symbol());
         if (ImGui::Button("Start LIVE trading", ImVec2(200, 0))) {
             startRunner();
             ImGui::CloseCurrentPopup();
         }
-        ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button("Cancel", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
@@ -1194,15 +1420,96 @@ void App::drawModals() {
         ImGui::BulletText("Max %s%% of equity at risk per trade, %s%% across all pairs, leverage up to %dx",
                           fmt(l.maxRiskPerTradePct, 2).c_str(), fmt(a.maxTotalRiskPct, 2).c_str(), l.maxLeverage);
         ImGui::BulletText("No new trades for the day after a %s%% loss", fmt(l.maxDailyLossPct, 2).c_str());
-        ImGui::Text("Type LIVE to start:");
-        ImGui::SetNextItemWidth(200);
-        ImGui::InputText("##armauto", &confirmText_);
-        ImGui::BeginDisabled(trim(confirmText_) != "LIVE");
         if (ImGui::Button("Start LIVE auto trading", ImVec2(240, 0))) {
             startAutoTrader();
             ImGui::CloseCurrentPopup();
         }
-        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Start the Odds trader with REAL money?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        const auto& w = cfg_.autoTrade.watch;
+        ImGui::TextColored(theme::v4(theme::kDown), "The Odds trader will trade your LIVE account by itself.");
+        ImGui::TextWrapped(
+            "Every new Odds call on the markets it watches becomes a trade, until you stop it. A call's target is nearer than "
+            "its stop: more calls come true than not, and a broken one costs more than a kept one earns. Only risk money you "
+            "can afford to lose. Limits that apply:");
+        ImGui::BulletText("target %s and stop %s day moves (%s), %s",
+                          fmt(odds::targetFor(kTimeframes[static_cast<size_t>(std::clamp(w.tfIndex, 0, 12))].seconds), 2).c_str(),
+                          fmt(w.stopMoves, 2).c_str(), odds::stopName(w.stopMoves).c_str(),
+                          w.pauseHours > 0 ? ("a market rests " + fmt(w.pauseHours, 0) + " h after a loss").c_str()
+                                           : "no rest after a loss");
+        ImGui::BulletText("%s on %s, at most %d trades at once", w.list.empty() ? ("the " + std::to_string(w.count) + " most traded USDT perpetuals").c_str()
+                                                                               : w.list.c_str(),
+                          kTimeframes[static_cast<size_t>(w.tfIndex)].label, w.maxTrades);
+        ImGui::BulletText("%s%% of equity at risk per trade, leverage up to %dx", fmt(w.riskPct, 2).c_str(), w.maxLeverage);
+        if (w.capsOn) {
+            ImGui::BulletText("Open risk at most %s%% in total, %s%% on one side", fmt(w.maxTotalRiskPct, 2).c_str(),
+                              fmt(w.maxSideRiskPct, 2).c_str());
+            ImGui::BulletText("No new trades for the day after a %s%% loss", fmt(w.dailyLossPct, 2).c_str());
+        } else {
+            ImGui::TextColored(theme::v4(theme::kDown), "Caps are OFF: no limit on open risk and no daily loss limit.");
+        }
+        if (ImGui::Button("Start the Odds trader with real money", ImVec2(300, 0))) {
+            startOddsWatch();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Start the Gainers trader with REAL money?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        const auto& g = cfg_.autoTrade.gainers;
+        ImGui::TextColored(theme::v4(theme::kDown), "The Gainers trader will trade your LIVE account by itself.");
+        ImGui::TextWrapped(
+            "Every coin whose +10%% chance reaches the level below is bought, until you stop it. Most of these trades lose a "
+            "little (the median trade lost 2.6%% in tests); the few that become gainers pay for them, and some years lost overall. "
+            "Only risk money you can afford to lose. Limits that apply:");
+        ImGui::BulletText("buys at a +10%% chance of %s%% or more, stop %s day moves, trailing stop %s day moves, out after %d h",
+                          fmt(g.minChance * 100, 0).c_str(), fmt(g.stopMoves, 2).c_str(), fmt(g.trailMoves, 2).c_str(), g.holdHours);
+        ImGui::BulletText("%s, at most %d trades at once, a coin waits %s h before its next trade",
+                          g.list.empty() ? ("the " + std::to_string(g.count) + " most traded USDT perpetuals").c_str() : g.list.c_str(),
+                          g.maxTrades, fmt(g.pauseHours, 0).c_str());
+        ImGui::BulletText("%s%% of equity at risk per trade, leverage up to %dx", fmt(g.riskPct, 2).c_str(), g.maxLeverage);
+        if (g.capsOn) {
+            ImGui::BulletText("Open risk at most %s%% in total, %s%% on one side", fmt(g.maxTotalRiskPct, 2).c_str(),
+                              fmt(g.maxSideRiskPct, 2).c_str());
+            ImGui::BulletText("No new trades for the day after a %s%% loss", fmt(g.dailyLossPct, 2).c_str());
+        } else {
+            ImGui::TextColored(theme::v4(theme::kDown), "Caps are OFF: no limit on open risk and no daily loss limit.");
+        }
+        if (ImGui::Button("Start the Gainers trader with real money", ImVec2(320, 0))) {
+            startGainersWatch();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Start the Echo trader with REAL money?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        const auto& e = cfg_.echo;
+        ImGui::TextColored(theme::v4(theme::kDown), "The Echo trader will trade your LIVE account by itself.");
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 34);
+        ImGui::TextWrapped(
+            "It opens long and short positions on up to %d coins at once, up to %s times its budget in total, with no stops, and moves "
+            "them once a day. In echobot's replay it fell 54%% from a high in 2025-26 and lost 63%% in one day in March 2020. Only "
+            "risk money you can afford to lose.",
+            e.topN, fmt(e.maxGross, 0).c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::BulletText("budget %s USDT; it sizes on that plus what it made or lost", fmt(e.budget, 2).c_str());
+        ImGui::BulletText("%s%% target volatility, rebalanced every day at 00:%02d UTC, leverage %dx on its markets",
+                          fmt(e.targetVol * 100, 0).c_str(), e.rebalanceMinute, e.leverage);
+        if (ImGui::Button("Start the Echo trader with real money", ImVec2(320, 0))) {
+            startEcho();
+            ImGui::CloseCurrentPopup();
+        }
         ImGui::SameLine();
         if (ImGui::Button("Cancel", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
 #include <nlohmann/json.hpp>
 
 #include "core/log.hpp"
@@ -24,6 +25,11 @@ const char* chartTypeName(ChartType t) {
         case ChartType::Baseline: return "Baseline";
         case ChartType::VolumeCandles: return "Volume candles";
         case ChartType::Renko: return "Renko";
+        case ChartType::Proof: return "Proof";
+        case ChartType::Pulse: return "Pulse";
+        case ChartType::Tide: return "Tide";
+        case ChartType::Compass: return "Compass";
+        case ChartType::Odds: return "Odds";
         case ChartType::Count: break;
     }
     return "?";
@@ -31,9 +37,9 @@ const char* chartTypeName(ChartType t) {
 
 const std::vector<ChartType>& chartTypeMenu() {
     static const std::vector<ChartType> order = {
-        ChartType::Candles, ChartType::HollowCandles, ChartType::VolumeCandles, ChartType::HeikinAshi,
-        ChartType::Renko,   ChartType::Bars,          ChartType::Line,          ChartType::StepLine,
-        ChartType::Area,    ChartType::Baseline,
+        ChartType::Odds,       ChartType::Compass, ChartType::Tide, ChartType::Pulse, ChartType::Proof,  ChartType::Candles,  ChartType::HollowCandles, ChartType::VolumeCandles,
+        ChartType::HeikinAshi, ChartType::Renko, ChartType::Bars,         ChartType::Line,
+        ChartType::StepLine, ChartType::Area,   ChartType::Baseline,
     };
     return order;
 }
@@ -76,6 +82,7 @@ ClaudeRequest aiRequest(const Config& cfg) {
         r.model = trim(cfg.api.model);
         r.jsonMode = cfg.api.jsonMode;
         r.extraBody = cfg.api.extraBody;
+        r.effort = cfg.claude.effort;  // used by the Claude API
     } else {
         r.cliPath = cfg.claude.cliPath;
         r.model = cfg.claude.model;
@@ -107,6 +114,7 @@ Config loadConfig() {
     c.chart.nextUid = 4;
     auto text = readFile(configPath());
     if (!text) return c;
+    std::optional<double> watchDailyLoss;
     try {
         json j = json::parse(*text);
         c.category = static_cast<Category>(j.value("category", 1));
@@ -116,16 +124,18 @@ Config loadConfig() {
         c.paperStartBalance = j.value("paperStartBalance", c.paperStartBalance);
         c.watchlist = j.value("watchlist", c.watchlist);
         c.confirmRealOrders = j.value("confirmRealOrders", true);
+        c.aiEnabled = j.value("aiEnabled", true);
         c.fontSize = j.value("fontSize", c.fontSize);
         if (j.contains("chart")) {
             const auto& ch = j["chart"];
-            c.chart.type = static_cast<ChartType>(ch.value("type", 0));
+            c.chart.type = static_cast<ChartType>(std::clamp(ch.value("type", 0), 0, static_cast<int>(ChartType::Count) - 1));
             if (c.chart.type >= ChartType::Count) c.chart.type = ChartType::Candles;
             c.chart.showVolume = ch.value("showVolume", true);
             c.chart.autoScale = ch.value("autoScale", true);
             c.chart.localTime = ch.value("localTime", true);
             c.chart.showPositions = ch.value("showPositions", true);
             c.chart.showLegend = ch.value("showLegend", true);
+            c.chart.showSummary = ch.value("showSummary", true);
             c.chart.showGrid = ch.value("showGrid", true);
             c.chart.showCrosshair = ch.value("showCrosshair", true);
             c.chart.showLastPrice = ch.value("showLastPrice", true);
@@ -137,6 +147,10 @@ Config loadConfig() {
             c.chart.renkoUseAtr = ch.value("renkoUseAtr", true);
             c.chart.renkoAtrLength = std::clamp(ch.value("renkoAtrLength", 14), 1, 500);
             c.chart.renkoBox = std::max(0.0, ch.value("renkoBox", 0.0));
+            c.chart.volumeEqual = ch.value("volumeEqual", false);
+            c.chart.volumeUseAverage = ch.value("volumeUseAverage", true);
+            c.chart.volumePerCandle = std::max(0.0, ch.value("volumePerCandle", 0.0));
+            c.chart.pulseSize = std::clamp(ch.value("pulseSize", 4.0), 1.0, 20.0);
             c.chart.nextUid = ch.value("nextUid", 1);
             if (ch.contains("indicators")) {
                 c.chart.indicators.clear();
@@ -186,9 +200,10 @@ Config loadConfig() {
             t.cryptoOnly = a.value("cryptoOnly", true);
             t.rescanHours = std::clamp(a.value("rescanHours", 24.0), 1.0, 24.0 * 30);
             t.sizing = std::clamp(a.value("sizing", 0), 0, 2);
-            t.maxTotalRiskPct = std::clamp(a.value("maxTotalRiskPct", 3.0), 0.1, 50.0);
+            t.maxTotalRiskPct = std::clamp(a.value("maxTotalRiskPct", 3.0), 0.1, 100.0);
             t.maxPositionPctEquity = std::clamp(a.value("maxPositionPctEquity", 200.0), 1.0, 5000.0);
-            t.maxSameSideRiskPct = std::clamp(a.value("maxSameSideRiskPct", 2.0), 0.1, 50.0);
+            t.maxSameSideRiskPct = std::clamp(a.value("maxSameSideRiskPct", 2.0), 0.1, 100.0);
+            t.capsOn = a.value("capsOn", true);
             t.ddHalfPct = std::clamp(a.value("ddHalfPct", 5.0), 0.5, 90.0);
             t.ddQuarterPct = std::clamp(a.value("ddQuarterPct", 10.0), t.ddHalfPct, 95.0);
             t.ddStopPct = std::clamp(a.value("ddStopPct", 20.0), t.ddQuarterPct, 99.0);
@@ -198,6 +213,87 @@ Config loadConfig() {
             t.fillUniverse = a.value("fillUniverse", true);
             t.searchHeikinAshi = a.value("searchHeikinAshi", true);
             t.searchRenko = a.value("searchRenko", true);
+            t.searchVolume = a.value("searchVolume", true);
+            t.searchPulse = a.value("searchPulse", true);
+            t.searchCompass = a.value("searchCompass", true);
+            t.searchTide = a.value("searchTide", true);
+            t.searchProof = a.value("searchProof", true);
+            t.searchOdds = a.value("searchOdds", true);
+            t.scanPairs = a.value("scanPairs", true);
+            if (a.contains("watch") && a["watch"].is_object()) {
+                const auto& w = a["watch"];
+                t.watch.on = w.value("on", false);
+                t.watch.count = std::clamp(w.value("count", 10), 1, 50);
+                t.watch.list = w.value("list", std::string());
+                t.watch.tfIndex = std::clamp(w.value("tfIndex", 5), 3, 7);
+                t.watch.maxTrades = std::clamp(w.value("maxTrades", 3), 1, 20);
+                t.watch.riskPct = std::clamp(w.value("riskPct", 0.5), 0.05, 100.0);
+                t.watch.maxLeverage = std::clamp(w.value("maxLeverage", 10), 1, 100);
+                t.watch.joinOpen = w.value("joinOpen", true);
+                t.watch.capsOn = w.value("capsOn", true);
+                t.watch.stopMoves = std::clamp(w.value("stopMoves", 0.75), 0.75, 1.5);
+                t.watch.pauseHours = std::clamp(w.value("pauseHours", 48.0), 0.0, 168.0);
+                // Before the Odds trader had its own caps it used the Auto Trader's.
+                t.watch.maxTotalRiskPct = std::clamp(w.value("maxTotalRiskPct", t.maxTotalRiskPct), 0.1, 100.0);
+                t.watch.maxSideRiskPct = std::clamp(w.value("maxSideRiskPct", t.maxSameSideRiskPct), 0.1, 100.0);
+                if (w.contains("dailyLossPct") && w["dailyLossPct"].is_number()) watchDailyLoss = w["dailyLossPct"].get<double>();
+            }
+            if (a.contains("gainers") && a["gainers"].is_object()) {
+                const auto& w = a["gainers"];
+                auto& g = t.gainers;
+                const OddsWatchSettings d = gainersDefaults();
+                g.on = w.value("on", false);
+                g.count = std::clamp(w.value("count", d.count), 1, 100);
+                g.list = w.value("list", std::string());
+                g.tfIndex = 5;  // it reads 1h bars
+                g.maxTrades = std::clamp(w.value("maxTrades", d.maxTrades), 1, 20);
+                g.riskPct = std::clamp(w.value("riskPct", d.riskPct), 0.05, 100.0);
+                g.maxLeverage = std::clamp(w.value("maxLeverage", d.maxLeverage), 1, 100);
+                g.joinOpen = false;
+                g.capsOn = w.value("capsOn", true);
+                g.maxTotalRiskPct = std::clamp(w.value("maxTotalRiskPct", d.maxTotalRiskPct), 0.1, 100.0);
+                g.maxSideRiskPct = std::clamp(w.value("maxSideRiskPct", d.maxSideRiskPct), 0.1, 100.0);
+                g.dailyLossPct = std::clamp(w.value("dailyLossPct", d.dailyLossPct), 0.1, 100.0);
+                g.stopMoves = std::clamp(w.value("stopMoves", d.stopMoves), 0.5, 2.0);
+                g.pauseHours = std::clamp(w.value("pauseHours", d.pauseHours), 0.0, 168.0);
+                g.minChance = std::clamp(w.value("minChance", d.minChance), 0.05, 0.40);
+                g.trailMoves = std::clamp(w.value("trailMoves", d.trailMoves), 0.0, 3.0);
+                g.holdHours = std::clamp(w.value("holdHours", d.holdHours), 1, 168);
+            }
+        }
+        if (j.contains("riskSetup") && j["riskSetup"].is_object()) {
+            const auto& r = j["riskSetup"];
+            auto& R = c.riskSetup;
+            R.on = r.value("on", false);
+            R.mode = static_cast<RiskMode>(std::clamp(r.value("mode", 1), 0, 3));
+            R.useAi = r.value("useAi", true);
+            R.retuneMovePct = std::clamp(r.value("retuneMovePct", 20.0), 5.0, 90.0);
+            R.retuneHours = std::clamp(r.value("retuneHours", 24.0), 1.0, 720.0);
+            R.lastAt = r.value("lastAt", 0.0);
+            R.lastEquity = r.value("lastEquity", 0.0);
+            R.lastEnv = r.value("lastEnv", -1);
+            R.lastMode = r.value("lastMode", -1);
+            R.lastBy = r.value("lastBy", std::string());
+            R.lastReason = r.value("lastReason", std::string());
+            if (r.contains("lastChanges") && r["lastChanges"].is_array())
+                for (const auto& x : r["lastChanges"])
+                    if (x.is_string()) R.lastChanges.push_back(x.get<std::string>());
+        }
+        if (j.contains("echo") && j["echo"].is_object()) {
+            const auto& e = j["echo"];
+            auto& E = c.echo;
+            const EchoSettings d;
+            E.on = e.value("on", false);
+            E.budget = std::clamp(e.value("budget", d.budget), 10.0, 1e9);
+            E.targetVol = std::clamp(e.value("targetVol", d.targetVol), 0.1, 2.0);
+            E.topN = std::clamp(e.value("topN", d.topN), 1, 30);
+            E.maxGross = std::clamp(e.value("maxGross", d.maxGross), 0.5, 10.0);
+            E.leverage = std::clamp(e.value("leverage", d.leverage), 1, 50);
+            E.band = std::clamp(e.value("band", d.band), 0.0, 0.5);
+            E.minOrder = std::clamp(e.value("minOrder", d.minOrder), 1.0, 1000.0);
+            E.maxLotPct = std::clamp(e.value("maxLotPct", d.maxLotPct), 0.01, 1.0);
+            E.minDollarVolM = std::clamp(e.value("minDollarVolM", d.minDollarVolM), 0.0, 10000.0);
+            E.rebalanceMinute = std::clamp(e.value("rebalanceMinute", d.rebalanceMinute), 1, 600);
         }
         if (j.contains("alerts")) {
             const auto& al = j["alerts"];
@@ -221,7 +317,10 @@ Config loadConfig() {
             l.maxDailyLossPct = lj.value("maxDailyLossPct", l.maxDailyLossPct);
             l.minRewardRisk = lj.value("minRewardRisk", l.minRewardRisk);
             l.allowShorts = lj.value("allowShorts", l.allowShorts);
+            l.maxRiskPerTradePct = std::clamp(l.maxRiskPerTradePct, 0.05, 100.0);
+            l.maxDailyLossPct = std::clamp(l.maxDailyLossPct, 0.1, 100.0);
         }
+        c.autoTrade.watch.dailyLossPct = std::clamp(watchDailyLoss.value_or(c.autopilot.limits.maxDailyLossPct), 0.1, 100.0);
     } catch (const std::exception& e) {
         logWarn(std::string("config.json unreadable, using defaults: ") + e.what());
     }
@@ -238,6 +337,7 @@ std::string serializeConfig(const Config& c) {
     j["paperStartBalance"] = c.paperStartBalance;
     j["watchlist"] = c.watchlist;
     j["confirmRealOrders"] = c.confirmRealOrders;
+    j["aiEnabled"] = c.aiEnabled;
     j["fontSize"] = c.fontSize;
     json inds = json::array();
     for (const auto& in : c.chart.indicators)
@@ -248,6 +348,7 @@ std::string serializeConfig(const Config& c) {
                   {"localTime", c.chart.localTime},
                   {"showPositions", c.chart.showPositions},
                   {"showLegend", c.chart.showLegend},
+                  {"showSummary", c.chart.showSummary},
                   {"showGrid", c.chart.showGrid},
                   {"showCrosshair", c.chart.showCrosshair},
                   {"showLastPrice", c.chart.showLastPrice},
@@ -259,6 +360,10 @@ std::string serializeConfig(const Config& c) {
                   {"renkoUseAtr", c.chart.renkoUseAtr},
                   {"renkoAtrLength", c.chart.renkoAtrLength},
                   {"renkoBox", c.chart.renkoBox},
+                  {"volumeEqual", c.chart.volumeEqual},
+                  {"volumeUseAverage", c.chart.volumeUseAverage},
+                  {"volumePerCandle", c.chart.volumePerCandle},
+                  {"pulseSize", c.chart.pulseSize},
                   {"nextUid", c.chart.nextUid},
                   {"indicators", inds}};
     j["useApi"] = c.useApi;
@@ -298,7 +403,71 @@ std::string serializeConfig(const Config& c) {
                       {"tailorPairs", t.tailorPairs},
                       {"fillUniverse", t.fillUniverse},
                       {"searchHeikinAshi", t.searchHeikinAshi},
-                      {"searchRenko", t.searchRenko}};
+                      {"searchRenko", t.searchRenko},
+                      {"searchVolume", t.searchVolume},
+                      {"searchPulse", t.searchPulse},
+                      {"searchCompass", t.searchCompass},
+                      {"searchTide", t.searchTide},
+                      {"searchProof", t.searchProof},
+                      {"searchOdds", t.searchOdds},
+                      {"scanPairs", t.scanPairs},
+                      {"capsOn", t.capsOn},
+                      {"watch",
+                       {{"on", t.watch.on},
+                        {"count", t.watch.count},
+                        {"list", t.watch.list},
+                        {"tfIndex", t.watch.tfIndex},
+                        {"maxTrades", t.watch.maxTrades},
+                        {"riskPct", t.watch.riskPct},
+                        {"maxLeverage", t.watch.maxLeverage},
+                        {"joinOpen", t.watch.joinOpen},
+                        {"capsOn", t.watch.capsOn},
+                        {"maxTotalRiskPct", t.watch.maxTotalRiskPct},
+                        {"maxSideRiskPct", t.watch.maxSideRiskPct},
+                        {"dailyLossPct", t.watch.dailyLossPct},
+                        {"stopMoves", t.watch.stopMoves},
+                        {"pauseHours", t.watch.pauseHours}}},
+                      {"gainers",
+                       {{"on", t.gainers.on},
+                        {"count", t.gainers.count},
+                        {"list", t.gainers.list},
+                        {"maxTrades", t.gainers.maxTrades},
+                        {"riskPct", t.gainers.riskPct},
+                        {"maxLeverage", t.gainers.maxLeverage},
+                        {"capsOn", t.gainers.capsOn},
+                        {"maxTotalRiskPct", t.gainers.maxTotalRiskPct},
+                        {"maxSideRiskPct", t.gainers.maxSideRiskPct},
+                        {"dailyLossPct", t.gainers.dailyLossPct},
+                        {"stopMoves", t.gainers.stopMoves},
+                        {"pauseHours", t.gainers.pauseHours},
+                        {"minChance", t.gainers.minChance},
+                        {"trailMoves", t.gainers.trailMoves},
+                        {"holdHours", t.gainers.holdHours}}}};
+    const auto& R = c.riskSetup;
+    j["riskSetup"] = {{"on", R.on},
+                      {"mode", static_cast<int>(R.mode)},
+                      {"useAi", R.useAi},
+                      {"retuneMovePct", R.retuneMovePct},
+                      {"retuneHours", R.retuneHours},
+                      {"lastAt", R.lastAt},
+                      {"lastEquity", R.lastEquity},
+                      {"lastEnv", R.lastEnv},
+                      {"lastMode", R.lastMode},
+                      {"lastBy", R.lastBy},
+                      {"lastReason", R.lastReason},
+                      {"lastChanges", R.lastChanges}};
+    const auto& E = c.echo;
+    j["echo"] = {{"on", E.on},
+                 {"budget", E.budget},
+                 {"targetVol", E.targetVol},
+                 {"topN", E.topN},
+                 {"maxGross", E.maxGross},
+                 {"leverage", E.leverage},
+                 {"band", E.band},
+                 {"minOrder", E.minOrder},
+                 {"maxLotPct", E.maxLotPct},
+                 {"minDollarVolM", E.minDollarVolM},
+                 {"rebalanceMinute", E.rebalanceMinute}};
     j["alerts"] = {{"telegramChatId", c.alerts.telegramChatId},
                    {"trades", c.alerts.trades},
                    {"problems", c.alerts.problems},
