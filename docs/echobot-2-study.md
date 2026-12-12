@@ -81,6 +81,26 @@ is CAGR / Sharpe / worst drawdown.
 
 No backtest guarantees future profit. Start on testnet in dry-run, then small.
 
+## What a $200 account can expect (2.0.1)
+
+On $200 some coins can't be sized: BTC's smallest order is about $100 on Binance. 2.0.1
+skips any coin whose minimum order is above 10% of equity and holds the next-best coin
+instead. Replay at $200 with BTC skipped, from every start day since 2022:
+
+| over | 1 day | 1 week | 1 month | 3 months | 1 year |
+|---|---|---|---|---|---|
+| chance of at least +$2 | 38% | 47% | 54% | 66% | 91% |
+
+- **Average:** about $0.60 a day at first, growing with the balance. The median balance
+  after a year was about $340.
+- **Losses:** a day loses at least $2 37% of the time. The worst day was −$49 and the worst
+  month −$75.
+- **$2 a day on average** from $200 needs about 10x leverage, which wiped the account out in
+  April 2023 in the replay. 8x averaged $1.82 a day and still turned $200 into $142. The
+  default made $200 into $8,642 over 2022-2026.
+- **What gets you to $2 a day is the balance:** at the default's average of about 0.3% a day,
+  that means roughly $650-700. At the replay's pace $200 grew to that in about 18 months.
+
 ## A safety bug in 1.1.1, fixed in 2.0
 
 The 1.1.1 `.env` loader kept inline comments as part of each value. With the shipped

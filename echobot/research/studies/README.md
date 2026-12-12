@@ -31,5 +31,7 @@ Only `final.py` and `chk_strategy.py` print 2025-2026.
 | `crash.py` | the worst days and the book on them | 13 Mar 2020: short 3x, 6 coins eligible |
 | `final.py` | the frozen strategy, with 2025-2026, once | 2025-26 Sharpe 1.36 vs 1.37 in 2022-24 |
 | `chk_strategy.py` | does bot/strategy.py reproduce final.py? | yes, exactly |
+| `usd200.py` | what a $200 account makes per day / week / month / year | ≥ $2: 38% of days, 91% of years |
+| `daily2.py` | can more risk average $2/day from $200? | only at 10x, which wipes the account out |
 | `boot.py` | one-year bootstrap of the bot replay | odds of a −50% drawdown by target vol |
 | `chart.py` | the equity chart in the candlewick docs | |

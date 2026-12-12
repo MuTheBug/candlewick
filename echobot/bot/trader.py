@@ -65,6 +65,9 @@ def reconcile(targets, equity, positions, prices, client, cfg):
             else:
                 continue
 
+        min_qty = client._filters.get(sym, {}).get("minQty", 0.0) if hasattr(client, "_filters") else 0.0
+        if qty < min_qty and not is_close:
+            continue                       # the exchange would reject it
         side = "BUY" if delta_qty > 0 else "SELL"
         same_sign_shrink = (cur != 0 and (cur > 0) == (tgt_qty > 0) and abs(tgt_qty) < abs(cur))
         reduce_only = bool(is_close or same_sign_shrink)

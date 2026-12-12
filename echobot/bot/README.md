@@ -101,9 +101,17 @@ commands aren't reprocessed. Never commit `.env`.
   mode it **blocks live orders** and tells you to switch.
 - **Keep the daily cadence.** In the replay, rebalancing every 2 days cut 2025-2026 from
   124%/yr to 30%/yr.
-- **Small accounts:** the replay used a $5 minimum order and gave the same results at
-  $300. Real exchange minimums are higher on some coins (around $100 for BTC on Binance),
-  so below about $1,000 some resizes will be skipped.
+- **Small accounts ($200 and up):** coins whose smallest possible order is more than
+  `MAX_LOT_PCT` (10%) of equity are skipped and the next-best coin is held instead. On
+  $200 that means BTC (about $100 minimum on Binance). Orders below a coin's minimum
+  quantity are never sent. Replay of a $200 account from every start day since 2022:
+  - about **$0.60 a day** on average at first, growing as the account compounds;
+  - **≥ $2 profit** in a single day 38% of the time, over a week 47%, a month 55%,
+    3 months 66%, a year 91% (median balance after a year: about $340);
+  - a day loses ≥ $2 37% of the time. The worst day was −$49 and the worst month −$75.
+  - averaging $2 *a day* from $200 would take about 10x leverage, which wiped the account
+    out in the replay. At the default, $2 a day comes at a balance of roughly $650-700.
+  Preview what a $200 account would hold: `python3 run.py --signal --equity 200`.
 - **Capacity:** 8 positions in coins trading at least $20M a day. Above a few hundred
   thousand dollars, expect more slippage than the 7 bps a side tested.
 - Funding is real on perps: the trend book paid about 10%/yr of equity in funding in the

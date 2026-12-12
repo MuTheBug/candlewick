@@ -22,7 +22,7 @@ from state import State
 import signals
 import trader
 
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 # shown by /report; from research/backtest_bot.py (bot rules, 7 bps, real funding)
 BACKTEST_REF = ("backtest ref (bot replay 2022-2026, 80% vol target): median month +9.3%, "
                 "35/59 months up, worst month -31%, worst drawdown -54%.")
@@ -145,10 +145,16 @@ class EchoBot:
             return
         self.log(f"=== REBALANCE ({source}) {cfg.summary()} ===")
         self.alert(f"⚙️ Rebalancing ({source}) — {cfg.summary()}")
+        equity, dd = 0.0, 0.0
         if cfg.api_key:
             self.ex.sync_time()              # align clock before signed calls
+            try:
+                equity, dd = self._observe_equity()   # dd is transfer-adjusted (true trading DD)
+            except BinanceError as e:
+                self.alert(f"❌ account fetch error: {e}")
+                return
         try:
-            targets, info = signals.compute_targets(self.ex, cfg, log=self.log)
+            targets, info = signals.compute_targets(self.ex, cfg, log=self.log, equity=equity or None)
         except Exception as e:
             self.alert(f"❌ signal error: {e}")
             self.log(traceback.format_exc())
@@ -163,7 +169,6 @@ class EchoBot:
             return
 
         try:
-            equity, dd = self._observe_equity()   # dd is transfer-adjusted (true trading DD)
             positions = self.ex.positions()
             prices = self.ex.prices()
         except BinanceError as e:
@@ -218,8 +223,10 @@ class EchoBot:
             return "no target positions"
         rows = sorted(targets.items(), key=lambda kv: -abs(kv[1]))
         body = "\n".join(f"  {'L' if w>0 else 'S'} {s:<12} {w*100:+5.1f}%" for s, w in rows)
+        skipped = (f", {info['skipped_small']} too coarse for this account"
+                   if info.get("skipped_small") else "")
         return (f"<b>targets {info.get('asof','')}</b> gross {info.get('gross')}x "
-                f"({info.get('n_long')}L/{info.get('n_short')}S of {info.get('eligible')} elig)\n{body}")
+                f"({info.get('n_long')}L/{info.get('n_short')}S of {info.get('eligible')} elig{skipped})\n{body}")
 
     def _fmt_orders(self, orders):
         return "\n".join(f"  {o.side:4} {o.symbol:<12} ~${o.notional:,.0f} ({o.reason})"
@@ -263,7 +270,8 @@ class EchoBot:
                              if self.last_targets else "no targets computed yet — use /signal", chat_id)
             elif cmd == "signal":
                 self.tg.send("computing signal…", chat_id)
-                targets, info = signals.compute_targets(self.ex, cfg, log=self.log)
+                eq = self.equity() if cfg.api_key else None
+                targets, info = signals.compute_targets(self.ex, cfg, log=self.log, equity=eq or None)
                 self.last_targets, self.last_info = targets, info
                 self.tg.send(self._fmt_targets(targets, info), chat_id)
             elif cmd == "rebalance":

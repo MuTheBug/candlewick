@@ -133,8 +133,10 @@ class FakeExchange:
         self.close, self.qvol = synthetic_market()
         self.dry_run = True
     def load_filters(self):
-        return {f"{b}USDT": {"step": 0.001, "minQty": 0.0, "tick": 0.0, "minNotional": 5.0, "base": b}
-                for b in self.close.columns}
+        self._filters = {f"{b}USDT": {"step": 0.001, "minQty": 0.0, "tick": 0.0, "minNotional": 5.0, "base": b}
+                         for b in self.close.columns}
+        self._filters["UPCUSDT"]["minNotional"] = 100.0     # like BTC on Binance
+        return self._filters
     def klines(self, symbol, interval="1d", limit=300):
         base = symbol[:-4]
         c, q = self.close[base].tail(limit), self.qvol[base].tail(limit)
@@ -178,6 +180,25 @@ def test_bybit_klines():
     print("  ✓ bybit klines: Binance layout, oldest first, quote volume at index 7")
 
 
+def test_small_account():
+    """A coin whose minimum order is too big for the account is skipped; the book still
+    holds top_n coins. A big account keeps it. Orders below minQty are never sent."""
+    import signals
+    cfg = Config.load()
+    ex = FakeExchange()
+    small, info_s = signals.compute_targets(ex, cfg, log=lambda *a: None, equity=200.0)
+    big, info_b = signals.compute_targets(ex, cfg, log=lambda *a: None, equity=100_000.0)
+    assert "UPCUSDT" not in small and info_s["skipped_small"] == 1, (small, info_s)
+    assert big.get("UPCUSDT", 0) > 0 and info_b["skipped_small"] == 0
+    assert len(small) == cfg.top_n, "the book should replace the skipped coin"
+    client = MockClient()
+    client._filters = {"SOLUSDT": {"minQty": 1.0, "minNotional": 5.0}}
+    o = trader.reconcile({"SOLUSDT": 0.05}, 200.0, {}, {"SOLUSDT": 150.0}, client, cfg)
+    assert not o, "an order below minQty must not be sent"
+    print(f"  ✓ small account: $200 skips the $100-minimum coin and still holds {len(small)}; "
+          f"orders below min qty are not sent")
+
+
 class MockTelegram:
     enabled = False
     offset = None
@@ -210,12 +231,13 @@ def test_commands():
 
 
 def run():
-    print("echobot 2.0 self-test (offline)")
+    print("echobot 2.0.1 self-test (offline)")
     test_env_parsing()
     test_reconcile()
     test_flatten()
     test_strategy()
     test_signal_pipeline()
     test_bybit_klines()
+    test_small_account()
     test_commands()
     print("ALL TESTS PASSED ✅")

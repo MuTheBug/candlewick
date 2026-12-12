@@ -175,6 +175,41 @@ Same data, each bot replayed with its own rules (1.1.1 numbers from
 2.0 is far stronger from 2022 on, and it no longer depends on which day it starts. In
 2025-2026 alone, 1.1.1 had the higher Sharpe; its 2025 was its best year.
 
+## A $200 account
+
+On $200, BTC's minimum order (about $100 on Binance) is too big to size, so the bot skips
+any coin whose smallest order is above 10% of equity and holds the next-best coin instead
+(`MAX_LOT_PCT`). The replay ran at $200 with a $5 minimum order. Each column is the share
+of start days since 2022 where the account made at least $2 over that span
+(`studies/usd200.py`):
+
+| setting | avg $/day, 1st month | 1 day | 1 week | 1 month | 3 months | 1 year | median after 1 year |
+|---|---|---|---|---|---|---|---|
+| 80%, all coins | $0.63 | 38% | 47% | 55% | 68% | 94% | $380 |
+| **80%, BTC skipped (what $200 gets)** | **$0.59** | 38% | 47% | 54% | 66% | 91% | $342 |
+| 80%, BTC/ETH/SOL/BNB skipped (stress) | $0.47 | 38% | 46% | 53% | 63% | 81% | $320 |
+| 60%, BTC skipped | $0.44 | 35% | 46% | 54% | 67% | 91% | $316 |
+| 100%, BTC skipped | $0.69 | 40% | 47% | 53% | 65% | 90% | $360 |
+
+A day loses at least $2 37% of the time. The worst day was −$49 and the worst month −$75.
+Making $2 *every day* (1% a day, over 3,000% a year) is not something this or any tested
+strategy does.
+
+**Can more risk make $2 a day from $200?** (`studies/daily2.py`, since 2022, BTC skipped)
+
+| target vol × gross cap | avg $/day at $200 | days ≥ +$2 | yearly growth | worst drop | $200 became |
+|---|---|---|---|---|---|
+| **80% × 3 (default)** | $0.63 | 38% | 115% | −57% | $8,642 |
+| 120% × 4 | $0.92 | 42% | 133% | −72% | $12,800 |
+| 160% × 6 | $1.26 | 44% | 110% | −87% | $7,691 |
+| 240% × 8 | $1.82 | 45% | −7% | −99% | $142 |
+| 320% × 10 | $2.37 | 47% | −82% | −100% | wiped out, April 2023 |
+
+The only setting that averages $2 a day from $200 wipes the account out. Above roughly
+120% the swings eat the gains. What gets to $2 a day is the balance: at the default's
+average of about 0.3% a day, $2 a day means roughly $650-700 in the account. At the
+replay's pace, $200 grew to that in about a year and a half; adding money gets there sooner.
+
 ## Caveats
 
 - **Not a guarantee.** This is one 7-year sample of a young market, mostly bullish
@@ -187,7 +222,8 @@ Same data, each bot replayed with its own rules (1.1.1 numbers from
 - **Capacity:** 8 positions in coins trading at least $20M a day. Large accounts will
   see more slippage than 7 bps.
 - **Exchange minimums:** some coins have minimum orders above $5 (around $100 for BTC on
-  Binance), so very small accounts will skip some resizes.
+  Binance). 2.0.1 skips such coins on small accounts; the replay approximates this by
+  skipping BTC, since historical lot sizes are not in the data.
 - **Funding** cost about 10%/yr of equity in the replay; it varies with market regime.
 
 ## Reproduce

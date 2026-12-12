@@ -5,7 +5,7 @@ Self-contained package: the live bot (`bot/`) and the research that produced it
 
 ## Contents
 ```
-echobot-2.0.0/
+echobot-2.0.1/
 ├── install.sh                 one-command setup (venv + deps + .env + selftest);
 │                              asks binance/bybit and configures .env accordingly
 ├── echobot.service.example    systemd unit template for 24/7 operation
@@ -22,8 +22,8 @@ echobot-2.0.0/
 
 ## Fresh install
 ```bash
-tar xzf echobot-2.0.0.tar.gz
-cd echobot-2.0.0
+tar xzf echobot-2.0.1.tar.gz
+cd echobot-2.0.1
 ./install.sh            # prompts: binance or bybit?  (or: ./install.sh bybit)
 # then: edit bot/.env  →  test with run.py --signal  →  run.py
 ```
@@ -39,9 +39,9 @@ old ones would be wrong for 2.0 (`LEVERAGE=2.0`, `TARGET_VOL=0.40`,
 `REBALANCE_EVERY_DAYS=2`; the old breaker `MAX_DRAWDOWN_STOP=0.45` is also not
 recommended).
 ```bash
-tar xzf echobot-2.0.0.tar.gz
-cp echobot-2.0.0/bot/*.py /path/to/current/bot/
-cp echobot-2.0.0/bot/.env.example /path/to/current/bot/
+tar xzf echobot-2.0.1.tar.gz
+cp echobot-2.0.1/bot/*.py /path/to/current/bot/
+cp echobot-2.0.1/bot/.env.example /path/to/current/bot/
 # merge your keys/Telegram settings into a fresh .env from .env.example
 systemctl restart <your-service>
 ```

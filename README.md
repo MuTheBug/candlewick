@@ -559,7 +559,8 @@ In a replay of the bot's own code on 678 Binance perpetuals (delisted ones inclu
 7 bps a side, real funding), it made 182% a year from April 2020 to November 2026, with a
 Sharpe of 1.61 and a worst drawdown of −54%. 2025-2026 was held out during design and
 made 124% a year with a Sharpe of 1.35. One day in March 2020 lost 63%. Leveraged
-futures can lose everything.
+futures can lose everything. On a $200 account it averaged about $0.60 a day at first,
+and made at least $2 in 54% of months and 91% of years.
 
 The study: [docs/echobot-2-study.md](docs/echobot-2-study.md). Setup:
 [echobot/INSTALL.md](echobot/INSTALL.md).

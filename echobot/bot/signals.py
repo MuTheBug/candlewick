@@ -63,11 +63,34 @@ def fetch_universe_klines(client, cfg, log=print):
     return close, qvol, base_to_symbol
 
 
-def compute_targets(client, cfg, log=print):
+def min_trade_usdt(f, price):
+    """Smallest order the exchange accepts for a symbol, in USDT."""
+    return max(f.get("minNotional", 0.0) or 0.0, (f.get("minQty", 0.0) or 0.0) * price,
+               (f.get("step", 0.0) or 0.0) * price)
+
+
+def too_coarse(client, base_to_symbol, close, equity, max_lot_pct):
+    """Coins whose smallest possible order is above max_lot_pct of equity. On a small
+    account they could not be sized (BTC's minimum is about $100 on Binance), so the book
+    skips them and holds the next-best coins instead."""
+    filt = getattr(client, "_filters", None) or {}
+    if not equity or equity <= 0 or max_lot_pct <= 0 or not filt:
+        return []
+    last = close.ffill().iloc[-1]
+    out = []
+    for base, sym in base_to_symbol.items():
+        f, px = filt.get(sym), last.get(base)
+        if f and px == px and px and min_trade_usdt(f, float(px)) > max_lot_pct * equity:
+            out.append(base)
+    return sorted(out)
+
+
+def compute_targets(client, cfg, log=print, equity=None):
     """Compute current target weights. Returns (targets, info).
 
     targets : {exchange_symbol: weight}  (weight = signed fraction of equity)
     info    : diagnostics dict
+    equity  : account equity in USDT; when given, coins too coarse for it are skipped
     """
     close, qvol, base_to_symbol = fetch_universe_klines(client, cfg, log)
     if close.shape[1] < 5 or close.shape[0] < cfg.min_history_days:
@@ -75,7 +98,11 @@ def compute_targets(client, cfg, log=print):
     # a coin whose data stopped before the last closed day (delisted or halted) is not held
     stale = close.columns[close.iloc[-1].isna()]
     p = params_from(cfg)
-    W, elig, scale = strategy.target_weights(close, qvol, p)
+    skip = too_coarse(client, base_to_symbol, close, equity, cfg.max_lot_pct)
+    if skip:
+        log(f"  skipping {len(skip)} coins too coarse for ${equity:,.0f}: {', '.join(skip[:12])}"
+            + (" …" if len(skip) > 12 else ""))
+    W, elig, scale = strategy.target_weights(close, qvol, p, exclude=skip)
     last = W.iloc[-1].drop(labels=stale, errors="ignore")
     last = last[last.abs() > 1e-6] * cfg.leverage
     gross = float(last.abs().sum())
@@ -93,5 +120,6 @@ def compute_targets(client, cfg, log=print):
         "n_long": int((last > 0).sum()),
         "n_short": int((last < 0).sum()),
         "vol_scale": round(float(scale.iloc[-1]), 3),
+        "skipped_small": len(skip),
     }
     return targets, info

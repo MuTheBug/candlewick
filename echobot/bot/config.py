@@ -103,6 +103,8 @@ class Config:
     min_history_days: int = 60
     min_dollar_vol: float = 20_000_000.0  # trailing-30d median quote-volume floor
     klines_limit: int = 300               # daily bars fetched per symbol for the signal
+    max_lot_pct: float = 0.10             # skip coins whose smallest order is > 10% of equity
+                                          # (small accounts: e.g. BTC's ~$100 minimum on $200)
 
     # --- Risk controls ---
     dry_run: bool = True                  # SAFE DEFAULT: do not send real orders
@@ -155,6 +157,7 @@ class Config:
             min_history_days=_i("MIN_HISTORY_DAYS", 60),
             min_dollar_vol=_f("MIN_DOLLAR_VOL", 20_000_000.0),
             klines_limit=_i("KLINES_LIMIT", 300),
+            max_lot_pct=_f("MAX_LOT_PCT", 0.10),
             dry_run=_b("DRY_RUN", True),
             max_drawdown_stop=_f("MAX_DRAWDOWN_STOP", 0.0),
             trail_dd=_f("TRAIL_DD", 0.0),

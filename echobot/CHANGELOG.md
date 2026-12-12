@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.0.1
+
+Made for small accounts (tested at $200).
+- Coins whose smallest possible order is above `MAX_LOT_PCT` (default 10%) of equity are
+  skipped, and the book holds the next-best coins instead. Before, a $200 account would
+  get targets it could not trade: BTC's minimum is about $100 on Binance, and coarse lot
+  sizes round small orders down to zero. The bot now reads equity before computing
+  targets. `/weights` shows how many coins were skipped.
+- Orders below a coin's minimum quantity are no longer sent; the exchange would reject them.
+- `python3 run.py --signal --equity 200` previews the book for a given account size.
+- Replay of a $200 account (BTC skipped, 7 bps, real funding), every start day since 2022:
+  about $0.60/day on average at first. At least $2 profit happens on 38% of days, in 47%
+  of weeks, 55% of months and 91% of years; a day loses at least $2 37% of the time.
+  Averaging $2 a day from $200 would take about 10x leverage, which wiped the account out
+  in the replay; at the default, $2 a day comes at a balance of roughly $650-700.
+
 ## 2.0.0
 
 **Safety fix (affects 1.1.x installs).** The `.env` loader read inline comments as part of

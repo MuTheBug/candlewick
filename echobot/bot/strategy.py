@@ -102,9 +102,17 @@ def raw_book(close: pd.DataFrame, qvol: pd.DataFrame, p: Params = Params()):
 
 
 def target_weights(close: pd.DataFrame, qvol: pd.DataFrame, p: Params = Params(),
-                   funding: pd.DataFrame | None = None):
+                   funding: pd.DataFrame | None = None, exclude=()):
     """Final target weights (signed fraction of equity), one row per day.
+    `exclude`: coins never to hold (e.g. too coarse a lot size for the account); they
+    are treated as ineligible on every day, so the book picks the next-best coins.
     Returns (weights, eligibility, scale) where scale is the vol-target multiplier."""
+    drop = [c for c in exclude if c in close.columns]
+    if drop:
+        W, elig, scale = target_weights(close.drop(columns=drop), qvol.drop(columns=drop, errors="ignore"),
+                                        p, None if funding is None else funding.drop(columns=drop, errors="ignore"))
+        return (W.reindex(columns=close.columns, fill_value=0.0),
+                elig.reindex(columns=close.columns, fill_value=False), scale)
     w, elig, ret = raw_book(close, qvol, p)
     net = book_returns(w, ret, p.cost_bps, funding)
     rv = net.rolling(p.vol_lookback, min_periods=p.vol_lookback // 2).std() * np.sqrt(365.0)

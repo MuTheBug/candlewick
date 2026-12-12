@@ -144,13 +144,15 @@ def main():
     ap.add_argument("--top-n", type=int, default=8)
     ap.add_argument("--breaker", type=float, default=0.0)
     ap.add_argument("--trail", type=float, default=0.0)
+    ap.add_argument("--exclude", default="", help="coins never held, e.g. BTC,ETH (small accounts)")
     ap.add_argument("--check", type=int, default=12, help="dates for the live-vs-full check (0 = skip)")
     ap.add_argument("--save", default="")
     a = ap.parse_args()
 
     c, qv, F = load(a.data)
     p = strategy.Params(target_vol=a.target_vol, top_n=a.top_n)
-    W, elig, scale = strategy.target_weights(c, qv, p)
+    excl = [x.strip().upper() for x in a.exclude.split(",") if x.strip()]
+    W, elig, scale = strategy.target_weights(c, qv, p, exclude=excl)
     W = W.where(c.notna(), 0.0)                     # the bot cannot see unlisted coins
     if a.check:
         print(f"live path (300 bars, listed coins) vs full history, {a.check} dates: "
@@ -165,7 +167,7 @@ def main():
     net = eqs.pct_change()[idx > start]
     print(f"first trade {start.date()} · cost {a.cost:g} bps/side · band {a.band:g} · "
           f"equity ${a.equity:,.0f} · min order ${a.min_order:g} · every {a.every}d · "
-          f"target vol {a.target_vol:.0%} · breaker {a.breaker or 'off'} · throttle {a.trail or 'off'}")
+          f"target vol {a.target_vol:.0%} · excluded {','.join(excl) or 'none'} · breaker {a.breaker or 'off'} · throttle {a.trail or 'off'}")
     for lab, x in [("full period      ", net),
                    ("2020-04..2024 (IS)", net[(net.index >= IS_START) & (net.index <= IS_END)]),
                    ("2025-2026 (OOS)   ", net[net.index >= OOS_START]),
