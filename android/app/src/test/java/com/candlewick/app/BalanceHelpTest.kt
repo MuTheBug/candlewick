@@ -107,6 +107,10 @@ class BalanceHelpTest {
         // The Echo trader came with 0.14.0.
         assertTrue(ServerVersion.older("0.13.0", ServerVersion.ECHO))
         assertTrue(!ServerVersion.older("0.14.0", ServerVersion.ECHO))
+        // The Forecast chart came with 0.15.0: an older VPS shows "update VPS" on its tile.
+        assertEquals("0.15.0", ServerVersion.since(com.candlewick.app.core.ChartType.Forecast))
+        assertTrue(ServerVersion.older("0.14.0", ServerVersion.since(com.candlewick.app.core.ChartType.Forecast)!!))
+        assertTrue(!ServerVersion.older("0.15.0", ServerVersion.FORECAST))
     }
 
     @Test

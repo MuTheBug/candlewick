@@ -46,6 +46,8 @@ import com.candlewick.app.core.ChartFrame
 import com.candlewick.app.core.ChartType
 import com.candlewick.app.core.CompassCall
 import com.candlewick.app.core.CompassData
+import com.candlewick.app.core.FcEvent
+import com.candlewick.app.core.ForecastData
 import com.candlewick.app.core.OddsCall
 import com.candlewick.app.core.OddsData
 import com.candlewick.app.core.ProofSignal
@@ -89,10 +91,12 @@ private fun maxBars(t: ChartType?) = when (t) {
 private const val RIGHT_MARGIN = 4f
 private const val PROOF_MARGIN = 15f  // room for the Proof chart's cone
 private const val ODDS_MARGIN = 12f   // room for where price can reach next
+private const val FORECAST_MARGIN = 11f  // room for the forecast 8 bars ahead and its chip
 
 private fun rightMargin(t: ChartType?) = when (t) {
     ChartType.Proof -> PROOF_MARGIN
     ChartType.Odds -> ODDS_MARGIN
+    ChartType.Forecast -> FORECAST_MARGIN
     else -> RIGHT_MARGIN
 }
 
@@ -385,6 +389,15 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
         val shown = min(proof.coneMid.size, (view.right - (n - 1)).toInt())
         for (k in 0 until shown) { hi = max(hi, proof.coneHi90[k]); lo = min(lo, proof.coneLo90[k]) }
     }
+    // Forecast: the band ahead, as far as the space after its last closed bar is on screen.
+    val fc = if (f.type == ChartType.Forecast) f.forecast?.takeIf { it.phaseOff >= 0 } else null
+    if (fc != null && fc.ok && fc.from < n) {
+        val shown = min(fc.path.size, (view.right - fc.from).toInt())
+        for (k in 0 until shown) {
+            fc.hi.getOrNull(k)?.let { hi = max(hi, it) }
+            fc.lo.getOrNull(k)?.let { lo = min(lo, it) }
+        }
+    }
     if (lo > hi) { lo = f.last * 0.99; hi = f.last * 1.01 }
     if (hi - lo < hi * 1e-6) { hi += hi * 0.001 + 1e-9; lo -= lo * 0.001 + 1e-9 }
     val mid = (hi + lo) / 2
@@ -460,7 +473,13 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
         else if (compass != null) drawCompass(f, compass, first, last, barW, ::x, ::y, mainTop, mainH, m, hits,
             selected as? CompassCall, labels || cross != null)
         else if (odds != null) drawOdds(f, odds, first, last, barW, plotW, ::x, ::y, mainTop, mainH, m, hits, selected as? OddsCall)
-        else drawBars(f, first, last, barW, ::x, ::y, maxVol)
+        else {
+            // Forecast: the Wyckoff phase of each bar, a strip along the bottom, under the candles.
+            if (fc != null) drawForecastPhases(f, first, last, barW, ::x, mainTop + mainH, m, labels || cross != null)
+            drawBars(f, first, last, barW, ::x, ::y, maxVol)
+        }
+        // ---- Forecast: swings, breaks, Wyckoff events, what came of each forecast, and the line ahead
+        if (fc != null) drawForecast(f, fc, first, last, barW, ::x, ::y, m, hits, selected as? FcEvent, labels || cross != null)
         // ---- Pulse chart: how full the forming candle is (it closes at 100%)
         if (f.type == ChartType.Pulse && f.pulse != null && n > 0 && n - 1 in first..last) {
             val i = n - 1
@@ -589,6 +608,7 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
         tide != null -> "  ·  Tide"
         compass != null -> "  ·  Compass"
         odds != null -> "  ·  Odds"
+        fc != null -> "  ·  Forecast"
         f.type == ChartType.Pulse && f.pulse != null -> "  ·  Pulse ${"%.2f".format(f.pulse.pct)}% per candle"
         else -> ""
     }
@@ -676,6 +696,30 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
                     "noise does this ${chanceText(z)}"
             }
             text(m, line, 8f, ly, TextStyle(color = Palette.Text, fontSize = 10.sp, fontFeatureSettings = "tnum"), bg = legendBg)
+            ly += 15.sp.toPx()
+        }
+        if (fc != null) {
+            // The bar's Wyckoff phase, the forecast made at its close, and the close the forecast 4 bars before expected.
+            val ph = f.fcPhase(hi0)
+            // The bar still forming makes no forecast: it shows the one made at the last close.
+            val atForming = fc.forming && hi0 > fc.from
+            val z = f.fcZ(if (atForming) fc.from else hi0)
+            val ex = f.fcExpect(hi0)
+            val small = TextStyle(fontSize = 10.sp, fontFeatureSettings = "tnum")
+            val phText = if (ph > 0) ForecastData.phaseName(ph) else "No phase"
+            val phStyle = small.copy(color = if (ph > 0) phaseColor(ph) else Palette.Dim, fontWeight = FontWeight.SemiBold)
+            text(m, phText, 8f, ly, phStyle, bg = legendBg)
+            var lx = 8f + m.measure(phText, phStyle).size.width + 12f
+            val head = if (atForming) "Last close's forecast" else "Forecast"
+            val zText = when {
+                z.isNaN() -> "$head: warming up"
+                abs(z) < 0.1077 -> "$head: no clear lean"
+                else -> "$head ${if (z > 0) "up" else "down"} ${"%+.2f".format(z)}"
+            }
+            val zStyle = small.copy(color = if (z.isNaN() || abs(z) < 0.1077) Palette.Dim else if (z > 0) Palette.Up else Palette.Down)
+            text(m, zText, lx, ly, zStyle, bg = legendBg)
+            lx += m.measure(zText, zStyle).size.width + 12f
+            if (!ex.isNaN()) text(m, "Expected here ${ex.price(f.pd)}", lx, ly, small.copy(color = Palette.Dim), bg = legendBg)
             ly += 15.sp.toPx()
         }
         if (f.type == ChartType.Pulse && f.pulse != null) {
@@ -1386,6 +1430,151 @@ private fun DrawScope.resultBadge(c: Offset, result: Int, r: Float) {
 /** "SHORT 88%": a side and the chance it was given, rounded down. */
 internal fun oddsCallText(side: Int, chance: Double) =
     if (side == 0) "NEUTRAL" else "${if (side > 0) "LONG" else "SHORT"} ${floor(chance * 100).toInt()}%"
+
+/** The colour of a Wyckoff phase: accumulation blue, markup green, distribution amber, markdown red. */
+internal fun phaseColor(p: Int) = when (p) {
+    1 -> Color(0xFF50A0FF)
+    2 -> Palette.Up
+    3 -> Color(0xFFF5AA3C)
+    4 -> Palette.Down
+    else -> Palette.Faint
+}
+
+/** Forecast: the Wyckoff phase of each bar, a strip along the bottom, named where a phase of 5+ bars starts. */
+private fun DrawScope.drawForecastPhases(f: ChartFrame, first: Int, last: Int, barW: Float, x: (Int) -> Float, bottom: Float,
+                                         m: TextMeasurer, labels: Boolean) {
+    val h = 5.dp.toPx()
+    for (i in first..last) {
+        val p = f.fcPhase(i)
+        if (p == 0) continue
+        drawRect(phaseColor(p).copy(alpha = 0.6f), Offset(x(i) - barW / 2, bottom - h), Size(barW + 0.5f, h))
+    }
+    if (!labels) return
+    var lastX = -1e9f
+    for (i in max(first, 1)..last) {
+        val p = f.fcPhase(i)
+        if (p == 0 || p == f.fcPhase(i - 1)) continue
+        var j = i
+        while (j < f.n && f.fcPhase(j) == p && j - i < 5) j++
+        if (j - i < 5) continue
+        val xx = x(i)
+        if (xx - lastX < 90.dp.toPx()) continue
+        text(m, ForecastData.phaseName(p), xx + 2f, bottom - h - 13.sp.toPx(),
+            TextStyle(color = phaseColor(p).copy(alpha = 0.85f), fontSize = 9.sp, fontWeight = FontWeight.SemiBold))
+        lastX = xx
+    }
+}
+
+/**
+ * Forecast: breaks of a swing (dashed, BOS or CHoCH), swing highs and lows (HH, HL, LH, LL), Wyckoff events (tags a
+ * tap opens), a dotted line of what each forecast expected 4 bars later, and the forecast 1 to 8 bars ahead in its band.
+ */
+private fun DrawScope.drawForecast(f: ChartFrame, fc: ForecastData, first: Int, last: Int, barW: Float, x: (Int) -> Float,
+                                   y: (Double) -> Float, m: TextMeasurer, hits: SignalHits, selected: FcEvent?, labels: Boolean) {
+    val n = f.n
+    val small = TextStyle(fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+    // Labels are skipped where they would sit on one already drawn.
+    val taken = ArrayList<androidx.compose.ui.geometry.Rect>()
+    fun free(r: androidx.compose.ui.geometry.Rect): Boolean {
+        if (taken.any { it.overlaps(r) }) return false
+        taken.add(r)
+        return true
+    }
+    val plotW = size.width - 58.dp.toPx()
+    // ---- breaks
+    for (b in fc.breaks) {
+        if (b.bar < first || b.from > last || b.bar >= n) continue
+        val col = (if (b.dir > 0) Palette.Up else Palette.Down).copy(alpha = if (b.choch) 0.9f else 0.6f)
+        val x0 = x(b.from); val x1 = x(b.bar); val yy = y(b.level)
+        drawLine(col, Offset(x0, yy), Offset(x1, yy), (if (b.choch) 1.6f else 1f) * density,
+            pathEffect = PathEffect.dashPathEffect(if (b.choch) floatArrayOf(12f, 6f) else floatArrayOf(6f, 6f)))
+        if (labels) {
+            val word = if (b.choch) "CHoCH" else "BOS"
+            val st = small.copy(color = col)
+            val sz = m.measure(word, st).size
+            val a = max(x0, 0f); val z = min(x1, plotW)
+            val ty = if (b.dir > 0) yy - 13.sp.toPx() else yy + 1.dp.toPx()
+            val cx = (a + z) / 2
+            if (z - a > sz.width + 6f && free(androidx.compose.ui.geometry.Rect(cx - sz.width / 2f - 2f, ty, cx + sz.width / 2f + 2f, ty + sz.height)))
+                text(m, word, cx, ty, st, center = true)
+        }
+    }
+    // ---- swings
+    if (labels && barW >= 3f) for (w in fc.swings) {
+        if (w.bar < first || w.bar > last || w.label == 0) continue
+        val col = (if (w.up) Palette.Up else Palette.Down).copy(alpha = 0.85f)
+        val yy = y(w.price)
+        val st = small.copy(color = col)
+        val sz = m.measure(w.word, st).size
+        val ty = if (w.high) yy - 15.sp.toPx() else yy + 3.dp.toPx()
+        val xx = x(w.bar)
+        if (free(androidx.compose.ui.geometry.Rect(xx - sz.width / 2f - 1f, ty, xx + sz.width / 2f + 1f, ty + sz.height)))
+            text(m, w.word, xx, ty, st, center = true)
+    }
+    // ---- Wyckoff events: under the bar (spring, weakness, selling climax) or over it
+    for (e in fc.events) {
+        if (e.bar < first || e.bar > last || e.bar >= n) continue
+        val bg = if (e.bull) Color(0xFF50A0FF) else Color(0xFFF5AA3C)
+        val st = TextStyle(color = Color(0xFF0C0E12), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+        val ts = m.measure(e.name, st).size
+        val xx = x(e.bar)
+        val gap = 16.dp.toPx()
+        val top = if (e.low) y(f.l(e.bar)) + gap else y(f.h(e.bar)) - gap - ts.height
+        val sel = selected != null && selected.bar == e.bar && selected.kind == e.kind
+        val r = androidx.compose.ui.geometry.CornerRadius(4f, 4f)
+        val a = Offset(xx - ts.width / 2f - 4f, top - 1f)
+        val sz = Size(ts.width + 8f, ts.height + 2f)
+        drawRoundRect(bg.copy(alpha = if (sel) 1f else 0.88f), a, sz, cornerRadius = r)
+        if (sel) drawRoundRect(Palette.Text, a, sz, cornerRadius = r, style = Stroke(1.5f * density))
+        drawText(m.measure(e.name, st), topLeft = Offset(xx - ts.width / 2f, top))
+        hits.list.add(Offset(xx, top + ts.height / 2f) to e)
+    }
+    // ---- what each forecast expected 4 bars later, a faint dotted line to hold against the candles
+    run {
+        val p = Path()
+        var open = false
+        for (i in first..last) {
+            val v = f.fcExpect(i)
+            if (v.isNaN()) { open = false; continue }
+            if (open) p.lineTo(x(i), y(v)) else p.moveTo(x(i), y(v))
+            open = true
+        }
+        drawPath(p, Color(0xFFC8CDD7).copy(alpha = 0.45f),
+            style = Stroke(1f * density, pathEffect = PathEffect.dashPathEffect(floatArrayOf(2f * density, 3f * density))))
+    }
+    // ---- the forecast: from the last closed bar, 1 to 8 bars ahead, inside the band where 8 in 10 closes landed
+    if (!fc.ok || fc.from >= n || fc.path.isEmpty() || fc.lo.size != fc.path.size || fc.hi.size != fc.path.size) return
+    if (fc.from + fc.path.size < first) return
+    val col = if (fc.strength == 0) Color(0xFFBEC4CE) else if (fc.dir > 0) Palette.Up else Palette.Down
+    val x0 = x(fc.from); val y0 = y(fc.base)
+    fun xk(k: Int) = x(fc.from + 1 + k)
+    val band = Path().apply {
+        moveTo(x0, y0)
+        for (k in fc.hi.indices) lineTo(xk(k), y(fc.hi[k]))
+        for (k in fc.lo.indices.reversed()) lineTo(xk(k), y(fc.lo[k]))
+        close()
+    }
+    drawPath(band, col.copy(alpha = 0.13f))
+    val edge = Stroke(1f * density)
+    drawPath(Path().apply { moveTo(x0, y0); for (k in fc.hi.indices) lineTo(xk(k), y(fc.hi[k])) }, col.copy(alpha = 0.45f), style = edge)
+    drawPath(Path().apply { moveTo(x0, y0); for (k in fc.lo.indices) lineTo(xk(k), y(fc.lo[k])) }, col.copy(alpha = 0.45f), style = edge)
+    drawPath(Path().apply { moveTo(x0, y0); for (k in fc.path.indices) lineTo(xk(k), y(fc.path[k])) }, col,
+        style = Stroke(2.4f * density, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+    val judge = (fc.judge - 1).coerceIn(0, fc.path.size - 1)
+    for (k in fc.path.indices) drawCircle(col, (if (k == judge) 4f else 2.4f) * density, Offset(xk(k), y(fc.path[k])))
+    // The chip: the move expected in 4 bars, by the 4th dot.
+    val chip = "${if (fc.move >= 0) "+" else "−"}${"%.2f".format(abs(fc.move))}% in ${fc.judge} bars"
+    val cs = TextStyle(color = Color(0xFF0C0E12), fontSize = 9.5.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum")
+    val pj = Offset(xk(judge), y(fc.path[judge]))
+    // Beside the 4th dot, kept inside the plot (the price axis is outside the clip).
+    val cw = m.measure(chip, cs).size.width
+    val cx = min(pj.x + 6.dp.toPx(), plotW - cw - 6f)
+    text(m, chip, cx, if (fc.dir >= 0) pj.y - 22.dp.toPx() else pj.y + 8.dp.toPx(), cs, bg = col.copy(alpha = 0.92f))
+    if (labels) {
+        val end = fc.path.size - 1
+        text(m, "80%", xk(end) + 4f, y(fc.hi[end]) - 6.sp.toPx(), small.copy(color = col.copy(alpha = 0.8f)))
+    }
+}
 
 /**
  * Odds: no candles. Around each close, a glow as bright as the chance price touches that level within a day; ahead of

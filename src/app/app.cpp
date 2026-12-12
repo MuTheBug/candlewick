@@ -161,6 +161,7 @@ void App::openTradeChart(const std::string& symbol) {
             else if (chart == "tide") ch.type = ChartType::Tide;
             else if (chart == "proof") ch.type = ChartType::Proof;
             else if (chart == "odds") ch.type = ChartType::Odds;
+            else if (chart == "forecast") ch.type = ChartType::Forecast;
             else if (s.source.kind == bt::BarSource::Kind::HeikinAshi) ch.type = ChartType::HeikinAshi;
             else if (s.source.kind == bt::BarSource::Kind::Renko) {
                 ch.type = ChartType::Renko;
@@ -179,7 +180,7 @@ void App::openTradeChart(const std::string& symbol) {
                 ch.type = ChartType::Pulse;
             } else if (ch.type == ChartType::Renko || ch.type == ChartType::VolumeCandles || ch.type == ChartType::Pulse ||
                        ch.type == ChartType::HeikinAshi || ch.type == ChartType::Proof || ch.type == ChartType::Tide ||
-                       ch.type == ChartType::Compass || ch.type == ChartType::Odds) {
+                       ch.type == ChartType::Compass || ch.type == ChartType::Odds || ch.type == ChartType::Forecast) {
                 ch.type = ChartType::Candles;
             }
             logInfo(symbol + ": chart as the " + std::string(s.pinned ? "strategy you pinned" : "Auto Trader") + " trades it (" +
@@ -617,6 +618,12 @@ void App::drawToolbar() {
                                       "the color of the call; each call's lane fills green or red against its entry.\n"
                                       "It follows the trend over 4 to 30 days, and a side only calls while its own\n"
                                       "past calls on this market paid (after fees and funding)");
+                if (t == ChartType::Forecast)
+                    ImGui::SetTooltip("Candles with their swings (HH, HL, LH, LL), the breaks of a swing (BOS, CHoCH)\n"
+                                      "and the Wyckoff phase and events drawn on them, and a line to where 58 weighted\n"
+                                      "readings expect the price 1 to 8 bars ahead, inside the band where 8 in 10\n"
+                                      "closes landed. Measured on 2024-2026 it called the direction right 50.5-52%%\n"
+                                      "of the time: about a coin toss. The band held");
                 if (t == ChartType::Odds)
                     ImGui::SetTooltip("Calls that likely come true: price touches a near target before a farther\n"
                                       "stop. A glow shows where price could reach within a day of each bar; each\n"

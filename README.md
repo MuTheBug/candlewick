@@ -19,11 +19,37 @@ same engine and a touch interface: see [android/README.md](android/README.md).
 **Charts**
 - Every Bybit market: Spot, USDT perpetuals and inverse contracts, with symbol search.
 - All 13 Bybit timeframes: 1m, 3m, 5m, 15m, 30m, 1h, 2h, 4h, 6h, 12h, 1D, 1W, 1M.
-- Fifteen chart types: **Odds**, **Compass**, **Tide**, **Pulse** and **Proof** (below), candles, hollow candles, volume candles,
+- Sixteen chart types: **Forecast**, **Odds**, **Compass**, **Tide**, **Pulse** and **Proof** (below), candles, hollow candles, volume candles,
   Heikin Ashi, Renko (ATR or fixed box size, set with **Box...**), OHLC bars, line, step line, area,
   baseline.
 - **Full screen** (toolbar button or F11): the chart alone, with the window in full screen. Esc
   leaves.
+- The **Forecast chart** (since 0.15.0) draws candles and a line to where price is expected 1 to 8
+  bars ahead, inside a band where 8 in 10 closes landed, with a chip on the 4th bar ("+0.21% in 4
+  bars"). The line weighs 58 readings at once: trend (Supertrend, PSAR, Ichimoku, ADX, moving
+  averages), momentum (RSI, Stochastic RSI, Stochastic, Williams %R, CCI, rate of change), volume
+  (OBV, MFI, CMF, VWAP, volume surges), volatility (ATR, Bollinger), the candle's body and wicks,
+  **market structure** on two swing sizes (HH, HL, LH, LL, breaks of structure and changes of
+  character, drawn as BOS and CHoCH) and **Wyckoff phases** (accumulation, markup, distribution,
+  markdown, a strip along the bottom) with their events (Spring, upthrust, sign of strength or
+  weakness, selling and buying climax, as tags). Each reading is put in units of the market's own
+  noise and given one weight, fitted by ridge regression on 678 Binance USDT perpetuals (delisted
+  ones included) over 2020-2023 on 1h, 4h and daily bars together. A faint dotted line shows what
+  each past forecast expected 4 bars later, to hold against what came; the summary says the lean
+  in a word (UP, DOWN or NO CLEAR LEAN), what weighs now and its record on the market shown.
+  **It is not a money machine.** On 2024-2026, which played no part in fitting it, it was right
+  about the direction 4 bars ahead 50.5% of the time on 1h bars, 50.6% on 4h and 51.8% on daily
+  (its strongest tenth 51.7%, 53.5% and 54.4%). Trading its strongest calls (the top 2%) on the 50
+  busiest coins, out after 4 bars, made +0.05% a trade on 1h and +0.11% on 4h after 0.13% costs,
+  too little to tell from luck (t 0.7 and 0.6), and lost 0.33% a trade on daily bars. What did
+  hold is the band: 79-80% of closes landed inside it on every timeframe. So the Auto Trader's scan
+  does not pick it; **Auto-trade** on the chart backtests its strong calls on that market first.
+  The whole study is in [docs/forecast-study.md](docs/forecast-study.md).
+
+  ![The Forecast chart on Android: candles with HH/LH/LL swing labels, a dashed CHoCH line and a BOS line, a faint dotted line of past forecasts, the amber distribution strip along the bottom, and a green line 8 bars ahead inside a shaded band with the chip "+0.21% in 4 bars"; above it the summary "UP +0.21% in 4 bars" with Wyckoff, structure and its record](android/docs/forecast-chart.png)
+
+  <sub>The Android Forecast chart in the screenshot test, on the test server's simulated BTCUSDT 1h market (a random walk, so its record there, 47% right, means nothing).</sub>
+
 - The **Odds chart** makes calls that likely come true and says how likely, in big letters:
   **SHORT 60%**, **LONG 58%**, or **NEUTRAL** with the reason. A call is a promise made at a bar's
   close: price touches a target (0.6 of a typical day's move from the entry on 1h bars and longer,
@@ -215,7 +241,7 @@ same engine and a touch interface: see [android/README.md](android/README.md).
 **26 indicators** (all parameters editable, any number of copies)
 - On the price chart: SMA, EMA, WMA, Hull MA, VWAP (daily), Bollinger Bands, Keltner Channels,
   Donchian Channels, Supertrend, Parabolic SAR, the Proof chart's fair value and noise band, Ichimoku Cloud.
-- In their own pane: Volume, Tide strength, Compass reading, Odds chances, Gainer odds (the Gainers radar, below), RSI, MACD, Stochastic, Stochastic RSI, ATR, ADX/DMI, CCI,
+- In their own pane: Volume, Forecast (the 4-bar forecast in noise units), Tide strength, Compass reading, Odds chances, Gainer odds (the Gainers radar, below), RSI, MACD, Stochastic, Stochastic RSI, ATR, ADX/DMI, CCI,
   OBV, Money Flow Index, Williams %R.
 
 **Trading** (USDT perpetuals, one-way position mode)
@@ -548,8 +574,8 @@ execution result is written to `journal.jsonl`.
 
 ## Android
 
-The `android/` folder holds Candlewick for Android: charts (all fifteen chart types, including
-the Odds, Compass and Tide charts, pulse candles, the Proof chart and equal-volume candles, in full
+The `android/` folder holds Candlewick for Android: charts (all sixteen chart types, including
+the Forecast, Odds, Compass and Tide charts, pulse candles, the Proof chart and equal-volume candles, in full
 screen and landscape if you like), Paper / Demo / Testnet / Live trading, the Strategy Lab and
 the Auto Trader, the Odds trader (many markets' Odds calls traded automatically, a set number
 at once, in a tab of its own), the Gainers trader (buys the coins the Gainers radar finds likely
@@ -752,7 +778,8 @@ src/
   net/         libcurl HTTP, WebSocket client (libcurl or built in), HMAC-SHA256 signing
   bybit/       Bybit V5 REST client and JSON parsers
   market/      candle history, live stream, order book, tickers
-  indicators/  indicator math and the indicator registry
+  indicators/  indicator math and the indicator registry; the chart engines (Proof, Pulse, Tide,
+               Compass, Odds, Forecast with its fitted weights in forecast_model.hpp, Gainers)
   trading/     Broker interface, paper simulator, Bybit broker, risk manager
   ai/          Claude CLI runner, OpenAI-compatible client, prompts, autopilot, AI strategies
   backtest/    strategy rule format, backtest engine, built-in library, Strategy Lab, runner, scanner

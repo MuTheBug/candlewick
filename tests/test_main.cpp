@@ -43,6 +43,8 @@
 #include "core/util.hpp"
 #include "indicators/indicators.hpp"
 #include "indicators/compass.hpp"
+#include "indicators/forecast.hpp"
+#include "indicators/forecast_model.hpp"
 #include "indicators/gainers.hpp"
 #include "indicators/odds.hpp"
 #include "indicators/proof.hpp"
@@ -2031,7 +2033,7 @@ TEST(auto_bar_types_shadows_and_state) {
     if (oldHome) setenv("XDG_CONFIG_HOME", keep.c_str(), 1);
     else unsetenv("XDG_CONFIG_HOME");
     std::filesystem::remove_all(dir);
-    CHECK(chartTypeMenu().front() == ChartType::Odds);  // the newest chart type comes first
+    CHECK(chartTypeMenu().front() == ChartType::Forecast);  // the newest chart type comes first
     CHECK(chartTypeMenu().size() == static_cast<size_t>(ChartType::Count));  // every type is in the menu
 }
 
@@ -2331,6 +2333,216 @@ static std::vector<Candle> trendLegs(int legs, int len, double legPct, double no
     return c;
 }
 
+// ---- forecast ---------------------------------------------------------------
+
+// Bars that move by a fraction of the price: a drift per bar, noise, and a wiggle of some amplitude and period.
+// With walk, the noise adds up (a random walk); without, price wobbles around its drift line.
+static void appendBars(std::vector<Candle>& c, int n, double drift, double noise, std::mt19937_64& rng, double wiggle = 0,
+                       int period = 16, bool walk = false) {
+    std::normal_distribution<double> nd(0, 1);
+    double px = c.empty() ? 100 : c.back().c, t = c.empty() ? 1.6e9 : c.back().t + 3600;
+    const double base = px;
+    double anchor = std::log(base);
+    for (int i = 0; i < n; ++i) {
+        Candle k;
+        k.t = t;
+        t += 3600;
+        k.o = px;
+        anchor += drift;
+        double w = wiggle > 0 ? wiggle * std::sin(2 * 3.14159265358979 * i / period) : 0;
+        double e = noise * nd(rng);
+        if (walk) anchor += e;
+        px = std::exp(anchor + w + (walk ? 0 : e));
+        k.c = px;
+        k.h = std::max(k.o, k.c) * (1 + std::fabs(nd(rng)) * noise * 0.3);
+        k.l = std::min(k.o, k.c) * (1 - std::fabs(nd(rng)) * noise * 0.3);
+        k.v = 100 + 20 * std::fabs(nd(rng));
+        k.turnover = k.v * px;
+        c.push_back(k);
+    }
+}
+
+TEST(forecast_readings_follow_the_model_and_never_look_ahead) {
+    const int K = forecast::kInputs;
+    CHECK(forecast::model::kInputs == K && forecast::model::kHorizons == forecast::kAhead);
+    CHECK(std::string(forecast::model::kNames[0]) == "ema20d" && std::string(forecast::model::kNames[K - 1]) == "wy_bc");
+    for (int j = 0; j < K; ++j) {
+        CHECK(!std::string(forecast::inputLabel(j)).empty());
+        CHECK(forecast::model::kSpread[j] > 0);
+        CHECK(forecast::model::kGroup[j] >= 0 && forecast::model::kGroup[j] < forecast::model::kGroups);
+    }
+    std::mt19937_64 rng(11);
+    std::vector<Candle> c;
+    appendBars(c, 900, 0.0002, 0.01, rng);
+    auto full = forecast::readings(c);
+    CHECK(full.size() == c.size() * static_cast<size_t>(K));
+    // A reading at a bar is the same whether or not later bars exist.
+    std::vector<Candle> part(c.begin(), c.begin() + 600);
+    auto pre = forecast::readings(part);
+    int diff = 0;
+    for (size_t i = 0; i < part.size(); ++i)
+        for (int j = 0; j < K; ++j) {
+            double a = pre[i * K + j], b = full[i * K + j];
+            if (std::isnan(a) != std::isnan(b) || (!std::isnan(a) && std::fabs(a - b) > 1e-9 * std::max(1.0, std::fabs(b)))) ++diff;
+        }
+    CHECK(diff == 0);
+    // After the warm-up every reading is known.
+    for (int j = 0; j < K; ++j) CHECK(std::isfinite(full[static_cast<size_t>(forecast::kWarm) * K + j]));
+    // So is every forecast: the one made at a bar does not change later.
+    auto o = forecast::compute(c), op = forecast::compute(part);
+    CHECK(std::isnan(o.z4[forecast::kWarm - 1]) && std::isfinite(o.z4[forecast::kWarm]));
+    int zdiff = 0;
+    for (size_t i = 0; i < part.size(); ++i)
+        if (std::isnan(o.z4[i]) != std::isnan(op.z4[i]) || (!std::isnan(o.z4[i]) && o.z4[i] != op.z4[i])) ++zdiff;
+    CHECK(zdiff == 0);
+}
+
+TEST(forecast_draws_a_line_inside_its_band) {
+    std::mt19937_64 rng(5);
+    std::vector<Candle> c;
+    appendBars(c, 1500, 0.0, 0.012, rng, 0, 16, true);
+    auto o = forecast::compute(c);
+    CHECK(o.ok && o.from == c.size() - 1);
+    CHECK_NEAR(o.base, c.back().c, 1e-12);
+    CHECK(o.sigma > 0.005 && o.sigma < 0.03);
+    for (int k = 0; k < forecast::kAhead; ++k) {
+        CHECK(o.lo[k] < o.path[k] && o.path[k] < o.hi[k]);
+        CHECK(o.chance[k] > 0 && o.chance[k] < 1);
+        if (k > 0) CHECK(o.hi[k] / o.lo[k] > o.hi[k - 1] / o.lo[k - 1]);  // the band widens with the bars ahead
+    }
+    // The groups add up to the 4-bar forecast; the six readings shown weigh the most.
+    CHECK(o.groups.size() == 7 && o.top.size() == 6);
+    double sum = forecast::model::kBias[forecast::kJudge - 1];
+    for (const auto& g : o.groups) sum += g.value;
+    CHECK_NEAR(sum, o.z[forecast::kJudge - 1], 1e-9);
+    for (size_t k = 1; k < o.top.size(); ++k) CHECK(std::fabs(o.top[k].value) <= std::fabs(o.top[k - 1].value));
+    CHECK_NEAR(o.movePct, (o.path[forecast::kJudge - 1] / o.base - 1) * 100, 1e-9);
+    // Its record on these bars: about a coin toss on a random walk, and most closes inside the band.
+    CHECK(o.record.n > 1000);
+    CHECK(o.record.hits > o.record.n * 0.4 && o.record.hits < o.record.n * 0.6);
+    CHECK(o.record.inBand > o.record.n * 0.6 && o.record.inBand < o.record.n * 0.95);
+    CHECK(o.record.strongHits <= o.record.strongN);
+    CHECK(!o.verdict.empty());
+    // A strong call is +1 or -1 at a bar whose forecast is strong.
+    auto calls = forecast::callSeries(o);
+    for (size_t i = 0; i < calls.size(); ++i) {
+        bool strong = std::isfinite(o.z4[i]) && std::fabs(o.z4[i]) >= forecast::model::kStrong;
+        CHECK(calls[i] == (strong ? (o.z4[i] > 0 ? 1.0 : -1.0) : 0.0));
+    }
+    // The line the forecast drew 4 bars earlier is kept, bar by bar.
+    size_t j = c.size() - 1;
+    const double sig4 = forecast::compute(std::vector<Candle>(c.begin(), c.end() - 4)).sigma;  // the noise 4 bars back
+    CHECK_NEAR(o.expect4[j], c[j - 4].c * std::exp(o.z4[j - 4] * 2.0 * sig4), c[j].c * 1e-5);
+    // While the last candle is open the forecast starts from the one before it.
+    auto f = forecast::compute(c, true);
+    CHECK(f.ok && f.from == c.size() - 2 && std::isnan(f.z4.back()));
+    CHECK_NEAR(f.base, c[c.size() - 2].c, 1e-12);
+    // Too little history: no line, and it says why.
+    auto w = forecast::compute(std::vector<Candle>(c.begin(), c.begin() + 200));
+    CHECK(!w.ok && w.verdict.find("Warming up") == 0);
+    CHECK(!forecast::compute({}).ok);
+}
+
+TEST(forecast_reads_market_structure) {
+    // A staircase up (higher highs and higher lows, breaks up), then a fall through the last swing low.
+    std::mt19937_64 rng(3);
+    std::vector<Candle> c;
+    appendBars(c, 300, 0.0, 0.002, rng);
+    for (int s = 0; s < 10; ++s) {
+        appendBars(c, 24, 0.004, 0.001, rng);
+        appendBars(c, 14, -0.003, 0.001, rng);
+    }
+    const size_t climbEnd = c.size();
+    appendBars(c, 60, -0.006, 0.001, rng);
+    auto o = forecast::compute(c);
+    int hh = 0, lh = 0, hl = 0, ll = 0;
+    for (const auto& w : o.swings) {
+        if (w.bar < 320 || w.bar >= climbEnd) continue;
+        if (w.label == 1) ++hh;
+        if (w.label == 2) ++lh;
+        if (w.label == 3) ++hl;
+        if (w.label == 4) ++ll;
+    }
+    CHECK(hh >= 6 && hl >= 6);
+    CHECK(lh <= 1 && ll <= 1);
+    int ups = 0;
+    const forecast::Break* firstDown = nullptr;
+    for (const auto& b : o.breaks) {
+        if (b.bar >= 320 && b.bar < climbEnd && b.dir > 0) ++ups;
+        if (b.bar >= climbEnd && b.dir < 0 && !firstDown) firstDown = &b;
+    }
+    CHECK(ups >= 6);
+    CHECK(firstDown != nullptr);
+    if (firstDown) {
+        CHECK(firstDown->choch);  // the first break down after breaks up changes the character
+        CHECK(firstDown->from < firstDown->bar && c[firstDown->bar].c < firstDown->level);
+    }
+    CHECK(o.lastBreak == -1);
+}
+
+TEST(forecast_reads_wyckoff_phases) {
+    // A fall, a range (accumulation), a rise, a range (distribution).
+    std::mt19937_64 rng(8);
+    std::vector<Candle> c;
+    appendBars(c, 300, 0.0, 0.002, rng);
+    appendBars(c, 90, -0.005, 0.002, rng);
+    const size_t fallEnd = c.size() - 1;
+    appendBars(c, 110, 0.0, 0.002, rng, 0.02);
+    const size_t range1 = c.size() - 1;
+    // A spring: under the range's low, back inside at the close.
+    double lowest = 1e18;
+    for (size_t i = c.size() - 60; i < c.size(); ++i) lowest = std::min(lowest, c[i].l);
+    Candle sp = c.back();
+    sp.t += 3600;
+    sp.o = c.back().c;
+    sp.l = lowest * 0.985;
+    sp.c = lowest * 1.01;
+    sp.h = std::max(sp.o, sp.c) * 1.002;
+    c.push_back(sp);
+    const size_t springBar = c.size() - 1;
+    appendBars(c, 90, 0.006, 0.002, rng);
+    const size_t riseEnd = c.size() - 1;
+    appendBars(c, 110, 0.0, 0.002, rng, 0.02);
+    const size_t range2 = c.size() - 1;
+    auto o = forecast::compute(c);
+    CHECK(o.phase[fallEnd] == forecast::Markdown);
+    CHECK(o.phase[range1] == forecast::Accumulation);
+    CHECK(o.phase[riseEnd] == forecast::Markup);
+    CHECK(o.phase[range2] == forecast::Distribution);
+    CHECK(o.phaseNow == forecast::Distribution);
+    bool spring = false;
+    for (const auto& e : o.events)
+        if (e.bar == springBar && e.kind == forecast::Spring) spring = true;
+    CHECK(spring);
+    CHECK(std::string(forecast::phaseName(forecast::Accumulation)) == "Accumulation");
+    CHECK(std::string(forecast::eventName(forecast::SignOfWeakness)) == "SOW");
+    CHECK(std::string(forecast::eventWords(forecast::Spring)).find("Spring") == 0);
+}
+
+TEST(forecast_indicator_and_strategy) {
+    std::mt19937_64 rng(21);
+    std::vector<Candle> c;
+    appendBars(c, 800, 0.0003, 0.01, rng);
+    const auto* def = ind::find("forecast");
+    CHECK(def != nullptr);
+    if (def) {
+        auto out = def->compute(c, {}, 0);
+        CHECK(out.lines.size() == 2);
+        if (out.lines.size() == 2) {
+            CHECK(!out.lines[0].hidden && out.lines[1].hidden);
+            auto calls = forecast::callSeries(forecast::compute(c));
+            for (size_t i = 0; i < c.size(); ++i) CHECK(out.lines[1].v[i] == calls[i]);
+        }
+    }
+    auto sp = bt::libraryStrategy(bt::kForecastStrategy);
+    CHECK(sp.has_value());
+    if (sp) {
+        CHECK(sp->maxBars == 4);
+        CHECK(bt::chartSignalOf(*sp) == "forecast");
+    }
+    CHECK(std::string(chartTypeName(ChartType::Forecast)) == "Forecast");
+}
+
 TEST(compass_warms_up_and_reads_spans_in_days) {
     std::vector<Candle> c = randomCandles(300, 4);
     for (size_t i = 0; i < c.size(); ++i) c[i].t = 1.6e9 + 3600.0 * static_cast<double>(i);
@@ -2484,7 +2696,7 @@ TEST(chart_strategies_by_name_and_signal) {
         const char* chart;
     };
     for (const Want& w : {Want{bt::kCompassStrategy, "compass"}, Want{bt::kTideStrategy, "tide"}, Want{bt::kProofStrategy, "proof"},
-                          Want{bt::kOddsStrategy, "odds"}}) {
+                          Want{bt::kOddsStrategy, "odds"}, Want{bt::kForecastStrategy, "forecast"}}) {
         auto sp = bt::libraryStrategy(w.name);
         CHECK(sp.has_value());
         if (sp) CHECK(bt::chartSignalOf(*sp) == w.chart);

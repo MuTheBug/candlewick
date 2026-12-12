@@ -377,6 +377,7 @@ json Engine::openTradeChart(const std::string& symbolIn) {
         else if (chart == "tide") ch.type = ChartType::Tide;
         else if (chart == "proof") ch.type = ChartType::Proof;
         else if (chart == "odds") ch.type = ChartType::Odds;
+        else if (chart == "forecast") ch.type = ChartType::Forecast;
         else switch (s.source.kind) {
             case bt::BarSource::Kind::HeikinAshi: ch.type = ChartType::HeikinAshi; break;
             case bt::BarSource::Kind::Renko:
@@ -1053,13 +1054,15 @@ json Engine::chartTradePrepare() {
                        : type == ChartType::Tide  ? bt::kTideStrategy
                        : type == ChartType::Proof ? bt::kProofStrategy
                        : type == ChartType::Odds  ? bt::kOddsStrategy
+                       : type == ChartType::Forecast ? bt::kForecastStrategy
                                                   : nullptr;
     if (!spec)
-        return {{"error", "Auto-trading a chart works on the Odds, Compass, Tide and Proof charts, which make their own calls. "
+        return {{"error", "Auto-trading a chart works on the Odds, Compass, Tide, Proof and Forecast charts, which make their own calls. "
                           "For the other charts, the Lab tab backtests every built-in strategy on their bars."}};
     const std::string chart = type == ChartType::Compass ? "Compass"
                               : type == ChartType::Tide  ? "Tide"
                               : type == ChartType::Odds  ? "Odds"
+                              : type == ChartType::Forecast ? "Forecast"
                                                          : "Proof";
     const std::string sym = md_->symbol();
     const int tf = md_->tfIndex();
@@ -3479,6 +3482,63 @@ void Engine::rebuildChart() {
                  {"proveT", os.proveT}, {"forming", forming}};
     }
 
+    // The Forecast chart: candles with their swings, breaks and Wyckoff phases, and a line to
+    // where the weighted readings expect the price 1 to 8 bars ahead inside the 8-in-10 band.
+    json forecastJ = nullptr;
+    if (s.type == ChartType::Forecast && n > 0) {
+        const double barSec = md_->timeframe().seconds;
+        // 250 bars warm it up and its record needs more: a year of bars, at least 1500.
+        const double want = std::clamp(86400.0 / barSec * 365, 1500.0, 6000.0);
+        if (static_cast<double>(c.size()) < want && !md_->loading() && !md_->historyExhausted()) md_->loadOlder();
+        const bool forming = disp.back().t + barSec > nowSeconds();
+        // It reads closed bars only: work it out again when one closes.
+        const size_t lastClosed = forming ? n - 2 : n - 1;
+        std::string fk = std::to_string(md_->seriesId()) + "|" + std::to_string(n) + "|" + std::to_string(forming) + "|" +
+                         (n >= 2 ? fmt(disp[lastClosed].c, 10) + "@" + fmt(disp[lastClosed].t, 0) : std::string());
+        if (fk != forecastKey_) {
+            forecast_ = forecast::compute(disp, forming);
+            forecastKey_ = fk;
+        }
+        const forecast::Output& fo = forecast_;
+        size_t phaseOff = f.data.size();
+        for (size_t i = 0; i < n; ++i) f.data.push_back(i < fo.phase.size() ? fo.phase[i] : 0);
+        size_t expOff = f.data.size();
+        for (size_t i = 0; i < n; ++i) f.data.push_back(i < fo.expect4.size() && std::isfinite(fo.expect4[i]) ? fo.expect4[i] : NAN);
+        size_t zOff = f.data.size();
+        for (size_t i = 0; i < n; ++i) f.data.push_back(i < fo.z4.size() && std::isfinite(fo.z4[i]) ? std::round(fo.z4[i] * 1000.0) / 1000.0 : NAN);
+        auto r2 = [](double v) { return std::round(v * 100.0) / 100.0; };
+        auto r3 = [](double v) { return std::round(v * 1000.0) / 1000.0; };
+        // Drawn marks: the last 3000 bars are plenty for a screen.
+        const size_t keepFrom = n > 3000 ? n - 3000 : 0;
+        json swings = json::array(), breaks = json::array(), events = json::array();
+        for (const auto& w : fo.swings)
+            if (w.bar >= keepFrom) swings.push_back({{"b", w.bar}, {"p", w.price}, {"h", w.high}, {"l", w.label}});
+        for (const auto& k : fo.breaks)
+            if (k.bar >= keepFrom) breaks.push_back({{"f", k.from}, {"b", k.bar}, {"p", k.level}, {"d", k.dir}, {"c", k.choch}});
+        for (const auto& e : fo.events)
+            if (e.bar >= keepFrom) events.push_back({{"b", e.bar}, {"k", e.kind}, {"p", e.price}, {"n", forecast::eventName(e.kind)}});
+        json path = json::array(), lo = json::array(), hi = json::array(), chance = json::array();
+        for (int k = 0; k < forecast::kAhead; ++k) {
+            path.push_back(fo.path[k]);
+            lo.push_back(fo.lo[k]);
+            hi.push_back(fo.hi[k]);
+            chance.push_back(r3(fo.chance[k]));
+        }
+        json groups = json::array(), top = json::array();
+        for (const auto& g : fo.groups) groups.push_back({{"name", g.name}, {"v", r3(g.value)}});
+        for (const auto& g : fo.top) top.push_back({{"name", g.name}, {"v", r3(g.value)}});
+        const auto& rc = fo.record;
+        forecastJ = {{"phase", phaseOff}, {"expect", expOff}, {"z", zOff}, {"swings", swings}, {"breaks", breaks},
+                     {"events", events}, {"ok", fo.ok}, {"from", fo.from}, {"base", fo.base}, {"sigma", fo.sigma},
+                     {"path", path}, {"lo", lo}, {"hi", hi}, {"chance", chance}, {"z4", r3(fo.z[forecast::kJudge - 1])},
+                     {"strength", fo.strength}, {"dir", fo.dir}, {"move", r2(fo.movePct)}, {"groups", groups}, {"top", top},
+                     {"phaseNow", fo.phaseNow}, {"phaseName", forecast::phaseName(fo.phaseNow)}, {"trend", fo.trendNow},
+                     {"lastBreak", fo.lastBreak}, {"lastChoch", fo.lastChoch},
+                     {"record", {{"n", rc.n}, {"hits", rc.hits}, {"inBand", rc.inBand}, {"strongN", rc.strongN},
+                                 {"strongHits", rc.strongHits}}},
+                     {"verdict", fo.verdict}, {"ahead", forecast::kAhead}, {"judge", forecast::kJudge}, {"forming", forming}};
+    }
+
     // Pulse candles: per candle, how it moved (conviction), the volume it took
     // (effort), how full it is, and how many real candles and seconds it took.
     json pulseJ = nullptr;
@@ -3644,6 +3704,7 @@ void Engine::rebuildChart() {
                    {"tide", tideJ},
                    {"compass", compassJ},
                    {"odds", oddsJ},
+                   {"forecast", forecastJ},
                    {"last", md_->lastPrice()}};
     f.header = header.dump(-1, ' ', false, json::error_handler_t::replace);
     {

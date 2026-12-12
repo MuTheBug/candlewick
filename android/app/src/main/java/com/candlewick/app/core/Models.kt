@@ -33,14 +33,16 @@ enum class ChartType(val id: Int, val label: String, val hint: String) {
         "call. A side only calls while its own past calls on this market paid"),
     Odds(14, "Odds", "Calls made at a close that are likely to come true: price touches a target before a farther " +
         "stop. No candles: a glow shows where price can reach within a day, each call shows its chance, and a tick or a " +
-        "cross shows how it ended");
+        "cross shows how it ended"),
+    Forecast(15, "Forecast", "Candles with their swings, breaks (BOS, CHoCH) and Wyckoff phase drawn on them, and a line " +
+        "to where 58 weighted readings expect the price 1 to 8 bars ahead, inside the band where 8 in 10 closes landed");
 
-    /** Odds, Compass, Tide, Pulse and Proof have a summary box above the chart. */
-    val hasSummary get() = this == Proof || this == Pulse || this == Tide || this == Compass || this == Odds
+    /** Forecast, Odds, Compass, Tide, Pulse and Proof have a summary box above the chart. */
+    val hasSummary get() = this == Proof || this == Pulse || this == Tide || this == Compass || this == Odds || this == Forecast
 
     companion object {
         fun of(i: Int) = entries.firstOrNull { it.id == i } ?: Candles
-        val menu = listOf(Odds, Compass, Tide, Pulse, Proof, Candles, Hollow, Volume, HeikinAshi, Renko, Bars, Line, Step, Area,
+        val menu = listOf(Forecast, Odds, Compass, Tide, Pulse, Proof, Candles, Hollow, Volume, HeikinAshi, Renko, Bars, Line, Step, Area,
             Baseline)
     }
 }
@@ -553,6 +555,84 @@ class OddsData(
     }
 }
 
+/** A swing high or low 8 bars each side; [label] 1 higher high, 2 lower high, 3 higher low, 4 lower low, 0 the first. */
+data class FcSwing(val bar: Int, val price: Double, val high: Boolean, val label: Int) {
+    val word get() = when (label) { 1 -> "HH"; 2 -> "LH"; 3 -> "HL"; 4 -> "LL"; else -> "" }
+    val up get() = label == 1 || label == 3
+}
+
+/** A close through the last swing ([dir] +1 up through a high, -1 down through a low); [choch]: against the break before. */
+data class FcBreak(val from: Int, val bar: Int, val level: Double, val dir: Int, val choch: Boolean)
+
+/** A Wyckoff event at a bar: 1 spring, 2 upthrust, 3 sign of strength, 4 sign of weakness, 5 selling climax, 6 buying climax. */
+data class FcEvent(val bar: Int, val kind: Int, val price: Double, val name: String) {
+    val low get() = kind == 1 || kind == 4 || kind == 5
+    val bull get() = kind == 1 || kind == 3 || kind == 5
+    val words get() = when (kind) {
+        1 -> "Spring: dipped under the range and closed back inside"
+        2 -> "Upthrust: poked over the range and closed back inside"
+        3 -> "Sign of strength: closed over the range on high volume"
+        4 -> "Sign of weakness: closed under the range on high volume"
+        5 -> "Selling climax: a big down bar on heavy volume after a fall"
+        6 -> "Buying climax: a big up bar on heavy volume after a rise"
+        else -> name
+    }
+}
+
+/** A part of the 4-bar forecast (noise units): a group of readings, or one reading. */
+data class FcPart(val name: String, val v: Double)
+
+/**
+ * The Forecast chart: per bar the Wyckoff phase (0 none, 1 accumulation, 2 markup, 3 distribution, 4 markdown), the
+ * close the forecast 4 bars earlier expected there, and the 4-bar forecast in noise units; the swings, breaks and
+ * events; and the forecast from the last closed bar [from]: the path 1 to 8 bars ahead inside its band.
+ */
+class ForecastData(
+    val phaseOff: Int, val expectOff: Int, val zOff: Int,
+    val swings: List<FcSwing>, val breaks: List<FcBreak>, val events: List<FcEvent>,
+    val ok: Boolean, val from: Int, val base: Double, val sigma: Double,
+    val path: List<Double>, val lo: List<Double>, val hi: List<Double>, val chance: List<Double>,
+    val z4: Double, val strength: Int, val dir: Int, val move: Double,
+    val groups: List<FcPart>, val top: List<FcPart>,
+    val phaseNow: Int, val phaseName: String, val trend: Int, val lastBreak: Int, val lastChoch: Boolean,
+    val recN: Int, val recHits: Int, val recInBand: Int, val recStrongN: Int, val recStrongHits: Int,
+    val verdict: String, val ahead: Int, val judge: Int, val forming: Boolean,
+) {
+    /** The forecast in a word. */
+    val word get() = when {
+        !ok -> "WARMING UP"
+        strength == 0 -> "NO CLEAR LEAN"
+        dir > 0 -> "UP"
+        else -> "DOWN"
+    }
+
+    companion object {
+        fun phaseName(p: Int) = when (p) { 1 -> "Accumulation"; 2 -> "Markup"; 3 -> "Distribution"; 4 -> "Markdown"; else -> "" }
+
+        fun parse(j: JSONObject?): ForecastData? {
+            if (j == null) return null
+            fun parts(a: JSONArray?) = a.objects().map { FcPart(it.optString("name"), it.optDouble("v", 0.0)) }
+            val r = j.optJSONObject("record") ?: JSONObject()
+            return ForecastData(
+                j.optInt("phase", -1), j.optInt("expect", -1), j.optInt("z", -1),
+                j.optJSONArray("swings").objects().map { FcSwing(it.optInt("b"), it.optDouble("p", 0.0), it.optBoolean("h"), it.optInt("l")) },
+                j.optJSONArray("breaks").objects().map {
+                    FcBreak(it.optInt("f"), it.optInt("b"), it.optDouble("p", 0.0), it.optInt("d"), it.optBoolean("c"))
+                },
+                j.optJSONArray("events").objects().map { FcEvent(it.optInt("b"), it.optInt("k"), it.optDouble("p", 0.0), it.optString("n")) },
+                j.optBoolean("ok"), j.optInt("from"), j.optDouble("base", 0.0), j.optDouble("sigma", 0.0),
+                j.optJSONArray("path").doubles(), j.optJSONArray("lo").doubles(), j.optJSONArray("hi").doubles(),
+                j.optJSONArray("chance").doubles(),
+                j.optDouble("z4", 0.0), j.optInt("strength"), j.optInt("dir"), j.optDouble("move", 0.0),
+                parts(j.optJSONArray("groups")), parts(j.optJSONArray("top")),
+                j.optInt("phaseNow"), j.optString("phaseName"), j.optInt("trend"), j.optInt("lastBreak"), j.optBoolean("lastChoch"),
+                r.optInt("n"), r.optInt("hits"), r.optInt("inBand"), r.optInt("strongN"), r.optInt("strongHits"),
+                j.optString("verdict"), j.optInt("ahead", 8), j.optInt("judge", 4), j.optBoolean("forming"),
+            )
+        }
+    }
+}
+
 /** Who trades the chart's market and with what: "Auto Trader", "Your strategy" or "Odds trader". */
 data class TradeChartInfo(val role: String, val name: String, val bars: String, val summary: String, val verdict: String)
 
@@ -585,6 +665,7 @@ class ChartFrame(
     val tide: TideData? = null,
     val compass: CompassData? = null,
     val odds: OddsData? = null,
+    val forecast: ForecastData? = null,
     /** The strategy of the trade opened from the Trade tab, drawn on this chart (null: none). */
     val strategy: TradeChartInfo? = null,
 ) {
@@ -594,6 +675,11 @@ class ChartFrame(
     fun oddsMove(i: Int) = odds?.takeIf { it.moveOff >= 0 }?.let { data[it.moveOff + i] } ?: Double.NaN
     fun chanceLong(i: Int) = odds?.takeIf { it.longOff >= 0 }?.let { data[it.longOff + i] } ?: Double.NaN
     fun chanceShort(i: Int) = odds?.takeIf { it.shortOff >= 0 }?.let { data[it.shortOff + i] } ?: Double.NaN
+    /** Forecast: the Wyckoff phase at bar [i] (0 none, 1-4), the close the forecast 4 bars earlier expected there, and
+     *  the 4-bar forecast made at its close in noise units (NaN while warming up). */
+    fun fcPhase(i: Int) = forecast?.takeIf { it.phaseOff >= 0 }?.let { data[it.phaseOff + i].toInt() } ?: 0
+    fun fcExpect(i: Int) = forecast?.takeIf { it.expectOff >= 0 }?.let { data[it.expectOff + i] } ?: Double.NaN
+    fun fcZ(i: Int) = forecast?.takeIf { it.zOff >= 0 }?.let { data[it.zOff + i] } ?: Double.NaN
     /** Compass: the trend over 4 to 30 days in noise units (NaN while warming up). */
     fun compassReading(i: Int) = compass?.takeIf { it.readingOff >= 0 }?.let { data[it.readingOff + i] } ?: Double.NaN
     /** Compass: the call held after each bar's close, +1 LONG, -1 SHORT, 0 NEUTRAL. */
@@ -693,6 +779,7 @@ class ChartFrame(
                 tide = TideData.parse(j.optJSONObject("tide")),
                 compass = CompassData.parse(j.optJSONObject("compass")),
                 odds = OddsData.parse(j.optJSONObject("odds")),
+                forecast = ForecastData.parse(j.optJSONObject("forecast")),
                 strategy = j.optJSONObject("strategy")?.let {
                     TradeChartInfo(it.optString("role"), it.optString("name"), it.optString("bars"), it.optString("summary"),
                         it.optString("verdict"))

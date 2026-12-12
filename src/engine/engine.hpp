@@ -35,6 +35,7 @@
 #include "indicators/tide.hpp"
 #include "indicators/compass.hpp"
 #include "indicators/odds.hpp"
+#include "indicators/forecast.hpp"
 #include "market/market_data.hpp"
 #include "trading/paper_broker.hpp"
 #include "trading/risk_setup.hpp"
@@ -329,6 +330,8 @@ private:
     std::string tideLuckKey_;
     compass::Luck compassLuck_;    // the Compass chart's calls on shuffled prices
     std::string compassLuckKey_;
+    forecast::Output forecast_;    // the Forecast chart, worked out once per closed bar
+    std::string forecastKey_;
     std::map<int, nlohmann::json> otherTickers_;  // markets of categories the chart is not on
 };
 

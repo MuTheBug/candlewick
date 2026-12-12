@@ -9,6 +9,7 @@
 #include "indicators/tide.hpp"
 #include "indicators/compass.hpp"
 #include "indicators/gainers.hpp"
+#include "indicators/forecast.hpp"
 #include "indicators/odds.hpp"
 
 namespace cw::ind {
@@ -843,6 +844,25 @@ std::vector<IndicatorDef> buildRegistry() {
                      o.fixedMax = 100;
                      return o;
                  }});
+    r.push_back({"forecast", "Forecast",
+                 "The Forecast chart's 4-bar forecast in noise units: 58 readings (every indicator here, market structure "
+                 "and Wyckoff phases) weighted by one set of weights fitted on 2020-2023 and judged on 2024-2026, where it "
+                 "called the direction right 50.5-52% of the time (1h to 1D), close to a coin toss. Call is +1 or -1 at a "
+                 "close where the forecast is strong (beyond +-0.16, the top fiftieth of 2020-2023), 0 elsewhere.",
+                 Pane::Separate, {},
+                 [](const auto& c, const auto&, uint32_t col) {
+                     forecast::Output fo = forecast::compute(c);
+                     Output o;
+                     Series z(fo.z4.begin(), fo.z4.end());
+                     o.lines.push_back(line("Forecast", z, col, 1.4f));
+                     auto hidden = line("Call", forecast::callSeries(fo), kGray);
+                     hidden.hidden = true;
+                     o.lines.push_back(std::move(hidden));
+                     o.levels = {-0.16, 0, 0.16};
+                     o.fixedMin = -0.5;
+                     o.fixedMax = 0.5;
+                     return o;
+                 }});
     r.push_back({"gainers", "Gainer odds",
                  "The Gainers radar on 1h bars (shorter bars are read as whole hours; longer ones show nothing): the chance "
                  "(%) of +10% or more within the next 24 hours (green) and of -10% or worse (red), from the pattern that came "
@@ -1008,7 +1028,7 @@ std::string label(const Instance& inst) {
         {"adx", "ADX"}, {"cci", "CCI"}, {"obv", "OBV"}, {"mfi", "MFI"}, {"willr", "%R"},
         {"psar", "SAR"}, {"vwap", "VWAP"}, {"ichimoku", "Ichimoku"}, {"supertrend", "Supertrend"},
         {"macd", "MACD"}, {"volume", "Vol"}, {"proof", "Proof"}, {"tide", "Tide"}, {"compass", "Compass"},
-        {"odds", "Odds"}, {"gainers", "Gainers"},
+        {"odds", "Odds"}, {"gainers", "Gainers"}, {"forecast", "Forecast"},
     };
     for (const auto& [id, name] : shortNames)
         if (inst.id == id) s = name;

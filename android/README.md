@@ -18,8 +18,8 @@ also run everything on your own VPS, with the phone as its screen and remote con
 
 Eight tabs at the bottom (Markets, Chart, Trade, Lab, Auto, Odds, Gainers and Echo), settings behind the gear on the chart:
 
-- **Chart**: every Bybit market, all 13 timeframes and the fifteen chart types of the desktop app:
-  the **Odds chart**, the **Compass chart**, the **Tide chart**, **pulse candles** and the **Proof chart** (all below), candles, hollow candles,
+- **Chart**: every Bybit market, all 13 timeframes and the sixteen chart types of the desktop app:
+  the **Forecast chart**, the **Odds chart**, the **Compass chart**, the **Tide chart**, **pulse candles** and the **Proof chart** (all below), candles, hollow candles,
   **volume candles**, Heikin Ashi, Renko, OHLC bars, line, step line, area and baseline. The
   full-screen button turns any of them into a landscape chart (below). Volume candles are either time candles whose width follows volume, or
   **equal-volume candles** that close each time the same USDT volume has traded (the average candle
@@ -73,10 +73,39 @@ Eight tabs at the bottom (Markets, Chart, Trade, Lab, Auto, Odds, Gainers and Ec
 - **Where you left off**: the app reopens on the tab, sheet or ticket you had open, scrolled where you
   were, with your forms filled in, also after it was closed or the phone restarted.
 
+## The Forecast chart
+
+![The Forecast chart: candles with swing labels (HH, LH, LL), a dashed CHoCH line and a BOS line, the amber distribution strip along the bottom, a faint dotted line of past forecasts, and a green line 8 bars ahead inside a shaded band with the chip "+0.21% in 4 bars"; above it UP +0.21% in 4 bars, Wyckoff distribution, lower highs and lows, last break up (CHoCH), ends higher 55%, and its record](docs/forecast-chart.png)
+
+Candles, and a line to where price is expected 1 to 8 bars ahead. Pick **Forecast** in the
+chart-type menu (it is first; a VPS older than 0.15.0 offers the update command instead).
+
+- **The line ahead** starts at the last closed candle. The dot on the 4th bar carries a chip with
+  the move expected ("+0.21% in 4 bars"); the shaded band is where 8 in 10 closes landed in testing.
+  Green leans up, red leans down, grey means the readings cancel out.
+- **Market structure**: HH, HL, LH and LL label each swing high or low against the one before;
+  dashed lines run from a swing to the close that broke it, **BOS** with the trend and **CHoCH**
+  against it.
+- **Wyckoff**: the strip along the bottom is the phase (blue accumulation, green markup, amber
+  distribution, red markdown); tags mark Spring, UT (upthrust), SOS and SOW (signs of strength and
+  weakness) and the SC and BC climaxes. Tap a tag for what it means.
+- **What came of it**: a faint dotted line shows what each past forecast expected 4 bars later.
+  Touching a candle shows its phase, the forecast made at its close and what was expected there.
+- **The summary** above the chart: UP, DOWN or NO CLEAR LEAN with the move expected, the Wyckoff
+  phase and structure now, the chance it ends higher, its record on this market, and **How it
+  works**: what weighs now by group (trend, momentum, volume, volatility, candle, structure, Wyckoff)
+  and the readings that move it most. **Auto-trade** backtests its strong calls on this market first.
+
+The weights come from 58 readings fitted on 678 Binance coins over 2020-2023. On 2024-2026 it was
+right about the direction 4 bars ahead 50.5% (1h), 50.6% (4h) and 51.8% (daily) of the time: about
+a coin toss, and its strong calls did not pay after costs. The band held (79-80% of closes inside).
+Treat the line as a map of what the indicators say together, not as a promise.
+[docs/forecast-study.md](../docs/forecast-study.md) has the study.
+
 ## The Odds chart
 
 Calls that likely come true, with how likely, in big letters above the chart: **SHORT 60%**,
-**LONG 58%**, or **NEUTRAL** with the reason. Pick **Odds** in the chart-type menu (it is first).
+**LONG 58%**, or **NEUTRAL** with the reason. Pick **Odds** in the chart-type menu.
 
 ![The Odds chart on the desktop: a blue glow around each close, green target boxes and faint red stop boxes, the chance of each call, ticks and crosses where calls ended, and the summary with the call now, the chart's record and chance alone](../docs/odds-chart.png)
 

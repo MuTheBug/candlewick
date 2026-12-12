@@ -259,12 +259,13 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
     }
 
     // 2) Backtest every pair on every timeframe, in parallel.
-    // The built-in strategies, less the signal charts switched off.
+    // The built-in strategies, less the signal charts switched off (and the Forecast chart's
+    // calls, which did not pay out of sample).
     std::vector<Spec> lib;
     for (auto& spec : libraryStrategies()) {
         const std::string chart = chartSignalOf(spec);
         if ((chart == "compass" && !s.searchCompass) || (chart == "tide" && !s.searchTide) ||
-            (chart == "proof" && !s.searchProof) || (chart == "odds" && !s.searchOdds))
+            (chart == "proof" && !s.searchProof) || (chart == "odds" && !s.searchOdds) || chart == "forecast")
             continue;
         lib.push_back(std::move(spec));
     }

@@ -70,6 +70,8 @@ import com.candlewick.app.core.ChartFrame
 import com.candlewick.app.core.ChartType
 import com.candlewick.app.core.CompassCall
 import com.candlewick.app.core.CompassData
+import com.candlewick.app.core.FcEvent
+import com.candlewick.app.core.ForecastData
 import com.candlewick.app.core.OddsCall
 import com.candlewick.app.core.OddsData
 import com.candlewick.app.core.ProofSignal
@@ -108,7 +110,7 @@ fun ChartScreen(
     onTrade: (OrderPreset) -> Unit,
     onOpenAi: () -> Unit,
     onOpenPosition: () -> Unit,
-    // Auto-trade the open chart's own calls (Odds, Compass, Tide, Proof).
+    // Auto-trade the open chart's own calls (Forecast, Odds, Compass, Tide, Proof).
     onAutoTrade: () -> Unit = {},
     // The Proof signal or Tide turn whose card is open, by its bar's time and side (so it survives new frames).
     pick: androidx.compose.runtime.MutableState<Pair<Double, Boolean>?> = remember { mutableStateOf(null) },
@@ -152,11 +154,14 @@ fun ChartScreen(
     val pickedOdds = if (f != null && f.type == ChartType.Odds) pickedKey?.let { (t, long) ->
         f.odds?.calls?.firstOrNull { it.start < f.n && f.t(it.start) == t && (it.side > 0) == long }
     } else null
+    val pickedEvent = if (f != null && f.type == ChartType.Forecast) pickedKey?.let { (t, bull) ->
+        f.forecast?.events?.firstOrNull { it.bar < f.n && f.t(it.bar) == t && it.bull == bull }
+    } else null
 
     // ---- the chart, and the card of a tapped signal or turn
     val chartArea: @Composable (Modifier) -> Unit = { mod ->
         Box(mod) {
-            CandleChart(frame, Modifier.fillMaxSize(), onNeedOlder = { Repo.send("loadOlder") }, selected = picked ?: pickedTurn ?: pickedCall ?: pickedOdds,
+            CandleChart(frame, Modifier.fillMaxSize(), onNeedOlder = { Repo.send("loadOlder") }, selected = picked ?: pickedTurn ?: pickedCall ?: pickedOdds ?: pickedEvent,
                 labels = showLabels,
                 onSignal = { g ->
                     pickedKey = when {
@@ -165,6 +170,7 @@ fun ChartScreen(
                         g is TideSignal && g.bar < f.n -> f.t(g.bar) to g.up
                         g is CompassCall && g.start < f.n -> f.t(g.start) to (g.side > 0)
                         g is OddsCall && g.start < f.n -> f.t(g.start) to (g.side > 0)
+                        g is FcEvent && g.bar < f.n -> f.t(g.bar) to g.bull
                         else -> null
                     }
                 })
@@ -217,6 +223,9 @@ fun ChartScreen(
                         pickedKey = null
                     },
                     onClose = { pickedKey = null })
+            }
+            if (pickedEvent != null && f?.forecast != null) {
+                FcEventCard(pickedEvent, f, Modifier.align(Alignment.BottomCenter).padding(10.dp), onClose = { pickedKey = null })
             }
         }
     }
@@ -295,6 +304,8 @@ fun ChartScreen(
         if (type == ChartType.Compass && showSummary) CompassStrip(frame, onHide = hideSummary, onAuto = onAutoTrade) { sheet = "compass" }
         // ---- Odds chart: the call now and its chance, and how often its calls here came true
         if (type == ChartType.Odds && showSummary) OddsStrip(frame, onHide = hideSummary, onAuto = onAutoTrade) { sheet = "odds" }
+        // ---- Forecast chart: the lean and the line ahead, what weighs, and its record here
+        if (type == ChartType.Forecast && showSummary) ForecastStrip(frame, onHide = hideSummary, onAuto = onAutoTrade) { sheet = "forecast" }
         // ---- the chart
         chartArea(Modifier.weight(1f).fillMaxWidth())
         // ---- your position here
@@ -325,6 +336,7 @@ fun ChartScreen(
         "tide" -> TideSheet(frame) { sheet = null }
         "compass" -> CompassSheet(frame) { sheet = null }
         "odds" -> OddsSheet(frame) { sheet = null }
+        "forecast" -> ForecastSheet(frame) { sheet = null }
     }
 }
 
@@ -817,6 +829,142 @@ private fun CompassSheet(frame: ChartFrame?, onClose: () -> Unit) {
                 "coins outright made more over 2024 to 2026: the calls earn their keep by sitting out the big falls (in 2022 " +
                 "they lost 17% while holding lost 83%). 1m and 3m charts do not have the months of history it needs. " +
                 "Nothing here promises that the next call wins.",
+                style = MaterialTheme.typography.bodySmall, color = Palette.Dim)
+        }
+    }
+}
+
+// ---- Forecast chart ----------------------------------------------------------------------
+
+private fun fcColor(fc: ForecastData) = when {
+    !fc.ok || fc.strength == 0 -> Palette.Text
+    fc.dir > 0 -> Palette.Up
+    else -> Palette.Down
+}
+
+/** One glance: the lean and the move expected in 4 bars, Wyckoff and structure now, and how often it was right here. */
+@Composable
+private fun ForecastStrip(frame: ChartFrame?, onHide: () -> Unit = {}, onAuto: () -> Unit = {}, onMore: () -> Unit) {
+    val f = frame ?: return
+    val fc = f.forecast ?: return
+    if (f.n == 0) return
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp).clip(RoundedCornerShape(12.dp))
+        .background(Palette.Surface).clickable(onClick = onMore).padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val arrow = if (fc.ok && fc.strength > 0) (if (fc.dir > 0) "▲ " else "▼ ") else ""
+            Text(arrow + fc.word, color = fcColor(fc), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            if (fc.ok) {
+                Spacer(Modifier.width(10.dp))
+                Text("${pct2(fc.move)} in ${fc.judge} bars", color = if (fc.strength == 0) Palette.Dim else fcColor(fc),
+                    style = MaterialTheme.typography.titleMedium.merge(Numbers), fontWeight = FontWeight.SemiBold)
+            }
+            Spacer(Modifier.weight(1f))
+            Text("How it works", color = Palette.Accent, style = MaterialTheme.typography.labelSmall)
+            HideButton(onHide)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val trend = when { fc.trend > 0 -> "higher highs and lows"; fc.trend < 0 -> "lower highs and lows"; else -> "mixed swings" }
+            val brk = if (fc.lastBreak != 0) ", last break ${if (fc.lastBreak > 0) "up" else "down"} (${if (fc.lastChoch) "CHoCH" else "BOS"})" else ""
+            Text(
+                if (!fc.ok) fc.verdict
+                else "Wyckoff ${if (fc.phaseNow > 0) fc.phaseName.ifEmpty { ForecastData.phaseName(fc.phaseNow) } else "none yet"} · $trend$brk" +
+                    (fc.chance.getOrNull(fc.judge - 1)?.let { " · ends higher ${(it * 100).roundToInt()}%" } ?: ""),
+                color = Palette.Dim, style = MaterialTheme.typography.bodySmall.merge(Numbers), maxLines = 2,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            AutoTradeChip(onAuto)
+        }
+        Text(
+            (if (fc.recN > 0) "Right ${"%.1f".format(100.0 * fc.recHits / fc.recN)}% of ${fc.recN} here · " +
+                "${(100.0 * fc.recInBand / fc.recN).roundToInt()}% inside its band"
+            else "No forecast answered here yet") + "  ·  2024-26: right 50.5-52%",
+            color = Palette.Text, style = MaterialTheme.typography.bodySmall.merge(Numbers), maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** A tapped Wyckoff event: what it is, when and where, and what it weighs. */
+@Composable
+private fun FcEventCard(e: FcEvent, f: ChartFrame, modifier: Modifier, onClose: () -> Unit) {
+    val col = if (e.bull) Color(0xFF50A0FF) else Color(0xFFF5AA3C)
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Palette.Raised)
+        .border(1.dp, col.copy(alpha = 0.5f), RoundedCornerShape(16.dp)).padding(14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(e.words.substringBefore(":"), color = col, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f))
+            Pill(if (e.bull) "Leans up" else "Leans down", col)
+            IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Rounded.Close, "close", tint = Palette.Dim)
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text("${f.t(e.bar).time()} at ${e.price.price(f.pd)}", style = MaterialTheme.typography.bodySmall.merge(Numbers), color = Palette.Text)
+        Text(e.words.substringAfter(": ", e.words).replaceFirstChar { it.uppercase() } + ".",
+            style = MaterialTheme.typography.bodySmall, color = Palette.Text)
+        Text("One of the Wyckoff readings, which together carry about a fifth of the forecast. One event alone is not a trade.",
+            style = MaterialTheme.typography.bodySmall, color = Palette.Dim)
+    }
+}
+
+/** What the Forecast chart shows, how it weighs the readings, its record here, and what was measured before it was built. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ForecastSheet(frame: ChartFrame?, onClose: () -> Unit) {
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val fc = frame?.forecast
+    ModalBottomSheet(onDismissRequest = onClose, sheetState = sheet, containerColor = Palette.Raised, contentColor = Palette.Text) {
+        Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp).navigationBarsPadding().verticalScroll(rememberScrollState())) {
+            Text("Forecast chart", style = MaterialTheme.typography.titleLarge)
+            Spacer(Modifier.height(6.dp))
+            Text("Candles, and a line to where price is expected 1 to 8 bars ahead, from every indicator, market structure " +
+                "and the Wyckoff phase, each weighed by how much it helped in the past.", style = MaterialTheme.typography.bodyMedium)
+            for (line in listOf(
+                "The line ahead starts at the last closed candle; the dot on the 4th bar carries the chip with the move expected. " +
+                    "The shaded band is where 8 in 10 closes landed in testing.",
+                "Green line: leans up. Red: leans down. Grey: no clear lean (the readings cancel out).",
+                "HH, HL, LH, LL: each swing high or low against the one before. Dashed lines: a close through a swing, BOS " +
+                    "with the trend, CHoCH against it.",
+                "The strip along the bottom: the Wyckoff phase, blue accumulation, green markup, amber distribution, red markdown. " +
+                    "Tags: Spring, UT (upthrust), SOS, SOW, SC and BC climaxes. Tap a tag for what it means.",
+                "The faint dotted line: what each past forecast expected 4 bars later, to hold against what came.",
+            )) {
+                Row(Modifier.padding(vertical = 3.dp)) {
+                    Text("•  ", color = Palette.Accent)
+                    Text(line, style = MaterialTheme.typography.bodySmall, color = Palette.Dim)
+                }
+            }
+            SectionTitle("How it weighs them")
+            Text("58 readings: trend (Supertrend, PSAR, Ichimoku, ADX, moving averages), momentum (RSI, Stoch RSI, Stochastic, " +
+                "Williams %R, CCI, rate of change), volume (OBV, MFI, CMF, VWAP, volume surges), volatility (ATR, Bollinger), " +
+                "the candle's body and wicks, market structure on two swing sizes, and Wyckoff phase and events. Each is put in " +
+                "units of the market's own noise, and one weight per reading was fitted on 678 Binance coins over 2020 to 2023, " +
+                "on 1h, 4h and daily bars together. The chart never looks ahead: each forecast uses only what was known at its close.",
+                style = MaterialTheme.typography.bodySmall)
+            if (fc != null && fc.ok) {
+                SectionTitle("What weighs now")
+                for (p in fc.groups) Text("${p.name}  ${if (p.v >= 0) "+" else "−"}${"%.2f".format(kotlin.math.abs(p.v))}",
+                    style = MaterialTheme.typography.bodySmall.merge(Numbers),
+                    color = if (kotlin.math.abs(p.v) < 0.02) Palette.Dim else if (p.v > 0) Palette.Up else Palette.Down)
+                if (fc.top.isNotEmpty()) Text("Most weight: " + fc.top.take(3).joinToString(", ") { it.name },
+                    style = MaterialTheme.typography.bodySmall, color = Palette.Dim, modifier = Modifier.padding(top = 2.dp))
+            }
+            if (fc != null && frame.n > 0) {
+                SectionTitle("Its record on ${frame.symbol} ${frame.tf}")
+                Text(
+                    if (fc.recN == 0) "No forecast here has reached its 4th bar yet."
+                    else "Right about the direction 4 bars ahead ${"%.1f".format(100.0 * fc.recHits / fc.recN)}% of ${fc.recN} times" +
+                        (if (fc.recStrongN > 0) "; the strong ones ${(100.0 * fc.recStrongHits / fc.recStrongN).roundToInt()}% of ${fc.recStrongN}" else "") +
+                        ". ${(100.0 * fc.recInBand / fc.recN).roundToInt()}% of closes landed inside its band.",
+                    style = MaterialTheme.typography.bodySmall.merge(Numbers))
+            }
+            SectionTitle("Tested before it was built")
+            Text("Fitted on 2020 to 2023 and then run on 2024 to 2026, which played no part in fitting it. It was right about " +
+                "the direction 4 bars ahead 50.5% of the time on 1h bars, 50.6% on 4h and 51.8% on daily; its strongest tenth " +
+                "51.7%, 53.5% and 54.4%. The band held: 8 in 10 closes landed inside it on every timeframe.",
+                style = MaterialTheme.typography.bodySmall)
+            SectionTitle("Be careful")
+            Text("That is close to a coin toss. Trading its strong calls on the 50 busiest coins, in and out after 4 bars, " +
+                "made about +0.05% a trade on 1h and +0.1% on 4h after fees, too little to tell from luck, and lost on daily bars. " +
+                "The Auto Trader does not pick it; auto-trading this chart backtests it here first. Use the line as a map of " +
+                "what the indicators say together and the band as the likely range, not as a promise.",
                 style = MaterialTheme.typography.bodySmall, color = Palette.Dim)
         }
     }
@@ -1332,7 +1480,7 @@ private fun ShowMenuButton(hasSummary: Boolean, summary: Boolean, labels: Boolea
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
             ShowItem("Summary above the chart",
                 if (hasSummary) "What the chart says now and its record. Tap it for how it works."
-                else "Odds, Compass, Tide, Pulse and Proof charts have one.", summary) { onSummary(!summary) }
+                else "Forecast, Odds, Compass, Tide, Pulse and Proof charts have one.", summary) { onSummary(!summary) }
             ShowItem("Text on the chart", "Symbol, prices and readings at the top left. Touching the chart still shows them.",
                 labels) { onLabels(!labels) }
         }
@@ -1583,6 +1731,24 @@ fun ChartGlyph(t: ChartType, modifier: Modifier) {
                         drawRect(c, Offset(cw * i, top + rh * r), Size(cw + 0.5f, rh + 0.5f))
                     }
                 }
+            }
+            ChartType.Forecast -> {
+                // Five candles over a phase strip, then the forecast: a line 4+ bars ahead inside its band.
+                val oc = arrayOf(0.70f to 0.58f, 0.58f to 0.64f, 0.62f to 0.46f, 0.46f to 0.50f, 0.50f to 0.40f)
+                val cw = size.width * 0.56f / oc.size
+                oc.forEachIndexed { i, (o, c) ->
+                    val up = c < o
+                    val col = if (up) Palette.Up else Palette.Down
+                    val x = cw * (i + 0.5f)
+                    drawLine(col, Offset(x, y(minOf(o, c)) - 4f), Offset(x, y(maxOf(o, c)) + 4f), 1.5f)
+                    drawRect(col, Offset(x - cw * 0.3f, y(minOf(o, c))), Size(cw * 0.6f, y(maxOf(o, c)) - y(minOf(o, c))))
+                }
+                drawRect(Color(0xFF50A0FF).copy(alpha = 0.7f), Offset(0f, y(0.92f)), Size(cw * 2.5f, y(0.08f)))
+                drawRect(Palette.Up.copy(alpha = 0.7f), Offset(cw * 2.5f, y(0.92f)), Size(cw * 2.5f, y(0.08f)))
+                val x0 = cw * 4.5f; val y0 = y(0.40f); val x1 = size.width * 0.96f
+                drawPath(Path().apply { moveTo(x0, y0); lineTo(x1, y(0.02f)); lineTo(x1, y(0.52f)); close() }, Palette.Up.copy(alpha = 0.22f))
+                drawLine(Palette.Up, Offset(x0, y0), Offset(x1, y(0.24f)), 2.5f, cap = StrokeCap.Round)
+                for (k in 1..4) drawCircle(Palette.Up, if (k == 4) 3.5f else 2f, Offset(x0 + (x1 - x0) * k / 4f, y0 + (y(0.24f) - y0) * k / 4f))
             }
             ChartType.Odds -> {
                 // Closes as embers in a soft glow; a call's green box up to its target, ended by a tick.

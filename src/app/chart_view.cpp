@@ -270,6 +270,21 @@ void ChartView::rebuild(const MarketData& md, const ChartSettings& s) {
     } else if (!odds_.move.empty()) {
         odds_ = {};
     }
+    if (s.type == ChartType::Forecast && !disp_.empty()) {
+        // It reads closed bars only: work it out again when one closes or history loads.
+        const double barSec = md.timeframe().seconds;
+        const bool forming = disp_.back().t + barSec > nowSeconds();
+        const size_t lastClosed = forming && disp_.size() > 1 ? disp_.size() - 2 : disp_.size() - 1;
+        std::string fk = std::to_string(md.seriesId()) + "|" + std::to_string(disp_.size()) + "|" + std::to_string(forming) + "|" +
+                         fmt(disp_[lastClosed].c, 10) + "@" + fmt(disp_[lastClosed].t, 0);
+        if (fk != forecastKey_) {
+            forecast_ = forecast::compute(disp_, forming);
+            forecastKey_ = fk;
+        }
+    } else if (!forecast_.phase.empty()) {
+        forecast_ = {};
+        forecastKey_.clear();
+    }
     xs_.resize(disp_.size());
     times_.resize(disp_.size());
     closes_.resize(disp_.size());
@@ -506,6 +521,10 @@ void ChartView::draw(MarketData& md, ChartSettings& s, const std::vector<PriceLi
     // Compass reads 30 days and judges each side by its calls before now: up to a year of bars.
     if ((s.type == ChartType::Compass || s.type == ChartType::Odds) && !md.historyExhausted() && !md.loading() &&
         static_cast<double>(md.candles().size()) < std::clamp(86400.0 / md.timeframe().seconds * 365, 3000.0, 12000.0))
+        md.loadOlder();
+    // The Forecast chart warms up on 250 bars and keeps a record: a year of bars, at least 1500.
+    if (s.type == ChartType::Forecast && !md.historyExhausted() && !md.loading() &&
+        static_cast<double>(md.candles().size()) < std::clamp(86400.0 / md.timeframe().seconds * 365, 1500.0, 6000.0))
         md.loadOlder();
 
     std::vector<const Ind*> panes;
@@ -1489,6 +1508,205 @@ void ChartView::drawOddsMarks(size_t i0, size_t i1) {
     }
 }
 
+namespace {
+
+ImU32 phaseColor(int p) {
+    switch (p) {
+        case forecast::Accumulation: return IM_COL32(80, 160, 255, 255);
+        case forecast::Markup: return theme::kUp;
+        case forecast::Distribution: return IM_COL32(245, 170, 60, 255);
+        case forecast::Markdown: return theme::kDown;
+        default: return IM_COL32(120, 128, 140, 255);
+    }
+}
+
+const char* swingWord(int label) {
+    switch (label) {
+        case 1: return "HH";
+        case 2: return "LH";
+        case 3: return "HL";
+        case 4: return "LL";
+        default: return "";
+    }
+}
+
+void dashedSeg(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 col, float dash, float gap, float th) {
+    const float dx = b.x - a.x, dy = b.y - a.y, len = std::sqrt(dx * dx + dy * dy);
+    if (len < 1) return;
+    const float ux = dx / len, uy = dy / len;
+    for (float d = 0; d < len; d += dash + gap) {
+        const float e = std::min(len, d + dash);
+        dl->AddLine(ImVec2(a.x + ux * d, a.y + uy * d), ImVec2(a.x + ux * e, a.y + uy * e), col, th);
+    }
+}
+
+}  // namespace
+
+void ChartView::drawForecast(bool under, size_t i0, size_t i1) {
+    const size_t n = disp_.size();
+    const forecast::Output& o = forecast_;
+    if (o.phase.size() != n || n == 0) return;
+    ImDrawList* dl = ImPlot::GetPlotDrawList();
+    const auto X = [](double x) { return ImPlot::PlotToPixels(x, 0, ImAxis_X1, ImAxis_Y1).x; };
+    const auto Y = [](double v) { return ImPlot::PlotToPixels(0, v, ImAxis_X1, ImAxis_Y1).y; };
+    const ImVec2 pos = ImPlot::GetPlotPos(), size = ImPlot::GetPlotSize();
+    const float halfSlot = std::max(1.0f, (X(tf_) - X(0)) / 2);
+    if (under) {
+        // The Wyckoff phase of each bar, a strip along the bottom, named where a phase of 5+ bars starts.
+        const float y1 = pos.y + size.y, y0 = y1 - 6;
+        for (size_t i = i0; i < i1; ++i) {
+            if (o.phase[i] == forecast::NoPhase) continue;
+            const float x = X(xs_[i]);
+            dl->AddRectFilled(ImVec2(x - halfSlot, y0), ImVec2(x + halfSlot, y1), withAlpha(phaseColor(o.phase[i]), 150));
+        }
+        float lastX = -1e9f;
+        for (size_t i = std::max<size_t>(i0, 1); i < i1; ++i) {
+            if (o.phase[i] == o.phase[i - 1] || o.phase[i] == forecast::NoPhase) continue;
+            size_t j = i;
+            while (j < n && o.phase[j] == o.phase[i] && j - i < 5) ++j;
+            if (j - i < 5) continue;
+            const float x = X(xs_[i]);
+            if (x - lastX < 90) continue;
+            dl->AddText(ImVec2(x + 2, y0 - ImGui::GetTextLineHeight() - 1), withAlpha(phaseColor(o.phase[i]), 210),
+                        forecast::phaseName(o.phase[i]));
+            lastX = x;
+        }
+        return;
+    }
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    std::string tip;
+    // Breaks of a swing: a dashed line from the swing to the close that broke it.
+    for (const auto& b : o.breaks) {
+        if (b.bar < i0 || b.from >= i1 || b.bar >= n) continue;
+        const ImU32 col = withAlpha(b.dir > 0 ? theme::kUp : theme::kDown, b.choch ? 230 : 150);
+        const float x0 = X(xs_[b.from]), x1 = X(xs_[b.bar]), y = Y(b.level);
+        dashedH(dl, x0, x1, y, col, b.choch ? 6 : 3, 3, b.choch ? 1.6f : 1.0f);
+        const char* word = b.choch ? "CHoCH" : "BOS";
+        const ImVec2 ts = ImGui::CalcTextSize(word);
+        if (x1 - x0 > ts.x + 6) dl->AddText(ImVec2((x0 + x1 - ts.x) / 2, b.dir > 0 ? y - ts.y - 1 : y + 1), col, word);
+    }
+    // Swing highs and lows: higher or lower than the one before.
+    for (const auto& w : o.swings) {
+        if (w.bar < i0 || w.bar >= i1 || w.label == 0) continue;
+        const char* word = swingWord(w.label);
+        const ImVec2 ts = ImGui::CalcTextSize(word);
+        const float x = X(xs_[w.bar]), y = Y(w.price);
+        const ImU32 col = withAlpha(w.label == 1 || w.label == 3 ? theme::kUp : theme::kDown, 200);
+        dl->AddText(ImVec2(x - ts.x / 2, w.high ? y - ts.y - 3 : y + 3), col, word);
+    }
+    // Wyckoff events, under the bar (spring, weakness, selling climax) or over it.
+    for (const auto& e : o.events) {
+        if (e.bar < i0 || e.bar >= i1) continue;
+        const bool low = e.kind == forecast::Spring || e.kind == forecast::SignOfWeakness || e.kind == forecast::SellingClimax;
+        const bool bull = e.kind == forecast::Spring || e.kind == forecast::SignOfStrength || e.kind == forecast::SellingClimax;
+        const char* word = forecast::eventName(e.kind);
+        const ImVec2 ts = ImGui::CalcTextSize(word);
+        const float x = X(xs_[e.bar]), y = Y(e.price), lh = ts.y + 4;
+        const ImVec2 a(x - ts.x / 2 - 3, low ? y + lh + 2 : y - 2 * lh - 2);
+        dl->AddRectFilled(a, ImVec2(a.x + ts.x + 6, a.y + ts.y + 2),
+                          withAlpha(bull ? IM_COL32(80, 160, 255, 255) : IM_COL32(245, 170, 60, 255), 225), 3);
+        dl->AddText(ImVec2(a.x + 3, a.y + 1), IM_COL32(12, 14, 18, 255), word);
+        if (mouse.x >= a.x && mouse.x <= a.x + ts.x + 6 && mouse.y >= a.y && mouse.y <= a.y + ts.y + 2)
+            tip = std::string(forecast::eventWords(e.kind)) + "\n" + fmtTime(times_[e.bar], ImPlot::GetStyle().UseLocalTime);
+    }
+    // What each forecast expected 4 bars later: a faint dotted line to hold against the candles.
+    {
+        const ImU32 col = IM_COL32(200, 205, 215, 110);
+        bool have = false;
+        ImVec2 prev;
+        for (size_t i = i0; i < i1 && i < o.expect4.size(); ++i) {
+            if (!std::isfinite(o.expect4[i])) {
+                have = false;
+                continue;
+            }
+            const ImVec2 p(X(xs_[i]), Y(o.expect4[i]));
+            if (have) dashedSeg(dl, prev, p, col, 2, 3, 1.0f);
+            prev = p;
+            have = true;
+        }
+    }
+    // The forecast: from the last closed bar, 1 to 8 bars ahead, inside the band.
+    if (o.ok && o.from < n) {
+        const double x0 = xs_[o.from];
+        const ImU32 col = o.strength == 0 ? IM_COL32(190, 196, 206, 255) : (o.dir > 0 ? theme::kUp : theme::kDown);
+        std::vector<ImVec2> top, bot, line;
+        top.push_back(ImVec2(X(x0), Y(o.base)));
+        bot.push_back(top.back());
+        line.push_back(top.back());
+        for (int k = 0; k < forecast::kAhead; ++k) {
+            const float x = X(x0 + tf_ * (k + 1));
+            top.push_back(ImVec2(x, Y(o.hi[k])));
+            bot.push_back(ImVec2(x, Y(o.lo[k])));
+            line.push_back(ImVec2(x, Y(o.path[k])));
+        }
+        for (size_t k = 0; k + 1 < top.size(); ++k) dl->AddQuadFilled(top[k], top[k + 1], bot[k + 1], bot[k], withAlpha(col, 34));
+        dl->AddPolyline(top.data(), static_cast<int>(top.size()), withAlpha(col, 120), 0, 1.0f);
+        dl->AddPolyline(bot.data(), static_cast<int>(bot.size()), withAlpha(col, 120), 0, 1.0f);
+        dl->AddPolyline(line.data(), static_cast<int>(line.size()), col, 0, 2.6f);
+        for (size_t k = 1; k < line.size(); ++k) dl->AddCircleFilled(line[k], k == forecast::kJudge ? 4.0f : 2.5f, col);
+        const std::string t = pctText(o.movePct, 2) + " in 4 bars";
+        const ImVec2 ts = ImGui::CalcTextSize(t.c_str());
+        const ImVec2 p = line[forecast::kJudge];
+        const ImVec2 a(p.x + 6, p.y - ts.y - 6);
+        dl->AddRectFilled(a, ImVec2(a.x + ts.x + 8, a.y + ts.y + 2), withAlpha(col, 230), 3);
+        dl->AddText(ImVec2(a.x + 4, a.y + 1), IM_COL32(12, 14, 18, 255), t.c_str());
+        if (tip.empty() && mouse.x > X(x0) && mouse.x <= line.back().x + 4 && mouse.y >= pos.y && mouse.y <= pos.y + size.y) {
+            const int k = std::clamp(static_cast<int>(std::lround((ImPlot::GetPlotMousePos().x - x0) / tf_)), 1, forecast::kAhead);
+            tip = std::to_string(k) + (k == 1 ? " bar" : " bars") + " ahead: " + fmt(o.path[k - 1], priceDecimals_) + " (" +
+                  pctText((o.path[k - 1] / o.base - 1) * 100, 2) + ")\n8 in 10 closes landed between " + fmt(o.lo[k - 1], priceDecimals_) +
+                  " and " + fmt(o.hi[k - 1], priceDecimals_) + "\nChance it ends higher: " + fmt(o.chance[k - 1] * 100, 0) + "%";
+        }
+    }
+    if (!tip.empty() && ImPlot::IsPlotHovered()) ImGui::SetTooltip("%s", tip.c_str());
+
+    // The forecast in a word, what weighs and its record, bottom left (the Show menu can hide it).
+    if (!showSummary_) return;
+    const std::string word = !o.ok ? "WARMING UP" : o.strength == 0 ? "NO CLEAR LEAN" : o.dir > 0 ? "UP" : "DOWN";
+    const ImU32 wordCol = !o.ok || o.strength == 0 ? theme::kText : o.dir > 0 ? theme::kUp : theme::kDown;
+    std::vector<std::pair<std::string, ImU32>> rows;
+    rows.push_back({o.verdict, theme::kTextDim});
+    if (o.ok) {
+        const char* trend = o.trendNow > 0 ? "higher highs and lows" : o.trendNow < 0 ? "lower highs and lows" : "mixed swings";
+        std::string st = std::string("Wyckoff: ") + (o.phaseNow ? forecast::phaseName(o.phaseNow) : "none yet") + ".  Structure: " + trend;
+        if (o.lastBreak != 0) st += std::string(", last break ") + (o.lastBreak > 0 ? "up" : "down") + (o.lastChoch ? " (CHoCH)" : " (BOS)");
+        rows.push_back({st, theme::kText});
+        std::string g = "Weights now:";
+        for (const auto& p : o.groups) g += " " + p.name + " " + (p.value >= 0 ? "+" : "-") + fmt(std::fabs(p.value), 2);
+        rows.push_back({g, theme::kTextDim});
+        std::string t = "Most weight:";
+        for (size_t k = 0; k < o.top.size() && k < 3; ++k) t += std::string(k ? ", " : " ") + o.top[k].name;
+        rows.push_back({t, theme::kTextDim});
+    }
+    const forecast::Record& rc = o.record;
+    if (rc.n > 0) {
+        std::string r = "Its record here: right " + fmt(100.0 * rc.hits / rc.n, 1) + "% of " + std::to_string(rc.n) +
+                        " forecasts 4 bars ahead";
+        if (rc.strongN > 0) r += " (strong ones " + fmt(100.0 * rc.strongHits / rc.strongN, 0) + "% of " + std::to_string(rc.strongN) + ")";
+        r += "; " + fmt(100.0 * rc.inBand / rc.n, 0) + "% of closes inside its band";
+        rows.push_back({r, theme::kText});
+    }
+    rows.push_back({"Measured on 2024-2026 (678 coins): right 50.5-52% of the time, about a coin toss; the band held 8 in 10.",
+                    theme::kTextDim});
+    ImFont* font = ImGui::GetFont();
+    const float big = ImGui::GetFontSize() * 1.9f;
+    const float lh = ImGui::GetTextLineHeightWithSpacing();
+    const ImVec2 bigSize = font->CalcTextSizeA(big, FLT_MAX, 0, word.c_str());
+    float w = bigSize.x;
+    for (const auto& row : rows) w = std::max(w, ImGui::CalcTextSize(row.first.c_str()).x);
+    const float hgt = bigSize.y + 4 + lh * static_cast<float>(rows.size());
+    float y = pos.y + size.y - 18 - hgt;
+    const ImVec2 b0(pos.x + 6, y - 6), b1(pos.x + 20 + w, y + hgt + 2);
+    const bool faded = mouse.x >= b0.x && mouse.x <= b1.x && mouse.y >= b0.y && mouse.y <= b1.y;
+    auto fade = [&](ImU32 c) { return faded ? withAlpha(c, 70) : c; };
+    dl->AddRectFilled(b0, b1, IM_COL32(16, 19, 26, faded ? 40 : 215), 5);
+    dl->AddText(font, big, ImVec2(pos.x + 12, y), fade(wordCol), word.c_str());
+    y += bigSize.y + 4;
+    for (const auto& row : rows) {
+        dl->AddText(ImVec2(pos.x + 12, y), fade(row.second), row.first.c_str());
+        y += lh;
+    }
+}
+
 void ChartView::drawTideTurns(size_t i0, size_t i1) {
     if (tide_.strength.size() != disp_.size()) return;
     ImDrawList* dl = ImPlot::GetPlotDrawList();
@@ -1676,6 +1894,7 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
     dateOnlyLabels_ = i1 > i0 && times_[i1 - 1] - times_[i0] > 3 * 86400.0;
     const bool compassOn = s.type == ChartType::Compass && compass_.call.size() == disp_.size();
     const bool oddsOn = s.type == ChartType::Odds && odds_.move.size() == disp_.size();
+    const bool forecastOn = s.type == ChartType::Forecast && forecast_.phase.size() == disp_.size();
     const bool lineType = s.type == ChartType::Line || s.type == ChartType::StepLine || s.type == ChartType::Area ||
                           s.type == ChartType::Baseline || s.type == ChartType::Tide || s.type == ChartType::Compass ||
                           s.type == ChartType::Odds;
@@ -1691,6 +1910,12 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
         hi = std::max(hi, closesOnly ? c.c : c.h);
         maxVol = std::max(maxVol, c.v);
     }
+    // The Forecast chart: its band ahead stays in view.
+    if (forecastOn && forecast_.ok && forecast_.from < xs_.size() && xMax_ > xs_[forecast_.from])
+        for (int k = 0; k < forecast::kAhead; ++k) {
+            lo = std::min(lo, forecast_.lo[k]);
+            hi = std::max(hi, forecast_.hi[k]);
+        }
     for (const auto& in : inds_) {
         if (in.pane != ind::Pane::Overlay) continue;
         for (const auto& l : in.out.lines) {
@@ -1812,6 +2037,11 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
         drawProof(true, i0, i1);
         ImPlot::PopPlotClipRect();
     }
+    if (forecastOn) {
+        ImPlot::PushPlotClipRect();
+        drawForecast(true, i0, i1);
+        ImPlot::PopPlotClipRect();
+    }
 
     // Overlay indicator bands and lines underneath the candles.
     for (const auto& in : inds_)
@@ -1827,6 +2057,7 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
         case ChartType::Renko:
         case ChartType::Proof:
         case ChartType::Pulse:
+        case ChartType::Forecast:
         case ChartType::Bars: {
             const bool proofAlpha = s.type == ChartType::Proof && proof_.salience.size() == disp_.size();
             const bool pulseLook = s.type == ChartType::Pulse && pulseInfo_.size() == disp_.size();
@@ -1926,6 +2157,7 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
     if (s.type == ChartType::Tide) drawTideTurns(i0, i1);
     if (compassOn) drawCompassMarks(i0, i1);
     if (oddsOn) drawOddsMarks(i0, i1);
+    if (forecastOn) drawForecast(false, i0, i1);
     if (overlay) drawOverlay(*overlay);
 
     // Position / order / stop lines.
@@ -2078,6 +2310,26 @@ void ChartView::drawMain(MarketData& md, ChartSettings& s, const std::vector<Pri
             t.put("Typical day move " + fmt(m * 100, 1) + "%", theme::kTextDim);
         } else {
             t.put("Warming up: the chances read the last 30 days", theme::kTextDim);
+        }
+        y += lh;
+    }
+    if (s.type == ChartType::Forecast && idx < forecast_.phase.size()) {
+        // The Wyckoff phase at this bar and the forecast its close made for 4 bars later.
+        TextRun t{dl, ImVec2(plotPos.x + 8, y)};
+        const int ph = forecast_.phase[idx];
+        t.put("Wyckoff ", theme::kTextDim);
+        t.put(ph ? forecast::phaseName(ph) : "-", ph ? phaseColor(ph) : theme::kTextDim);
+        const float z = idx < forecast_.z4.size() ? forecast_.z4[idx] : NAN;
+        if (std::isfinite(z) && forecast_.sigma > 0) {
+            t.gap(14);
+            t.put("Forecast 4 bars ahead ", theme::kTextDim);
+            const double mv = std::expm1(z * 2.0 * forecast_.sigma) * 100;  // in today's noise: close enough to read
+            t.put(pctText(mv, 2), z > 0 ? theme::kUp : z < 0 ? theme::kDown : theme::kText);
+            if (idx + forecast::kJudge < disp_.size()) {
+                const double real = (disp_[idx + forecast::kJudge].c / disp_[idx].c - 1) * 100;
+                t.gap(10);
+                t.put("came " + pctText(real, 2), theme::kTextDim);
+            }
         }
         y += lh;
     }

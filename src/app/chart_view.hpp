@@ -26,6 +26,7 @@
 #include "indicators/proof.hpp"
 #include "indicators/compass.hpp"
 #include "indicators/odds.hpp"
+#include "indicators/forecast.hpp"
 #include "indicators/pulse.hpp"
 #include "indicators/tide.hpp"
 #include "market/market_data.hpp"
@@ -124,6 +125,11 @@ private:
     // chance and result, the call now and its record over them.
     void drawOdds(size_t i0, size_t i1, float halfW);
     void drawOddsMarks(size_t i0, size_t i1);
+    // The Forecast chart: the Wyckoff phase as a strip along the bottom (`under` the candles);
+    // then the swings (HH, HL, LH, LL), the breaks of a swing (BOS, CHoCH), the Wyckoff events,
+    // the line each forecast drew 4 bars earlier, the line 1 to 8 bars ahead inside its band,
+    // and the summary.
+    void drawForecast(bool under, size_t i0, size_t i1);
     void drawCrosshair(bool hoveredHere, bool bottom, bool pricePane);
     void setupX(bool bottom);
     bool chip(const char* text, float right, float bottom, bool active);
@@ -170,6 +176,8 @@ private:
     std::string compassLuckKey_;  // series and bar count the luck baseline is for
     double oddsStop_ = 0.75, oddsPause_ = 48;
     odds::Output odds_;           // Odds chart, for the bars in disp_
+    forecast::Output forecast_;   // Forecast chart, for the bars in disp_
+    std::string forecastKey_;     // series, bar count and last closed bar it was worked out for
 
     // View state shared by all panes.
     double xMin_ = 0, xMax_ = 1;

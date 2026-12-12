@@ -59,7 +59,7 @@ private val RISKS = listOf(0.25, 0.5, 1.0, 2.0)
 /**
  * An AI strategy -> rules the engine can run -> backtest with the Lab's
  * checks -> traded in the background by the Auto Trader until you stop it.
- * With [index] -1, the open chart's own calls (Odds, Compass, Tide or Proof): no AI,
+ * With [index] -1, the open chart's own calls (Forecast, Odds, Compass, Tide or Proof): no AI,
  * just the backtest on this market and the same checks.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -160,6 +160,10 @@ fun AiTradeSheet(index: Int, state: AppState, beforeTrading: (() -> Unit) -> Uni
                 if (j.optString("chart") == "Compass") Text("It holds each call until the trend fades, days to weeks: few trades, " +
                     "mostly small losses and a few big wins. The stop is a wide safety net (8 ATR).", color = Palette.Dim,
                     style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+                if (j.optString("chart") == "Forecast") Text("It trades only the strong forecasts and gets out after 4 " +
+                    "bars. Tested on 2024 to 2026 it was right about 51-54% of the time, about +0.05-0.1% a trade on 1h and 4h " +
+                    "after fees and a loss on daily bars: treat a good backtest here with care.",
+                    color = Palette.Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
                 if (j.optString("chart") == "Odds") Text("Each call aims at a target nearer than its stop (0.6 day moves on 1h " +
                     "bars and longer, 0.3 on shorter ones, stop 0.75): on 1h about 3 in 5 come true and one broken call costs about " +
                     "1.4 kept ones, so it needs about 57% right to break even (74% on shorter bars).",

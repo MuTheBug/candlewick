@@ -274,6 +274,18 @@ std::vector<Spec> libraryStrategies() {
         s.entryShort = all({C(call, Op::Lt, V(-0.5))});
         out.push_back(s);
     }
+    // 19. Forecast strong calls: at a close where the Forecast chart's 4-bar forecast is
+    // strong (the top fiftieth of 2020-2023), in on its side, out 4 bars later; a wide stop
+    // guards against a crash. Measured on 2024-2026 it made about nothing after costs, so the
+    // Auto Trader does not search it; the Lab and "auto-trade this chart" can still test it.
+    {
+        Spec s = base(kForecastStrategy, 4.0, 0);
+        s.maxBars = 4;
+        Operand call = I("forecast", {}, 1);
+        s.entryLong = all({C(call, Op::Gt, V(0.5))});
+        s.entryShort = all({C(call, Op::Lt, V(-0.5))});
+        out.push_back(s);
+    }
     return out;
 }
 
@@ -287,7 +299,8 @@ std::string chartSignalOf(const Spec& s) {
     for (const Group* g : {&s.entryLong, &s.entryShort, &s.exitLong, &s.exitShort})
         for (const Condition& c : g->conditions)
             for (const Operand* o : {&c.left, &c.right})
-                if (o->kind == Operand::Kind::Indicator && (o->id == "compass" || o->id == "tide" || o->id == "proof" || o->id == "odds"))
+                if (o->kind == Operand::Kind::Indicator && (o->id == "compass" || o->id == "tide" || o->id == "proof" || o->id == "odds" ||
+                                                              o->id == "forecast"))
                     return o->id;
     return "";
 }

@@ -485,7 +485,7 @@ class ScreensTest {
         captureScreenRoboImage("screens/31_compass_auto_trade.png")
         // A chart without calls of its own says where to go instead.
         call("setChart", "type" to 0)
-        assertTrue(call("chartTradePrepare").optString("error").contains("Compass, Tide and Proof"))
+        assertTrue(call("chartTradePrepare").optString("error").contains("Compass, Tide, Proof and Forecast"))
     }
 
     @Test
@@ -635,12 +635,12 @@ class ScreensTest {
 
     @Test
     fun a34_odds_menu_with_an_older_vps() {
-        // A VPS on 0.6.1 has Compass but not Odds: only the Odds tile says "update VPS".
+        // A VPS on 0.6.1 has Compass but not Odds (nor Forecast, 0.15.0): only those two tiles say "update VPS".
         compose.setContent {
             CandlewickTheme { ChartTypeSheet(Repo.settings.value?.optJSONObject("chart"), remote = true, serverVersion = "0.6.1") {} }
         }
         settle(1500)
-        assertEquals(1, compose.onAllNodesWithText("update VPS").fetchSemanticsNodes().size)
+        assertEquals(2, compose.onAllNodesWithText("update VPS").fetchSemanticsNodes().size)
         compose.onAllNodesWithText("Odds").onFirst().performClick()
         settle(1500)
         compose.onAllNodesWithText("Update the server on your VPS").onFirst().assertExists()
@@ -1136,6 +1136,125 @@ class ScreensTest {
     }
 
     @Test
+    fun a42_forecast_chart() {
+        // A clean picture, as for the Odds chart: earlier tests' indicators, lines and trades hidden until a44.
+        setIndicatorsVisible(false)
+        call("setSeries", "cat" to 1, "symbol" to "BTCUSDT", "tf" to 5)
+        call("setChart", "type" to 15, "showPositions" to false, "showBacktestTrades" to false, "showFills" to false,
+            "showAiTrades" to false, "showAiLevels" to false)
+        runBlocking { Repo.loadSettings() }
+        show(Tab.Chart)
+        // It reads up to a year of bars (1500 to 6000) to warm up and keep its record.
+        compose.waitUntil(120_000) { Repo.chart.value?.let { it.forecast?.ok == true && it.n >= 1500 && !it.loading } == true }
+        settle(3000)
+        val f = Repo.chart.value!!
+        val fc = f.forecast!!
+        assertEquals(ChartType.Forecast, f.type)
+        // A line at least 4 bars ahead (8), from the last closed bar, inside its band.
+        assertEquals(8, fc.ahead)
+        assertEquals(4, fc.judge)
+        assertEquals(8, fc.path.size)
+        assertEquals(if (fc.forming) f.n - 2 else f.n - 1, fc.from)
+        assertEquals(f.c(fc.from), fc.base, fc.base * 1e-9)
+        for (k in 0 until 8) {
+            assertTrue("step $k", fc.lo[k] < fc.path[k] && fc.path[k] < fc.hi[k])
+            assertTrue(fc.chance[k] in 0.0..1.0)
+        }
+        // The band widens with the bars ahead.
+        assertTrue(fc.hi[7] - fc.lo[7] > fc.hi[0] - fc.lo[0])
+        assertEquals((fc.path[3] / fc.base - 1) * 100, fc.move, 0.006)
+        if (fc.move != 0.0) assertEquals(fc.dir > 0, fc.move > 0)
+        assertTrue(fc.strength in 0..2)
+        // Every reading and group: never looking ahead, nothing before 250 bars of history.
+        assertTrue((0 until 250).all { f.fcZ(it).isNaN() })
+        assertTrue(f.fcZ(fc.from).isFinite())
+        assertEquals(fc.z4, f.fcZ(fc.from), 2e-3)
+        assertTrue((0 until f.n).all { f.fcPhase(it) in 0..4 })
+        assertTrue((0 until f.n).any { f.fcPhase(it) != 0 })
+        assertEquals(7, fc.groups.size)
+        assertTrue(fc.top.isNotEmpty() && fc.top.size <= 6)
+        // Market structure: swings labelled against the one before, breaks of a swing after it.
+        assertTrue(fc.swings.isNotEmpty() && fc.breaks.isNotEmpty())
+        assertTrue(fc.swings.all { it.label in 0..4 && it.bar < f.n })
+        assertTrue(fc.swings.filter { it.label != 0 }.all { if (it.high) it.label in 1..2 else it.label in 3..4 })
+        assertTrue(fc.breaks.all { it.from < it.bar && it.bar < f.n && (it.dir == 1 || it.dir == -1) })
+        assertTrue(fc.events.all { it.kind in 1..6 && it.bar < f.n })
+        // Its record here: each forecast 4 bars ahead against what came.
+        assertTrue(fc.recN > 1000 && fc.recHits in 0..fc.recN && fc.recInBand in 0..fc.recN && fc.recStrongHits <= fc.recStrongN)
+        assertTrue(fc.verdict.isNotEmpty())
+        println("forecast: ${fc.word} move ${fc.move} z4 ${fc.z4} phase ${fc.phaseName} trend ${fc.trend}; record ${fc.recHits}/${fc.recN} " +
+            "band ${fc.recInBand} strong ${fc.recStrongHits}/${fc.recStrongN}; ${fc.swings.size} swings ${fc.breaks.size} breaks " +
+            "${fc.events.size} events; ${fc.verdict}")
+        compose.onAllNodesWithText("2024-26: right 50.5-52%", substring = true).onFirst().assertExists()
+        compose.onRoot().captureRoboImage("screens/38_forecast_chart.png")
+        compose.onAllNodesWithText("How it works").onFirst().performClick()
+        settle(2500)
+        compose.onAllNodesWithText("HOW IT WEIGHS THEM").onFirst().assertExists()
+        compose.onAllNodesWithText("TESTED BEFORE IT WAS BUILT").onFirst().assertExists()
+        compose.onAllNodesWithText("close to a coin toss", substring = true).onFirst().assertExists()
+        captureScreenRoboImage("screens/39_forecast_explained.png")
+    }
+
+    @Test
+    fun a43_forecast_event() {
+        val f = Repo.chart.value
+        val fc = f?.forecast
+        assumeTrue("no Forecast chart", f != null && fc != null && f.type == ChartType.Forecast)
+        assumeTrue("no Wyckoff event on the Forecast chart", fc!!.events.isNotEmpty())
+        // Open the chart at its last event, as if scrolled back to it.
+        val viewOffset = com.candlewick.app.ui.chart.viewKey(f!!) + ".offset"
+        val e = fc.events.last()
+        if (f.n - 1 - e.bar > 40) com.candlewick.app.core.Session.put(viewOffset, (e.bar + 20 - (f.n - 1)).toFloat())
+        val pick = androidx.compose.runtime.mutableStateOf<Pair<Double, Boolean>?>(null)
+        compose.setContent {
+            CandlewickTheme {
+                androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides
+                    com.candlewick.app.ui.theme.Palette.Text) {
+                    com.candlewick.app.ui.chart.ChartScreen(Repo.state.value, {}, {}, {}, {}, {}, pick = pick)
+                }
+            }
+        }
+        settle(3000)
+        fun tags() = com.candlewick.app.ui.chart.ChartTaps.last?.list.orEmpty().filter { it.second is com.candlewick.app.core.FcEvent }
+        if (tags().isEmpty()) compose.onRoot().captureRoboImage("screens/40_forecast_event.png")  // makes sure it has drawn
+        val all = tags()
+        val target = all.lastOrNull { (at, g) -> all.none { (b, h) -> h != g && (b - at).getDistance() < 70f } } ?: all.lastOrNull()
+        assertNotNull("the Forecast chart drew no event to tap", target)
+        compose.onNodeWithTag("chart").performTouchInput { click(target!!.first) }
+        settle(1500)
+        val tapped = target!!.second as com.candlewick.app.core.FcEvent
+        assertEquals(f.t(tapped.bar) to tapped.bull, pick.value)
+        compose.onAllNodesWithText("about a fifth of the forecast", substring = true).onFirst().assertExists()
+        compose.onRoot().captureRoboImage("screens/40_forecast_event.png")
+        com.candlewick.app.core.Session.put(viewOffset, null)
+    }
+
+    @Test
+    fun a44_forecast_auto_trade() {
+        assumeTrue("no Forecast chart", Repo.chart.value?.forecast != null)
+        // Auto-trade this chart: its strong calls backtested on this market with the Lab's checks, no AI involved.
+        compose.setContent { CandlewickTheme { AiTradeSheet(-1, Repo.state.value, beforeTrading = { it() }, onOpenAuto = {}) {} } }
+        settle(1000)
+        try {
+            assertTrue(waitFor(300_000) { call("aiTrade").let { !it.optBoolean("busy") && (it.has("result") || it.optString("error").isNotEmpty()) } })
+            val j = call("aiTrade")
+            assertEquals("Forecast", j.optString("chart"))
+            assertEquals("", j.optString("error"))
+            assertEquals("Forecast strong calls (out after 4 bars)", j.optJSONObject("result")?.optString("name"))
+            println("forecast auto-trade: ${j.optJSONObject("result")?.optString("verdict")}")
+            settle(3000)
+            compose.onAllNodesWithText("Auto-trade the Forecast chart").onFirst().assertExists()
+            compose.onAllNodesWithText("treat a good backtest here with care", substring = true).onFirst().assertExists()
+            captureScreenRoboImage("screens/41_forecast_auto_trade.png")
+        } finally {
+            // Back to ordinary candles, with everything shown, for the next run.
+            call("setChart", "type" to 0, "showPositions" to true, "showBacktestTrades" to true, "showFills" to true,
+                "showAiTrades" to true, "showAiLevels" to true)
+            setIndicatorsVisible(true)
+        }
+    }
+
+    @Test
     fun a36_paper_order_from_the_chart() {
         // On Paper, Buy on the chart opens the ticket; the order fills and the sheet closes, or says why not.
         call("env", "env" to com.candlewick.app.core.TradeEnv.Paper.ordinal)
@@ -1263,7 +1382,7 @@ class ScreensTest {
             // Only the paired key and token get in.
             val (good, err) = runBlocking { VpsSetup.check(cfg) }
             assertNotNull(err, good)
-            assertEquals("0.14.0", good!!.version)
+            assertEquals("0.15.0", good!!.version)
             val wrongPin = runBlocking { VpsSetup.check(cfg.copy(pin = "A".repeat(43))) }
             assertEquals(PinnedTrust.MISMATCH, wrongPin.second)
             val wrongToken = runBlocking { VpsSetup.check(cfg.copy(token = "B".repeat(43))) }
