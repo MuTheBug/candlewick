@@ -27,7 +27,8 @@ class App : Application() {
         // Keep a foreground service while something trades, so Android does not stop it in the background.
         // It ends only when the user stops trading (the engine then forgets to resume it).
         Repo.launch {
-            Repo.state.filter { it.ready }.map { it.autoRunning || it.runnerRunning || it.keepRunning || it.oddsRunning || it.oddsKeepRunning || it.gainersRunning || it.gainersKeepRunning }.distinctUntilChanged()
+            Repo.state.filter { it.ready }.map { it.autoRunning || it.runnerRunning || it.keepRunning || it.oddsRunning || it.oddsKeepRunning || it.gainersRunning || it.gainersKeepRunning ||
+                it.echoRunning || it.echoKeepRunning }.distinctUntilChanged()
                 .collect { trading ->
                     if (trading) {
                         Background.startService(this@App)

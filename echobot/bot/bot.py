@@ -22,7 +22,7 @@ from state import State
 import signals
 import trader
 
-VERSION = "2.0.1"
+VERSION = "2.0.2"
 # shown by /report; from research/backtest_bot.py (bot rules, 7 bps, real funding)
 BACKTEST_REF = ("backtest ref (bot replay 2022-2026, 80% vol target): median month +9.3%, "
                 "35/59 months up, worst month -31%, worst drawdown -54%.")

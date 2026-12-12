@@ -16,7 +16,7 @@ also run everything on your own VPS, with the phone as its screen and remote con
 
 ## What is in it
 
-Seven tabs at the bottom (Markets, Chart, Trade, Lab, Auto, Odds and Gainers), settings behind the gear on the chart:
+Eight tabs at the bottom (Markets, Chart, Trade, Lab, Auto, Odds, Gainers and Echo), settings behind the gear on the chart:
 
 - **Chart**: every Bybit market, all 13 timeframes and the fifteen chart types of the desktop app:
   the **Odds chart**, the **Compass chart**, the **Tide chart**, **pulse candles** and the **Proof chart** (all below), candles, hollow candles,
@@ -63,6 +63,9 @@ Seven tabs at the bottom (Markets, Chart, Trade, Lab, Auto, Odds and Gainers), s
 - **Gainers** (the Gainers trader, below): a trader of its own that reads the Gainers radar (the
   chance of a +10% day, from what came before past gainers) on many markets and buys the likeliest,
   with a stop, a trailing stop and a 24-hour limit.
+- **Echo** (the Echo trader, below): echobot's daily trend book on a budget of its own (200 USDT by
+  default): up to 8 coins long or short, sized to 80% yearly volatility, rebalanced every day at
+  00:05 UTC.
 - **Ask AI** (on the chart): an analysis of the chart, or a strategy with past example trades that
   are checked against the real candles and can be drawn on the chart. A suggested strategy has an
   **Auto-trade this strategy** button (see below). **Settings > AI > Use AI** turns every AI feature
@@ -500,6 +503,44 @@ limit stop too). Tapping its position on the Trade tab opens 1h candles with the
 On a VPS the tab needs server 0.12.0 or later and offers the update command when it is older.
 
 ![The Gainers trader's record: how often +10% came for each chance the radar gave, and its average trade by year](docs/gainers-record.png)
+
+## The Echo trader
+
+![The Echo trader on paper: 200 USDT, eight positions long and short, its money, fees and next rebalance](docs/echo-trader.png)
+
+The **Echo** tab runs the strategy of echobot 2.0 (the Python bot in `echobot/`) inside the app, on a
+**budget** you choose (**200 USDT** by default; 100, 200, 500 and 1,000 are one tap). It is separate
+from the Auto, Odds and Gainers traders and keeps its own books: its money is the budget plus what
+its trades made, less fees and funding, and it never sizes on the rest of your account.
+
+Every day at **00:05 UTC**, and right after **Start**, it reads the daily closes of every Bybit USDT
+perpetual (crypto only) and keeps the coins with 60 days of history that trade at least 20M USDT a
+day. A coin's trend strength is the average of tanh(2.5 × its 7-, 14-, 28- and 56-day moves, each
+in units of its own volatility); the weights are strength × inverse volatility, smoothed over a few
+days, and the **8 strongest** are held, **long or short**. The book is scaled to **80% yearly
+volatility** with at most **3×** its money in positions. A coin whose smallest order is over 10% of
+its money is skipped (on 200 USDT: BTC, and usually ETH and SOL) and the next one held. It trades
+with market orders, reductions first, and leaves a position alone while it is within 10% (or 5 USDT)
+of its target. Coins that you or another trader hold are left out, and the other traders leave its
+coins alone.
+
+**There are no stops.** **Stop and close its positions** closes everything it holds and stops;
+**Pause** stops it and leaves the positions open (start it again to carry on, or **Close its
+positions** later). **Rebalance now** trades to today's targets at once. **Today's picks (no
+trading)** shows what it would hold now for the budget in the box. The panel shows its money, profit,
+cash, fees and funding paid, the fall from its high and the next rebalance; **Its positions** shows
+each coin's value against its target (tap one for its daily chart), then a chart of its money and its
+log. A new budget while it runs moves its money by the difference at once; the positions follow at
+the next rebalance. It keeps running in the background, or on your VPS (server 0.14.0 or later; an
+older server has no Echo trader, so the tab offers the update command).
+
+**What the replay showed** (tap it) is echobot's own code replayed on 678 Binance perpetuals,
+delisted ones included, with 7 bps a side and real funding: **181% a year from April 2020 to November
+2026, Sharpe 1.60, worst fall −54% from a high** (−75% counting March 2020, when one day lost 63%).
+2025-2026 was held out while the strategy was chosen: **124% a year, Sharpe 1.35**, worst fall −54%;
+2025 alone made 36%. A 200 USDT account since 2022 made **about $0.63 a day on average**, $2 or more
+on 38% of days (and lost $2 or more on 37%); its worst day lost $49, its worst month $75, and a median
+year ended near $337. $2 every day from $200 is not something it, or any setting tested, did.
 
 ## Risk setup
 

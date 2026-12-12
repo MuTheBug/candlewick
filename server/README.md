@@ -133,7 +133,10 @@ moves to the server with your setup like the Odds trader; a server older than 0.
 the phone stops it on the way and the tab offers the update command. 0.13.0 moves the Odds target
 on 1h bars and longer from 0.3 to 0.6 day moves (shorter bars keep 0.3): on 2024-2026 history it
 made about four times as much a call. An older server keeps the near target, and the Odds tab says
-so under the stop.
+so under the stop. 0.14.0 brings the Echo trader (the app's Echo tab): echobot's daily trend book on a
+budget of its own, rebalanced at 00:05 UTC on the server while the phone is off, named in the VPS
+status line when it runs. It moves to the server with your setup; a server older than 0.14.0 has
+none, so the phone stops it on the way (its positions stay open) and the tab offers the update command.
 
 `git pull` updates the branch your copy was cloned from. If the server's code came from
 another branch, fetch and switch to it first, for example

@@ -114,6 +114,11 @@ data class AppState(
     val gainersKeepRunning: Boolean = false,
     val gainersTaking: Boolean = false,
     val gainersOpen: Int = 0,
+    val echoRunning: Boolean = false,      // the Echo trader
+    val echoKeepRunning: Boolean = false,
+    val echoOpen: Int = 0,
+    val echoValue: Double = 0.0,
+    val echoBudget: Double = 0.0,
     val aiEnabled: Boolean = true,         // off: no AI anywhere
     val resumed: Boolean = false,
     val aiTradeBusy: Boolean = false,
@@ -157,6 +162,7 @@ data class AppState(
             val auto = j.optJSONObject("auto") ?: JSONObject()
             val odds = j.optJSONObject("odds") ?: JSONObject()
             val gainers = j.optJSONObject("gainers") ?: JSONObject()
+            val echo = j.optJSONObject("echo") ?: JSONObject()
             val ai = j.optJSONObject("ai") ?: JSONObject()
             val lab = j.optJSONObject("lab") ?: JSONObject()
             val scan = j.optJSONObject("scan") ?: JSONObject()
@@ -222,6 +228,11 @@ data class AppState(
                 gainersKeepRunning = gainers.optBoolean("keepRunning"),
                 gainersTaking = gainers.optBoolean("taking"),
                 gainersOpen = gainers.optInt("open"),
+                echoRunning = echo.optBoolean("running"),
+                echoKeepRunning = echo.optBoolean("keepRunning"),
+                echoOpen = echo.optInt("open"),
+                echoValue = echo.optDouble("value", 0.0),
+                echoBudget = echo.optDouble("budget", 0.0),
                 aiEnabled = j.optBoolean("aiEnabled", true),
                 resumed = j.optBoolean("resumed"),
                 aiTradeBusy = j.optBoolean("aiTradeBusy"),

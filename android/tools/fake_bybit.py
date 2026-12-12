@@ -36,6 +36,8 @@ def series(sym, iv):
     out, drift, regime = [], 0.0, 0
     hot = HOT.get(sym)
     base_turn = hot * (iv / 3600) if hot else p0 * 40 * (iv / 3600) * (1 if sym == "BTCUSDT" else 0.3)
+    if iv >= 86400:  # daily bars and longer: every coin but ADA trades the Echo trader's 20M a day
+        base_turn = max(base_turn, (12e6 if sym == "ADAUSDT" else 50e6) * iv / 86400)
     for k in range(NBARS):
         t = start + k * iv
         if regime <= 0:

@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.0.2
+
+A fix to the sizing, found while porting the strategy to C++ (Candlewick's Echo trader).
+- A coin whose price froze (a delisted coin that kept printing its last close) could get
+  a huge weight. Its rolling volatility should be exactly zero, but pandas' rolling std
+  leaves a rounding residue (about 3e-9), so `1/vol` came out near 3e8 instead of being
+  dropped. Volatility at or below 1e-6 now counts as missing (`_vol_or_nan` in
+  `strategy.py`). Live trading on an exchange's current coins was not affected; replays
+  on history with delisted coins were.
+- Replay with the fix (7 bps, real funding): Apr 2020-Nov 2026 181%/yr, Sharpe 1.60,
+  worst drawdown −54% (was 182% / 1.61 / −54%); 2020-04..2024 208% / 1.70 (was 210% /
+  1.71); 2025-2026 unchanged at 124% / 1.35 / −54%. Only 2022 changed: +83% (was +90%).
+  A $200 account since 2022 (BTC skipped): $0.58/day on average in the first month (was
+  $0.59), $0.63/day at $200 on average, a median $337 after a year (was $342); worst day
+  −$49 and worst month −$75 as before.
+- The C++ port matches this code to 1e-12 on four real windows (2020, 2022, 2024, 2026).
+
 ## 2.0.1
 
 Made for small accounts (tested at $200).

@@ -115,11 +115,11 @@ std::vector<PlannedOrder> reconcile(const std::map<std::string, double>& weights
 // What echobot's replay measured, for the screens (Binance USDT perpetuals, 7 bps a
 // side, real funding; choices made on 2020-04..2024, 2025-26 held out).
 struct Measured {
-    double yearlyPct = 182, sharpe = 1.61, maxDrawdownPct = -54;
+    double yearlyPct = 181, sharpe = 1.60, maxDrawdownPct = -54;
     double heldOutYearlyPct = 124, heldOutSharpe = 1.35;
     double worstDayPct = -63;  // 13 Mar 2020
     // A $200 account since 2022: dollars a day at first, how often $2 or more was made.
-    double usd200PerDay = 0.63, usd200WorstDay = -49, usd200WorstMonth = -75, usd200AfterYear = 342;
+    double usd200PerDay = 0.63, usd200WorstDay = -49, usd200WorstMonth = -75, usd200AfterYear = 337;
     int usd200DaysOver2Pct = 38, usd200MonthsOver2Pct = 54;
 };
 inline constexpr Measured kMeasured{};

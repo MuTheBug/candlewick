@@ -340,6 +340,13 @@ json Engine::openTradeChart(const std::string& symbolIn) {
         tc.role = "Echo trader";
         tc.name = "echobot trend book";
         tc.tfIndex = 10;
+        for (const auto& h : echoSt->holdings) {
+            if (h.symbol != symbol || h.qty == 0) continue;
+            const double mark = h.mark > 0 ? h.mark : h.entry;
+            tc.summary = std::string(h.qty > 0 ? "Long" : "Short") + " " + fmt(std::fabs(h.qty * mark), 2) + " USDT of its " +
+                         fmt(echoSt->value, 2) + " (target " + fmt(std::fabs(h.target * echoSt->value), 2) +
+                         "); it rebalances on each daily close, at 00:05 UTC.";
+        }
         static const ChartType candleStyles[] = {ChartType::Candles, ChartType::HollowCandles, ChartType::Bars,
                                                  ChartType::Line, ChartType::StepLine, ChartType::Area, ChartType::Baseline};
         if (std::find(std::begin(candleStyles), std::end(candleStyles), ch.type) == std::end(candleStyles)) ch.type = ChartType::Candles;

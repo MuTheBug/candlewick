@@ -31,7 +31,8 @@ object Background {
      */
     fun wanted(context: Context) = Vps.active(context) || File(context.filesDir, "data/candlewick/keep_running.json").exists() ||
         File(context.filesDir, "data/candlewick/odds_keep_running.json").exists() ||
-        File(context.filesDir, "data/candlewick/gainers_keep_running.json").exists()
+        File(context.filesDir, "data/candlewick/gainers_keep_running.json").exists() ||
+        File(context.filesDir, "data/candlewick/echo_keep_running.json").exists()
 
     fun ignoringBatteryOptimizations(context: Context): Boolean =
         (context.getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(context.packageName)

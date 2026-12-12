@@ -45,7 +45,9 @@ object VpsSetup {
         val oddsMoves = !ServerVersion.older(serverVersion, ServerVersion.MOVE_ODDS)
         // A server older than 0.12.0 has no Gainers trader: it stops here the same way.
         val gainersMoves = !ServerVersion.older(serverVersion, ServerVersion.GAINERS)
-        val export = Repo.call("exportSetup", "odds" to oddsMoves, "gainers" to gainersMoves)
+        // A server older than 0.14.0 has no Echo trader: it stops here too, and its positions stay open.
+        val echoMoves = !ServerVersion.older(serverVersion, ServerVersion.ECHO)
+        val export = Repo.call("exportSetup", "odds" to oddsMoves, "gainers" to gainersMoves, "echo" to echoMoves)
         if (export.has("error")) return@withContext "This phone could not pack its setup: ${export.optString("error")}"
         val body = JSONObject().put("files", export.getJSONObject("files")).put("replace", replace)
         val r = RemoteClient(cfg).post("/v1/import", body.toString(), timeoutSec = 120)
@@ -56,7 +58,8 @@ object VpsSetup {
             // What was trading here before the move (an older engine says only "trading": the Auto Trader).
             val auto = if (export.has("autoTrading")) export.optBoolean("autoTrading") else export.optBoolean("trading")
             Repo.call("resumeTrading", "env" to export.optInt("env"), "scanPairs" to export.optBoolean("scanPairs", true),
-                "auto" to auto, "odds" to export.optBoolean("oddsTrading"), "gainers" to export.optBoolean("gainersTrading"))
+                "auto" to auto, "odds" to export.optBoolean("oddsTrading"), "gainers" to export.optBoolean("gainersTrading"),
+                "echo" to export.optBoolean("echoTrading"))
             return "$error. Trading carries on on this phone."
         }
         // The request never left the phone, or the server said no: trading goes on here as before.
@@ -91,7 +94,7 @@ object VpsSetup {
             }
         }
         // What was not trading on the server does not start here either.
-        for (k in listOf("keep_running.json", "odds_keep_running.json", "gainers_keep_running.json"))
+        for (k in listOf("keep_running.json", "odds_keep_running.json", "gainers_keep_running.json", "echo_keep_running.json"))
             if (!files.has("data/candlewick/$k")) File(root, "data/candlewick/$k").delete()
         ""
     }

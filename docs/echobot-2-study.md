@@ -4,7 +4,9 @@
 sleeve, under three sleeves that didn't hold up. It also found bot rules that made the
 result depend on which day it started. echobot 2.0 is a rewrite around what worked. The
 code is in [`echobot/`](../echobot/); the full research log is
-[`echobot/research/STRATEGY.md`](../echobot/research/STRATEGY.md).
+[`echobot/research/STRATEGY.md`](../echobot/research/STRATEGY.md). Candlewick runs the same
+strategy as its **Echo trader** (a C++ port that matches the Python code to 1e-12), on a budget
+of its own: 200 USDT by default.
 
 ![echobot 2.0 at its default grows 589x from the first trade in February 2020 to November 2026, 2.0 at 40% target volatility 47x, and 1.1.1 on its luckier schedule 77x; 2.0 lost 63% on 13 March 2020](echobot-2-equity.png)
 
@@ -46,6 +48,12 @@ is CAGR / Sharpe / worst drawdown.
 | 2.0 at 40% vol | 85% / 1.59 / −33% | 94% / 1.68 / −33% | 65% / 1.35 / −29% | 65% / 1.34 / −33% |
 | 1.1.1, luckier schedule | 92% / 1.45 / −41% | 86% / 1.41 / −41% | 108% / 1.54 / −36% | 40% / 0.92 / −41% |
 | 1.1.1, split over both schedules | 76% / 1.43 / −42% | 74% / 1.42 / −42% | 81% / 1.45 / −31% | 26% / 0.78 / −42% |
+
+echobot 2.0.2 fixed one bug in the sizing: a delisted coin whose price froze could get a
+huge weight, because pandas' rolling std leaves a 3e-9 residue instead of zero. With the
+fix the default made 181% / 1.60 / −54% from April 2020, 208% / 1.70 / −53% on 2020-2024
+and the same 124% / 1.35 / −54% on the held-out 2025-2026. Only 2022 changed (+83%
+instead of +90%). The rows above were measured before the fix.
 
 - **By year** (default): 2020 +46%, 2021 +641%, 2022 +90%, 2023 +118%, 2024 +181%,
   2025 +36%, 2026 +242% (to 30 November).

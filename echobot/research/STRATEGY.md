@@ -130,7 +130,13 @@ targets as full history, within 0.002. Results (CAGR / Sharpe / worst drawdown):
 | **80% (default)** | **182% / 1.61 / −54%** | 210% / 1.71 / −53% | 124% / 1.35 / −54% | 125% / 1.36 / −54% |
 | 100% | 212% / 1.59 / −63% | 244% / 1.68 / −63% | 144% / 1.37 / −62% | 133% / 1.32 / −63% |
 
-Default by year: 2020 +46% (from 29 Feb), 2021 +641%, 2022 +90%, 2023 +118%, 2024 +181%,
+**2.0.2:** a frozen price (a delisted coin) no longer gets a huge inverse-vol weight from
+a rounding residue in pandas' rolling std. With that fix the default made 181% / 1.60 / −54%
+over Apr 2020-Nov 2026, 208% / 1.70 / −53% on 2020-04..2024, the same 124% / 1.35 / −54%
+on 2025-2026, and 124% / 1.35 / −54% on 2022-2026; 2022 became +83%. The other rows were
+measured before the fix.
+
+Default by year (before the 2.0.2 fix): 2020 +46% (from 29 Feb), 2021 +641%, 2022 +90%, 2023 +118%, 2024 +181%,
 2025 +36%, 2026 +242% (to 30 Nov). Since 2022, the median month was +9.3%, 35 of 59
 months were up, and the worst month was −31%. Turnover is 0.50 of equity a day; costs
 are 12.7%/yr and funding paid is 10.4%/yr, both already in the numbers.
@@ -187,6 +193,7 @@ of start days since 2022 where the account made at least $2 over that span
 |---|---|---|---|---|---|---|---|
 | 80%, all coins | $0.63 | 38% | 47% | 55% | 68% | 94% | $380 |
 | **80%, BTC skipped (what $200 gets)** | **$0.59** | 38% | 47% | 54% | 66% | 91% | $342 |
+| 80%, BTC skipped, with the 2.0.2 fix | $0.58 | 38% | 46% | 54% | 66% | 91% | $337 |
 | 80%, BTC/ETH/SOL/BNB skipped (stress) | $0.47 | 38% | 46% | 53% | 63% | 81% | $320 |
 | 60%, BTC skipped | $0.44 | 35% | 46% | 54% | 67% | 91% | $316 |
 | 100%, BTC skipped | $0.69 | 40% | 47% | 53% | 65% | 90% | $360 |

@@ -438,11 +438,17 @@ data class ServerSummary(
     val gainersKeepRunning: Boolean = false,
     val gainersOpen: Int = 0,
     val gainersTaking: Boolean = true,
+    // The Echo trader (server 0.14.0 and later).
+    val echoRunning: Boolean = false,
+    val echoKeepRunning: Boolean = false,
+    val echoOpen: Int = 0,
+    val echoValue: Double = 0.0,
     // The risk setup (server 0.10.0 and later): on, and its mode's name.
     val riskOn: Boolean = false,
     val riskMode: String = "",
 ) {
-    val trading get() = autoRunning || runnerRunning || keepRunning || oddsRunning || oddsKeepRunning || gainersRunning || gainersKeepRunning
+    val trading get() = autoRunning || runnerRunning || keepRunning || oddsRunning || oddsKeepRunning || gainersRunning || gainersKeepRunning ||
+        echoRunning || echoKeepRunning
 
     fun line(): String {
         val what = when {
@@ -457,13 +463,18 @@ data class ServerSummary(
             gainersRunning -> "Gainers trader on ${env.short} · $gainersOpen trade${if (gainersOpen == 1) "" else "s"} open" +
                 if (gainersTaking) "" else " · no new trades"
             gainersKeepRunning -> "Gainers trader on ${env.short} (starting)"
+            echoRunning -> "Echo trader on ${env.short} · $echoOpen position${if (echoOpen == 1) "" else "s"}" +
+                if (echoValue > 0) " · its money ${echoValue.price(2)}" else ""
+            echoKeepRunning -> "Echo trader on ${env.short} (starting)"
             else -> "Not trading"
         }
         // The Odds and Gainers traders beside the Auto Trader, a strategy or each other.
         val odds = if (oddsRunning && (autoRunning || runnerRunning)) " · Odds trader $oddsOpen open" else ""
         val gainers = if (gainersRunning && (autoRunning || runnerRunning || keepRunning || oddsRunning || oddsKeepRunning))
             " · Gainers trader $gainersOpen open" else ""
-        return what + odds + gainers + (if (trading && equity > 0) " · equity ${equity.price(2)}" else "") +
+        val echo = if (echoRunning && (autoRunning || runnerRunning || keepRunning || oddsRunning || oddsKeepRunning || gainersRunning ||
+                gainersKeepRunning)) " · Echo trader $echoOpen open" else ""
+        return what + odds + gainers + echo + (if (trading && equity > 0) " · equity ${equity.price(2)}" else "") +
             (if (positions > 0) " · $positions open" else "") +
             (if (riskOn && riskMode.isNotEmpty()) " · risk: $riskMode" else "")
     }
@@ -475,6 +486,7 @@ data class ServerSummary(
             val runner = s.optJSONObject("runner") ?: JSONObject()
             val odds = s.optJSONObject("odds") ?: JSONObject()
             val gainers = s.optJSONObject("gainers") ?: JSONObject()
+            val echo = s.optJSONObject("echo") ?: JSONObject()
             val risk = s.optJSONObject("riskSetup") ?: JSONObject()
             return ServerSummary(
                 env = TradeEnv.of(s.optInt("env")),
@@ -496,6 +508,10 @@ data class ServerSummary(
                 gainersKeepRunning = gainers.optBoolean("keepRunning"),
                 gainersOpen = gainers.optInt("open"),
                 gainersTaking = gainers.optBoolean("taking", true),
+                echoRunning = echo.optBoolean("running"),
+                echoKeepRunning = echo.optBoolean("keepRunning"),
+                echoOpen = echo.optInt("open"),
+                echoValue = echo.optDouble("value", 0.0),
                 riskOn = risk.optBoolean("on"),
                 riskMode = risk.optString("mode"),
             )

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CandlestickChart
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Percent
 import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Science
@@ -40,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.Color
 import com.candlewick.app.core.Repo
 import com.candlewick.app.core.ServerVersion
@@ -49,6 +51,7 @@ import com.candlewick.app.core.rememberSavedIndex
 import com.candlewick.app.ui.ai.AiSheet
 import com.candlewick.app.ui.ai.AiTradeSheet
 import com.candlewick.app.ui.auto.AutoScreen
+import com.candlewick.app.ui.auto.EchoScreen
 import com.candlewick.app.ui.auto.GainersScreen
 import com.candlewick.app.ui.auto.OddsScreen
 import com.candlewick.app.ui.chart.ChartScreen
@@ -59,7 +62,7 @@ import com.candlewick.app.ui.theme.Palette
 import com.candlewick.app.ui.trade.OrderSheet
 import com.candlewick.app.ui.trade.TradeScreen
 
-enum class Tab(val label: String) { Markets("Markets"), Chart("Chart"), Trade("Trade"), Lab("Lab"), Auto("Auto"), Odds("Odds"), Gainers("Gainers") }
+enum class Tab(val label: String) { Markets("Markets"), Chart("Chart"), Trade("Trade"), Lab("Lab"), Auto("Auto"), Odds("Odds"), Gainers("Gainers"), Echo("Echo") }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -97,6 +100,16 @@ fun AppRoot(initialTab: Tab? = null, beforeTrading: (start: () -> Unit) -> Unit 
         }
     }
 
+    // The chart as the trader that holds it trades it: its timeframe, bars and strategy.
+    val openTradeChart: (String) -> Unit = { sym ->
+        val old = Repo.remote && ServerVersion.older(remoteStatus.version, ServerVersion.RISK_SETUP)
+        if (old) Repo.send("setSeries", "cat" to 1, "symbol" to sym) { tab = Tab.Chart }
+        else Repo.send("openTradeChart", "symbol" to sym, reloadSettings = true) { r ->
+            if (r.has("error")) Repo.send("setSeries", "cat" to 1, "symbol" to sym)
+            tab = Tab.Chart
+        }
+    }
+
     Box(Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = Palette.Bg,
@@ -118,14 +131,18 @@ fun AppRoot(initialTab: Tab? = null, beforeTrading: (start: () -> Unit) -> Unit 
                                     Tab.Auto -> Icons.Rounded.SmartToy
                                     Tab.Odds -> Icons.Rounded.Percent
                                     Tab.Gainers -> Icons.Rounded.RocketLaunch
+                                    Tab.Echo -> Icons.Rounded.GraphicEq
                                 }
-                                val dot = (t == Tab.Auto && state.autoRunning) || (t == Tab.Odds && state.oddsRunning) || (t == Tab.Gainers && state.gainersRunning) || (t == Tab.Lab && (state.runnerRunning || state.labBusy)) ||
+                                val dot = (t == Tab.Auto && state.autoRunning) || (t == Tab.Odds && state.oddsRunning) || (t == Tab.Gainers && state.gainersRunning) ||
+                                    (t == Tab.Echo && state.echoRunning) || (t == Tab.Lab && (state.runnerRunning || state.labBusy)) ||
                                     (t == Tab.Trade && state.positions.isNotEmpty())
                                 BadgedBox(badge = { if (dot) Badge(containerColor = if (t == Tab.Trade) Palette.Accent else Palette.Up) }) {
                                     Icon(icon, t.label)
                                 }
                             },
-                            label = { Text(t.label, maxLines = 1, softWrap = false) },
+                            // Eight tabs: a smaller label keeps "Markets" whole on a phone.
+                            label = { Text(t.label, maxLines = 1, softWrap = false,
+                                style = androidx.compose.material3.MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp)) },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = Palette.Accent, selectedTextColor = Palette.Accent,
                                 indicatorColor = Palette.Accent.copy(alpha = 0.14f),
@@ -145,20 +162,13 @@ fun AppRoot(initialTab: Tab? = null, beforeTrading: (start: () -> Unit) -> Unit 
                     Tab.Chart -> ChartScreen(state, onPickSymbol = { symbolPicker = true }, onOpenSettings = { settings = true },
                         onTrade = { order = it }, onOpenAi = { ai = true }, onOpenPosition = { tab = Tab.Trade },
                         onAutoTrade = { chartTrade = true }, full = full, onFull = { fullChart = it })
-                    Tab.Trade -> TradeScreen(state, onOpenSettings = { settings = true }, onOpenChart = { sym ->
-                        // The chart as the trader that holds it trades it: its timeframe, bars and strategy.
-                        val old = Repo.remote && ServerVersion.older(remoteStatus.version, ServerVersion.RISK_SETUP)
-                        if (old) Repo.send("setSeries", "cat" to 1, "symbol" to sym) { tab = Tab.Chart }
-                        else Repo.send("openTradeChart", "symbol" to sym, reloadSettings = true) { r ->
-                            if (r.has("error")) Repo.send("setSeries", "cat" to 1, "symbol" to sym)
-                            tab = Tab.Chart
-                        }
-                    })
+                    Tab.Trade -> TradeScreen(state, onOpenSettings = { settings = true }, onOpenChart = openTradeChart)
                     Tab.Lab -> LabScreen(state, onShowChart = { tab = Tab.Chart }, beforeTrading = beforeTrading,
                         onOpenAuto = { tab = Tab.Auto })
                     Tab.Auto -> AutoScreen(state, onStart = { beforeTrading { Repo.send("autoStart") } }, beforeTrading = beforeTrading)
                     Tab.Odds -> OddsScreen(state, beforeTrading = beforeTrading)
                     Tab.Gainers -> GainersScreen(state, beforeTrading = beforeTrading)
+                    Tab.Echo -> EchoScreen(state, beforeTrading = beforeTrading, onOpenChart = openTradeChart)
                 }
             }
         }

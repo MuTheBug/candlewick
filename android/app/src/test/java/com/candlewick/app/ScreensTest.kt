@@ -1027,6 +1027,115 @@ class ScreensTest {
     }
 
     @Test
+    fun a41_echo_trader() {
+        // The test server's coins trade 50M a day on daily bars, ADA 12M (under the 20M line). On $200 the smallest
+        // order of BTC ($97), ETH ($36) and SOL ($21) is above 10% of the money, so those are skipped.
+        val coarse = setOf("BTCUSDT", "ETHUSDT", "SOLUSDT")
+        var held = emptyList<String>()
+        try {
+            assertEquals(true, call("echoPreview", "echoBudget" to 200.0).optBoolean("ok"))
+            assertTrue(waitFor(300_000) { call("echoStatus").optJSONObject("preview")?.let { it.has("finishedAt") && !it.optBoolean("busy") } == true })
+            val pv = call("echoStatus").getJSONObject("preview")
+            val picks = pv.optJSONArray("rows").objects()
+            println("echo preview: universe ${pv.optInt("universe")} eligible ${pv.optInt("eligible")} gross ${pv.optDouble("gross")} " +
+                "scale ${pv.optDouble("scale")} skipped ${pv.optJSONArray("skipped").strings()} error '${pv.optString("error")}' · " +
+                picks.joinToString(" | ") { "${it.optString("symbol")} ${it.optDouble("weight")} ${it.optDouble("usdt")}" })
+            assertTrue(pv.optString("error"), pv.optString("error").isEmpty())
+            assertEquals(12, pv.optInt("universe"))
+            // 11 coins pass the volume line; BTC, ETH and SOL are too coarse for $200 and left out.
+            assertEquals(setOf("BTC", "ETH", "SOL"), pv.optJSONArray("skipped").strings().toSet())
+            assertEquals(8, pv.optInt("eligible"))
+            assertEquals(200.0, pv.optDouble("money"), 1e-6)
+            assertTrue(picks.isNotEmpty() && picks.size <= 8)
+            assertTrue(picks.none { it.optString("symbol") in coarse || it.optString("symbol") == "ADAUSDT" })
+            assertTrue(pv.optDouble("gross") <= 3.0 + 1e-9)
+            runBlocking { Repo.loadSettings() }
+            show(Tab.Echo)
+            settle(3000)
+            compose.onAllNodesWithText("Start the Echo trader").onFirst().assertExists()
+            compose.onAllNodesWithText("Echo").onFirst().assertExists()  // its tab
+            compose.onNode(hasScrollAction()).performScrollToKey("ePreviewTitle")
+            settle(1500)
+            compose.onAllNodesWithText("nothing was traded", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("3 skipped", substring = true).onFirst().assertExists()
+            compose.onRoot().captureRoboImage("screens/51_echo_picks.png")
+
+            // The trader: it rebalances as it starts, with market orders on paper.
+            assertEquals(true, call("echoStart", "echoBudget" to 200.0).optBoolean("ok"))
+            assertTrue(waitFor(300_000) {
+                val o = call("echoStatus")
+                o.optBoolean("running") && (o.optJSONObject("status")?.optDouble("lastRebalance", 0.0) ?: 0.0) > 0 &&
+                    o.optJSONArray("holdings").objects().any { it.optDouble("qty") != 0.0 }
+            })
+            val e = call("echoStatus")
+            val st = e.getJSONObject("status")
+            val hs = e.optJSONArray("holdings").objects().filter { it.optDouble("qty") != 0.0 }
+            println("echo trader: value ${st.optDouble("value")} cash ${st.optDouble("cash")} fees ${st.optDouble("feesPaid")} · " +
+                hs.joinToString(" | ") { "${it.optString("symbol")} ${it.optDouble("qty")} ${it.optDouble("usdt")} / ${it.optDouble("targetUsdt")}" } +
+                " · " + st.optJSONArray("log").strings().take(12).joinToString(" | "))
+            held = hs.map { it.optString("symbol") }
+            assertTrue(held.none { it in coarse })
+            assertTrue(held.size <= 8)
+            assertEquals(200.0, st.optDouble("value"), 2.0)  // its money, less fees and the spread
+            assertTrue(st.optDouble("feesPaid") > 0)
+            assertEquals(200.0, st.optDouble("budget"), 1e-9)
+            assertTrue(st.optDouble("nextRebalance") > System.currentTimeMillis() / 1000.0)
+            assertEquals(true, call("state").optJSONObject("echo")?.optBoolean("running"))
+            assertTrue(waitFor(20_000) { runBlocking { Repo.refreshState() }; Repo.state.value.echoRunning && Repo.state.value.positions.any { it.symbol == held.first() } })
+            assertEquals(held.size, Repo.state.value.echoOpen)
+            compose.onNode(hasScrollAction()).performScrollToKey("eStatus")
+            settle(3000)
+            compose.onAllNodesWithText("RUNNING").onFirst().assertExists()
+            compose.onAllNodesWithText("Its money").onFirst().assertExists()
+            compose.onAllNodesWithText("Stop and close its positions").onFirst().assertExists()
+            compose.onRoot().captureRoboImage("screens/52_echo_trader.png")
+            compose.onNode(hasScrollAction()).performScrollToKey("eHoldings")
+            settle(1500)
+            compose.onAllNodesWithText(held.first()).onFirst().assertExists()
+            compose.onRoot().captureRoboImage("screens/53_echo_positions.png")
+            // What the replay showed, with the held-out years and the worst days.
+            compose.onNode(hasScrollAction()).performScrollToKey("eMeasured")
+            settle(1000)
+            compose.onAllNodesWithText("What the replay showed").onFirst().performClick()
+            settle(1500)
+            compose.onAllNodesWithText("Held out while building (2025-2026)").onFirst().assertExists()
+            compose.onAllNodesWithText("Making \$2 every day", substring = true).onFirst().assertExists()
+            compose.onRoot().captureRoboImage("screens/54_echo_record.png")
+
+            // A position opens on daily candles as the Echo trader's.
+            val tc = call("openTradeChart", "symbol" to held.first())
+            assertEquals(tc.toString(), true, tc.optBoolean("ok"))
+            show(Tab.Chart)
+            assertTrue(waitUi(30_000) { Repo.chart.value?.let { it.symbol == held.first() && it.strategy?.role == "Echo trader" } == true })
+            settle(4000)
+            println("echo chart tf: ${Repo.chart.value?.tf}")
+            assertEquals("1D", Repo.chart.value?.tf)
+            compose.onAllNodesWithText("ECHO TRADER").onFirst().assertExists()
+            compose.onRoot().captureRoboImage("screens/55_echo_chart.png")
+
+            // Stop and close: it closes what it holds, then stops by itself.
+            assertEquals(true, call("echoStop").optBoolean("ok"))
+            assertTrue(waitFor(120_000) {
+                val o = call("echoStatus")
+                !o.optBoolean("running") && o.optJSONArray("holdings").objects().none { it.optDouble("qty") != 0.0 }
+            })
+            assertTrue(waitFor(20_000) { call("state").optJSONArray("positions").objects().none { it.optString("symbol") in held } })
+            assertEquals(false, call("state").optJSONObject("echo")?.optBoolean("keepRunning"))
+        } finally {
+            if (call("echoStatus").optBoolean("running")) {
+                call("echoStop")
+                waitFor(120_000) { !call("echoStatus").optBoolean("running") }
+            }
+            call("echoPause")
+            call("closeTradeChart")
+            for (p in call("state").optJSONArray("positions").objects()) if (p.optString("symbol") in held)
+                call("close", "symbol" to p.optString("symbol"))
+            call("setChart", "type" to 0)
+            call("setSeries", "cat" to 1, "symbol" to "BTCUSDT", "tf" to 5)
+        }
+    }
+
+    @Test
     fun a36_paper_order_from_the_chart() {
         // On Paper, Buy on the chart opens the ticket; the order fills and the sheet closes, or says why not.
         call("env", "env" to com.candlewick.app.core.TradeEnv.Paper.ordinal)
@@ -1154,7 +1263,7 @@ class ScreensTest {
             // Only the paired key and token get in.
             val (good, err) = runBlocking { VpsSetup.check(cfg) }
             assertNotNull(err, good)
-            assertEquals("0.13.0", good!!.version)
+            assertEquals("0.14.0", good!!.version)
             val wrongPin = runBlocking { VpsSetup.check(cfg.copy(pin = "A".repeat(43))) }
             assertEquals(PinnedTrust.MISMATCH, wrongPin.second)
             val wrongToken = runBlocking { VpsSetup.check(cfg.copy(token = "B".repeat(43))) }

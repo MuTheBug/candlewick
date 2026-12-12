@@ -104,6 +104,9 @@ class BalanceHelpTest {
         // The far Odds target on 1h bars and longer came with 0.13.0.
         assertTrue(ServerVersion.older("0.12.0", ServerVersion.ODDS_TARGET))
         assertTrue(!ServerVersion.older("0.13.0", ServerVersion.ODDS_TARGET))
+        // The Echo trader came with 0.14.0.
+        assertTrue(ServerVersion.older("0.13.0", ServerVersion.ECHO))
+        assertTrue(!ServerVersion.older("0.14.0", ServerVersion.ECHO))
     }
 
     @Test
@@ -120,6 +123,13 @@ class BalanceHelpTest {
         assertTrue(alone.line(), alone.line().startsWith("Gainers trader on PAPER · 2 trades open"))
         val both = com.candlewick.app.core.ServerSummary(oddsRunning = true, oddsOpen = 1, gainersRunning = true, gainersOpen = 1)
         assertTrue(both.line(), both.line().contains("Odds trader") && both.line().contains("Gainers trader 1 open"))
+        // The Echo trader too: alone with its money, beside another trader with its open positions.
+        val echo = com.candlewick.app.core.ServerSummary(echoRunning = true, echoOpen = 8, echoValue = 212.5)
+        assertTrue(echo.trading)
+        assertEquals("Echo trader on PAPER · 8 positions · its money 212.50", echo.line())
+        val echoBeside = com.candlewick.app.core.ServerSummary(gainersRunning = true, gainersOpen = 1, echoRunning = true, echoOpen = 7)
+        assertTrue(echoBeside.line(), echoBeside.line().startsWith("Gainers trader") && echoBeside.line().contains("Echo trader 7 open"))
+        assertTrue(com.candlewick.app.core.ServerSummary(echoKeepRunning = true).trading)
     }
 
     @Test

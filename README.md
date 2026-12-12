@@ -412,6 +412,33 @@ same engine and a touch interface: see [android/README.md](android/README.md).
   settings. A later check: those numbers count every setup, crash days with dozens at once
   included; taken in time order with at most 3 trades open it made +0.23% a trade on 2024-2026,
   with 5, -0.27%: both within noise of zero.
+- **Echo trader** (since 0.14.0; its own tab on Android, a panel in the Auto Trader window, its own
+  state file `echo_state_<env>.json`): echobot 2.0's trend book (below) built into the app, with a
+  budget of its own, **200 USDT by default**. Once a day at 00:05 UTC, and as it starts, it reads the
+  daily closes of every Bybit USDT perpetual (crypto only: stock, gold and other TradFi perpetuals
+  are left out) and keeps the coins with 60 days of history that trade at least 20M USDT a day.
+  A coin's trend strength is the average of tanh(2.5 × its 7-, 14-, 28- and 56-day moves, each in
+  units of its own volatility); weights are strength × inverse volatility, smoothed over 3, 5 and
+  8 days, and the 8 strongest are held, long or short. The whole book is scaled to 80% yearly
+  volatility, with at most 3× its money in positions. Coins whose smallest order is over 10% of its
+  money are skipped and the next ones held (on 200 USDT that is BTC, and usually ETH and SOL).
+  Orders are market orders, reductions first; a position is left alone while it is within 10% (or
+  5 USDT) of its target. It keeps its own books: its money is its budget plus what its trades made,
+  less fees and funding, so it does not touch the rest of your account. It leaves coins that
+  another trader or you hold alone, and none of the other traders take a coin it holds. There are
+  no stops. **Stop and close** closes its positions and stops; **Pause** stops and leaves them
+  open; **Today's picks** shows what it would hold now without trading; a position opens on daily
+  candles. The C++ strategy matches echobot's Python code to 1e-12 on four real windows. What the
+  replay of echobot's own code showed (678 Binance perpetuals, delisted ones included, 7 bps a
+  side, real funding): **181% a year from April 2020 to November 2026, Sharpe 1.60, worst fall
+  −54% from a high** (−75% counting March 2020, and one day there lost 63%). 2025-2026 was held
+  out while it was built: 124% a year, Sharpe 1.35, worst fall −54%; 2025 alone made 36%. A 200
+  USDT account since 2022 made **about $0.63 a day on average**, $2 or more on 38% of days, and
+  lost $2 or more on 37%; its worst day lost $49 and its worst month $75, and a median year ended
+  near $337. Making $2 every day from $200 is not something it, or any setting tested, did: the
+  settings that averaged $2 a day wiped the account out. Bybit has less volume than Binance, so
+  fewer coins pass the volume line. In a terminal: `--auto --echo 200 --no-scan` runs only the
+  Echo trader (without `--no-scan` the Auto Trader scans pairs beside it; `--no-echo` turns it off).
 - **Multi-timeframe study** (no new indicator). Every indicator and chart reading of the app was
   read on 1h, 4h and daily bars of 678 perpetuals since 2020 and judged on what a trade earns after
   costs and funding, out of sample and with a few trades open at a time. Nothing held up better
@@ -525,8 +552,9 @@ The `android/` folder holds Candlewick for Android: charts (all fifteen chart ty
 the Odds, Compass and Tide charts, pulse candles, the Proof chart and equal-volume candles, in full
 screen and landscape if you like), Paper / Demo / Testnet / Live trading, the Strategy Lab and
 the Auto Trader, the Odds trader (many markets' Odds calls traded automatically, a set number
-at once, in a tab of its own) and the Gainers trader (buys the coins the Gainers radar finds likely
-to rise 10% in a day, in a tab of its own) running in the background, the risk setup's four modes, a tap on a
+at once, in a tab of its own), the Gainers trader (buys the coins the Gainers radar finds likely
+to rise 10% in a day, in a tab of its own) and the Echo trader (echobot's daily trend book on a
+budget of its own, 200 USDT by default, in a tab of its own) running in the background, the risk setup's four modes, a tap on a
 position to open its chart with its strategy, built on the same C++ engine as this app
 with a Kotlin + Jetpack Compose interface. It opens where you left off, also after the phone
 restarts: the tab, the sheet or ticket that was open, how far each screen was scrolled, your forms,
@@ -551,13 +579,15 @@ security and firewall notes, is in [server/README.md](server/README.md).
 ## echobot 2.0 (separate Python bot)
 
 `echobot/` is a standalone Python bot for Binance or Bybit USDT perpetuals, controlled
-from Telegram. It is not part of the app. It holds the 8 coins with the strongest
+from Telegram. The app does not need it: its strategy also runs inside Candlewick as the
+**Echo trader** (above). It holds the 8 coins with the strongest
 volatility-adjusted trend, long and short, rebalanced daily and scaled to a volatility
 target. It was rebuilt from echobot 1.1.1 after an independent backtest.
 
 In a replay of the bot's own code on 678 Binance perpetuals (delisted ones included,
-7 bps a side, real funding), it made 182% a year from April 2020 to November 2026, with a
-Sharpe of 1.61 and a worst drawdown of −54%. 2025-2026 was held out during design and
+7 bps a side, real funding), it made 181% a year from April 2020 to November 2026, with a
+Sharpe of 1.60 and a worst drawdown of −54% (echobot 2.0.2, which fixed a sizing bug on
+delisted coins; 2.0.1 measured 182% and 1.61). 2025-2026 was held out during design and
 made 124% a year with a Sharpe of 1.35. One day in March 2020 lost 63%. Leveraged
 futures can lose everything. On a $200 account it averaged about $0.60 a day at first,
 and made at least $2 in 54% of months and 91% of years.
@@ -707,6 +737,8 @@ alternative domain: `export CANDLEWICK_BYBIT_REST=https://api.bytick.com` and
 | `~/.local/share/candlewick/auto_state_<env>.json` | Auto Trader pairs, open trades, live records, pauses, high-water mark |
 | `~/.local/share/candlewick/odds_state_<env>.json` | The Odds trader's markets, open trades and records |
 | `~/.local/share/candlewick/gainers_state_<env>.json` | The Gainers trader's markets, open trades, records and waits |
+| `~/.local/share/candlewick/echo_state_<env>.json` | The Echo trader's money, positions, targets, fees, funding and log |
+| `~/.local/share/candlewick/echo_keep_running.json` | Present while the Echo trader should run (it resumes after a restart) |
 | `~/.local/share/candlewick/journal.jsonl` | Every autopilot decision and outcome |
 | `~/.local/share/candlewick/analyses.md` | Every Claude analysis and strategy (readable text) |
 | `~/.local/share/candlewick/claude_history.json` | Claude results reopened by the app |
@@ -725,6 +757,7 @@ src/
   ai/          Claude CLI runner, OpenAI-compatible client, prompts, autopilot, AI strategies
   backtest/    strategy rule format, backtest engine, built-in library, Strategy Lab, runner, scanner
   auto/        Auto Trader (multi-pair scanning and trading, used by the window and --auto),
+               the Odds and Gainers watches, the Echo trader (echobot's trend book),
                watchdog, drawdown guard and shadow trades
   notify/      optional Telegram alerts, and the alert feed the VPS server sends to phones
   engine/      the JSON command engine shared by the Android app and the VPS server
