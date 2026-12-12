@@ -1,5 +1,10 @@
 # echobot 1.1.1: an independent backtest
 
+> **Update:** echobot 2.0 is a rewrite based on this backtest. See [echobot-2-study.md](echobot-2-study.md).
+> It also found a 1.1.1 config bug: inline comments in `.env` turn `DRY_RUN` and `TESTNET` off, and the
+> example's `REBALANCE_EVERY_DAYS=2` actually runs every 3 days. The tables below use 2 days, as the
+> example intends; the every-3-days row is in the settings table further down.
+
 `echobot-1.1.1.tar.gz` (uploaded to `main`) is a Python bot for Binance or Bybit USDT perpetuals. Once
 every 2 days it rebalances a long/short book of up to 30 coins. The book is:
 

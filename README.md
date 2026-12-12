@@ -548,6 +548,22 @@ Setting it up takes three commands on the VPS (`sudo sh server/install.sh` build
 as a service and prints a pairing code). After that, pairing takes one paste in the app. The guide, with
 security and firewall notes, is in [server/README.md](server/README.md).
 
+## echobot 2.0 (separate Python bot)
+
+`echobot/` is a standalone Python bot for Binance or Bybit USDT perpetuals, controlled
+from Telegram. It is not part of the app. It holds the 8 coins with the strongest
+volatility-adjusted trend, long and short, rebalanced daily and scaled to a volatility
+target. It was rebuilt from echobot 1.1.1 after an independent backtest.
+
+In a replay of the bot's own code on 678 Binance perpetuals (delisted ones included,
+7 bps a side, real funding), it made 182% a year from April 2020 to November 2026, with a
+Sharpe of 1.61 and a worst drawdown of −54%. 2025-2026 was held out during design and
+made 124% a year with a Sharpe of 1.35. One day in March 2020 lost 63%. Leveraged
+futures can lose everything.
+
+The study: [docs/echobot-2-study.md](docs/echobot-2-study.md). Setup:
+[echobot/INSTALL.md](echobot/INSTALL.md).
+
 ## Building
 
 Requirements: a C++20 compiler (GCC 11+ or Clang 14+), `pkg-config`, **SDL3**, **libcurl**, **OpenSSL 3**,
