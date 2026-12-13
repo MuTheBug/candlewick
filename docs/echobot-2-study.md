@@ -109,6 +109,55 @@ instead. Replay at $200 with BTC skipped, from every start day since 2022:
 - **What gets you to $2 a day is the balance:** at the default's average of about 0.3% a day,
   that means roughly $650-700. At the replay's pace $200 grew to that in about 18 months.
 
+## Daily earnings and the profit lock (Candlewick 0.16.0)
+
+The question was whether the Echo trader can earn every day, and whether more of its profit can be
+kept. In the replay at $200 since 2022 it lost money on **half of all days**, half of all weeks
+and 4 months in 10, whatever the setting. No setting tested changes that, so it cannot be made to
+earn daily. Retuning the strategy for more profit was not tried again: every year of data has
+been looked at, so new settings would only fit the past.
+
+What can change is how much of the profit is kept. Candlewick's Echo trader has a **profit lock**
+(off by default). At each daily rebalance, before sizing, a share of its trading money above a
+mark is set aside and never traded again:
+
+- the mark starts at the budget;
+- **All** sets aside everything above it, so the book keeps trading the budget;
+- **Half** sets aside half of each new profit, and the mark rises by the half it keeps.
+
+On a real Bybit account it can also move what it sets aside to the Funding wallet, where no order
+can use it. The replay, with the bot's own rules, 7 bps a side and real funding:
+
+| from $200, 2022-01-01 to 2026-11-30 | end total | of it set aside | worst fall of the total |
+|---|---|---|---|
+| Off (everything keeps trading) | $10,711 | $0 | −54% |
+| Half of each new profit | $2,863 | $1,344 | −37% |
+| All profit above $200 | $1,047 | $850 | −25% |
+
+From 2024-01-01 the three ended at $2,569, $1,290 and $747, with worst falls of −54%, −39% and
+−27%.
+
+Over 477 one-year windows starting from 2022:
+
+| | median after a year | 1 year in 10 below | below $200 after a year | median set aside |
+|---|---|---|---|---|
+| Off | $378 | $225 | 6.3% | $0 |
+| Half | $361 | $240 | 5.0% | $119 |
+| All | $345 | $249 | 2.9% | $191 |
+
+- Locking gives up most of the long-run growth, because compounding is where the big numbers
+  came from.
+- In return the money it set aside cannot be lost, and falls are shallower.
+- Profit was set aside on about 1 day in 20: after a losing day the book first has to climb back
+  above its mark.
+- With All, the replay averaged about $0.47 a day on $200, in uneven steps.
+
+At 4 bps a side instead of 7 (limit orders), the median year would be about $25 better on $200.
+That was not built: the paper simulator cannot test how limit orders fill, and a mistake there
+would trade real money.
+
+The scripts are `echobot/research/studies/lock_windows.py`, `lock_paths.py` and `lock_days.py`.
+
 ## A safety bug in 1.1.1, fixed in 2.0
 
 The 1.1.1 `.env` loader kept inline comments as part of each value. With the shipped

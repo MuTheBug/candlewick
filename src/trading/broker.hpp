@@ -109,6 +109,13 @@ public:
     virtual ActionResult setStops(const std::string& symbol, double stopLoss, double takeProfit,
                                   const Instrument& ins) = 0;
 
+    // Moves USDT out of trading, to a wallet orders cannot use (Bybit's Funding wallet).
+    // Accounts without one say so and move nothing.
+    virtual ActionResult moveToFunding(double usdt) {
+        (void)usdt;
+        return {false, "", "this account has no Funding wallet"};
+    }
+
     // Price feed used by the paper simulator to fill orders and trigger stops.
     virtual void onPrice(const std::string& symbol, double price) { (void)symbol; (void)price; }
 

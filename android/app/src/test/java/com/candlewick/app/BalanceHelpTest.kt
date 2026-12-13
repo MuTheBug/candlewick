@@ -111,6 +111,9 @@ class BalanceHelpTest {
         assertEquals("0.15.0", ServerVersion.since(com.candlewick.app.core.ChartType.Forecast))
         assertTrue(ServerVersion.older("0.14.0", ServerVersion.since(com.candlewick.app.core.ChartType.Forecast)!!))
         assertTrue(!ServerVersion.older("0.15.0", ServerVersion.FORECAST))
+        // The Echo trader's profit lock came with 0.16.0.
+        assertTrue(ServerVersion.older("0.15.0", ServerVersion.ECHO_LOCK))
+        assertTrue(!ServerVersion.older("0.16.0", ServerVersion.ECHO_LOCK))
     }
 
     @Test

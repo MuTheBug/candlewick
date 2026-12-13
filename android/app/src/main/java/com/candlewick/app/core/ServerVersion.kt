@@ -37,6 +37,9 @@ object ServerVersion {
     /** The first server with the Forecast chart (structure, Wyckoff phases and a line 1 to 8 bars ahead). */
     const val FORECAST = "0.15.0"
 
+    /** The first server whose Echo trader can lock profit away (and move it to the Funding wallet). */
+    const val ECHO_LOCK = "0.16.0"
+
     val app: String get() = BuildConfig.VERSION_NAME
 
     /** Dotted versions compared number by number: 0.5.0 < 0.6.0 < 0.10.0; missing parts count as 0. */

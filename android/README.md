@@ -563,6 +563,23 @@ log. A new budget while it runs moves its money by the difference at once; the p
 the next rebalance. It keeps running in the background, or on your VPS (server 0.14.0 or later; an
 older server has no Echo trader, so the tab offers the update command).
 
+![The Lock profit panel on paper with All chosen: it keeps trading $200 and sets aside what it makes above that](docs/echo-lock.png)
+
+**Lock profit** (since 0.16.0; **Off** by default, **Half** or **All**) sets part of each new profit
+aside at the daily rebalance. Money set aside is never traded again, so a later fall cannot take it
+back.
+- **All** sets aside everything above the budget, so it keeps trading 200 USDT.
+- **Half** sets aside half of each new profit and lets the other half grow.
+- The panel shows what it has set aside, what it trades, and the last amount set aside and when.
+- On Live or Testnet, **Move it to the Funding wallet** also moves what it set aside out of Unified
+  Trading, where no order can use it. The API key needs the Account Transfer permission; if the
+  move fails, the money stays in the account, still never traded.
+- It does not make every day a winner: in the replay half of all days and 4 months in 10 lost.
+- From 200 USDT in 2022 to November 2026, Off ended at $10,711 after a −54% fall. Half ended at
+  $2,863 with $1,344 set aside (worst fall −37%). All ended at $1,047 with $850 set aside (worst
+  fall −25%).
+- A VPS server older than 0.16.0 has no profit lock, so the panel offers the update command.
+
 **What the replay showed** (tap it) is echobot's own code replayed on 678 Binance perpetuals,
 delisted ones included, with 7 bps a side and real funding: **181% a year from April 2020 to November
 2026, Sharpe 1.60, worst fall −54% from a high** (−75% counting March 2020, when one day lost 63%).

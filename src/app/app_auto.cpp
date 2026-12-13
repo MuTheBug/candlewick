@@ -1310,6 +1310,27 @@ void App::drawEchoTrader() {
     ImGui::SameLine();
     ImGui::TextDisabled("echobot's defaults: %s%% target volatility, %d coins, daily at 00:%02d UTC, up to %sx in positions, leverage %dx",
                         fmt(e.targetVol * 100, 0).c_str(), e.topN, e.rebalanceMinute, fmt(e.maxGross, 0).c_str(), e.leverage);
+    {
+        // Profit lock: new profit set aside at each daily rebalance and never traded again.
+        int lockIdx = e.lockShare >= 1 ? 2 : e.lockShare > 0 ? 1 : 0;
+        const char* lockNames[] = {"Off (it trades all it made)", "Half of each new profit", "All profit above its budget"};
+        ImGui::SetNextItemWidth(230);
+        if (ImGui::Combo("Lock profit", &lockIdx, lockNames, 3)) e.lockShare = lockIdx == 2 ? 1.0 : lockIdx == 1 ? 0.5 : 0.0;
+        if (e.lockShare > 0) {
+            ImGui::SameLine();
+            ImGui::Checkbox("Move it to the Funding wallet", &e.lockToFunding);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("On a real Bybit account (not Demo or Paper) what it sets aside also moves from Unified Trading to\n"
+                                  "the Funding wallet, where no order can use it. The API key needs the Account Transfer permission.");
+        }
+        ImGui::PushStyleColor(ImGuiCol_Text, theme::v4(theme::kTextDim));
+        ImGui::TextWrapped(
+            "Locking trades growth for safety; it does not make every day a winner: in the replay half of all days and 4 months in 10 lost. On "
+            "200 USDT from 2022 to November 2026, all its money kept trading grew to 10,711 USDT with a 54%% fall on the way; locking "
+            "half of each new profit ended at 2,863 (1,344 set aside, worst fall 37%%); locking all profit above 200 ended at 1,047 "
+            "(850 set aside, worst fall 25%%). Profit was set aside on about 1 day in 20.");
+        ImGui::PopStyleColor();
+    }
 
     // ---- Actions
     if (echoPreview_.busy()) {
@@ -1325,8 +1346,9 @@ void App::drawEchoTrader() {
         }
         ImGui::SameLine();
         if (running) {
-            if (st->settings.budget != e.budget) {
-                if (ImGui::Button("Apply the budget")) echo_->setSettings(e);
+            if (st->settings.budget != e.budget || st->settings.lockShare != e.lockShare ||
+                st->settings.lockToFunding != e.lockToFunding) {
+                if (ImGui::Button(st->settings.budget != e.budget ? "Apply the budget" : "Apply the profit lock")) echo_->setSettings(e);
                 ImGui::SameLine();
             }
             if (ImGui::Button("Rebalance now")) echo_->rebalanceNow();
@@ -1372,6 +1394,15 @@ void App::drawEchoTrader() {
                            fmt(st->value, 2).c_str(), pnl >= 0 ? "+" : "", fmt(pnl, 2).c_str(),
                            (budget > 0 ? (pnl >= 0 ? "+" : "") + fmt(pnl / budget * 100, 1) : std::string("0")).c_str(),
                            fmt(budget, 2).c_str());
+        if (st->locked > 0 || st->settings.lockShare > 0) {
+            ImGui::TextColored(theme::v4(theme::kUp), "Set aside %s USDT, never traded again%s; it trades %s USDT",
+                               fmt(st->locked, 2).c_str(),
+                               st->lockedOut > 0 ? (" (" + fmt(st->lockedOut, 2) + " moved to the Funding wallet)").c_str() : "",
+                               fmt(st->trading, 2).c_str());
+            if (st->lastLockAt > 0)
+                ImGui::TextDisabled("Last set aside %s USDT on %s; new profit counts above %s USDT", fmt(st->lastLocked, 2).c_str(),
+                                    fmtTime(st->lastLockAt, true).c_str(), fmt(st->lockMark > 0 ? st->lockMark : budget, 2).c_str());
+        }
         const double dd = st->highValue > 0 ? std::max(0.0, (st->highValue - st->value) / st->highValue * 100) : 0.0;
         ImGui::TextDisabled("High %s USDT, %s%% below it; fees about %s USDT%s", fmt(st->highValue, 2).c_str(), fmt(dd, 1).c_str(),
                             fmt(st->feesPaid, 2).c_str(),
@@ -1407,7 +1438,7 @@ void App::drawEchoTrader() {
                 const double mark = h.mark > 0 ? h.mark : h.entry;
                 ImGui::Text("%s", fmt(std::fabs(h.qty * mark), 2).c_str());
                 ImGui::TableNextColumn();
-                ImGui::Text("%s", fmt(std::fabs(h.target * st->value), 2).c_str());
+                ImGui::Text("%s", fmt(std::fabs(h.target * st->trading), 2).c_str());
                 ImGui::TableNextColumn();
                 ImGui::TextColored(theme::v4(h.upnl >= 0 ? theme::kUp : theme::kDown), "%s%s", h.upnl >= 0 ? "+" : "", fmt(h.upnl, 2).c_str());
                 ImGui::PopID();

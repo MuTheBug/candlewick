@@ -62,6 +62,7 @@ import com.candlewick.app.ui.components.Panel
 import com.candlewick.app.ui.components.Pill
 import com.candlewick.app.ui.components.SectionTitle
 import com.candlewick.app.ui.components.Stat
+import com.candlewick.app.ui.components.SwitchRow
 import com.candlewick.app.ui.lab.EquityChart
 import com.candlewick.app.ui.theme.Palette
 import kotlinx.coroutines.delay
@@ -116,6 +117,7 @@ fun EchoScreen(state: AppState, beforeTrading: (() -> Unit) -> Unit = { it() }, 
             return@LazyColumn
         }
         item(key = "eStatus") { EchoStatusPanel(e, state, beforeTrading) }
+        e?.let { cur -> item(key = "eLock") { EchoLockPanel(cur, state, serverVersion) } }
         item(key = "eMeasured") { EchoMeasuredPanel(e?.optJSONObject("measured")) }
         val st = e?.optJSONObject("status")
         val holdings = e?.optJSONArray("holdings").objects().sortedByDescending { abs(it.optDouble("usdt")) }
@@ -327,6 +329,62 @@ private fun EchoStatusPanel(e: JSONObject?, state: AppState, beforeTrading: (() 
     if (confirmClose) {
         ConfirmDialog("Close its positions?", "The Echo trader closes the $held positions it holds with market orders and stays off.",
             "Close them", { Repo.send("echoStop") }, { confirmClose = false }, color = Palette.Down)
+    }
+}
+
+/**
+ * Profit lock: at each daily rebalance new profit can be set aside, never to be traded again, so a
+ * later fall cannot take it back (and on a real Bybit account moved to the Funding wallet).
+ */
+@Composable
+private fun EchoLockPanel(e: JSONObject, state: AppState, serverVersion: String) {
+    val set = e.optJSONObject("settings")
+    val st = e.optJSONObject("status")
+    val share = set?.optDouble("lockShare", 0.0) ?: 0.0
+    val toFunding = set?.optBoolean("lockToFunding") == true
+    val budget = set?.optDouble("budget", 200.0) ?: 200.0
+    val oldServer = Repo.remote && ServerVersion.older(serverVersion, ServerVersion.ECHO_LOCK)
+    Panel(Modifier.testTag("echoLock")) {
+        Text("Lock profit", style = MaterialTheme.typography.titleMedium)
+        Text("At each daily rebalance it can set new profit aside and never trade it again, so a later fall cannot take it back. " +
+            "It does not make every day a winner: in the replay half of all days and 4 months in 10 lost money.",
+            color = Palette.Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+        if (oldServer) {
+            Text("Your VPS runs $serverVersion; the profit lock came with ${ServerVersion.ECHO_LOCK}.", color = Palette.Warn,
+                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+            com.candlewick.app.ui.settings.UpdateServer(serverVersion)
+            return@Panel
+        }
+        Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((label, v) in listOf("Off" to 0.0, "Half" to 0.5, "All" to 1.0))
+                Chip(label, abs(share - v) < 1e-9, { Repo.send("echoSettings", "echoLockShare" to v) }, Modifier.testTag("echoLock$label"))
+        }
+        Text(when {
+            share >= 1.0 -> "All profit above its budget is set aside: it keeps trading ${usd(budget)} and what it makes above that is kept."
+            share > 0 -> "Half of each new profit is set aside; the other half keeps trading and growing."
+            else -> "Off: everything it makes keeps trading (the most growth, and the deepest falls)."
+        }, color = Palette.Text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+        if (share > 0 && (state.env == TradeEnv.Live || state.env == TradeEnv.Testnet))
+            SwitchRow("Move it to the Funding wallet", toFunding, { Repo.send("echoSettings", "echoLockToFunding" to it) },
+                "Out of reach of any order. The API key needs the Account Transfer permission.", Modifier.testTag("echoLockFunding"))
+        val locked = st?.optDouble("locked", 0.0) ?: 0.0
+        if (st != null && (locked > 0 || share > 0)) {
+            Spacer(Modifier.height(10.dp))
+            Row {
+                Stat("Set aside", usd(locked), Modifier.weight(1f), color = if (locked > 0) Palette.Up else Palette.Text)
+                Stat("It trades", usd(st.optDouble("trading", st.optDouble("value"))), Modifier.weight(1f))
+                val at = st.optDouble("lastLockAt", 0.0)
+                Stat("Last", if (at > 0) "+${usd(st.optDouble("lastLocked"))} · ${at.time("dd MMM")}" else "-", Modifier.weight(1.2f))
+            }
+            val out = st.optDouble("lockedOut", 0.0)
+            if (out > 0) Text("${usd(out)} of it is in your Funding wallet.", color = Palette.Dim, style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 6.dp))
+            if (share > 0) Text("New profit counts above ${usd(st.optDouble("lockMark", budget))}.", color = Palette.Faint,
+                style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp))
+        }
+        Text("In the replay on ${usd(200.0)} from 2022 to November 2026: Off ended at \$10,711 after a 54% fall on the way; Half at " +
+            "\$2,863 with \$1,344 set aside (worst fall 37%); All at \$1,047 with \$850 set aside (worst fall 25%). Profit was set " +
+            "aside on about 1 day in 20.", color = Palette.Faint, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 8.dp))
     }
 }
 

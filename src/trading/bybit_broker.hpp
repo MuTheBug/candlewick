@@ -34,6 +34,9 @@ public:
     // Unified Trading account, which is the one that trades. Needs the key's
     // Account Transfer permission.
     ActionResult moveFundingToTrading();
+    // Moves `usdt` (whole cents) from Unified Trading to the Funding wallet, where orders
+    // cannot use it. Needs the key's Account Transfer permission; not on Bybit Demo.
+    ActionResult moveToFunding(double usdt) override;
 
 private:
     bool ensureLeverage(const std::string& symbol, int leverage, std::string* err);

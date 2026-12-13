@@ -5309,6 +5309,168 @@ TEST(echo_trader_trades_its_budget_on_paper) {
     }
 }
 
+// A paper broker with a Funding wallet, to check the Echo trader's books when it moves money out.
+struct FundingPaper : PaperBroker {
+    using PaperBroker::PaperBroker;
+    double moved = 0;
+    int calls = 0;
+    ActionResult moveToFunding(double usdt) override {
+        ++calls;
+        moved += usdt;
+        return {true, "t1", "moved"};
+    }
+};
+
+static bool logHas(const EchoStatus& st, const std::string& text) {
+    for (const auto& l : st.log)
+        if (l.find(text) != std::string::npos) return true;
+    return false;
+}
+
+TEST(echo_trader_locks_profit) {
+    const std::string path = EchoTrader::statePath(TradeEnv::Paper);
+    const echo::Panel p = echoSynthPanel();
+    const EchoMarketData d = echoMarket(p, "C13");
+    // The biggest position after the first rebalance, and market data with it 30% in its favour.
+    auto favour = [&](const EchoStatus& st, double move) {
+        EchoHolding big = st.holdings[0];
+        for (const auto& h : st.holdings)
+            if (std::fabs(h.qty * d.prices.at(h.symbol)) > std::fabs(big.qty * d.prices.at(big.symbol))) big = h;
+        EchoMarketData d2 = d;
+        d2.prices[big.symbol] *= big.qty > 0 ? 1 + move : 1 - move;
+        return std::make_pair(big, d2);
+    };
+    {
+        // All new profit: set aside at the next rebalance, so it trades 200 USDT again.
+        std::remove(path.c_str());
+        auto paper = std::make_shared<PaperBroker>("", 10000);
+        Config cfg;
+        cfg.echo.budget = 200;
+        cfg.echo.lockShare = 1;
+        EchoTrader et(paper, "http://127.0.0.1:9", cfg, std::make_shared<SymbolClaims>());
+        et.testLoad();
+        CHECK(std::fabs(et.status().lockMark - 200) < 1e-9);
+        CHECK(et.testRebalance(d));
+        EchoStatus st = et.status();
+        CHECK(st.locked == 0);  // fees only: nothing above 200 yet
+        CHECK(std::fabs(st.trading - st.value) < 1e-9);
+        auto [big, d2] = favour(st, 0.30);
+        paper->onPrice(big.symbol, d2.prices.at(big.symbol));
+        et.testSync();
+        const double before = et.status().trading;
+        CHECK(before > 220);
+        CHECK(et.testRebalance(d2));
+        st = et.status();
+        const double take = std::floor((before - 200) * 100 + 1e-9) / 100;
+        CHECK(std::fabs(st.locked - take) < 1e-9);
+        CHECK(std::fabs(st.lastLocked - take) < 1e-9 && st.lastLockAt > 0);
+        CHECK(std::fabs(st.lockMark - (before - take)) < 1e-9 && std::fabs(st.lockMark - 200) < 0.011);
+        CHECK(std::fabs(st.value - st.trading - st.locked) < 1e-9);  // its money = what it trades + what it set aside
+        CHECK(st.lockedOut == 0);
+        CHECK(st.trading < 200.011);
+        // Positions are sized on the 200 it trades, not on its whole money.
+        double gross = 0;
+        for (const auto& h : st.holdings) gross += std::fabs(h.qty * d2.prices.at(h.symbol));
+        CHECK(gross <= st.targets.gross * 200 * 1.12);
+        CHECK(logHas(st, "set aside " + fmt(take, 2) + " USDT of new profit (all of it above its mark 200.00 USDT)"));
+        // A loss after that comes out of what it trades; what it set aside stays.
+        const double locked = st.locked;
+        auto [big2, d3] = favour(st, -0.20);
+        paper->onPrice(big2.symbol, d3.prices.at(big2.symbol));
+        et.testSync();
+        CHECK(et.testRebalance(d3));
+        st = et.status();
+        CHECK(std::fabs(st.locked - locked) < 1e-12);
+        CHECK(st.trading < 200);
+        // On paper there is no Funding wallet: asked to move it, it keeps it in its books.
+        EchoSettings s2 = cfg.echo;
+        s2.lockToFunding = true;
+        et.testApplySettings(s2);
+        CHECK(logHas(et.status(), "profit lock on: at each rebalance all of its trading money above"));
+        CHECK(et.testRebalance(d3));
+        st = et.status();
+        CHECK(st.lockedOut == 0);
+        CHECK(logHas(st, "stays in this account, still never traded: this account has no Funding wallet"));
+        // Saved and read back; a new budget moves the mark by the change.
+        et.testSave();
+        auto saved = EchoTrader::savedStatus(TradeEnv::Paper, s2);
+        CHECK(saved && std::fabs(saved->locked - locked) < 1e-9 && std::fabs(saved->lockMark - st.lockMark) < 1e-9);
+        CHECK(saved && std::fabs(saved->trading - st.trading) < 1e-6 && std::fabs(saved->value - st.value) < 1e-6);
+        EchoSettings s3 = s2;
+        s3.budget = 300;
+        et.testApplySettings(s3);
+        CHECK(std::fabs(et.status().lockMark - (st.lockMark + 100)) < 1e-9);
+        CHECK(std::fabs(et.status().locked - locked) < 1e-12);
+    }
+    {
+        // Half of each new profit: the mark rises by the half it keeps.
+        std::remove(path.c_str());
+        auto paper = std::make_shared<PaperBroker>("", 10000);
+        Config cfg;
+        cfg.echo.budget = 200;
+        cfg.echo.lockShare = 0.5;
+        EchoTrader et(paper, "http://127.0.0.1:9", cfg, std::make_shared<SymbolClaims>());
+        et.testLoad();
+        CHECK(et.testRebalance(d));
+        auto [big, d2] = favour(et.status(), 0.30);
+        paper->onPrice(big.symbol, d2.prices.at(big.symbol));
+        et.testSync();
+        const double before = et.status().trading;
+        CHECK(et.testRebalance(d2));
+        const EchoStatus st = et.status();
+        const double take = std::floor((before - 200) * 0.5 * 100 + 1e-9) / 100;
+        CHECK(std::fabs(st.locked - take) < 1e-9);
+        CHECK(std::fabs(st.lockMark - (before - take)) < 1e-9);
+        CHECK(logHas(st, "(50% above its mark 200.00 USDT)"));
+    }
+    {
+        // Off (the default): nothing is set aside, as before.
+        std::remove(path.c_str());
+        auto paper = std::make_shared<PaperBroker>("", 10000);
+        Config cfg;
+        cfg.echo.budget = 200;
+        CHECK(cfg.echo.lockShare == 0 && !cfg.echo.lockToFunding);
+        EchoTrader et(paper, "http://127.0.0.1:9", cfg, std::make_shared<SymbolClaims>());
+        et.testLoad();
+        CHECK(et.testRebalance(d));
+        auto [big, d2] = favour(et.status(), 0.30);
+        paper->onPrice(big.symbol, d2.prices.at(big.symbol));
+        et.testSync();
+        CHECK(et.testRebalance(d2));
+        const EchoStatus st = et.status();
+        CHECK(st.locked == 0 && std::fabs(st.trading - st.value) < 1e-9 && st.trading > 220);
+    }
+    {
+        // With a Funding wallet: what it set aside leaves the account; its money and what it trades stay.
+        std::remove(path.c_str());
+        auto paper = std::make_shared<FundingPaper>("", 10000);
+        Config cfg;
+        cfg.echo.budget = 200;
+        cfg.echo.lockShare = 1;
+        cfg.echo.lockToFunding = true;
+        EchoTrader et(paper, "http://127.0.0.1:9", cfg, std::make_shared<SymbolClaims>());
+        et.testLoad();
+        CHECK(et.testRebalance(d));
+        CHECK(paper->calls == 0);  // nothing set aside yet
+        auto [big, d2] = favour(et.status(), 0.30);
+        paper->onPrice(big.symbol, d2.prices.at(big.symbol));
+        et.testSync();
+        CHECK(et.testRebalance(d2));
+        const EchoStatus st = et.status();
+        CHECK(paper->calls == 1);
+        CHECK(std::fabs(paper->moved - st.locked) < 0.011 && st.locked > 20);
+        CHECK(std::fabs(st.lockedOut - paper->moved) < 1e-9);
+        CHECK(std::fabs(st.value - st.trading - st.locked) < 1e-6);
+        CHECK(logHas(st, "to the Funding wallet (moved so far"));
+        // Read back from its saved state: the same split.
+        et.testSave();
+        auto saved = EchoTrader::savedStatus(TradeEnv::Paper, cfg.echo);
+        CHECK(saved && std::fabs(saved->lockedOut - st.lockedOut) < 1e-9 && std::fabs(saved->value - st.value) < 1e-6 &&
+              std::fabs(saved->trading - st.trading) < 1e-6);
+    }
+    std::remove(path.c_str());
+}
+
 int main() {
     // Never touch the user's real data or config (state files, journal, keys).
     char tmpl[] = "/tmp/cw_tests_XXXXXX";

@@ -35,3 +35,9 @@ Only `final.py` and `chk_strategy.py` print 2025-2026.
 | `daily2.py` | can more risk average $2/day from $200? | only at 10x, which wipes the account out |
 | `boot.py` | one-year bootstrap of the bot replay | odds of a −50% drawdown by target vol |
 | `chart.py` | the equity chart in the candlewick docs | |
+| `lock_windows.py` | $200: keep compounding, or lock profit away at each rebalance? (1-year windows since 2022) | locking all: median $345 vs $378, below $200 after a year 2.9% vs 6.3% |
+| `lock_paths.py` | the same, one path from 2022 and from 2024 to November 2026 | from 2022: $10,711 compounding, $2,863 locking half, $1,047 locking all |
+| `lock_days.py` | how often a day, week or month lost | half of all days and weeks, 4 months in 10, either way |
+
+`lock_*.py` run from anywhere as `python3 -I lock_windows.py REPO DATA` (the candlewick checkout
+and the daily data folder); they replay the bot with `../backtest_bot.py` and `../../bot/strategy.py`.

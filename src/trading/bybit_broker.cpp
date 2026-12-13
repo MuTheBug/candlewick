@@ -461,4 +461,25 @@ ActionResult BybitBroker::moveFundingToTrading() {
     return {true, str(r.result, "transferId"), "Moved " + std::string(amt) + " USDT to your trading account"};
 }
 
+ActionResult BybitBroker::moveToFunding(double usdt) {
+    if (env_ == TradeEnv::Demo) return {false, "", "Bybit Demo trading has no Funding wallet"};
+    const double cents = std::floor(usdt * 100 + 1e-6) / 100;
+    if (!(cents >= 0.01)) return {false, "", "nothing to move"};
+    char amt[32];
+    std::snprintf(amt, sizeof(amt), "%.2f", cents);
+    json body = {{"transferId", uuid4()}, {"coin", "USDT"}, {"amount", std::string(amt)},
+                 {"fromAccountType", "UNIFIED"}, {"toAccountType", "FUND"}};
+    auto r = rest_.privatePost("/v5/asset/transfer/inter-transfer", body);
+    if (!r.ok) {
+        std::string m = "the transfer failed (" + r.describe() + ")";
+        if (r.retCode == 10005 || r.retCode == 10003 || r.retCode == 10004)
+            m += "; the API key needs the Account Transfer permission";
+        return {false, "", m};
+    }
+    logTrade("[" + std::string(envLabel(env_)) + "] moved " + amt + " USDT from Unified Trading to Funding");
+    lastFundingCheck_ = -1e9;
+    refresh();
+    return {true, str(r.result, "transferId"), "Moved " + std::string(amt) + " USDT to your Funding wallet"};
+}
+
 }  // namespace cw

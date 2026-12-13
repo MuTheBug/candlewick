@@ -138,7 +138,9 @@ budget of its own, rebalanced at 00:05 UTC on the server while the phone is off,
 status line when it runs. It moves to the server with your setup; a server older than 0.14.0 has
 none, so the phone stops it on the way (its positions stay open) and the tab offers the update command. 0.15.0 brings
 the Forecast chart (candles, market structure, Wyckoff phases and a line 8 bars ahead); on an older
-server its tile in the chart-type menu offers the update command.
+server its tile in the chart-type menu offers the update command. 0.16.0 brings the Echo trader's
+profit lock (Off, Half or All on the Echo tab), which sets new profit aside at each daily rebalance
+and can move it to the Funding wallet. On an older server the panel offers the update command.
 
 `git pull` updates the branch your copy was cloned from. If the server's code came from
 another branch, fetch and switch to it first, for example

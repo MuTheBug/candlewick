@@ -1089,6 +1089,29 @@ class ScreensTest {
             compose.onAllNodesWithText("Its money").onFirst().assertExists()
             compose.onAllNodesWithText("Stop and close its positions").onFirst().assertExists()
             compose.onRoot().captureRoboImage("screens/52_echo_trader.png")
+            // Profit lock: off by default; "All" sets aside every profit above its 200 USDT budget from the next rebalance.
+            assertEquals(0.0, e.getJSONObject("settings").optDouble("lockShare", -1.0), 1e-12)
+            assertEquals(0.0, st.optDouble("locked", -1.0), 1e-12)
+            assertEquals(st.optDouble("value"), st.optDouble("trading"), 1e-6)
+            compose.onNode(hasScrollAction()).performScrollToKey("eLock")
+            settle(1000)
+            compose.onAllNodesWithText("Lock profit").onFirst().assertExists()
+            compose.onNodeWithTag("echoLockAll").performClick()
+            assertTrue(waitFor(20_000) { call("echoStatus").optJSONObject("settings")?.optDouble("lockShare") == 1.0 })
+            val lk = call("echoStatus")
+            assertEquals(200.0, lk.getJSONObject("status").optDouble("lockMark"), 1e-9)
+            // The running trader takes new settings within a second, and logs them.
+            assertTrue(waitFor(20_000) {
+                call("echoStatus").optJSONObject("status")?.optJSONArray("log").strings().any {
+                    it.contains("profit lock on: at each rebalance all of its trading money above 200.00 USDT is set aside")
+                }
+            })
+            settle(2500)
+            compose.onAllNodesWithText("All profit above its budget is set aside", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("Set aside").onFirst().assertExists()
+            compose.onAllNodesWithText("New profit counts above \$200", substring = true).onFirst().assertExists()
+            assertTrue(compose.onAllNodesWithText("Move it to the Funding wallet").fetchSemanticsNodes().isEmpty())  // not on Paper
+            compose.onRoot().captureRoboImage("screens/56_echo_lock.png")
             compose.onNode(hasScrollAction()).performScrollToKey("eHoldings")
             settle(1500)
             compose.onAllNodesWithText(held.first()).onFirst().assertExists()
@@ -1126,6 +1149,7 @@ class ScreensTest {
                 call("echoStop")
                 waitFor(120_000) { !call("echoStatus").optBoolean("running") }
             }
+            call("echoSettings", "echoLockShare" to 0.0)
             call("echoPause")
             call("closeTradeChart")
             for (p in call("state").optJSONArray("positions").objects()) if (p.optString("symbol") in held)
@@ -1382,7 +1406,7 @@ class ScreensTest {
             // Only the paired key and token get in.
             val (good, err) = runBlocking { VpsSetup.check(cfg) }
             assertNotNull(err, good)
-            assertEquals("0.15.0", good!!.version)
+            assertEquals("0.16.0", good!!.version)
             val wrongPin = runBlocking { VpsSetup.check(cfg.copy(pin = "A".repeat(43))) }
             assertEquals(PinnedTrust.MISMATCH, wrongPin.second)
             val wrongToken = runBlocking { VpsSetup.check(cfg.copy(token = "B".repeat(43))) }

@@ -1251,6 +1251,10 @@ void Engine::setEchoSettings(const json& a) {
     auto& e = cfg_.echo;
     const EchoSettings was = e;
     if (a.contains("echoBudget") && a["echoBudget"].is_number()) e.budget = std::clamp(a["echoBudget"].get<double>(), 10.0, 1e9);
+    // Profit lock: the share of each new profit set aside at the daily rebalance (0 off, 0.5 half, 1 all).
+    if (a.contains("echoLockShare") && a["echoLockShare"].is_number())
+        e.lockShare = std::clamp(a["echoLockShare"].get<double>(), 0.0, 1.0);
+    if (a.contains("echoLockToFunding") && a["echoLockToFunding"].is_boolean()) e.lockToFunding = a["echoLockToFunding"].get<bool>();
     if (e == was) return;
     saveConfig(cfg_);
     savedConfig_ = serializeConfig(cfg_);
@@ -1332,7 +1336,9 @@ json Engine::echoJson() const {
                 {"minOrder", e.minOrder},
                 {"maxLotPct", e.maxLotPct},
                 {"minDollarVolM", e.minDollarVolM},
-                {"rebalanceMinute", e.rebalanceMinute}}},
+                {"rebalanceMinute", e.rebalanceMinute},
+                {"lockShare", e.lockShare},
+                {"lockToFunding", e.lockToFunding}}},
               // What echobot's replay measured, for the screens to show beside the settings.
               {"measured",
                {{"yearlyPct", m.yearlyPct},
@@ -1350,12 +1356,13 @@ json Engine::echoJson() const {
     json holdings = json::array();
     if (st) {
         const double money = st->value;
+        const double trading = st->trading;  // targets are shares of what it trades
         for (const auto& h : st->holdings) {
             const double mark = h.mark > 0 ? h.mark : h.entry;
             holdings.push_back({{"symbol", h.symbol},
                                 {"qty", h.qty},
                                 {"target", h.target},
-                                {"targetUsdt", h.target * money},
+                                {"targetUsdt", h.target * trading},
                                 {"usdt", h.qty * mark},
                                 {"mark", mark},
                                 {"entry", h.entry},
@@ -1376,6 +1383,12 @@ json Engine::echoJson() const {
         o["status"] = {{"phase", st->phase},
                        {"closing", st->closing},
                        {"value", money},
+                       {"trading", trading},
+                       {"locked", st->locked},
+                       {"lockedOut", st->lockedOut},
+                       {"lockMark", st->lockMark > 0 ? st->lockMark : budget},
+                       {"lastLocked", st->lastLocked},
+                       {"lastLockAt", st->lastLockAt},
                        {"cash", st->cash},
                        {"budget", budget},
                        {"pnl", money - budget},
@@ -2078,6 +2091,7 @@ json Engine::handle(const json& req) {
     if (op == "echoPreview") {
         setEchoSettings(req);
         double money = cfg_.echo.budget;
+        if (echo_ && echo_->running()) money = echo_->status().trading;
         const Account a = broker_->account();
         if (a.valid && a.equity > 0) money = std::min(money, a.equity);
         if (!echoPreview_.busy()) echoPreview_.start(bybit::endpointsFor(cfg_.env).marketRest, cfg_.echo, money);
@@ -2260,7 +2274,7 @@ json Engine::state() {
     if (echo_ && echo_->running()) {
         EchoStatus st = echo_->status();
         s["echo"] = {{"running", true}, {"keepRunning", echoKeepRunning_}, {"phase", st.phase}, {"open", st.holdings.size()},
-                     {"value", st.value}, {"budget", st.settings.budget}};
+                     {"value", st.value}, {"budget", st.settings.budget}, {"locked", st.locked}};
     }
     return s;
 }

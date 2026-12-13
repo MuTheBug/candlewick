@@ -10,6 +10,11 @@
 // Its money is the budget plus what it has made or lost since it started (positions at
 // their mark price, its fees, and on Bybit the funding its positions paid), so the book
 // grows and shrinks with its results; it never sizes on more than the account's equity.
+//
+// Profit lock (EchoSettings::lockShare, off by default): at each rebalance, before sizing,
+// that share of its trading money above its mark is set aside and never traded again; the
+// mark starts at the budget and rises by what is kept. With lockToFunding on a real Bybit
+// account, what is set aside also moves to the Funding wallet, out of reach of any order.
 // It holds only coins no other trader holds and leaves positions it did not open alone.
 // Positions have no stops: the book is rebalanced daily, as in echobot's backtest.
 //
@@ -66,8 +71,14 @@ struct EchoStatus {
     std::string phase;
     TradeEnv env = TradeEnv::Paper;
     EchoSettings settings;
-    double value = 0;          // its money now: budget plus what it made or lost
-    double cash = 0;           // its money outside its positions' value
+    double value = 0;          // its money now: budget plus what it made or lost (what it set aside included)
+    double trading = 0;        // the part it trades with: its money less what it set aside
+    double cash = 0;           // its money outside its positions' value, in this account
+    double locked = 0;         // profit set aside so far, never traded again
+    double lockedOut = 0;      // the part of it moved to the Funding wallet (no longer in this account)
+    double lockMark = 0;       // trading money above this is new profit (starts at the budget)
+    double lastLocked = 0;     // the last amount set aside, and when (unix seconds)
+    double lastLockAt = 0;
     double highValue = 0;
     double fundingPaid = 0;    // estimated, Bybit accounts only
     double feesPaid = 0;       // estimated
@@ -136,6 +147,10 @@ private:
     void pollPrices(bool force = false);
     void syncHoldings();               // positions changed outside it, marks, its money
     double valueLocked() const;        // cash + positions at their marks
+    double totalLocked() const;        // its money: valueLocked() + what it moved to Funding
+    double tradingLocked() const;      // what it trades with: valueLocked() less what it set aside and still holds
+    std::string lockProfitLocked(const EchoSettings& set);  // sets aside new profit; a note for the log
+    void moveLockedOut(const EchoSettings& set);            // to the Funding wallet, when asked
     bool due() const;
     double nextRebalanceAt() const;
     bool rebalance();                  // downloads, then rebalanceWith

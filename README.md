@@ -469,6 +469,19 @@ same engine and a touch interface: see [android/README.md](android/README.md).
   settings that averaged $2 a day wiped the account out. Bybit has less volume than Binance, so
   fewer coins pass the volume line. In a terminal: `--auto --echo 200 --no-scan` runs only the
   Echo trader (without `--no-scan` the Auto Trader scans pairs beside it; `--no-echo` turns it off).
+  **Lock profit** (since 0.16.0, off by default: Off, Half or All on its tab or panel): at each
+  daily rebalance it sets aside part of any new profit and never trades it again, so a later fall
+  cannot take it back.
+  - All sets aside everything above the budget, so the book keeps trading 200 USDT. Half sets
+    aside half of each new profit and lets the rest grow.
+  - On a real Bybit account it can also move what it set aside to the Funding wallet. This needs
+    the API key's Account Transfer permission.
+  - It does not make it earn every day: in the replay half of all days and 4 months in 10 lost.
+    From 200 USDT on 2022-01-01 to November 2026, Off ended at $10,711 after a −54% fall. Half
+    ended at $2,863 with $1,344 set aside (worst fall −37%). All ended at $1,047 with $850 set
+    aside (worst fall −25%).
+  - Profit was set aside on about 1 day in 20; see
+    [docs/echobot-2-study.md](docs/echobot-2-study.md).
 - **Multi-timeframe study** (no new indicator). Every indicator and chart reading of the app was
   read on 1h, 4h and daily bars of 678 perpetuals since 2020 and judged on what a trade earns after
   costs and funding, out of sample and with a few trades open at a time. Nothing held up better

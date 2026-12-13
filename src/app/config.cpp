@@ -295,6 +295,8 @@ Config loadConfig() {
             E.maxLotPct = std::clamp(e.value("maxLotPct", d.maxLotPct), 0.01, 1.0);
             E.minDollarVolM = std::clamp(e.value("minDollarVolM", d.minDollarVolM), 0.0, 10000.0);
             E.rebalanceMinute = std::clamp(e.value("rebalanceMinute", d.rebalanceMinute), 1, 600);
+            E.lockShare = std::clamp(e.value("lockShare", d.lockShare), 0.0, 1.0);
+            E.lockToFunding = e.value("lockToFunding", d.lockToFunding);
         }
         if (j.contains("alerts")) {
             const auto& al = j["alerts"];
@@ -468,7 +470,9 @@ std::string serializeConfig(const Config& c) {
                  {"minOrder", E.minOrder},
                  {"maxLotPct", E.maxLotPct},
                  {"minDollarVolM", E.minDollarVolM},
-                 {"rebalanceMinute", E.rebalanceMinute}};
+                 {"rebalanceMinute", E.rebalanceMinute},
+                 {"lockShare", E.lockShare},
+                 {"lockToFunding", E.lockToFunding}};
     j["alerts"] = {{"telegramChatId", c.alerts.telegramChatId},
                    {"trades", c.alerts.trades},
                    {"problems", c.alerts.problems},

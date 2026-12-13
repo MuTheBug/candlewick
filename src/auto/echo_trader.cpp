@@ -231,7 +231,8 @@ EchoStatus EchoTrader::status() const {
     std::lock_guard lock(mu_);
     EchoStatus s = st_;
     s.running = running_;
-    s.value = valueLocked();
+    s.value = totalLocked();
+    s.trading = tradingLocked();
     s.holdings.clear();
     for (const auto& [sym, h] : holdings_) s.holdings.push_back(h);
     s.nextRebalance = nextRebalanceAt();
@@ -277,6 +278,53 @@ double EchoTrader::valueLocked() const {
     return v;
 }
 
+double EchoTrader::totalLocked() const { return valueLocked() + st_.lockedOut; }
+
+double EchoTrader::tradingLocked() const { return valueLocked() - std::max(0.0, st_.locked - st_.lockedOut); }
+
+std::string EchoTrader::lockProfitLocked(const EchoSettings& set) {
+    if (!(st_.lockMark > 0)) st_.lockMark = set.budget;
+    if (!(set.lockShare > 0)) return "";
+    const double trading = tradingLocked();
+    const double mark = st_.lockMark;
+    if (!(trading > mark)) return "";
+    const double share = std::min(1.0, set.lockShare);
+    const double take = std::floor((trading - mark) * share * 100 + 1e-9) / 100;  // whole cents
+    if (take < 0.01) return "";
+    st_.locked += take;
+    st_.lockMark = trading - take;
+    st_.lastLocked = take;
+    st_.lastLockAt = nowSeconds();
+    dirty_ = true;
+    return "set aside " + usd(take) + " of new profit (" + (share >= 1 ? std::string("all of it") : fmt(share * 100, 0) + "%") +
+           " above its mark " + usd(mark) + "); set aside so far " + usd(st_.locked) + ", never traded again. It now trades " +
+           usd(tradingLocked());
+}
+
+void EchoTrader::moveLockedOut(const EchoSettings& set) {
+    if (!set.lockToFunding) return;
+    double pending = 0;
+    {
+        std::lock_guard lock(mu_);
+        pending = std::floor((st_.locked - st_.lockedOut) * 100 + 1e-6) / 100;
+    }
+    if (pending < 1.0) return;  // at least 1 USDT a move
+    ActionResult r = broker_->moveToFunding(pending);
+    if (!r.ok) {
+        log("the " + usd(pending) + " it set aside stays in this account, still never traded: " + r.message);
+        return;
+    }
+    {
+        std::lock_guard lock(mu_);
+        st_.lockedOut += pending;
+        st_.cash -= pending;
+        dirty_ = true;
+    }
+    saveState();  // at once: a restart must never move the same money twice
+    log("moved the " + usd(pending) + " it set aside to the Funding wallet (moved so far " + usd(status().lockedOut) + ")");
+    alert(0, "Echo trader moved " + usd(pending) + " of profit to the Funding wallet");
+}
+
 double EchoTrader::nextRebalanceAt() const {
     const double offset = st_.settings.rebalanceMinute * 60.0;
     const double now = nowSeconds();
@@ -306,8 +354,18 @@ void EchoTrader::applyRequests() {
             // Its money moves by the change; the positions follow at the next rebalance.
             st_.cash += s->budget - was;
             st_.highValue = std::max(0.0, st_.highValue + s->budget - was);
-            note = "budget changed from " + usd(was) + " to " + usd(s->budget) + "; its money is now " + usd(valueLocked()) +
+            if (st_.lockMark > 0) st_.lockMark = std::max(0.0, st_.lockMark + s->budget - was);
+            note = "budget changed from " + usd(was) + " to " + usd(s->budget) + "; its money is now " + usd(totalLocked()) +
                    ", positions follow at the next rebalance";
+        }
+        if (s->lockShare != st_.settings.lockShare || s->lockToFunding != st_.settings.lockToFunding) {
+            if (!(st_.lockMark > 0)) st_.lockMark = s->budget;
+            std::string l = s->lockShare <= 0 ? std::string("profit lock off: it trades all its money")
+                            : "profit lock on: at each rebalance " +
+                                  (s->lockShare >= 1 ? std::string("all") : fmt(s->lockShare * 100, 0) + "%") +
+                                  " of its trading money above " + usd(st_.lockMark) + " is set aside and never traded again" +
+                                  (s->lockToFunding ? ", and moved to the Funding wallet on a real Bybit account" : "");
+            note += (note.empty() ? "" : "; ") + l;
         }
         st_.settings = *s;
         savedBudget_ = s->budget;
@@ -392,7 +450,7 @@ void EchoTrader::syncHoldings() {
                 ++it;
             }
         }
-        const double v = valueLocked();
+        const double v = totalLocked();
         st_.highValue = std::max(st_.highValue, v);
     }
     for (const auto& n : notes) log(n);
@@ -444,12 +502,15 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
     const echo::Params prm = echoParams(set);
     Account acct = broker_->account();
     double money = 0;
+    std::string lockNote;
     {
         std::lock_guard lock(mu_);
         for (auto& [sym, h] : holdings_)
             if (d.prices.count(sym)) h.mark = d.prices.at(sym);
-        money = valueLocked();
+        lockNote = lockProfitLocked(set);  // new profit set aside first: it is never sized on
+        money = tradingLocked();
     }
+    if (!lockNote.empty()) log(lockNote);
     double sized = money;
     std::string cut;
     if (acct.valid && acct.equity < sized) {
@@ -576,7 +637,7 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
         st_.lastOrders = orders;
         st_.lastFailed = failed;
         st_.lastRebalance = nowSeconds();
-        const double v = valueLocked();
+        const double v = totalLocked();
         st_.highValue = std::max(st_.highValue, v);
         st_.history.push_back({nowSeconds(), v});
         while (st_.history.size() > 800) st_.history.erase(st_.history.begin());
@@ -586,7 +647,9 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
     publishClaims();
     saveState();
 
-    const double v = status().value;
+    moveLockedOut(set);
+    const EchoStatus done = status();
+    const double v = done.value;
     const double budget = set.budget;
     std::string picks;
     {
@@ -596,9 +659,13 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
     }
     std::string text = "rebalanced on the " + t.asof + " close: " + std::to_string(t.longs) + " long, " + std::to_string(t.shorts) +
                        " short (" + (picks.empty() ? std::string("no positions") : picks) + "), positions " + fmt(t.gross, 2) +
-                       "x its money " + usd(sized) + cut + ", volatility scale " + fmt(t.scale, 2) + ", " + std::to_string(orders.size()) +
-                       " orders" + (failed ? ", " + std::to_string(failed) + " FAILED" : "") + ". Its money " + usd(v) + " (" +
+                       "x its " + (done.locked > 0 ? "trading " : "") + "money " + usd(sized) + cut + ", volatility scale " +
+                       fmt(t.scale, 2) + ", " + std::to_string(orders.size()) + " orders" +
+                       (failed ? ", " + std::to_string(failed) + " FAILED" : "") + ". Its money " + usd(v) + " (" +
                        signedPct((v / budget - 1) * 100) + " on its budget " + usd(budget) + ")";
+    if (done.locked > 0)
+        text += "; set aside " + usd(done.locked) + (!lockNote.empty() ? " (+" + fmt(done.lastLocked, 2) + " today)" : std::string()) +
+                ", never traded again";
     if (!t.skipped.empty())
         text += "; left out " + std::to_string(t.skipped.size()) + " coins (smallest order over " + fmt(set.maxLotPct * 100, 0) +
                 "% of its money, or held elsewhere)";
@@ -651,7 +718,7 @@ void EchoTrader::closeEverything() {
             else ++it;
         }
         st_.targets.weights.clear();
-        st_.history.push_back({nowSeconds(), valueLocked()});
+        st_.history.push_back({nowSeconds(), totalLocked()});
         dirty_ = true;
     }
     publishClaims();
@@ -681,6 +748,11 @@ void EchoTrader::saveState() {
              {"budget", savedBudget_ >= 0 ? savedBudget_ : st_.settings.budget},
              {"cash", st_.cash},
              {"highValue", st_.highValue},
+             {"locked", st_.locked},
+             {"lockedOut", st_.lockedOut},
+             {"lockMark", st_.lockMark},
+             {"lastLocked", st_.lastLocked},
+             {"lastLockAt", st_.lastLockAt},
              {"fundingPaid", st_.fundingPaid},
              {"feesPaid", st_.feesPaid},
              {"startedAt", st_.startedAt},
@@ -704,6 +776,11 @@ void parseState(const json& j, EchoStatus& st, std::map<std::string, EchoHolding
     const double budget = st.settings.budget;
     st.cash = j.value("cash", budget);
     st.highValue = j.value("highValue", budget);
+    st.locked = std::max(0.0, j.value("locked", 0.0));
+    st.lockedOut = std::clamp(j.value("lockedOut", 0.0), 0.0, st.locked);
+    st.lockMark = j.value("lockMark", budget);
+    st.lastLocked = j.value("lastLocked", 0.0);
+    st.lastLockAt = j.value("lastLockAt", 0.0);
     st.fundingPaid = j.value("fundingPaid", 0.0);
     st.feesPaid = j.value("feesPaid", 0.0);
     st.startedAt = j.value("startedAt", nowSeconds());
@@ -737,6 +814,7 @@ void parseState(const json& j, EchoStatus& st, std::map<std::string, EchoHolding
     if (was != budget) {
         st.cash += budget - was;
         st.highValue = std::max(0.0, st.highValue + budget - was);
+        st.lockMark = std::max(0.0, st.lockMark + budget - was);
     }
 }
 
@@ -756,11 +834,13 @@ std::optional<EchoStatus> EchoTrader::savedStatus(TradeEnv env, const EchoSettin
     } catch (...) {
         return std::nullopt;
     }
-    st.value = st.cash;
+    double inAccount = st.cash;
     for (const auto& [sym, h] : holdings) {
-        st.value += h.qty * (h.mark > 0 ? h.mark : h.entry);
+        inAccount += h.qty * (h.mark > 0 ? h.mark : h.entry);
         st.holdings.push_back(h);
     }
+    st.value = inAccount + st.lockedOut;
+    st.trading = inAccount - std::max(0.0, st.locked - st.lockedOut);
     return st;
 }
 
@@ -773,6 +853,7 @@ void EchoTrader::loadState() {
     if (!text) {
         st_.cash = budget;
         st_.highValue = budget;
+        st_.lockMark = budget;
         st_.startedAt = nowSeconds();
         return;
     }
@@ -787,6 +868,7 @@ void EchoTrader::loadState() {
         logWarn(std::string("echo state unreadable, starting fresh: ") + e.what());
         st_.cash = budget;
         st_.highValue = budget;
+        st_.lockMark = budget;
         st_.startedAt = nowSeconds();
     }
 }
@@ -801,7 +883,10 @@ void EchoTrader::loop() {
         log(std::string("started on ") + envLabel(st_.env) + ": budget " + usd(s.settings.budget) + ", its money " + usd(s.value) + ", " +
             std::to_string(s.holdings.size()) + " positions; echobot 2.0 defaults (" + fmt(s.settings.targetVol * 100, 0) +
             "% target volatility, " + std::to_string(s.settings.topN) + " coins, rebalanced daily at 00:" +
-            (s.settings.rebalanceMinute < 10 ? "0" : "") + std::to_string(s.settings.rebalanceMinute) + " UTC)");
+            (s.settings.rebalanceMinute < 10 ? "0" : "") + std::to_string(s.settings.rebalanceMinute) + " UTC)" +
+            (s.settings.lockShare > 0 ? "; profit lock " + (s.settings.lockShare >= 1 ? std::string("all") : fmt(s.settings.lockShare * 100, 0) + "%") +
+                                            " above " + usd(s.lockMark > 0 ? s.lockMark : s.settings.budget) + ", set aside so far " + usd(s.locked)
+                                      : std::string()));
     }
     saveState();
     while (!stop_) {
