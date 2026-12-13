@@ -45,6 +45,10 @@ same engine and a touch interface: see [android/README.md](android/README.md).
   hold is the band: 79-80% of closes landed inside it on every timeframe. So the Auto Trader's scan
   does not pick it; **Auto-trade** on the chart backtests its strong calls on that market first.
   The whole study is in [docs/forecast-study.md](docs/forecast-study.md).
+  Traded like the Echo trader instead (a daily book of the 16 strongest calls, alone or half and
+  half with Echo), it looked good on 2023 and then lost out of sample: alone −17% a year on
+  2024-2026, and mixed in it cut Echo from 146% to 58% a year; see
+  [docs/forecast-book-study.md](docs/forecast-book-study.md), which also measures funding carry.
 
   ![The Forecast chart on Android: candles with HH/LH/LL swing labels, a dashed CHoCH line and a BOS line, a faint dotted line of past forecasts, the amber distribution strip along the bottom, and a green line 8 bars ahead inside a shaded band with the chip "+0.21% in 4 bars"; above it the summary "UP +0.21% in 4 bars" with Wyckoff, structure and its record](android/docs/forecast-chart.png)
 
