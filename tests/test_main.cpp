@@ -45,6 +45,8 @@
 #include "indicators/compass.hpp"
 #include "indicators/levels.hpp"
 #include "indicators/patterns.hpp"
+#include "indicators/turtle.hpp"
+#include "indicators/elliott.hpp"
 #include "indicators/forecast.hpp"
 #include "indicators/forecast_model.hpp"
 #include "indicators/gainers.hpp"
@@ -4667,6 +4669,356 @@ TEST(patterns_volume_rule_and_waiting_lines) {
     c[at].v = 200;  // 2x
     const patterns::Out loud = patterns::detect(c, p);
     CHECK(loud.signal[at] == 1);
+}
+
+// ---- Turtles and Elliott waves ---------------------------------------------------
+
+TEST(turtle_never_looks_ahead) {
+    auto c = trendRegimes(3000, 9);
+    const turtle::Params p;
+    const turtle::Out full = turtle::compute(c, p);
+    int brk = 0, filt = 0, soup = 0, plus = 0;
+    for (size_t i = 0; i < c.size(); ++i) {
+        brk += full.breakout[i] != 0;
+        filt += full.filtered[i] != 0;
+        soup += full.soup[i] != 0;
+        plus += full.soupPlusOne[i] != 0;
+    }
+    CHECK(brk > 50 && filt > 5 && filt < brk && soup > 5 && plus > 2);
+    auto same = [](double a, double b) { return (std::isnan(a) && std::isnan(b)) || a == b; };
+    for (size_t m : {300, 1111, 2500}) {
+        std::vector<Candle> pre(c.begin(), c.begin() + static_cast<long>(m));
+        const turtle::Out q = turtle::compute(pre, p);
+        size_t bad = 0;
+        for (size_t i = 0; i < m; ++i)
+            bad += !same(q.entryHigh[i], full.entryHigh[i]) || !same(q.exitLow[i], full.exitLow[i]) ||
+                   !same(q.n[i], full.n[i]) || !same(q.breakout[i], full.breakout[i]) ||
+                   !same(q.filtered[i], full.filtered[i]) || !same(q.soup[i], full.soup[i]) ||
+                   !same(q.soupPlusOne[i], full.soupPlusOne[i]) || !same(q.lastWon[i], full.lastWon[i]);
+        CHECK(bad == 0);
+    }
+}
+
+TEST(turtle_channels_breakouts_and_soups) {
+    // Checked against a plain loop over the bars before each bar.
+    auto c = trendRegimes(2000, 4);
+    turtle::Params p;
+    const turtle::Out o = turtle::compute(c, p);
+    size_t bad = 0;
+    for (size_t i = static_cast<size_t>(p.failsafe); i < c.size(); ++i) {
+        double hi = -INFINITY, lo = INFINITY, xhi = -INFINITY, xlo = INFINITY, fhi = -INFINITY, flo = INFINITY;
+        size_t hiAt = 0, loAt = 0;
+        for (size_t k = i - static_cast<size_t>(p.entry); k < i; ++k) {
+            if (c[k].h >= hi) { hi = c[k].h; hiAt = k; }
+            if (c[k].l <= lo) { lo = c[k].l; loAt = k; }
+        }
+        for (size_t k = i - static_cast<size_t>(p.exit); k < i; ++k) {
+            xhi = std::max(xhi, c[k].h);
+            xlo = std::min(xlo, c[k].l);
+        }
+        for (size_t k = i - static_cast<size_t>(p.failsafe); k < i; ++k) {
+            fhi = std::max(fhi, c[k].h);
+            flo = std::min(flo, c[k].l);
+        }
+        bad += o.entryHigh[i] != hi || o.entryLow[i] != lo || o.exitHigh[i] != xhi || o.exitLow[i] != xlo;
+        bad += o.breakout[i] != (c[i].c > hi ? 1 : c[i].c < lo ? -1 : 0);
+        // A filtered signal is a System 1 or a failsafe breakout on its side.
+        if (o.filtered[i] > 0) bad += !(c[i].c > hi || c[i].c > fhi);
+        if (o.filtered[i] < 0) bad += !(c[i].c < lo || c[i].c < flo);
+        const bool newLow = c[i].l < lo && i - loAt >= 4, newHigh = c[i].h > hi && i - hiAt >= 4;
+        bad += o.soup[i] != (newLow && c[i].c > lo ? 1 : 0) - (newHigh && c[i].c < hi ? 1 : 0);
+    }
+    CHECK(bad == 0);
+}
+
+TEST(turtle_filter_skips_after_a_winner) {
+    // Flat, a breakout that wins (up 20, out at the exit channel), flat again, a second
+    // breakout: skipped, and the 55-bar failsafe takes the move once it clears the old top.
+    const auto c = waypointCandles({{0, 100}, {60, 100}, {80, 120}, {90, 110}, {120, 110}, {135, 130}});
+    const turtle::Out o = turtle::compute(c, {});
+    auto first = [&](size_t from, double above) {
+        for (size_t i = from; i < c.size(); ++i)
+            if (c[i].c > above) return i;
+        return c.size();
+    };
+    const size_t b1 = first(60, 100.3), b2 = first(120, 110.3), fs = first(b2, 120.3);
+    CHECK(o.breakout[b1] == 1 && o.filtered[b1] == 1);
+    CHECK(o.breakout[b2] == 1 && o.filtered[b2] == 0);
+    CHECK(o.lastWon[b2] == 1);
+    CHECK(fs < c.size() && o.filtered[fs] == 1);
+    int between = 0;
+    for (size_t i = b1 + 1; i < fs; ++i) between += o.filtered[i] != 0;
+    CHECK(between == 0);
+    // Without the win (the first breakout stopped out at 2 N; a dip keeps the 20-bar low far
+    // below, so the fall is no short breakout), the second is taken.
+    const auto c2 = waypointCandles({{0, 100}, {45, 100}, {50, 92}, {55, 100}, {60, 100}, {62, 102}, {66, 98},
+                                     {100, 98}, {110, 104}});
+    const turtle::Out o2 = turtle::compute(c2, {});
+    size_t b3 = 0;
+    for (size_t i = 61; i < 100; ++i) CHECK(o2.breakout[i] != -1);
+    for (size_t i = 90; i < c2.size() && !b3; ++i)
+        if (o2.breakout[i] == 1) b3 = i;
+    CHECK(b3 > 0 && o2.lastWon[b3] == 0 && o2.filtered[b3] == 1);
+}
+
+// An impulse up 0-1-2-3-4-5 from 100 to 152, a correction A-B-C, then a new rise.
+static const std::vector<std::pair<int, double>> kImpulse = {
+    {0, 110}, {5, 100}, {15, 120}, {22, 110}, {35, 145}, {42, 133}, {52, 152},
+    {60, 126}, {67, 142}, {75, 124}, {90, 165}};
+
+TEST(elliott_counts_and_trades_an_impulse) {
+    elliott::Params p;
+    p.swing = 3;
+    for (int mirror = 0; mirror < 2; ++mirror) {
+        const auto c = waypointCandles(kImpulse, mirror == 1);
+        const elliott::Out o = elliott::detect(c, p);
+        const int d = mirror ? -1 : 1;
+        auto at = [&](double up) { return mirror ? 200 - up : up; };  // a price of the upward path
+        auto beyond = [&](size_t i, double up) { return d * c[i].c > d * at(up); };
+        // Swings (with the 0.3 wicks): 0 = 99.7, 1 = 120.3, 2 = 109.7, 3 = 145.3, 4 = 132.7,
+        // 5 = 152.3, A = 125.7, B = 142.3, C = 123.7.
+        auto only = [&](elliott::Setup s, int dir) {
+            std::vector<size_t> bars;
+            for (size_t i = 0; i < c.size(); ++i)
+                if (o.signal[static_cast<int>(s)][i] == dir) bars.push_back(i);
+            return bars;
+        };
+        const auto w3 = only(elliott::Setup::Wave3, d);
+        CHECK(w3.size() == 1);
+        if (w3.size() == 1) {
+            const size_t i = w3[0];
+            CHECK(i > 25 && beyond(i, 120.3) && !beyond(i - 1, 120.3));
+            CHECK_NEAR(o.stop[0][i], at(109.7), 1e-9);
+            CHECK_NEAR(o.target[0][i], at(109.7 + 1.618 * 20.6), 1e-9);
+        }
+        const auto w5 = only(elliott::Setup::Wave5, d);
+        CHECK(w5.size() == 1 && w5[0] == 45);  // the close that confirms 4 (3 bars after it)
+        if (w5.size() == 1) {
+            CHECK_NEAR(o.stop[1][45], at(132.7), 1e-9);
+            CHECK_NEAR(o.target[1][45], at(132.7 + 20.6), 1e-9);
+        }
+        const auto five = only(elliott::Setup::FiveWaves, -d);
+        CHECK(five.size() == 1);
+        if (five.size() == 1) {
+            const size_t i = five[0];
+            CHECK(i > 55 && !beyond(i, 132.7) && beyond(i - 1, 132.7));
+            CHECK_NEAR(o.stop[2][i], at(152.3), 1e-9);
+            CHECK_NEAR(o.target[2][i], at(152.3 - 0.618 * (152.3 - 99.7)), 1e-9);
+        }
+        const auto abc = only(elliott::Setup::Abc, d);
+        CHECK(abc.size() == 1);
+        if (abc.size() == 1) {
+            const size_t i = abc[0];
+            CHECK(i > 78 && beyond(i, 142.3) && !beyond(i - 1, 142.3));
+            CHECK_NEAR(o.stop[3][i], at(123.7), 1e-9);
+            CHECK_NEAR(o.target[3][i], at(152.3), 1e-9);
+            CHECK(o.any[i] == d);
+        }
+        // The count is drawn 0, 1..5, A..C on its swings.
+        bool drawn = false;
+        for (const auto& k : o.counts)
+            if (k.dir == d && k.bars.size() == 9 && k.bars.front() == 5 && k.labels[5] == "5" && k.labels[8] == "C")
+                drawn = std::fabs(k.prices[5] - at(152.3)) < 1e-9;
+        CHECK(drawn);
+    }
+}
+
+TEST(elliott_keeps_the_rules) {
+    elliott::Params p;
+    p.swing = 3;
+    // Wave 4 falls into wave 1's territory (below 120.3): no impulse, so no wave 5, no
+    // five-wave count and no ABC.
+    auto w = kImpulse;
+    w[5].second = 118;
+    const elliott::Out o = elliott::detect(waypointCandles(w), p);
+    int longs5 = 0, abc = 0;
+    for (size_t i = 0; i < o.any.size(); ++i) {
+        longs5 += o.signal[1][i] == 1;
+        abc += o.signal[3][i] == 1;
+    }
+    CHECK(longs5 == 0 && abc == 0);
+    for (const auto& k : o.counts) CHECK(!(k.dir == 1 && k.bars.size() >= 6 && k.bars.front() == 5));
+    // Wave 2 retraces too little (20%): no wave 3 trade from that start.
+    w = kImpulse;
+    w[3].second = 116;
+    const elliott::Out o2 = elliott::detect(waypointCandles(w), p);
+    for (size_t i = 0; i < 35; ++i) CHECK(o2.signal[0][i] != 1);
+}
+
+TEST(elliott_never_looks_ahead) {
+    auto c = trendRegimes(3000, 13);
+    for (int sw : {3, 5}) {
+        elliott::Params p;
+        p.swing = sw;
+        const elliott::Out full = elliott::detect(c, p);
+        int signals = 0;
+        for (double s : full.any) signals += s != 0;
+        CHECK(signals > 10);
+        auto same = [](double a, double b) { return (std::isnan(a) && std::isnan(b)) || a == b; };
+        for (size_t m : {500, 1717, 2900}) {
+            std::vector<Candle> pre(c.begin(), c.begin() + static_cast<long>(m));
+            const elliott::Out q = elliott::detect(pre, p);
+            size_t bad = 0;
+            for (size_t i = 0; i < m; ++i) {
+                bad += !same(q.any[i], full.any[i]) || !same(q.anyStop[i], full.anyStop[i]) ||
+                       !same(q.anyTarget[i], full.anyTarget[i]);
+                for (int k = 0; k < elliott::kSetups; ++k)
+                    bad += !same(q.signal[k][i], full.signal[k][i]) || !same(q.stop[k][i], full.stop[k][i]) ||
+                           !same(q.target[k][i], full.target[k][i]);
+            }
+            CHECK(bad == 0);
+        }
+    }
+}
+
+TEST(line_stops_targets_and_pyramids_backtest) {
+    // Elliott trades at their wave stop (less a 0.2% buffer) and wave target, read on the
+    // signal bar; trades whose target is already behind the fill are not taken.
+    auto c = trendRegimes(6000, 17);
+    bt::Evaluator ev(c);
+    bt::Config cfg;
+    auto I = [](const char* id, std::vector<double> prm, int line) {
+        bt::Operand o;
+        o.kind = bt::Operand::Kind::Indicator;
+        o.id = id;
+        o.params = std::move(prm);
+        o.line = line;
+        return o;
+    };
+    auto V = [](double v) {
+        bt::Operand o;
+        o.kind = bt::Operand::Kind::Value;
+        o.value = v;
+        return o;
+    };
+    bt::Spec s;
+    s.name = "Elliott any";
+    s.entryLong.conditions.push_back({I("elliott", {5, 2}, 4), bt::Op::Gt, V(0.5)});
+    s.entryShort.conditions.push_back({I("elliott", {5, 2}, 4), bt::Op::Lt, V(-0.5)});
+    s.stop = {bt::StopRule::Type::Line, 0.2, 14};
+    s.stop.level = I("elliott", {5, 2}, 13);
+    s.target = {bt::TargetRule::Type::Line, 0, 14};
+    s.target.level = I("elliott", {5, 2}, 14);
+    elliott::Params ep;
+    const elliott::Out eo = elliott::detect(c, ep);
+    const auto r = bt::run(s, ev, cfg);
+    CHECK(r.all.trades > 10);
+    for (const auto& t : r.trades) {
+        const size_t i = t.entrySignalBar;
+        const double dir = t.isLong ? 1 : -1;
+        CHECK(eo.any[i] == dir);
+        CHECK_NEAR(t.initialStop, eo.anyStop[i] * (1 - dir * 0.002), 1e-9);
+        CHECK_NEAR(t.target, eo.anyTarget[i], 1e-9);
+        CHECK(dir * (t.target - t.entry) > 0 && dir * (t.entry - t.initialStop) > 0);
+    }
+    // The JSON keeps the line levels and the pyramid.
+    s.pyramid = {4, 0.5, 20};
+    std::string err;
+    auto back = bt::parseSpec(bt::toJson(s), &err);
+    CHECK(back.has_value());
+    if (back) {
+        CHECK(back->stop.type == bt::StopRule::Type::Line && back->stop.level.id == "elliott" && back->stop.level.line == 13);
+        CHECK(back->target.type == bt::TargetRule::Type::Line && back->target.level.line == 14);
+        CHECK(back->pyramid.units == 4 && back->pyramid.step == 0.5 && back->pyramid.period == 20);
+        CHECK(bt::toJson(*back) == bt::toJson(s));
+    }
+    // Turtle System 1 on a steady rise after a flat start: four units, each added half an N
+    // further on, the whole stop raised to 2 N under the newest one; r counts the first unit's risk.
+    const auto up = waypointCandles({{0, 100}, {60, 100}, {120, 160}, {130, 150}});
+    bt::Evaluator ev2(up);
+    bt::Spec t1;
+    t1.name = "Turtle S1";
+    t1.entryLong.conditions.push_back({I("turtle", {20, 10, 55, 20}, 5), bt::Op::Gt, V(0.5)});
+    t1.entryShort.conditions.push_back({I("turtle", {20, 10, 55, 20}, 5), bt::Op::Lt, V(-0.5)});
+    bt::Operand close;
+    close.kind = bt::Operand::Kind::Price;
+    close.field = "close";
+    t1.exitLong.conditions.push_back({close, bt::Op::Lt, I("turtle", {20, 10, 55, 20}, 3)});
+    t1.exitShort.conditions.push_back({close, bt::Op::Gt, I("turtle", {20, 10, 55, 20}, 2)});
+    t1.stop = {bt::StopRule::Type::Atr, 2.0, 20};
+    t1.target = {bt::TargetRule::Type::None, 0, 14};
+    const auto one = bt::run(t1, ev2, cfg);
+    t1.pyramid = {4, 0.5, 20};
+    const auto four = bt::run(t1, ev2, cfg);
+    CHECK(one.trades.size() == 1 && four.trades.size() == 1);
+    if (one.trades.size() == 1 && four.trades.size() == 1) {
+        const auto& a = one.trades[0];
+        const auto& b = four.trades[0];
+        CHECK(a.units == 1 && b.units == 4);
+        CHECK(b.entryBar == a.entryBar && b.entry > a.entry);
+        CHECK_NEAR(b.qty, 4 * a.qty, 1e-6 * a.qty);
+        CHECK(b.initialStop == a.initialStop);
+        CHECK(a.r > 5 && b.r > 3 * a.r);
+        CHECK_NEAR(b.unitRisk, a.unitRisk, 1e-9 * a.unitRisk);
+    }
+}
+
+TEST(turtle_elliott_indicators_and_strategies_backtest) {
+    const auto* td = ind::find("turtle");
+    const auto* ed = ind::find("elliott");
+    CHECK(td != nullptr && ed != nullptr);
+    if (!td || !ed) return;
+    CHECK(td->pane == ind::Pane::Overlay && td->params.size() == 4);
+    CHECK(ed->pane == ind::Pane::Overlay && ed->params.size() == 2);
+    const auto c = trendRegimes(8000, 23);
+    const auto to = td->compute(c, {20, 10, 55, 20}, 0);
+    CHECK(to.lines.size() == 10);
+    CHECK(!to.lines[0].hidden && !to.lines[3].hidden && to.lines[5].hidden && to.lines[9].hidden);
+    CHECK(to.lines[5].name == "System 1" && to.lines[7].name == "Turtle Soup");
+    const auto eo = ed->compute(c, {5, 2}, 0);
+    CHECK(eo.lines.size() == 15);
+    for (const auto& l : eo.lines) CHECK(l.hidden);
+    CHECK(eo.lines[4].name == "Signal" && eo.lines[13].name == "Signal stop" && eo.lines[14].name == "Signal target");
+    // Each count is drawn with its wave numbers at its swings.
+    int labelled = 0, bad = 0;
+    for (const auto& path : eo.paths) {
+        bad += path.labels.size() != path.bar.size() || path.bar.size() != path.price.size();
+        for (const auto& t : path.labels) labelled += t == "3";
+    }
+    CHECK(eo.paths.size() > 10 && bad == 0 && labelled > 5);
+    bt::Evaluator ev(c);
+    bt::Config cfg;
+    const auto ema = ind::ema(ind::closes(c), 200);
+    struct Want {
+        const char* name;
+        const char* id;
+        int line;
+        bool trend;
+        int units;
+    };
+    for (const Want& w : {Want{bt::kTurtleS1Strategy, "turtle", 5, false, 1}, Want{bt::kTurtleS1FilteredStrategy, "turtle", 6, false, 1},
+                          Want{bt::kTurtleS2Strategy, "turtle", 5, false, 1}, Want{bt::kTurtleUnitsStrategy, "turtle", 6, true, 4},
+                          Want{bt::kTurtleSoupStrategy, "turtle", 7, true, 1}, Want{bt::kTurtleSoupPlusOneStrategy, "turtle", 8, true, 1},
+                          Want{bt::kElliottWave3Strategy, "elliott", 0, true, 1}, Want{bt::kElliottWave5Strategy, "elliott", 1, true, 1},
+                          Want{bt::kElliottFiveWavesStrategy, "elliott", 2, true, 1}, Want{bt::kElliottAbcStrategy, "elliott", 3, true, 1},
+                          Want{bt::kElliottAnyStrategy, "elliott", 4, false, 1}}) {
+        auto s = bt::libraryStrategy(w.name);
+        CHECK(s.has_value());
+        if (!s) continue;
+        CHECK(bt::chartSignalOf(*s).empty());
+        CHECK(s->pyramid.units == w.units);
+        const auto& cond = s->entryLong.conditions.front().left;
+        CHECK(cond.id == w.id && cond.line == w.line);
+        auto r = bt::run(*s, ev, cfg);
+        if (r.all.trades == 0) std::printf("    %s: no trades\n", w.name);
+        const auto sig = ind::find(w.id)->compute(c, cond.params, 0).lines[static_cast<size_t>(w.line)].v;
+        // Five waves done (a fade, so against the EMA 200 trend it also needs) and ABC are
+        // rare: 8000 bars may give no trade, but the five-wave setup itself shows up.
+        int fires = 0;
+        for (double v : sig) fires += v != 0;
+        CHECK(r.all.trades > 0 || w.line == 3 || (w.line == 2 && fires > 0));
+        for (const auto& t : r.trades) {
+            const size_t i = t.entrySignalBar;
+            CHECK(t.isLong ? sig[i] > 0 : sig[i] < 0);
+            if (w.trend) CHECK(t.isLong ? c[i].c > ema[i] : c[i].c < ema[i]);
+            CHECK(t.units >= 1 && t.units <= w.units);
+        }
+        if (w.units > 1) {
+            int added = 0;
+            for (const auto& t : r.trades) added += t.units > 1;
+            CHECK(added > 0);
+        }
+    }
 }
 
 TEST(lab_result_survives_a_restart) {

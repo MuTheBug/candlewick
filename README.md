@@ -242,11 +242,11 @@ same engine and a touch interface: see [android/README.md](android/README.md).
 
 <sub>The desktop Pulse chart, rendered from its draw lists with simulated market data.</sub>
 
-**31 indicators** (all parameters editable, any number of copies)
+**33 indicators** (all parameters editable, any number of copies)
 - On the price chart: SMA, EMA, WMA, Hull MA, VWAP (daily), Bollinger Bands, Keltner Channels,
   Donchian Channels, Supertrend, Parabolic SAR, the Proof chart's fair value and noise band, Ichimoku Cloud,
   Fibonacci clusters and MTF support / resistance (both since 0.17.0, below), Chart patterns
-  (since 0.18.0, below).
+  (since 0.18.0, below), Turtle channels and Elliott waves (both since 0.19.0, below).
 - In their own pane: Volume, Forecast (the 4-bar forecast in noise units), Tide strength, Compass reading, Odds chances, Gainer odds (the Gainers radar, below), RSI, MACD, Stochastic, Stochastic RSI, ATR, ADX/DMI, CCI,
   OBV, Money Flow Index, Williams %R.
 
@@ -274,10 +274,11 @@ same engine and a touch interface: see [android/README.md](android/README.md).
   Isolated-margin accounts are read from the USDT balance, the only margin there.
 
 **Strategy Lab** (toolbar button)
-- Backtests 112 built-in strategy variants (moving-average crosses, trend pullbacks, Supertrend,
+- Backtests 123 built-in strategy variants (moving-average crosses, trend pullbacks, Supertrend,
   Donchian breakouts, RSI and Bollinger reversals, MACD, failed breakouts, bounces off and breakouts
   through Fibonacci clusters and MTF support / resistance, chart pattern breakouts (wedges,
-  triangles, double tops and bottoms, heads and shoulders, flags), the Proof chart's strong
+  triangles, double tops and bottoms, heads and shoulders, flags), the Turtle systems and Turtle
+  Soup, Elliott wave setups, the Proof chart's strong
   signals, Tide turns (followed, faded, or strong ones only), the Compass and Odds charts' calls, trailing-stop and break-even
   versions...) on up to 10,000 bars of the chart's symbol and timeframe.
 - Costs are charged like the exchange would: 0.055% taker fee per side, 0.02% slippage on every
@@ -525,6 +526,34 @@ same engine and a touch interface: see [android/README.md](android/README.md).
     - Longs lost and shorts made all of it, because altcoins fell in those years.
     - Wedges, doubles and heads and shoulders beat both controls; triangles and flags did not.
     - [docs/patterns-study.md](docs/patterns-study.md) has the numbers.
+- **Turtles and Elliott waves** (since 0.19.0): two indicators on the price and 11 built-in
+  strategies, which the Lab backtests on any market (a result can be auto-traded from there) and
+  the Auto Trader searches.
+  - **Turtle channels:** the Turtle traders' System 1 (a close past the 20-bar high or low, out
+    at the 10-bar channel), System 1 filtered (skips a breakout after one that would have won,
+    then takes the 55-bar one), System 2 (55 / 20), stops at 2 N (ATR 20); and Linda Raschke's
+    Turtle Soup and Soup Plus One, which fade false 20-bar breakouts. Drawn: the entry channel
+    (green / red) and the exit channel (thin).
+  - **Adding units** the Turtle way (one more every N / 2 in profit, the stop raised to 2 N under
+    the newest) is a backtest option (`"pyramid"` in a strategy) with its own library strategy.
+    The Auto Trader does not search or pin it: it would trade one unit, and that would not match
+    the backtest.
+  - **Elliott waves:** impulse counts on swing highs and lows that keep Elliott's rules (wave 2
+    above the start, wave 3 never the shortest, wave 4 out of wave 1), drawn with their waves
+    numbered 1-5 and A-B-C. Four trades: Wave 3 (the close past 1 after 0-1-2), Wave 5 (when 4 is
+    confirmed), Five waves done (the close back past 4, against the impulse) and ABC done (the
+    close past B after a correction). Each count gives its own stop and target, which a strategy
+    can use (`"line"` stops and targets).
+  - **Measured before they were added, and they did not pay reliably.** Each rule was chosen on
+    2020-2023 on 661 Binance perpetuals (1h, 4h and daily bars) and judged once on 2024-2026,
+    after costs, against the same trades at random later bars.
+    - Turtles: System 1 −0.05R a trade, filtered −0.03R, System 2 −0.17R, Turtle Soup −0.06R,
+      Soup Plus One +0.04R, about what random entries made; 4 units were worse on every bar length.
+    - Elliott: Wave 3 +0.06R, Wave 5 +0.19R (172 trades), Five waves done +0.18R (322 trades),
+      ABC done −0.12R, any setup +0.07R; no t-statistic reached 1.5. Daily counts beat random
+      timing in both periods, but only at t ≈ 1-1.7.
+    - Longs lost and shorts made all of it, because altcoins fell in those years.
+    - [docs/turtle-elliott-study.md](docs/turtle-elliott-study.md) has the numbers.
 - **Multi-timeframe study** (no new indicator). Every indicator and chart reading of the app was
   read on 1h, 4h and daily bars of 678 perpetuals since 2020 and judged on what a trade earns after
   costs and funding, out of sample and with a few trades open at a time. Nothing held up better
@@ -841,7 +870,7 @@ src/
   indicators/  indicator math and the indicator registry; the chart engines (Proof, Pulse, Tide,
                Compass, Odds, Forecast with its fitted weights in forecast_model.hpp, Gainers),
                Fibonacci clusters and MTF support / resistance (levels.cpp), chart patterns
-               (patterns.cpp)
+               (patterns.cpp), Turtle channels (turtle.cpp), Elliott waves (elliott.cpp)
   trading/     Broker interface, paper simulator, Bybit broker, risk manager
   ai/          Claude CLI runner, OpenAI-compatible client, prompts, autopilot, AI strategies
   backtest/    strategy rule format, backtest engine, built-in library, Strategy Lab, runner, scanner

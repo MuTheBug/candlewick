@@ -11,7 +11,8 @@
 //  * Fees on entry and exit; funding payments (real Bybit history when
 //    given) while a position is open.
 //  * One position at a time; size = equity x risk% / stop distance, capped
-//    by leverage.
+//    by leverage. With a pyramid rule, units of the same size are added to it
+//    on closes that move far enough its way.
 //
 // Validation (why a strategy is trusted):
 //  * The history is split into a development part (first 80%) and a holdout
@@ -60,7 +61,9 @@ struct Trade {
     double entry = 0, exit = 0, stop = 0, initialStop = 0, target = 0, qty = 0;
     double funding = 0;  // funding paid (+) or received (-)
     double pnl = 0;      // after fees and funding
-    double r = 0;        // pnl in units of the money risked
+    double r = 0;        // pnl in units of the money risked by the first unit
+    double unitRisk = 0; // money the first unit risked at its stop
+    int units = 1;       // units held at the end (pyramiding)
     std::string reason;  // "target", "stop", "signal", "time", "end"
 };
 

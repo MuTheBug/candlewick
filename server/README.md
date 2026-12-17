@@ -145,7 +145,9 @@ the Fibonacci cluster and MTF support / resistance indicators and their four bui
 Lab and the Auto Trader use them); an older server does not list them, and the phone's indicator list
 says so with the update command. 0.18.0 brings the Chart patterns indicator (wedges, triangles, double
 tops and bottoms, heads and shoulders, flags) and its five built-in strategies; on an older server the
-indicator list says so the same way.
+indicator list says so the same way. 0.19.0 brings the Turtle channels and Elliott waves indicators
+(wave counts drawn with their numbers) and their 11 built-in strategies; an older server lacks them
+and the indicator list says so the same way.
 
 `git pull` updates the branch your copy was cloned from. If the server's code came from
 another branch, fetch and switch to it first, for example

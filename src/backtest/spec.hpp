@@ -5,9 +5,12 @@
 //   {"name": "...", "direction": "long" | "short" | "both",
 //    "entry_long":  {"mode": "all" | "any", "conditions": [condition...]},
 //    "entry_short": {...}, "exit_long": {...}, "exit_short": {...},
-//    "stop":   {"type": "atr" | "percent" | "swing" | "move", "value": n, "period": n},
-//    "target": {"type": "r" | "atr" | "percent" | "move" | "none", "value": n, "period": n},
+//    "stop":   {"type": "atr" | "percent" | "swing" | "move" | "line", "value": n, "period": n,
+//               "level": operand (line only)},
+//    "target": {"type": "r" | "atr" | "percent" | "move" | "line" | "none", "value": n, "period": n,
+//               "level": operand (line only)},
 //    "trail":  {"type": "none" | "atr" | "breakeven", "value": n, "period": n},
+//    "pyramid": {"units": n, "step": n, "period": n},
 //    "max_bars": n, "risk_pct": n}
 //
 //   condition: {"left": operand, "op": ">" | "<" | ">=" | "<=" | "crosses_above" | "crosses_below",
@@ -22,7 +25,18 @@
 // swing = beyond the lowest low / highest high of the last `period` bars,
 // plus a `value` % buffer; move = value x the typical day move (the standard
 // deviation of the bar-to-bar log moves over the last 7 days, scaled to a day)
-// from entry. Targets: r = value x the stop distance; move as for stops.
+// from entry; line = at the price an indicator line gives on the signal bar
+// (`level`, e.g. the Elliott count's wave-2 low), plus a `value` % buffer
+// beyond it (no trade when it is on the wrong side of the entry).
+// Targets: r = value x the stop distance; move as for stops; line = at the
+// price `level` gives on the signal bar (no trade when the entry is past it).
+// Pyramid (the Turtles' units): while a trade is open, each close `step` x
+// ATR(period) (taken on the entry's signal bar) beyond the last unit's fill
+// adds one more unit of the first unit's size at the next open, up to `units`
+// in all; each add moves the stop of the whole position to the first stop's
+// distance from the newest fill (never loosening it); no unit is added at an
+// open already past the stop. Backtest only: the Auto Trader neither searches
+// nor pins a strategy that adds units.
 // Trailing: atr = after each closed bar, pull the stop to value x ATR(period)
 // behind the close (never loosen it); breakeven = move the stop to the entry
 // once price has gone `value` R in your favour.
@@ -61,17 +75,25 @@ struct Group {
 };
 
 struct StopRule {
-    enum class Type { Atr, Percent, Swing, Move };
+    enum class Type { Atr, Percent, Swing, Move, Line };
     Type type = Type::Atr;
     double value = 2.0;
     int period = 14;
+    Operand level{};  // Line: the stop price
 };
 
 struct TargetRule {
-    enum class Type { None, R, Atr, Percent, Move };
+    enum class Type { None, R, Atr, Percent, Move, Line };
     Type type = Type::R;
     double value = 2.0;
     int period = 14;
+    Operand level{};  // Line: the target price
+};
+
+struct PyramidRule {
+    int units = 1;      // 1 = no adding
+    double step = 0.5;  // x ATR(period) between adds
+    int period = 20;
 };
 
 struct TrailRule {
@@ -89,6 +111,7 @@ struct Spec {
     StopRule stop;
     TargetRule target;
     TrailRule trail;
+    PyramidRule pyramid;
     int maxBars = 0;       // 0 = no time exit
     double riskPct = 1.0;  // equity risked per trade at the stop
 };

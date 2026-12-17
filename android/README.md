@@ -43,7 +43,7 @@ Eight tabs at the bottom (Markets, Chart, Trade, Lab, Auto, Odds, Gainers and Ec
   order never fails silently. **Stop everything** cancels all orders and closes all positions. When there is
   nothing to trade with, the ticket and the Trade tab say why and offer the fix (see
   [When Buy or Sell says the balance is zero](#when-buy-or-sell-says-the-balance-is-zero)).
-- **Lab** (Strategy Lab): backtests about 100 strategies on the chart's market and on the bars the
+- **Lab** (Strategy Lab): backtests about 120 strategies on the chart's market and on the bars the
   chart shows (candles, Heikin-Ashi, Renko bricks, equal-volume or pulse candles), with fees, slippage and
   Bybit's real funding, and the same checks against luck as the desktop app: development periods,
   the luck bar from shuffled prices, nudged settings and the untouched holdout. Optional AI rounds
@@ -429,6 +429,47 @@ patterns wide enough to read.
 
   The numbers are in [docs/patterns-study.md](../docs/patterns-study.md). A VPS older than 0.18.0
   does not have the indicator, and the list says so with the update command.
+
+## Turtles and Elliott waves
+
+![Turtle channels and Elliott wave counts on simulated BTCUSDT 4h candles in a fall: the 20-bar entry channel in green and red, the 10-bar exit channel in thin lines, and red down-counts drawn through their swings, numbered 1 and 2, one named Wave 3 (short) where it sold](docs/turtle-elliott.png)
+
+Two indicators on the price (since 0.19.0; **Indicators**, then **Add on the price**):
+
+- **Turtle channels**: the Turtle traders' rules from 1983, and Linda Raschke's Turtle Soup.
+  - **Entry bars** (20): the green line is the highest high and the red line the lowest low of
+    that many bars before. System 1 buys a close above the green line and sells a close below
+    the red one.
+  - **Exit bars** (10): the thin lines. A long ends on a close below the lower one, a short above
+    the upper one.
+  - **Failsafe bars** (55): System 1 filtered skips a breakout when the last one would have won,
+    and takes the 55-bar breakout instead.
+  - **N bars** (20): N is the ATR of that many bars; the stop is 2 N.
+  - **Turtle Soup** buys a new 20-bar low that closes back above the old low (it fades the
+    breakout). **Soup Plus One** waits a bar.
+- **Elliott waves**: wave counts on swing highs and lows that keep Elliott's rules, drawn through
+  their swings and numbered 1-5 and A-B-C (green for impulses up, red for down), named at their
+  end ("Wave 3 (long)", "5 waves up", ...). Names show while the chart's text is shown or while you
+  hold the crosshair.
+  - **Swing bars** (5): bars on each side of a swing high or low.
+  - **Min wave ATR** (2): the smallest wave 1, in typical bar ranges.
+  - Four trades: **Wave 3** (a close past 1 after 0-1-2), **Wave 5** (when 4 is confirmed),
+    **Five waves done** (a close back past 4, against the impulse) and **ABC done** (a close past
+    B after a correction). Each count's own stop and target are used.
+- 11 built-in strategies: System 1, System 1 filtered, System 2, System 1 filtered with 4 units,
+  Turtle Soup, Soup Plus One, and one per Elliott setup plus "any setup". The Strategy Lab
+  backtests them on any market (**Trade it** auto-trades a result), and the Auto Trader searches
+  them. The 4-unit one is for backtests only: the Auto Trader neither searches nor trades it,
+  because live trading would hold one unit and not match its backtest.
+- **They were measured before they were added, and they did not pay reliably.** On 661 Binance
+  perpetuals in 2024-2026, after costs, with settings chosen on 2020-2023:
+  - Turtles lost a little on every bar length (System 1 −0.05R a trade, System 2 −0.17R), about
+    what random entries lost; adding units made every version worse;
+  - Elliott setups made between −0.12R (ABC done) and +0.19R (Wave 5, 172 trades) a trade, none
+    reliably above zero, and all of it from shorts.
+
+  The numbers are in [docs/turtle-elliott-study.md](../docs/turtle-elliott-study.md). A VPS older
+  than 0.19.0 does not have them, and the list says so with the update command.
 
 ## Full screen and landscape
 

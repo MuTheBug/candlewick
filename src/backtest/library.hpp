@@ -38,6 +38,23 @@ inline constexpr const char* kDoubleStrategy =
 inline constexpr const char* kHeadShouldersStrategy =
     "Head and shoulders breakout in EMA 200 trend (swing 5, volume 1.5x, swing stop, 2.5R)";
 inline constexpr const char* kFlagStrategy = "Flag breakout in EMA 200 trend (swing 8, volume 1.5x, swing stop, 1.5R)";
+// The Turtle rules and the Turtle Soup, and trades on Elliott wave counts: the settings
+// chosen on 2020-2023 over 1h, 4h and daily bars (see docs/turtle-elliott-study.md).
+inline constexpr const char* kTurtleS1Strategy = "Turtle System 1 (20-bar breakout, out at the 10-bar channel, stop 2N)";
+inline constexpr const char* kTurtleS1FilteredStrategy =
+    "Turtle System 1 filtered (skip after a winner, 55-bar failsafe, stop 2N)";
+inline constexpr const char* kTurtleS2Strategy = "Turtle System 2 (55-bar breakout, out at the 20-bar channel, stop 2N)";
+inline constexpr const char* kTurtleUnitsStrategy =
+    "Turtle System 1 filtered, 4 units in EMA 200 trend (add every N/2, stop 2N; backtest only)";
+inline constexpr const char* kTurtleSoupStrategy = "Turtle Soup in EMA 200 trend (stop 1xATR, 3R, out after 20 bars)";
+inline constexpr const char* kTurtleSoupPlusOneStrategy =
+    "Turtle Soup Plus One in EMA 200 trend (stop under the 2-bar low, 2R, out after 20 bars)";
+inline constexpr const char* kElliottWave3Strategy = "Elliott wave 3 in EMA 200 trend (swing 8, wave stop, 1.5R)";
+inline constexpr const char* kElliottWave5Strategy = "Elliott wave 5 in EMA 200 trend (swing 8, stop 1.5xATR, 1.5R)";
+inline constexpr const char* kElliottFiveWavesStrategy =
+    "Elliott five waves done, fade in EMA 200 trend (swing 3, wave stop, 1.5R)";
+inline constexpr const char* kElliottAbcStrategy = "Elliott ABC done in EMA 200 trend (swing 8, wave stop, wave target)";
+inline constexpr const char* kElliottAnyStrategy = "Elliott waves, any setup (swing 8, wave stop, 2.5R)";
 
 // A library strategy by its name (nullopt if there is none).
 std::optional<Spec> libraryStrategy(const std::string& name);

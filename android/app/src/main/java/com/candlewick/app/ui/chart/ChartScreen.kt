@@ -1836,6 +1836,7 @@ fun IndicatorSheet(chart: JSONObject?, remote: Boolean = Repo.remote, serverVers
     val missing = listOf(
         com.candlewick.app.core.ServerVersion.LEVELS to "Fibonacci clusters and MTF support / resistance",
         com.candlewick.app.core.ServerVersion.PATTERNS to "chart patterns",
+        com.candlewick.app.core.ServerVersion.TURTLE_ELLIOTT to "Turtle channels and Elliott waves",
     ).filter { remote && com.candlewick.app.core.ServerVersion.older(version, it.first) }
     var defs by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var editing by remember { mutableStateOf<JSONObject?>(null) }
@@ -1866,7 +1867,9 @@ fun IndicatorSheet(chart: JSONObject?, remote: Boolean = Repo.remote, serverVers
                 item { SectionTitle(title) }
                 // The VPS lists its own indicators: an older server lacks the newer ones.
                 if (pane == 0 && missing.isNotEmpty()) item(key = "serverNeedsUpdate") {
-                    Text(missing.joinToString(" and ") { "${it.second} (server ${it.first})" }.replaceFirstChar { it.uppercase() } +
+                    val parts = missing.map { "${it.second} (server ${it.first})" }
+                    Text((if (parts.size > 1) parts.dropLast(1).joinToString(", ") + " and " + parts.last() else parts.first())
+                        .replaceFirstChar { it.uppercase() } +
                         " need a newer VPS server; yours runs $version. Update it with: " +
                         com.candlewick.app.core.ServerVersion.UPDATE_COMMAND,
                         color = Palette.Warn, style = MaterialTheme.typography.bodySmall,

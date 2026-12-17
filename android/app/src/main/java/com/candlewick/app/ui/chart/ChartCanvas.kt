@@ -501,7 +501,8 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
         if (proof != null) drawProofOver(f, first, last, barW, ::x, ::y, m, hits, selected as? ProofSignal)
         // ---- Tide: where it turned, and for a tapped turn the bars its record counts
         if (tide != null) drawTideTurns(f, first, last, barW, ::x, ::y, mainTop, mainH, m, hits, selected as? TideSignal)
-        // ---- chart patterns: each pattern's swings (dashed) and lines, named where it broke out
+        // ---- chart patterns: each pattern's swings (dashed) and lines, named where it broke out;
+        //      Elliott counts: their waves, numbered above highs and below lows
         for (g in f.paths) for (p in g.items) {
             val lo = p.bars.min(); val hi = p.bars.max()
             if (hi < first - 2 || lo > last + 2 || hi >= n) continue
@@ -512,9 +513,20 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
             }
             drawPath(path, Color(p.color), style = Stroke((p.width * 1.6f).coerceAtLeast(1.5f), cap = StrokeCap.Round,
                 pathEffect = if (p.dashed) PathEffect.dashPathEffect(floatArrayOf(9f, 7f)) else null))
+            val numbered = p.labels.size == p.bars.size && barW >= 2f
+            if (numbered) for (k in p.bars.indices) {
+                val t = p.labels[k]
+                if (t.isEmpty()) continue
+                val nb = if (k > 0) p.prices[k - 1] else if (k + 1 < p.prices.size) p.prices[k + 1] else p.prices[k]
+                val high = p.prices[k] >= nb
+                val yy = y(p.prices[k])
+                text(m, t, x(p.bars[k]), if (high) yy - 14.sp.toPx() else yy + 2f,
+                    TextStyle(color = Color(p.color), fontSize = 10.sp, fontWeight = FontWeight.Bold), center = true)
+            }
             if (p.text.isNotEmpty() && x(hi) - x(lo) >= 40f && (labels || cross != null)) {
                 val ey = y(p.prices.last())
-                text(m, p.text, x(p.bars.last()), if (p.above) ey - 16.sp.toPx() else ey + 3f,
+                val gap = if (numbered) 13.sp.toPx() else 0f  // past the last point's number
+                text(m, p.text, x(p.bars.last()), if (p.above) ey - 16.sp.toPx() - gap else ey + 3f + gap,
                     TextStyle(color = Color(p.color), fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold), alignRight = true)
             }
         }

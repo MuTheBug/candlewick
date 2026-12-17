@@ -11,6 +11,8 @@
 #include "indicators/gainers.hpp"
 #include "indicators/levels.hpp"
 #include "indicators/patterns.hpp"
+#include "indicators/elliott.hpp"
+#include "indicators/turtle.hpp"
 #include "indicators/forecast.hpp"
 #include "indicators/odds.hpp"
 
@@ -677,6 +679,66 @@ Output patternsOutput(patterns::Out po) {
     return o;
 }
 
+// Turtle channels: the entry channel as steps, the exit channel thinner; the signals hidden.
+Output turtleOutput(turtle::Out t, uint32_t col) {
+    Output o;
+    auto step = [](OutLine l) {
+        l.draw = Draw::Step;
+        return l;
+    };
+    auto hide = [](OutLine l) {
+        l.hidden = true;
+        return l;
+    };
+    o.lines.push_back(step(line("Entry high", std::move(t.entryHigh), kGreen, 1.4f)));
+    o.lines.push_back(step(line("Entry low", std::move(t.entryLow), kRed, 1.4f)));
+    o.lines.push_back(step(line("Exit high", std::move(t.exitHigh), withAlpha(col, 150), 1.0f)));
+    o.lines.push_back(step(line("Exit low", std::move(t.exitLow), withAlpha(col, 150), 1.0f)));
+    o.lines.push_back(hide(line("N", std::move(t.n), kGray)));
+    o.lines.push_back(hide(line("System 1", std::move(t.breakout), kGray)));
+    o.lines.push_back(hide(line("System 1 filtered", std::move(t.filtered), kGray)));
+    o.lines.push_back(hide(line("Turtle Soup", std::move(t.soup), kGray)));
+    o.lines.push_back(hide(line("Soup plus one", std::move(t.soupPlusOne), kGray)));
+    o.lines.push_back(hide(line("Last breakout won", std::move(t.lastWon), kGray)));
+    return o;
+}
+
+// Elliott counts: each count's swings joined and numbered (1-5, A-C), green for an impulse up,
+// red for one down, named at its end; the signals and their stops and targets hidden.
+Output elliottOutput(elliott::Out e) {
+    Output o;
+    auto hide = [](OutLine l) {
+        l.hidden = true;
+        return l;
+    };
+    o.pathColor = rgba(90, 160, 255);
+    const size_t from = e.counts.size() > 150 ? e.counts.size() - 150 : 0;
+    for (size_t k = from; k < e.counts.size(); ++k) {
+        elliott::Count& ct = e.counts[k];
+        OutPath pth;
+        pth.bar = ct.bars;
+        pth.price = ct.prices;
+        pth.labels = std::move(ct.labels);
+        pth.color = ct.dir > 0 ? kGreen : kRed;
+        pth.width = 1.4f;
+        pth.text = std::move(ct.text);
+        const size_t m = pth.price.size();
+        pth.textAbove = m < 2 || pth.price[m - 1] >= pth.price[m - 2];
+        o.paths.push_back(std::move(pth));
+    }
+    static const char* kSet[] = {"Wave 3", "Wave 5", "Five waves done", "ABC done"};
+    for (int k = 0; k < elliott::kSetups; ++k)
+        o.lines.push_back(hide(line(kSet[k], std::move(e.signal[static_cast<size_t>(k)]), kGray)));
+    o.lines.push_back(hide(line("Signal", std::move(e.any), kGray)));
+    for (int k = 0; k < elliott::kSetups; ++k) {
+        o.lines.push_back(hide(line(std::string(kSet[k]) + " stop", std::move(e.stop[static_cast<size_t>(k)]), kGray)));
+        o.lines.push_back(hide(line(std::string(kSet[k]) + " target", std::move(e.target[static_cast<size_t>(k)]), kGray)));
+    }
+    o.lines.push_back(hide(line("Signal stop", std::move(e.anyStop), kGray)));
+    o.lines.push_back(hide(line("Signal target", std::move(e.anyTarget), kGray)));
+    return o;
+}
+
 // Fibonacci clusters and MTF levels: the nearest zone each side as shaded steps,
 // and the signals for strategies.
 Output levelsOutput(levels::Out lo, const std::vector<Candle>& c) {
@@ -864,6 +926,51 @@ std::vector<IndicatorDef> buildRegistry() {
                      pp.tol = p[2];
                      pp.volume = std::max(0.0, p[3]);
                      return patternsOutput(patterns::detect(c, pp));
+                 }});
+    r.push_back({"turtle", "Turtle channels",
+                 "The Turtle traders' rules. System 1 buys a close above the highest high of the last Entry bars (20) "
+                 "and sells a close below the lowest low; it leaves a long on a close below the lowest low of the last "
+                 "Exit bars (10), a short above the highest high. System 1 filtered skips a breakout when the last one "
+                 "(taken or not) would have won, then takes the Failsafe bars (55) breakout instead. System 2 is a "
+                 "second copy with Entry 55 and Exit 20. N is the ATR of N bars (the stop was 2 N, a unit was added "
+                 "every N / 2). Turtle Soup buys a new Entry-bar low that closes back above the old low (4+ bars old); "
+                 "Soup plus one buys the bar after a new low closed below it, on a close back above it (mirrors sell). "
+                 "Drawn: the entry channel (green / red) and the exit channel (thin). Measured on 661 Binance "
+                 "perpetuals, 2024-2026, after costs, with the settings that did best in 2020-2023: System 1 -0.05R a "
+                 "trade, filtered -0.03R, System 2 -0.17R (daily bars), 4 units added every N / 2 worse on every "
+                 "timeframe, Turtle Soup -0.06R, Soup plus one +0.04R (4h); about what entries at random later bars "
+                 "made, longs lost and shorts made all of it. No edge.",
+                 Pane::Overlay,
+                 {{"Entry bars", 20, 5, 300, true},
+                  {"Exit bars", 10, 2, 200, true},
+                  {"Failsafe bars", 55, 10, 400, true},
+                  {"N bars", 20, 5, 100, true}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     turtle::Params tp;
+                     tp.entry = P(p, 0);
+                     tp.exit = P(p, 1);
+                     tp.failsafe = P(p, 2);
+                     tp.nBars = P(p, 3);
+                     return turtleOutput(turtle::compute(c, tp), col);
+                 }});
+    r.push_back({"elliott", "Elliott waves",
+                 "Elliott wave counts on swing highs and lows of Swing bars each side, kept to Elliott's rules (wave 2 "
+                 "stays above the start, wave 3 is never the shortest, wave 4 stays out of wave 1). Wave 1 needs Min "
+                 "wave x ATR(14); wave 2 retraces 38.2-78.6% of it; wave 4 at most 61.8% of wave 3. Signals (+1 / -1): "
+                 "Wave 3, the close past the end of wave 1; Wave 5, the close that confirms wave 4; Five waves done, "
+                 "after a whole impulse the close back past wave 4 (against it); ABC done, after an impulse and an A-B-C "
+                 "correction the close past B (with it). Each has a stop and a target line on its signal bar. Measured "
+                 "on 661 Binance perpetuals, 2024-2026, after costs, with the settings that did best in 2020-2023: "
+                 "Wave 3 +0.06R a trade (4h), Wave 5 +0.19R (daily, 172 trades), Five waves done +0.18R (4h, 322 "
+                 "trades), ABC done -0.12R (1h), any setup +0.07R (daily); none reliably above zero, longs lost and "
+                 "shorts made all of it.",
+                 Pane::Overlay,
+                 {{"Swing bars", 5, 2, 30, true}, {"Min wave ATR", 2, 0.5, 10, false}},
+                 [](const auto& c, const auto& p, uint32_t) {
+                     elliott::Params ep;
+                     ep.swing = P(p, 0);
+                     ep.minWave = p[1];
+                     return elliottOutput(elliott::detect(c, ep));
                  }});
     r.push_back({"proof", "Proof chart",
                  "Fair value and noise band, with signals graded by their own walk-forward record. "
@@ -1176,7 +1283,7 @@ std::string label(const Instance& inst) {
         {"psar", "SAR"}, {"vwap", "VWAP"}, {"ichimoku", "Ichimoku"}, {"supertrend", "Supertrend"},
         {"macd", "MACD"}, {"volume", "Vol"}, {"proof", "Proof"}, {"tide", "Tide"}, {"compass", "Compass"},
         {"odds", "Odds"}, {"gainers", "Gainers"}, {"forecast", "Forecast"}, {"fibcluster", "Fib clusters"},
-        {"mtfsr", "MTF S/R"}, {"patterns", "Patterns"},
+        {"mtfsr", "MTF S/R"}, {"patterns", "Patterns"}, {"turtle", "Turtle"}, {"elliott", "Elliott"},
     };
     for (const auto& [id, name] : shortNames)
         if (inst.id == id) s = name;

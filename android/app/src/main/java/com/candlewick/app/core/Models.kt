@@ -275,9 +275,10 @@ data class IndLine(val uid: Int, val name: String, val label: String, val color:
                    val off: Int, val signOff: Int, val overlay: Boolean)
 
 data class IndBand(val a: Int, val b: Int, val above: Int, val below: Int)
-/** One drawing of an overlay indicator (chart patterns): a polyline over bar indices, named at its last point. */
+/** One drawing of an overlay indicator (chart patterns, Elliott counts): a polyline over bar indices, named at its
+ *  last point; [labels] (wave numbers) has one text per point, or is empty. */
 data class IndPath(val bars: IntArray, val prices: DoubleArray, val color: Int, val width: Float, val dashed: Boolean,
-                   val text: String, val above: Boolean)
+                   val text: String, val above: Boolean, val labels: List<String> = emptyList())
 /** The drawings of one overlay indicator, with its legend label and color. */
 data class IndPaths(val uid: Int, val label: String, val color: Int, val items: List<IndPath>)
 data class IndPane(val uid: Int, val name: String, val levels: List<Double>, val min: Double, val max: Double, val lines: List<Int>)
@@ -673,7 +674,7 @@ class ChartFrame(
     val forecast: ForecastData? = null,
     /** The strategy of the trade opened from the Trade tab, drawn on this chart (null: none). */
     val strategy: TradeChartInfo? = null,
-    /** Overlay drawings (chart patterns); empty from engines before 0.18.0. */
+    /** Overlay drawings (chart patterns, Elliott counts); empty from engines before 0.18.0, no wave numbers before 0.19.0. */
     val paths: List<IndPaths> = emptyList(),
 ) {
     fun t(i: Int) = data[i]
@@ -794,7 +795,8 @@ class ChartFrame(
                             val prices = it.optJSONArray("price").doubles().toDoubleArray()
                             if (bars.isEmpty() || bars.size != prices.size) null
                             else IndPath(bars, prices, it.optLong("color").toInt(), it.optDouble("width", 1.5).toFloat(),
-                                it.optBoolean("dashed"), it.optString("text"), it.optBoolean("above", true))
+                                it.optBoolean("dashed"), it.optString("text"), it.optBoolean("above", true),
+                                it.optJSONArray("labels").strings().let { l -> if (l.size == bars.size) l else emptyList() })
                         })
                 },
                 strategy = j.optJSONObject("strategy")?.let {

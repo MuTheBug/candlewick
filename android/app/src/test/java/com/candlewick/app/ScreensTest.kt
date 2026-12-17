@@ -1326,10 +1326,11 @@ class ScreensTest {
             assertTrue(waitFor(300_000) { call("lab").let { !it.optBoolean("busy") && it.optBoolean("has") } })
             val lab = call("lab").optJSONObject("result")!!
             assertEquals("", lab.optString("error"))
-            assertEquals(112, lab.optInt("library"))
-            println("lab with the level and pattern strategies: " + lab.optJSONArray("entries").objects()
+            assertEquals(123, lab.optInt("library"))
+            println("lab with the level, pattern, Turtle and Elliott strategies: " + lab.optJSONArray("entries").objects()
                 .filter { it.optString("name").startsWith("Fibonacci") || it.optString("name").startsWith("MTF") ||
-                    it.optString("name").contains("EMA 200 trend (swing") }
+                    it.optString("name").contains("EMA 200 trend (swing") || it.optString("name").startsWith("Turtle") ||
+                    it.optString("name").startsWith("Elliott") }
                 .joinToString { "${it.optString("name")}: ${it.optJSONObject("all")}" })
         } finally {
             for (uid in added) call("removeIndicator", "uid" to uid)
@@ -1388,6 +1389,52 @@ class ScreensTest {
     }
 
     @Test
+    fun a48_turtle_and_elliott() {
+        // Turtle channels and Elliott wave counts on 4h candles: the entry channel (green / red), the exit channel (thin),
+        // and each count's waves numbered 1-5 and A-B-C, named at its end.
+        val view = "view.BTCUSDT|4h|0|0"
+        com.candlewick.app.core.Session.put("$view.count", 200f)
+        com.candlewick.app.core.Session.put("$view.offset", null)
+        setIndicatorsVisible(false)
+        call("setSeries", "cat" to 1, "symbol" to "BTCUSDT", "tf" to 7)
+        call("setChart", "type" to 0, "showPositions" to false, "showBacktestTrades" to false, "showFills" to false,
+            "showAiTrades" to false, "showAiLevels" to false)
+        val added = mutableListOf<Int>()
+        try {
+            show(Tab.Chart)
+            for (id in listOf("turtle", "elliott")) {
+                val r = call("addIndicator", "id" to id)
+                assertTrue(r.toString(), r.optBoolean("ok"))
+                added += r.optInt("uid")
+            }
+            val (turtle, elliott) = added
+            runBlocking { Repo.loadSettings() }
+            assertTrue(waitUi(60_000) { Repo.chart.value?.let { f -> !f.loading && f.tf == "4h" && f.paths.any { it.uid == elliott } } == true })
+            settle(3000)
+            val f = Repo.chart.value!!
+            // The Turtle channels are drawn as lines; their signals stay hidden for strategies.
+            val tl = f.lines.filter { it.uid == turtle }.map { it.name }
+            assertEquals(listOf("Entry high", "Entry low", "Exit high", "Exit low"), tl)
+            assertTrue(f.lines.none { it.uid == elliott })
+            val g = f.paths.single { it.uid == elliott }
+            assertTrue(g.label, g.label.startsWith("Elliott 5"))
+            assertTrue(g.items.isNotEmpty())
+            assertTrue(g.items.all { p -> p.labels.size == p.bars.size && p.bars.all { it in 0 until f.n } })
+            assertTrue(g.items.all { p -> p.labels.drop(1).all { it in listOf("1", "2", "3", "4", "5", "A", "B", "C") } })
+            println("Elliott counts on ${f.n} 4h bars: " + g.items.groupingBy { it.text }.eachCount())
+            compose.onRoot().captureRoboImage("screens/61_turtle_elliott.png")
+        } finally {
+            for (uid in added) call("removeIndicator", "uid" to uid)
+            com.candlewick.app.core.Session.put("$view.count", null)
+            call("setChart", "type" to 0, "showPositions" to true, "showBacktestTrades" to true, "showFills" to true,
+                "showAiTrades" to true, "showAiLevels" to true)
+            setIndicatorsVisible(true)
+            call("setSeries", "cat" to 1, "symbol" to "BTCUSDT", "tf" to 5)
+            runBlocking { Repo.loadSettings() }
+        }
+    }
+
+    @Test
     fun a46_level_indicator_settings() {
         // The list opens an indicator's whole description, with how it did; an older VPS says why they are missing.
         val version = mutableStateOf("0.16.0")
@@ -1399,14 +1446,18 @@ class ScreensTest {
         settle(800)
         compose.onNodeWithTag("serverNeedsUpdate").assertExists()
         compose.onAllNodesWithText(com.candlewick.app.core.ServerVersion.UPDATE_COMMAND, substring = true).onFirst().assertExists()
-        compose.onAllNodesWithText("Fibonacci clusters and MTF support / resistance (server 0.17.0) and chart patterns (server 0.18.0)",
-            substring = true).onFirst().assertExists()
+        compose.onAllNodesWithText("Fibonacci clusters and MTF support / resistance (server 0.17.0), chart patterns (server 0.18.0) " +
+            "and Turtle channels and Elliott waves (server 0.19.0)", substring = true).onFirst().assertExists()
         // A 0.17.0 server has the levels but not the patterns.
         version.value = "0.17.0"
         settle(1500)
-        compose.onAllNodesWithText("Chart patterns (server 0.18.0) need a newer VPS server; yours runs 0.17.0", substring = true)
-            .onFirst().assertExists()
+        compose.onAllNodesWithText("Chart patterns (server 0.18.0) and Turtle channels and Elliott waves (server 0.19.0) need a newer " +
+            "VPS server; yours runs 0.17.0", substring = true).onFirst().assertExists()
         version.value = "0.18.0"
+        settle(1500)
+        compose.onAllNodesWithText("Turtle channels and Elliott waves (server 0.19.0) need a newer VPS server; yours runs 0.18.0",
+            substring = true).onFirst().assertExists()
+        version.value = "0.19.0"
         settle(1500)
         assertTrue(compose.onAllNodesWithTag("serverNeedsUpdate").fetchSemanticsNodes().isEmpty())
         compose.onNode(hasScrollAction()).performScrollToKey("deffibcluster")
@@ -1546,7 +1597,7 @@ class ScreensTest {
             // Only the paired key and token get in.
             val (good, err) = runBlocking { VpsSetup.check(cfg) }
             assertNotNull(err, good)
-            assertEquals("0.18.0", good!!.version)
+            assertEquals(com.candlewick.app.core.ServerVersion.app, good!!.version)  // server and app ship together
             val wrongPin = runBlocking { VpsSetup.check(cfg.copy(pin = "A".repeat(43))) }
             assertEquals(PinnedTrust.MISMATCH, wrongPin.second)
             val wrongToken = runBlocking { VpsSetup.check(cfg.copy(token = "B".repeat(43))) }

@@ -260,12 +260,13 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
 
     // 2) Backtest every pair on every timeframe, in parallel.
     // The built-in strategies, less the signal charts switched off (and the Forecast chart's
-    // calls, which did not pay out of sample).
+    // calls, which did not pay out of sample, and strategies that add units, which only the backtest does).
     std::vector<Spec> lib;
     for (auto& spec : libraryStrategies()) {
         const std::string chart = chartSignalOf(spec);
         if ((chart == "compass" && !s.searchCompass) || (chart == "tide" && !s.searchTide) ||
-            (chart == "proof" && !s.searchProof) || (chart == "odds" && !s.searchOdds) || chart == "forecast")
+            (chart == "proof" && !s.searchProof) || (chart == "odds" && !s.searchOdds) || chart == "forecast" ||
+            spec.pyramid.units > 1)  // adding units is backtest-only
             continue;
         lib.push_back(std::move(spec));
     }

@@ -210,9 +210,17 @@ std::optional<Spec> parseSpec(const json& j, std::string* err) {
         s.stop.type = t == "percent" ? StopRule::Type::Percent
                       : t == "swing" ? StopRule::Type::Swing
                       : t == "move"  ? StopRule::Type::Move
+                      : t == "line"  ? StopRule::Type::Line
                                      : StopRule::Type::Atr;
         s.stop.value = std::max(0.0, st.value("value", 2.0));
         s.stop.period = std::clamp(st.value("period", 14), 1, 500);
+        if (s.stop.type == StopRule::Type::Line) {
+            s.stop.level = parseOperand(st.value("level", json::object()), &e);
+            if (s.stop.level.kind != Operand::Kind::Indicator) {
+                e = "a line stop needs an indicator level";
+                s.stop = StopRule{};
+            }
+        }
     }
     if (j.contains("target") && j["target"].is_object()) {
         const auto& tg = j["target"];
@@ -221,9 +229,23 @@ std::optional<Spec> parseSpec(const json& j, std::string* err) {
                         : t == "atr"     ? TargetRule::Type::Atr
                         : t == "percent" ? TargetRule::Type::Percent
                         : t == "move"    ? TargetRule::Type::Move
+                        : t == "line"    ? TargetRule::Type::Line
                                          : TargetRule::Type::R;
         s.target.value = std::max(0.0, tg.value("value", 2.0));
         s.target.period = std::clamp(tg.value("period", 14), 1, 500);
+        if (s.target.type == TargetRule::Type::Line) {
+            s.target.level = parseOperand(tg.value("level", json::object()), &e);
+            if (s.target.level.kind != Operand::Kind::Indicator) {
+                e = "a line target needs an indicator level";
+                s.target = TargetRule{};
+            }
+        }
+    }
+    if (j.contains("pyramid") && j["pyramid"].is_object()) {
+        const auto& py = j["pyramid"];
+        s.pyramid.units = std::clamp(py.value("units", 1), 1, 10);
+        s.pyramid.step = std::clamp(py.value("step", 0.5), 0.05, 10.0);
+        s.pyramid.period = std::clamp(py.value("period", 20), 1, 500);
     }
     if (j.contains("trail") && j["trail"].is_object()) {
         const auto& tr = j["trail"];
@@ -235,7 +257,7 @@ std::optional<Spec> parseSpec(const json& j, std::string* err) {
     }
     s.maxBars = std::clamp(j.value("max_bars", 0), 0, 100000);
     s.riskPct = std::clamp(j.value("risk_pct", 1.0), 0.05, 5.0);
-    if (s.stop.value <= 0 && s.stop.type != StopRule::Type::Swing) s.stop.value = 2.0;
+    if (s.stop.value <= 0 && s.stop.type != StopRule::Type::Swing && s.stop.type != StopRule::Type::Line) s.stop.value = 2.0;
     bool hasLong = s.allowLong && !s.entryLong.empty();
     bool hasShort = s.allowShort && !s.entryShort.empty();
     if (!hasLong && !hasShort) {
@@ -250,26 +272,35 @@ json toJson(const Spec& s) {
     auto stopType = s.stop.type == StopRule::Type::Percent ? "percent"
                     : s.stop.type == StopRule::Type::Swing ? "swing"
                     : s.stop.type == StopRule::Type::Move  ? "move"
+                    : s.stop.type == StopRule::Type::Line  ? "line"
                                                            : "atr";
     auto tgType = s.target.type == TargetRule::Type::None      ? "none"
                   : s.target.type == TargetRule::Type::Atr     ? "atr"
                   : s.target.type == TargetRule::Type::Percent ? "percent"
                   : s.target.type == TargetRule::Type::Move    ? "move"
+                  : s.target.type == TargetRule::Type::Line    ? "line"
                                                                : "r";
-    return {{"name", s.name},
+    json stop = {{"type", stopType}, {"value", s.stop.value}, {"period", s.stop.period}};
+    if (s.stop.type == StopRule::Type::Line) stop["level"] = operandJson(s.stop.level);
+    json target = {{"type", tgType}, {"value", s.target.value}, {"period", s.target.period}};
+    if (s.target.type == TargetRule::Type::Line) target["level"] = operandJson(s.target.level);
+    json out = {{"name", s.name},
             {"direction", s.allowLong && s.allowShort ? "both" : s.allowLong ? "long" : "short"},
             {"entry_long", groupJson(s.entryLong)},
             {"entry_short", groupJson(s.entryShort)},
             {"exit_long", groupJson(s.exitLong)},
             {"exit_short", groupJson(s.exitShort)},
-            {"stop", {{"type", stopType}, {"value", s.stop.value}, {"period", s.stop.period}}},
-            {"target", {{"type", tgType}, {"value", s.target.value}, {"period", s.target.period}}},
+            {"stop", stop},
+            {"target", target},
             {"trail",
              {{"type", s.trail.type == TrailRule::Type::Atr ? "atr" : s.trail.type == TrailRule::Type::Breakeven ? "breakeven" : "none"},
               {"value", s.trail.value},
               {"period", s.trail.period}}},
             {"max_bars", s.maxBars},
             {"risk_pct", s.riskPct}};
+    if (s.pyramid.units > 1)
+        out["pyramid"] = {{"units", s.pyramid.units}, {"step", s.pyramid.step}, {"period", s.pyramid.period}};
+    return out;
 }
 
 std::string describe(const Spec& s, bool withRisk) {
@@ -285,6 +316,10 @@ std::string describe(const Spec& s, bool withRisk) {
                    " bars" + (s.stop.value > 0 ? ", plus " + num(s.stop.value) + "%" : "");
             break;
         case StopRule::Type::Move: out += numShort(s.stop.value) + " typical day moves from the entry"; break;
+        case StopRule::Type::Line:
+            out += "at " + operandText(s.stop.level) + " on the signal bar" +
+                   (s.stop.value > 0 ? ", plus " + num(s.stop.value) + "%" : "");
+            break;
     }
     out += ".\nTake-profit: ";
     switch (s.target.type) {
@@ -297,6 +332,7 @@ std::string describe(const Spec& s, bool withRisk) {
                                       : std::string("the Odds chart's target (0.6 typical day moves from the entry on 1h bars and "
                                                     "longer, 0.3 on shorter ones)");
             break;
+        case TargetRule::Type::Line: out += "at " + operandText(s.target.level) + " on the signal bar"; break;
     }
     out += ".\n";
     if (!s.exitLong.empty()) out += "Close a long early when " + groupText(s.exitLong) + ".\n";
@@ -306,6 +342,10 @@ std::string describe(const Spec& s, bool withRisk) {
                std::to_string(s.trail.period) + ") behind the close (it only moves in your favour).\n";
     if (s.trail.type == TrailRule::Type::Breakeven)
         out += "Move the stop to the entry price once the trade is " + num(s.trail.value) + "R in profit.\n";
+    if (s.pyramid.units > 1)
+        out += "Add a unit of the same size each time the close moves " + num(s.pyramid.step) + " x ATR(" +
+               std::to_string(s.pyramid.period) + ") further your way from the last unit, up to " +
+               std::to_string(s.pyramid.units) + " units; each add moves the stop to the first stop's distance from the newest unit.\n";
     if (s.maxBars > 0) out += "Close any trade after " + std::to_string(s.maxBars) + " bars.\n";
     if (withRisk) out += "Risk " + num(s.riskPct) + "% of the account per trade (size = risk / stop distance). ";
     out += "Signals are read on closed bars; orders go in at the next bar's open.";

@@ -28,6 +28,8 @@ add_library(candlewick SHARED
     ${CW_SRC}/indicators/gainers.cpp
     ${CW_SRC}/indicators/levels.cpp
     ${CW_SRC}/indicators/patterns.cpp
+    ${CW_SRC}/indicators/turtle.cpp
+    ${CW_SRC}/indicators/elliott.cpp
     ${CW_SRC}/trading/paper_broker.cpp
     ${CW_SRC}/trading/bybit_broker.cpp
     ${CW_SRC}/trading/risk.cpp

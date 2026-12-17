@@ -159,6 +159,7 @@ struct OutPath {
     bool dashed = false;
     std::string text;       // drawn at the last point
     bool textAbove = true;  // above that point, else below
+    std::vector<std::string> labels;  // optional text at each point (Elliott wave numbers): above highs, below lows
 };
 
 struct Output {

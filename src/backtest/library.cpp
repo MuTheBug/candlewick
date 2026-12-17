@@ -338,6 +338,89 @@ std::vector<Spec> libraryStrategies() {
         pattern(kHeadShouldersStrategy, {5, 2, 0.5, 1.5}, 6, below(5), 2.5);
         pattern(kFlagStrategy, {8, 2, 0.5, 1.5}, 7, below(8), 1.5);
     }
+    // 23. The Turtles (Dennis and Eckhardt, 1983): System 1 buys a close above the 20-bar
+    // high and sells out on a close below the 10-bar low; System 1 filtered skips a breakout
+    // after one that would have won, and takes the 55-bar breakout instead when it comes;
+    // System 2 is 55 / 20. Stops at 2 N (ATR 20), no target, as the Turtles traded. The
+    // 4-unit version adds a unit every N / 2 in profit and raises the whole stop to 2 N under
+    // the newest (the backtest only: the Auto Trader does not search or pin it). Turtle Soup
+    // (Raschke) fades a new 20-bar low whose last low is 4+ bars old once the bar closes back
+    // above that low; Soup Plus One a day later. Each rule's trend filter, stop and target
+    // did best in 2020-2023 on 661 Binance perpetuals (System 1, 1-2 daily; Soups 4h). In
+    // 2024-2026 they made: System 1 -0.05R a trade, filtered -0.03R, System 2 -0.17R, 4 units
+    // -0.09R, Soup -0.06R, Soup Plus One +0.04R, about what entries at random later bars made;
+    // longs lost and shorts made all of it (docs/turtle-elliott-study.md).
+    {
+        const Operand ema200 = I("ema", {200});
+        auto turtle = [&](const char* name, std::vector<double> params, int line, bool trend, int units) {
+            Spec s = base(name, 2.0, 0);
+            s.stop = {StopRule::Type::Atr, 2.0, 20};
+            Operand sig = I("turtle", params, line);
+            s.entryLong = all({C(sig, Op::Gt, V(0.5))});
+            s.entryShort = all({C(sig, Op::Lt, V(-0.5))});
+            if (trend) {
+                s.entryLong.conditions.push_back(C(close, Op::Gt, ema200));
+                s.entryShort.conditions.push_back(C(close, Op::Lt, ema200));
+            }
+            s.exitLong = all({C(close, Op::Lt, I("turtle", params, 3))});
+            s.exitShort = all({C(close, Op::Gt, I("turtle", params, 2))});
+            s.pyramid = {units, 0.5, 20};
+            out.push_back(s);
+        };
+        turtle(kTurtleS1Strategy, {20, 10, 55, 20}, 5, false, 1);
+        turtle(kTurtleS1FilteredStrategy, {20, 10, 55, 20}, 6, false, 1);
+        turtle(kTurtleS2Strategy, {55, 20, 55, 20}, 5, false, 1);
+        turtle(kTurtleUnitsStrategy, {20, 10, 55, 20}, 6, true, 4);
+        auto soup = [&](const char* name, int line, StopRule stop, double target) {
+            Spec s = base(name, 1.0, target);
+            s.stop = stop;
+            s.maxBars = 20;
+            Operand sig = I("turtle", {20, 10, 55, 20}, line);
+            s.entryLong = all({C(sig, Op::Gt, V(0.5)), C(close, Op::Gt, ema200)});
+            s.entryShort = all({C(sig, Op::Lt, V(-0.5)), C(close, Op::Lt, ema200)});
+            out.push_back(s);
+        };
+        soup(kTurtleSoupStrategy, 7, {StopRule::Type::Atr, 1.0, 14}, 3.0);
+        soup(kTurtleSoupPlusOneStrategy, 8, {StopRule::Type::Swing, 0.1, 2}, 2.0);
+    }
+    // 24. Elliott waves, counted by rule on swing highs and lows (wave 2 above 0, wave 3
+    // never the shortest, wave 4 above 1): buy the close above 1 after 0-1-2 (wave 3), buy
+    // when 4 is confirmed (wave 5), sell the close below 4 after a whole impulse (five waves
+    // done), buy the close above B after an A-B-C correction (ABC done); mirrors short. "Wave
+    // stop" is the count's own level (2, 4, 5 or C) less 0.2%; "wave target" the count's.
+    // Chosen on 2020-2023 (wave 3 and five waves done 4h, wave 5 and any setup daily, ABC
+    // 1h). In 2024-2026 they made: wave 3 +0.06R a trade, wave 5 +0.19R (172 trades), five
+    // waves done +0.18R (322), ABC -0.12R, any +0.07R; none reliably above zero (monthly t
+    // below 1.5), longs lost and shorts made all of it (docs/turtle-elliott-study.md).
+    {
+        const Operand ema200 = I("ema", {200});
+        // Lines: 0-3 each setup's signal, 4 any; stops and targets 5/6, 7/8, 9/10, 11/12, 13/14.
+        auto wave = [&](const char* name, double swing, int line, bool waveStop, double target, bool trend) {
+            const std::vector<double> params = {swing, 2};
+            Spec s = base(name, 1.5, target);
+            if (waveStop) {
+                s.stop = {StopRule::Type::Line, 0.2, 14};
+                s.stop.level = I("elliott", params, 5 + 2 * line);
+            }
+            if (target <= 0) {
+                s.target = {TargetRule::Type::Line, 0, 14};
+                s.target.level = I("elliott", params, 6 + 2 * line);
+            }
+            Operand sig = I("elliott", params, line);
+            s.entryLong = all({C(sig, Op::Gt, V(0.5))});
+            s.entryShort = all({C(sig, Op::Lt, V(-0.5))});
+            if (trend) {
+                s.entryLong.conditions.push_back(C(close, Op::Gt, ema200));
+                s.entryShort.conditions.push_back(C(close, Op::Lt, ema200));
+            }
+            out.push_back(s);
+        };
+        wave(kElliottWave3Strategy, 8, 0, true, 1.5, true);
+        wave(kElliottWave5Strategy, 8, 1, false, 1.5, true);
+        wave(kElliottFiveWavesStrategy, 3, 2, true, 1.5, true);
+        wave(kElliottAbcStrategy, 8, 3, true, 0, true);
+        wave(kElliottAnyStrategy, 8, 4, true, 2.5, false);
+    }
     return out;
 }
 

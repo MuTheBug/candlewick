@@ -658,7 +658,8 @@ void ChartView::drawLines(const ind::Output& out, size_t i0, size_t i1, int uid)
         }
     }
 
-    // Drawings (chart patterns): polylines over bar indices, named at their last point.
+    // Drawings (chart patterns, Elliott counts): polylines over bar indices, named at their last
+    // point; a wave count's numbers sit above its highs and below its lows.
     if (!out.paths.empty()) {
         ImPlot::PushPlotClipRect();
         ImDrawList* dl = ImPlot::GetPlotDrawList();
@@ -680,12 +681,27 @@ void ChartView::drawLines(const ind::Output& out, size_t i0, size_t i1, int uid)
                                 ImVec2(a.x + (b.x - a.x) * e / len, a.y + (b.y - a.y) * e / len), p.color, p.width);
                 }
             }
+            const bool numbered = p.labels.size() == p.bar.size();
+            float lineH = 0;
+            if (numbered) {
+                for (size_t k = 0; k < p.bar.size(); ++k) {
+                    const std::string& t = p.labels[k];
+                    if (t.empty()) continue;
+                    const double nb = k > 0 ? p.price[k - 1] : k + 1 < p.price.size() ? p.price[k + 1] : p.price[k];
+                    const bool high = p.price[k] >= nb;
+                    const ImVec2 at = ImPlot::PlotToPixels(xs_[p.bar[k]], p.price[k]);
+                    const ImVec2 ts = ImGui::CalcTextSize(t.c_str());
+                    lineH = ts.y;
+                    dl->AddText(ImVec2(at.x - ts.x / 2, high ? at.y - ts.y - 2 : at.y + 2), p.color, t.c_str());
+                }
+            }
             if (!p.text.empty()) {
                 const ImVec2 end = ImPlot::PlotToPixels(xs_[p.bar.back()], p.price.back());
                 const ImVec2 first = ImPlot::PlotToPixels(xs_[p.bar.front()], p.price.front());
                 const ImVec2 ts = ImGui::CalcTextSize(p.text.c_str());
+                const float gap = 3 + lineH;  // past the last point's number, if any
                 if (end.x - first.x >= 30.0f)  // named only when the pattern is wide enough to read
-                    dl->AddText(ImVec2(end.x - ts.x, p.textAbove ? end.y - ts.y - 3 : end.y + 3), p.color, p.text.c_str());
+                    dl->AddText(ImVec2(end.x - ts.x, p.textAbove ? end.y - ts.y - gap : end.y + gap), p.color, p.text.c_str());
             }
         }
         ImPlot::PopPlotClipRect();

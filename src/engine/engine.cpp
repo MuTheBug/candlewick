@@ -872,6 +872,10 @@ double Engine::defaultRiskPct(const bt::Result& r) const {
 
 json Engine::pinStrategy(AutoSlot slot) {
     const std::string sym = slot.symbol, name = slot.spec.name;
+    // Adding units (the Turtles' pyramid) is in the backtest only: live trading would trade one
+    // unit and not match its backtest.
+    if (slot.spec.pyramid.units > 1)
+        return {{"error", "\"" + name + "\" adds units, which only the backtest does: pin its one-unit version instead"}};
     // Not trading yet: trade just this strategy (no scanning) until the user says otherwise.
     if (!auto_ || !auto_->running()) startAuto(false);
     auto_->pin(std::move(slot));
@@ -3616,7 +3620,8 @@ void Engine::rebuildChart() {
                              {"above", argb(b.colorAbove)}, {"below", argb(b.colorBelow)}, {"pane", def->pane == ind::Pane::Overlay ? 0 : in.uid}});
         }
         if (def->pane == ind::Pane::Overlay && !out.paths.empty()) {
-            // Drawings (chart patterns): polylines over bar indices, with their text.
+            // Drawings (chart patterns, Elliott counts): polylines over bar indices, with their
+            // text and, for wave counts, a label at each point.
             json items = json::array();
             for (const auto& p : out.paths) {
                 if (p.bar.empty() || p.bar.size() != p.price.size()) continue;
@@ -3625,6 +3630,7 @@ void Engine::rebuildChart() {
                 if (!ok) continue;
                 json it = {{"bar", p.bar}, {"price", p.price}, {"color", argb(p.color)}, {"width", p.width}};
                 if (p.dashed) it["dashed"] = true;
+                if (p.labels.size() == p.bar.size()) it["labels"] = p.labels;
                 if (!p.text.empty()) {
                     it["text"] = p.text;
                     it["above"] = p.textAbove;
