@@ -9,6 +9,7 @@
 #include "indicators/tide.hpp"
 #include "indicators/compass.hpp"
 #include "indicators/gainers.hpp"
+#include "indicators/levels.hpp"
 #include "indicators/forecast.hpp"
 #include "indicators/odds.hpp"
 
@@ -622,6 +623,37 @@ OutLine line(std::string name, Series v, uint32_t color, float width = 1.5f) {
     return l;
 }
 
+// Fibonacci clusters and MTF levels: the nearest zone each side as shaded steps,
+// and the signals for strategies.
+Output levelsOutput(levels::Out lo, const std::vector<Candle>& c) {
+    Output o;
+    // Drawn only within 6 ATR of the close: a zone farther away cannot be reached in a bar or two
+    // and would squash the candles. The signals and strength lines still see every zone.
+    const Series a = atr(c, 14);
+    for (size_t i = 0; i < c.size() && i < lo.supHi.size(); ++i) {
+        const double far = std::isfinite(a[i]) ? 6.0 * a[i] : kNaN;
+        if (!(c[i].c - lo.supHi[i] <= far)) lo.supHi[i] = lo.supLo[i] = kNaN;
+        if (!(lo.resLo[i] - c[i].c <= far)) lo.resLo[i] = lo.resHi[i] = kNaN;
+    }
+    auto step = [](const char* name, Series v, uint32_t col, float w) {
+        OutLine l = line(name, std::move(v), col, w);
+        l.draw = Draw::Step;
+        return l;
+    };
+    auto hide = [](OutLine l) { l.hidden = true; return l; };
+    o.lines.push_back(step("Resistance top", std::move(lo.resHi), kRed, 1.4f));
+    o.lines.push_back(step("Resistance bottom", std::move(lo.resLo), withAlpha(kRed, 150), 1.0f));
+    o.lines.push_back(step("Support top", std::move(lo.supHi), withAlpha(kGreen, 150), 1.0f));
+    o.lines.push_back(step("Support bottom", std::move(lo.supLo), kGreen, 1.4f));
+    o.bands.push_back({0, 1, withAlpha(kRed, 40), withAlpha(kRed, 40)});
+    o.bands.push_back({2, 3, withAlpha(kGreen, 40), withAlpha(kGreen, 40)});
+    o.lines.push_back(hide(line("Bounce", std::move(lo.bounce), kGray)));
+    o.lines.push_back(hide(line("Breakout", std::move(lo.breakout), kGray)));
+    o.lines.push_back(hide(line("Support strength", std::move(lo.supStrength), kGray)));
+    o.lines.push_back(hide(line("Resistance strength", std::move(lo.resStrength), kGray)));
+    return o;
+}
+
 std::vector<IndicatorDef> buildRegistry() {
     std::vector<IndicatorDef> r;
 
@@ -717,6 +749,43 @@ std::vector<IndicatorDef> buildRegistry() {
                      l.draw = Draw::Dots;
                      o.lines.push_back(std::move(l));
                      return o;
+                 }});
+    r.push_back({"fibcluster", "Fibonacci clusters",
+                 "Zones where Fibonacci levels of several swing legs agree: retracements (0.382, 0.5, 0.618, 0.786) "
+                 "and extensions (1.272, 1.618) of the last legs between swings of 5, 13 and 34 bars each side. A zone "
+                 "needs levels of Min legs different legs within Zone ATR x ATR(14). The nearest zone below the close "
+                 "is support (green), above it resistance (red), drawn within 6 ATR of the close; a broken zone "
+                 "changes role. Bounce is +1 when a rising bar dips into support and closes back above it (-1 the "
+                 "mirror at resistance); Breakout is +1 when a rising bar closes above the whole resistance zone (-1 "
+                 "below support). Measured on 661 Binance perpetuals, 2024-2026, after costs: on 4h bars the breakout "
+                 "with the EMA 200 trend made +0.08R a trade, the same as with every level moved 1-3% off; on 1h bars "
+                 "every version lost. The levels themselves added nothing.",
+                 Pane::Overlay,
+                 {{"Min legs", 4, 2, 8, true}, {"Zone ATR", 0.25, 0.05, 1.0, false}, {"Legs per size", 3, 1, 8, true}},
+                 [](const auto& c, const auto& p, uint32_t) {
+                     levels::FibParams fp;
+                     fp.minHits = P(p, 0);
+                     fp.zoneAtr = p[1];
+                     fp.legs = P(p, 2);
+                     return levelsOutput(levels::fibClusters(c, fp), c);
+                 }});
+    r.push_back({"mtfsr", "MTF support / resistance",
+                 "Support and resistance from the two timeframes above the chart's (15m: 1h and 4h; 1h: 4h and 1D; 4h: "
+                 "1D and 1W; 1D: 1W and 1 month), from closed candles only. Swing highs and lows there (2 candles each "
+                 "side), the last Swings kept of each, weigh 1 on the nearer timeframe and 2 on the farther; levels "
+                 "within Zone ATR x the nearer timeframe's ATR(14) form a zone, kept at Min weight (3: both timeframes "
+                 "agree, or three swings of the nearer one). Support green, resistance red (within 6 ATR of the "
+                 "close), Bounce and Breakout as in Fibonacci clusters. Measured on 661 Binance perpetuals, 2024-2026, "
+                 "after costs: about nothing on 4h bars (+0.01 to +0.03R a trade), a loss on 1h, and no better than "
+                 "the same rules on levels moved 1-3% off.",
+                  Pane::Overlay,
+                 {{"Min weight", 3, 1, 10, true}, {"Zone ATR", 0.25, 0.05, 1.0, false}, {"Swings kept", 8, 2, 30, true}},
+                 [](const auto& c, const auto& p, uint32_t) {
+                     levels::MtfParams mp;
+                     mp.minStrength = P(p, 0);
+                     mp.zoneAtr = p[1];
+                     mp.pivots = P(p, 2);
+                     return levelsOutput(levels::mtfLevels(c, mp), c);
                  }});
     r.push_back({"proof", "Proof chart",
                  "Fair value and noise band, with signals graded by their own walk-forward record. "
@@ -1028,7 +1097,8 @@ std::string label(const Instance& inst) {
         {"adx", "ADX"}, {"cci", "CCI"}, {"obv", "OBV"}, {"mfi", "MFI"}, {"willr", "%R"},
         {"psar", "SAR"}, {"vwap", "VWAP"}, {"ichimoku", "Ichimoku"}, {"supertrend", "Supertrend"},
         {"macd", "MACD"}, {"volume", "Vol"}, {"proof", "Proof"}, {"tide", "Tide"}, {"compass", "Compass"},
-        {"odds", "Odds"}, {"gainers", "Gainers"}, {"forecast", "Forecast"},
+        {"odds", "Odds"}, {"gainers", "Gainers"}, {"forecast", "Forecast"}, {"fibcluster", "Fib clusters"},
+        {"mtfsr", "MTF S/R"},
     };
     for (const auto& [id, name] : shortNames)
         if (inst.id == id) s = name;

@@ -43,6 +43,7 @@
 #include "core/util.hpp"
 #include "indicators/indicators.hpp"
 #include "indicators/compass.hpp"
+#include "indicators/levels.hpp"
 #include "indicators/forecast.hpp"
 #include "indicators/forecast_model.hpp"
 #include "indicators/gainers.hpp"
@@ -4225,6 +4226,236 @@ TEST(proof_chart_strategy_backtests) {
         CHECK(r.all.trades > 0);
     }
     CHECK(found == 3);
+}
+
+// ---- Fibonacci clusters and MTF support / resistance --------------------------
+
+TEST(levels_never_look_ahead) {
+    // Every zone and signal on a bar must be the same when the bars after it do not exist yet.
+    auto c = trendRegimes(3000, 5);
+    for (int which = 0; which < 2; ++which) {
+        auto f = [&](const std::vector<Candle>& x) {
+            return which == 0 ? levels::fibClusters(x, {}) : levels::mtfLevels(x, {});
+        };
+        const levels::Out full = f(c);
+        int signals = 0;
+        for (double b : full.bounce) signals += std::isfinite(b) && b != 0;
+        CHECK(signals > 10);
+        auto same = [](double a, double b) { return (std::isnan(a) && std::isnan(b)) || a == b; };
+        for (size_t m : {500, 1234, 2001, 2999}) {
+            std::vector<Candle> pre(c.begin(), c.begin() + static_cast<long>(m));
+            const levels::Out p = f(pre);
+            size_t bad = 0;
+            for (size_t i = 0; i < m; ++i)
+                bad += !same(p.supLo[i], full.supLo[i]) || !same(p.supHi[i], full.supHi[i]) ||
+                       !same(p.resLo[i], full.resLo[i]) || !same(p.resHi[i], full.resHi[i]) ||
+                       !same(p.bounce[i], full.bounce[i]) || !same(p.breakout[i], full.breakout[i]) ||
+                       !same(p.supStrength[i], full.supStrength[i]);
+            CHECK(bad == 0);
+        }
+    }
+}
+
+TEST(levels_swings_alternate_and_confirm_late) {
+    // Highs 1 2 3 2 1 2 5 2 1, lows half a point under: with 2 bars each side the swings are
+    // the high at bar 2 (known at bar 4), the low at bar 4 (known at 6) and the high at 6 (known at 8).
+    std::vector<double> h = {1, 2, 3, 2, 1, 2, 5, 2, 1}, l;
+    for (double v : h) l.push_back(v - 0.5);
+    auto s = levels::swings(h, l, 2);
+    CHECK(s.size() == 3);
+    if (s.size() == 3) {
+        CHECK(s[0].high && s[0].bar == 2 && s[0].confirmed == 4 && s[0].price == 3);
+        CHECK(!s[1].high && s[1].bar == 4 && s[1].confirmed == 6 && s[1].price == 0.5);
+        CHECK(s[2].high && s[2].bar == 6 && s[2].confirmed == 8 && s[2].price == 5);
+    }
+    // Two highs in a row: only the higher one stays.
+    std::vector<double> h2 = {1, 2, 4, 2, 2.5, 3, 2, 1, 1}, l2;
+    for (double v : h2) l2.push_back(v - 0.5);
+    for (auto& v : l2) v = std::max(v, 0.6);  // no lows in between
+    auto s2 = levels::swings(h2, l2, 2);
+    int highs = 0;
+    for (const auto& w : s2) highs += w.high;
+    CHECK(highs == 1);
+}
+
+TEST(levels_fibonacci_zones_hold_their_ratios) {
+    // A clean zigzag: up 100 -> 200 over 40 bars, down to 150, up to 230, down to 170 ...
+    std::vector<Candle> c;
+    const double turns[] = {100, 200, 150, 230, 170, 260, 190, 240};
+    double t = 1700000000;
+    for (size_t k = 0; k + 1 < std::size(turns); ++k)
+        for (int i = 0; i < 40; ++i) {
+            const double a = turns[k] + (turns[k + 1] - turns[k]) * i / 40.0;
+            const double b = turns[k] + (turns[k + 1] - turns[k]) * (i + 1) / 40.0;
+            Candle q;
+            q.t = t;
+            t += 3600;
+            q.o = a;
+            q.c = b;
+            q.h = std::max(a, b) + 0.2;
+            q.l = std::min(a, b) - 0.2;
+            q.v = 1;
+            c.push_back(q);
+        }
+    std::vector<double> h, l;
+    for (const auto& q : c) {
+        h.push_back(q.h);
+        l.push_back(q.l);
+    }
+    // One leg, every level its own zone: the last leg's 0.5 and 0.618 retracements are zones.
+    levels::FibParams one;
+    one.minHits = 1;
+    one.legs = 1;
+    auto o = levels::fibClusters(c, one);
+    auto sw = levels::swings(h, l, 5);
+    CHECK(sw.size() >= 6);
+    const auto& A = sw[sw.size() - 2];
+    const auto& B = sw[sw.size() - 1];
+    for (double f : {0.382, 0.5, 0.618, 0.786}) {
+        const double lv = B.price - f * (B.price - A.price);
+        bool in = false;
+        for (const auto& z : o.zones) in |= lv >= z.lo - 1e-9 && lv <= z.hi + 1e-9;
+        CHECK(in);
+    }
+    // By default a zone holds levels of at least 4 different legs.
+    auto o3 = levels::fibClusters(c, {});
+    for (const auto& z : o3.zones) CHECK(z.strength >= 4 && z.hi >= z.lo);
+    // Support is below the close and resistance above, at every bar.
+    for (size_t i = 0; i < c.size(); ++i) {
+        if (std::isfinite(o3.supHi[i])) CHECK(o3.supHi[i] < c[i].c);
+        if (std::isfinite(o3.resLo[i])) CHECK(o3.resLo[i] > c[i].c);
+    }
+}
+
+TEST(levels_signals_follow_their_rules) {
+    auto c = trendRegimes(3000, 9);
+    const auto atr = ind::atr(c, 14);
+    for (int which = 0; which < 2; ++which) {
+        const levels::Out o = which == 0 ? levels::fibClusters(c, {}) : levels::mtfLevels(c, {});
+        int longs = 0, shorts = 0, ups = 0, downs = 0;
+        for (size_t i = 1; i < c.size(); ++i) {
+            const Candle& k = c[i];
+            const double a = atr[i];
+            if (o.bounce[i] > 0) {  // dipped into the support known at the last close, closed back above it, rising
+                ++longs;
+                CHECK(k.l <= o.supHi[i - 1] + 0.1 * a + 1e-9 && k.l >= o.supLo[i - 1] - 0.5 * a - 1e-9);
+                CHECK(k.c > o.supHi[i - 1] && k.c > k.o);
+            }
+            if (o.bounce[i] < 0) {
+                ++shorts;
+                CHECK(k.h >= o.resLo[i - 1] - 0.1 * a - 1e-9 && k.h <= o.resHi[i - 1] + 0.5 * a + 1e-9);
+                CHECK(k.c < o.resLo[i - 1] && k.c < k.o);
+            }
+            if (o.breakout[i] > 0) {
+                ++ups;
+                CHECK(k.c > o.resHi[i - 1] && k.c > k.o);
+            }
+            if (o.breakout[i] < 0) {
+                ++downs;
+                CHECK(k.c < o.supLo[i - 1] && k.c < k.o);
+            }
+        }
+        CHECK(longs > 0 && shorts > 0 && ups > 0 && downs > 0);
+    }
+}
+
+TEST(levels_mtf_reads_the_closed_higher_timeframes) {
+    double a = 0, b = 0;
+    levels::mtfTimeframes(900, &a, &b);
+    CHECK(a == 3600 && b == 14400);
+    levels::mtfTimeframes(3600, &a, &b);
+    CHECK(a == 14400 && b == 86400);
+    levels::mtfTimeframes(14400, &a, &b);
+    CHECK(a == 86400 && b == 604800);
+    levels::mtfTimeframes(86400, &a, &b);
+    CHECK(a == 604800 && b == 2592000);
+    levels::mtfTimeframes(604800, &a, &b);
+    CHECK(a == 0 && b == 0);
+    // On 1h bars, with a weight of 1 enough, every 4h swing high of the last 8 is in a zone.
+    auto c = trendRegimes(2000, 3);
+    levels::MtfParams p;
+    p.minStrength = 1;
+    auto o = levels::mtfLevels(c, p);
+    std::vector<double> H, L;  // 4h candles from UTC 00:00, 04:00, ...
+    long long id = -1;
+    for (const auto& k : c) {
+        const long long b4 = static_cast<long long>(std::floor(k.t / 14400));
+        if (b4 != id) {
+            H.push_back(k.h);
+            L.push_back(k.l);
+            id = b4;
+        } else {
+            H.back() = std::max(H.back(), k.h);
+            L.back() = std::min(L.back(), k.l);
+        }
+    }
+    // The last 4h candle counts only once the bar that reaches its end has closed.
+    const bool lastClosed = c.back().t + 3600 >= (std::floor(c.back().t / 14400) + 1) * 14400;
+    if (!lastClosed) {
+        H.pop_back();
+        L.pop_back();
+    }
+    std::vector<double> pivots;
+    for (size_t j = 2; j + 2 < H.size(); ++j)
+        if (H[j] > H[j - 1] && H[j] > H[j - 2] && H[j] >= H[j + 1] && H[j] >= H[j + 2]) pivots.push_back(H[j]);
+    CHECK(pivots.size() > 8);
+    for (size_t k = pivots.size() - 8; k < pivots.size(); ++k) {
+        bool in = false;
+        for (const auto& z : o.zones) in |= pivots[k] >= z.lo - 1e-9 && pivots[k] <= z.hi + 1e-9;
+        CHECK(in);
+    }
+    // Weekly bars have no higher timeframes here: no zones, no signals.
+    std::vector<Candle> w;
+    for (size_t i = 0; i < 300; ++i) {
+        Candle k = c[i];
+        k.t = 1700000000.0 + i * 604800.0;
+        w.push_back(k);
+    }
+    auto ow = levels::mtfLevels(w, {});
+    for (size_t i = 0; i < w.size(); ++i) CHECK(std::isnan(ow.supLo[i]) && std::isnan(ow.resHi[i]) && !(ow.bounce[i] != 0 && std::isfinite(ow.bounce[i])));
+}
+
+TEST(levels_indicators_and_strategies_backtest) {
+    for (const char* id : {"fibcluster", "mtfsr"}) {
+        const auto* def = ind::find(id);
+        CHECK(def != nullptr);
+        if (!def) continue;
+        CHECK(def->pane == ind::Pane::Overlay);
+        std::vector<double> p;
+        for (const auto& ps : def->params) p.push_back(ps.def);
+        auto out = def->compute(trendRegimes(1500, 2), p, 0);
+        CHECK(out.lines.size() == 8 && out.bands.size() == 2);
+        int shown = 0;
+        for (const auto& l : out.lines) {
+            if (!l.hidden) {
+                ++shown;
+                CHECK(l.draw == ind::Draw::Step);
+            }
+        }
+        CHECK(shown == 4);
+        CHECK(out.lines[4].name == "Bounce" && out.lines[5].name == "Breakout");
+    }
+    auto c = trendRegimes(4000, 21);
+    bt::Evaluator ev(c);
+    bt::Config cfg;
+    for (const char* name : {bt::kFibBounceStrategy, bt::kFibBreakoutStrategy, bt::kMtfBounceStrategy, bt::kMtfBreakoutStrategy}) {
+        auto s = bt::libraryStrategy(name);
+        CHECK(s.has_value());
+        if (!s) continue;
+        CHECK(bt::chartSignalOf(*s).empty());  // ordinary strategies: the Auto Trader searches them
+        auto r = bt::run(*s, ev, cfg);
+        CHECK(r.all.trades > 0);
+        // Entries only on a signal bar, with the EMA 200 trend.
+        const auto ema = ind::ema(ind::closes(c), 200);
+        const bool bounce = std::string(name).find("bounce") != std::string::npos;
+        const bool fib = std::string(name).find("Fibonacci") != std::string::npos;
+        const levels::Out o = fib ? levels::fibClusters(c, {4, 0.25, 3}) : levels::mtfLevels(c, {3, 0.25, 8});
+        for (const auto& t : r.trades) {
+            const size_t i = t.entrySignalBar;
+            const double sig = bounce ? o.bounce[i] : o.breakout[i];
+            CHECK(t.isLong ? sig > 0 && c[i].c > ema[i] : sig < 0 && c[i].c < ema[i]);
+        }
+    }
 }
 
 TEST(lab_result_survives_a_restart) {

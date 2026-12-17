@@ -354,6 +354,42 @@ can trade its strong signals too (**Proof chart strong signals** strategies, at 
 levels), with the same luck checks as every other strategy. Nothing predicts markets: a strong
 signal is evidence from the past, not a promise.
 
+## Fibonacci clusters and MTF support / resistance
+
+![Fibonacci clusters on simulated BTCUSDT 1h candles: the nearest resistance zone above the price as a red shaded step and the nearest support zone below it as a green one, each jumping to a new level as swings complete](docs/fib-clusters.png)
+
+Two indicators on the price (since 0.17.0; **Indicators**, then **Add on the price**). Each draws
+the nearest **support** zone below the close (green) and the nearest **resistance** zone above it
+(red) as shaded steps. A zone that price breaks through changes role.
+
+- **Fibonacci clusters**: where the retracements (0.382, 0.5, 0.618, 0.786) and extensions
+  (1.272, 1.618) of at least 4 different swing legs agree, within a quarter of a typical bar's range
+  (ATR). The legs are between swings of 5, 13 and 34 bars on each side.
+- **MTF support / resistance**: where swing highs and lows of the two timeframes above the chart's
+  agree. On 15m those are 1h and 4h, on 1h 4h and 1D, on 4h 1D and 1W, on 1D 1W and the month. It
+  uses closed candles only. Both timeframes must agree, or three swings of the nearer one.
+- Zones more than 6 ATR from the close are not drawn: price cannot reach them in a bar or two, and
+  they would squash the candles.
+- **More** under a description in the indicator list opens all of it, including how the indicator
+  did when measured. That works for every indicator.
+- Four built-in strategies trade them with the EMA 200 trend:
+  - **bounce**: a rising bar dips into support and closes back above it;
+  - **breakout**: a rising bar closes above the whole resistance zone;
+  - shorts are the mirror of each.
+
+  The Strategy Lab backtests them on any market (**Trade it** auto-trades a result), and the Auto
+  Trader searches them.
+- **They were measured before they were added, and the levels did not pay by themselves.** On 661
+  Binance perpetuals in 2024-2026, after costs, they earned what the same rules earned at lines
+  moved 1-3% off:
+  - on 1h bars every version lost a little;
+  - on 4h bars the best made +0.08R a trade, not significantly more than nothing.
+
+  The numbers are in [docs/levels-study.md](../docs/levels-study.md). A VPS older than 0.17.0 does
+  not have them, and the list says so with the update command.
+
+![MTF support / resistance on simulated BTCUSDT 1h candles: zones from the 4h and daily swings, flatter and farther apart than the Fibonacci zones](docs/mtf-levels.png)
+
 ## Full screen and landscape
 
 ![The Tide chart in full screen, in landscape](docs/fullscreen.png)

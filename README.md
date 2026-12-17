@@ -242,9 +242,10 @@ same engine and a touch interface: see [android/README.md](android/README.md).
 
 <sub>The desktop Pulse chart, rendered from its draw lists with simulated market data.</sub>
 
-**26 indicators** (all parameters editable, any number of copies)
+**28 indicators** (all parameters editable, any number of copies)
 - On the price chart: SMA, EMA, WMA, Hull MA, VWAP (daily), Bollinger Bands, Keltner Channels,
-  Donchian Channels, Supertrend, Parabolic SAR, the Proof chart's fair value and noise band, Ichimoku Cloud.
+  Donchian Channels, Supertrend, Parabolic SAR, the Proof chart's fair value and noise band, Ichimoku Cloud,
+  Fibonacci clusters and MTF support / resistance (both since 0.17.0, below).
 - In their own pane: Volume, Forecast (the 4-bar forecast in noise units), Tide strength, Compass reading, Odds chances, Gainer odds (the Gainers radar, below), RSI, MACD, Stochastic, Stochastic RSI, ATR, ADX/DMI, CCI,
   OBV, Money Flow Index, Williams %R.
 
@@ -272,8 +273,9 @@ same engine and a touch interface: see [android/README.md](android/README.md).
   Isolated-margin accounts are read from the USDT balance, the only margin there.
 
 **Strategy Lab** (toolbar button)
-- Backtests 100 built-in strategy variants (moving-average crosses, trend pullbacks, Supertrend,
-  Donchian breakouts, RSI and Bollinger reversals, MACD, failed breakouts, the Proof chart's strong
+- Backtests 107 built-in strategy variants (moving-average crosses, trend pullbacks, Supertrend,
+  Donchian breakouts, RSI and Bollinger reversals, MACD, failed breakouts, bounces off and breakouts
+  through Fibonacci clusters and MTF support / resistance, the Proof chart's strong
   signals, Tide turns (followed, faded, or strong ones only), the Compass and Odds charts' calls, trailing-stop and break-even
   versions...) on up to 10,000 bars of the chart's symbol and timeframe.
 - Costs are charged like the exchange would: 0.055% taker fee per side, 0.02% slippage on every
@@ -482,6 +484,27 @@ same engine and a touch interface: see [android/README.md](android/README.md).
     aside (worst fall −25%).
   - Profit was set aside on about 1 day in 20; see
     [docs/echobot-2-study.md](docs/echobot-2-study.md).
+- **Fibonacci clusters and MTF support / resistance** (since 0.17.0): two indicators on the price
+  and four built-in strategies, which the Lab backtests on any market (a result can be auto-traded
+  from there) and the Auto Trader searches.
+  - **Fibonacci clusters**: zones where the retracements (0.382 to 0.786) and extensions (1.272,
+    1.618) of at least 4 different swing legs agree. The legs are between swings of 5, 13 and 34
+    bars on each side.
+  - **MTF support / resistance**: zones where swing highs and lows of the two timeframes above
+    the chart's agree (on 1h bars: 4h and 1D; closed candles only).
+  - The nearest support (green) and resistance (red) zone are drawn as shaded steps. A **bounce**
+    is a rising bar that dips into support and closes back above it; a **breakout** is a rising bar
+    that closes above the whole resistance zone (the mirrors for shorts). Each strategy trades with
+    the EMA 200 trend.
+  - **Measured before they were added, and the levels did not pay by themselves.** The settings
+    were chosen on 2020-2023 on 661 Binance perpetuals and judged once on 2024-2026, after costs,
+    against the same rules at lines moved 1-3% off.
+    - On 1h bars every version lost a little.
+    - On 4h bars the best, the Fibonacci breakout, made +0.08R a trade (t = 1.6, not significant),
+      the same as at the moved lines.
+    - Shorts won and longs lost, at real and moved levels alike, because altcoins fell in those
+      years.
+    - [docs/levels-study.md](docs/levels-study.md) has the numbers.
 - **Multi-timeframe study** (no new indicator). Every indicator and chart reading of the app was
   read on 1h, 4h and daily bars of 678 perpetuals since 2020 and judged on what a trade earns after
   costs and funding, out of sample and with a few trades open at a time. Nothing held up better
@@ -796,7 +819,8 @@ src/
   bybit/       Bybit V5 REST client and JSON parsers
   market/      candle history, live stream, order book, tickers
   indicators/  indicator math and the indicator registry; the chart engines (Proof, Pulse, Tide,
-               Compass, Odds, Forecast with its fitted weights in forecast_model.hpp, Gainers)
+               Compass, Odds, Forecast with its fitted weights in forecast_model.hpp, Gainers),
+               Fibonacci clusters and MTF support / resistance (levels.cpp)
   trading/     Broker interface, paper simulator, Bybit broker, risk manager
   ai/          Claude CLI runner, OpenAI-compatible client, prompts, autopilot, AI strategies
   backtest/    strategy rule format, backtest engine, built-in library, Strategy Lab, runner, scanner

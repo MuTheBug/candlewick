@@ -59,6 +59,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -1827,8 +1828,11 @@ fun ChartGlyph(t: ChartType, modifier: Modifier) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun IndicatorSheet(chart: JSONObject?, onClose: () -> Unit) {
+fun IndicatorSheet(chart: JSONObject?, remote: Boolean = Repo.remote, serverVersion: String? = null, onClose: () -> Unit) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val status by com.candlewick.app.core.RemoteLink.status.collectAsState()
+    val version = serverVersion ?: status.version
+    val noLevels = remote && com.candlewick.app.core.ServerVersion.older(version, com.candlewick.app.core.ServerVersion.LEVELS)
     var defs by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var editing by remember { mutableStateOf<JSONObject?>(null) }
     LaunchedEffect(Unit) { defs = Repo.call("indicatorDefs").optJSONArray("defs").objects() }
@@ -1856,13 +1860,27 @@ fun IndicatorSheet(chart: JSONObject?, onClose: () -> Unit) {
             }
             for ((title, pane) in listOf("Add on the price" to 0, "Add in its own pane" to 1)) {
                 item { SectionTitle(title) }
+                // The VPS lists its own indicators: an older server lacks the newer ones.
+                if (pane == 0 && noLevels) item(key = "levelsNeedUpdate") {
+                    Text("Fibonacci clusters and MTF support / resistance come with server " +
+                        "${com.candlewick.app.core.ServerVersion.LEVELS}; your VPS runs $version. Update it with: " +
+                        com.candlewick.app.core.ServerVersion.UPDATE_COMMAND,
+                        color = Palette.Warn, style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(vertical = 6.dp).testTag("levelsNeedUpdate"))
+                }
                 items(defs.filter { it.optInt("pane") == pane }, key = { "def" + it.optString("id") }) { d ->
                     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                         .clickable { Repo.send("addIndicator", "id" to d.optString("id"), reloadSettings = true) }
                         .padding(vertical = 8.dp)) {
                         Text(d.optString("name"), style = MaterialTheme.typography.bodyLarge)
-                        Text(d.optString("description"), color = Palette.Dim, style = MaterialTheme.typography.bodySmall, maxLines = 2,
-                            overflow = TextOverflow.Ellipsis)
+                        // A tap on the description opens all of it (how it works and, where measured, how it did).
+                        var open by remember { mutableStateOf(false) }
+                        Text(d.optString("description"), color = Palette.Dim, style = MaterialTheme.typography.bodySmall,
+                            maxLines = if (open) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.clickable { open = !open }.testTag("about_" + d.optString("id")))
+                        if (d.optString("description").length > 110)
+                            Text(if (open) "Less" else "More", color = Palette.Accent, style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.clickable { open = !open }.padding(top = 2.dp))
                     }
                     HorizontalDivider(color = Palette.Line)
                 }
@@ -1886,7 +1904,10 @@ private fun IndicatorEditor(ind: JSONObject, def: JSONObject, onClose: () -> Uni
         containerColor = Palette.Raised,
         title = { Text(def.optString("name")) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                // The whole description: what it draws, its signal lines and, where measured, how it did.
+                Text(def.optString("description"), color = Palette.Dim, style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.testTag("indicatorAbout"))
                 specs.forEachIndexed { i, p ->
                     Field(p.optString("name"), values[i].value, { values[i].value = it }, number = true)
                 }

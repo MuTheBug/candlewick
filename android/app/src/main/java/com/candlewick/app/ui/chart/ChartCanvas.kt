@@ -457,8 +457,11 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
             val la = f.lines.getOrNull(b.a) ?: continue
             val lb = f.lines.getOrNull(b.b) ?: continue
             if (!la.overlay) continue
+            // Between two step lines the band steps too: each bar's value holds until the next bar.
+            val steps = la.draw == 3 && lb.draw == 3
             for (i in max(first, 1)..last) {
-                val a0 = f.line(la, i - 1); val a1 = f.line(la, i); val b0 = f.line(lb, i - 1); val b1 = f.line(lb, i)
+                val a0 = f.line(la, i - 1); val b0 = f.line(lb, i - 1)
+                val a1 = if (steps) a0 else f.line(la, i); val b1 = if (steps) b0 else f.line(lb, i)
                 if (a0.isNaN() || a1.isNaN() || b0.isNaN() || b1.isNaN()) continue
                 val p = Path().apply {
                     moveTo(x(i - 1), y(a0)); lineTo(x(i), y(a1)); lineTo(x(i), y(b1)); lineTo(x(i - 1), y(b0)); close()
@@ -800,7 +803,12 @@ private fun DrawScope.drawIndicatorLine(f: ChartFrame, li: com.candlewick.app.co
                 if (v.isNaN()) { started = false; continue }
                 val xx = x(i + li.shift); val yy = y(v)
                 if (!started) { path.moveTo(xx, yy); started = true }
-                else if (li.draw == 3) { path.lineTo(xx, prevY); path.lineTo(xx, yy) }
+                else if (li.draw == 3) {
+                    // Each bar's level holds until the next bar; a level that moves starts a new piece
+                    // with no vertical joint (a replaced zone is not a wall).
+                    path.lineTo(xx, prevY)
+                    if (abs(yy - prevY) > 0.5f) path.moveTo(xx, yy)
+                }
                 else path.lineTo(xx, yy)
                 prevY = yy
             }

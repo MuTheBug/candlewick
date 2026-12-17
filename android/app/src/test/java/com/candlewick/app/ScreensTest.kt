@@ -1,6 +1,7 @@
 package com.candlewick.app
 
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -8,6 +9,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.candlewick.app.core.PinnedTrust
@@ -33,6 +35,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performScrollToKey
 import com.candlewick.app.ui.chart.ChartTypeSheet
+import com.candlewick.app.ui.chart.IndicatorSheet
 import com.candlewick.app.ui.theme.CandlewickTheme
 import com.candlewick.app.ui.trade.OrderSheet
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
@@ -1279,6 +1282,89 @@ class ScreensTest {
     }
 
     @Test
+    fun a45_fibonacci_and_mtf_levels() {
+        // The two level indicators on 1h candles (MTF reads 4h and 1D): the nearest zone each side as shaded steps.
+        setIndicatorsVisible(false)
+        call("setSeries", "cat" to 1, "symbol" to "BTCUSDT", "tf" to 5)
+        call("setChart", "type" to 0, "showPositions" to false, "showBacktestTrades" to false, "showFills" to false,
+            "showAiTrades" to false, "showAiLevels" to false)
+        val added = mutableListOf<Int>()
+        try {
+            show(Tab.Chart)
+            for ((id, label, shot) in listOf(Triple("fibcluster", "Fib clusters 4, 0.25, 3", "57_fib_clusters"),
+                                             Triple("mtfsr", "MTF S/R 3, 0.25, 8", "58_mtf_levels"))) {
+                for (uid in added) call("removeIndicator", "uid" to uid)
+                added.clear()
+                val r = call("addIndicator", "id" to id)
+                assertTrue(r.toString(), r.optBoolean("ok"))
+                val uid = r.optInt("uid")
+                added += uid
+                runBlocking { Repo.loadSettings() }
+                assertTrue(waitUi(60_000) { Repo.chart.value?.let { f -> !f.loading && f.tf == "1h" && f.lines.count { it.uid == uid } == 4 } == true })
+                settle(3000)
+                val f = Repo.chart.value!!
+                val mine = f.lines.filter { it.uid == uid }
+                assertEquals(listOf("Resistance top", "Resistance bottom", "Support top", "Support bottom"), mine.map { it.name })
+                assertTrue(mine.all { it.draw == 3 && it.overlay && it.label == label })
+                // Two shaded zones, each between its own pair of lines.
+                val idx = mine.map { f.lines.indexOf(it) }
+                assertEquals(listOf(idx[0] to idx[1], idx[2] to idx[3]), f.bands.filter { it.a in idx }.map { it.a to it.b })
+                // Support under each close, resistance over it, wherever there is one.
+                var sup = 0
+                var res = 0
+                for (i in 0 until f.n) {
+                    val st = f.line(mine[2], i); val rb = f.line(mine[1], i)
+                    if (!st.isNaN()) { assertTrue(st < f.c(i)); assertTrue(f.line(mine[3], i) <= st); sup++ }
+                    if (!rb.isNaN()) { assertTrue(rb > f.c(i)); assertTrue(f.line(mine[0], i) >= rb); res++ }
+                }
+                assertTrue("$id: support on $sup and resistance on $res of ${f.n} bars", sup > f.n / 10 && res > f.n / 10)
+                println("$id on ${f.n} 1h bars: support on $sup of them, resistance on $res")
+                compose.onRoot().captureRoboImage("screens/$shot.png")
+            }
+            // The Lab backtests the four new strategies with the others.
+            call("labStart", "bars" to 3000, "rounds" to 0)
+            assertTrue(waitFor(300_000) { call("lab").let { !it.optBoolean("busy") && it.optBoolean("has") } })
+            val lab = call("lab").optJSONObject("result")!!
+            assertEquals("", lab.optString("error"))
+            assertEquals(107, lab.optInt("library"))
+            println("lab with the level strategies: " + lab.optJSONArray("entries").objects()
+                .filter { it.optString("name").startsWith("Fibonacci") || it.optString("name").startsWith("MTF") }
+                .joinToString { "${it.optString("name")}: ${it.optJSONObject("all")}" })
+        } finally {
+            for (uid in added) call("removeIndicator", "uid" to uid)
+            call("setChart", "type" to 0, "showPositions" to true, "showBacktestTrades" to true, "showFills" to true,
+                "showAiTrades" to true, "showAiLevels" to true)
+            setIndicatorsVisible(true)
+            call("setSeries", "cat" to 1, "symbol" to "BTCUSDT", "tf" to 5)
+            runBlocking { Repo.loadSettings() }
+        }
+    }
+
+    @Test
+    fun a46_level_indicator_settings() {
+        // The list opens an indicator's whole description, with how it did; an older VPS says why they are missing.
+        val version = mutableStateOf("0.16.0")
+        compose.setContent {
+            CandlewickTheme { IndicatorSheet(Repo.settings.value?.optJSONObject("chart"), remote = true, serverVersion = version.value) {} }
+        }
+        settle(2000)
+        compose.onNode(hasScrollAction()).performScrollToKey("levelsNeedUpdate")
+        settle(800)
+        compose.onNodeWithTag("levelsNeedUpdate").assertExists()
+        compose.onAllNodesWithText(com.candlewick.app.core.ServerVersion.UPDATE_COMMAND, substring = true).onFirst().assertExists()
+        version.value = "0.17.0"
+        settle(1500)
+        assertTrue(compose.onAllNodesWithTag("levelsNeedUpdate").fetchSemanticsNodes().isEmpty())
+        compose.onNode(hasScrollAction()).performScrollToKey("deffibcluster")
+        settle(1000)
+        compose.onNodeWithTag("about_fibcluster").performClick()
+        settle(1500)
+        compose.onAllNodesWithText("Less").onFirst().assertExists()
+        compose.onAllNodesWithText("The levels themselves added nothing", substring = true).onFirst().assertExists()
+        captureScreenRoboImage("screens/59_fib_about.png")
+    }
+
+    @Test
     fun a36_paper_order_from_the_chart() {
         // On Paper, Buy on the chart opens the ticket; the order fills and the sheet closes, or says why not.
         call("env", "env" to com.candlewick.app.core.TradeEnv.Paper.ordinal)
@@ -1406,7 +1492,7 @@ class ScreensTest {
             // Only the paired key and token get in.
             val (good, err) = runBlocking { VpsSetup.check(cfg) }
             assertNotNull(err, good)
-            assertEquals("0.16.0", good!!.version)
+            assertEquals("0.17.0", good!!.version)
             val wrongPin = runBlocking { VpsSetup.check(cfg.copy(pin = "A".repeat(43))) }
             assertEquals(PinnedTrust.MISMATCH, wrongPin.second)
             val wrongToken = runBlocking { VpsSetup.check(cfg.copy(token = "B".repeat(43))) }

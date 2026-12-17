@@ -30,7 +30,7 @@
 
 namespace cw::server {
 
-constexpr const char* kServerVersion = "0.16.0";
+constexpr const char* kServerVersion = "0.17.0";
 
 class Server {
 public:

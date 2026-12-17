@@ -21,6 +21,12 @@ inline constexpr const char* kTideStrategy = "Tide strong turns (evidence 2, out
 inline constexpr const char* kProofStrategy = "Proof chart strong signals (evidence 2)";
 inline constexpr const char* kOddsStrategy = "Odds calls (the chart's target, stop 0.75 day moves)";
 inline constexpr const char* kForecastStrategy = "Forecast strong calls (out after 4 bars)";
+// Fibonacci clusters and support / resistance from higher timeframes (MTF): the
+// settings chosen on 2020-2023 (see docs/levels-study.md).
+inline constexpr const char* kFibBounceStrategy = "Fibonacci cluster bounce in EMA 200 trend (4 legs, stop 1.5xATR, 2.5R)";
+inline constexpr const char* kFibBreakoutStrategy = "Fibonacci cluster breakout in EMA 200 trend (4 legs, stop 1.5xATR, 2.5R)";
+inline constexpr const char* kMtfBounceStrategy = "MTF support bounce in EMA 200 trend (weight 3, stop 1.5xATR, 2.5R)";
+inline constexpr const char* kMtfBreakoutStrategy = "MTF resistance breakout in EMA 200 trend (weight 3, swing stop, 2.5R)";
 
 // A library strategy by its name (nullopt if there is none).
 std::optional<Spec> libraryStrategy(const std::string& name);

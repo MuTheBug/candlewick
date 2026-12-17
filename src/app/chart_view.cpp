@@ -571,12 +571,16 @@ void ChartView::drawLines(const ind::Output& out, size_t i0, size_t i1, int uid)
             int shift = la.shift;
             long j0 = std::max<long>(0, static_cast<long>(i0) - std::abs(shift) - 2);
             long j1 = std::min<long>(static_cast<long>(n), static_cast<long>(i1) + std::abs(shift) + 2);
+            // Between two step lines the band steps too: each bar's value holds until the next bar.
+            const bool steps = la.draw == ind::Draw::Step && lb.draw == ind::Draw::Step;
             for (long j = j0; j + 1 < j1; ++j) {
                 size_t a = static_cast<size_t>(j), z = a + 1;
-                if (!isNum(la.v[a]) || !isNum(lb.v[a]) || !isNum(la.v[z]) || !isNum(lb.v[z])) continue;
+                if (!isNum(la.v[a]) || !isNum(lb.v[a])) continue;
+                if (!steps && (!isNum(la.v[z]) || !isNum(lb.v[z]))) continue;
+                const double az = steps ? la.v[a] : la.v[z], bz = steps ? lb.v[a] : lb.v[z];
                 double xa = xs_[a] + shift * tf_, xz = xs_[z] + shift * tf_;
-                ImVec2 p1 = ImPlot::PlotToPixels(xa, la.v[a]), p2 = ImPlot::PlotToPixels(xz, la.v[z]);
-                ImVec2 p3 = ImPlot::PlotToPixels(xz, lb.v[z]), p4 = ImPlot::PlotToPixels(xa, lb.v[a]);
+                ImVec2 p1 = ImPlot::PlotToPixels(xa, la.v[a]), p2 = ImPlot::PlotToPixels(xz, az);
+                ImVec2 p3 = ImPlot::PlotToPixels(xz, bz), p4 = ImPlot::PlotToPixels(xa, lb.v[a]);
                 ImU32 col = la.v[a] >= lb.v[a] ? b.colorAbove : b.colorBelow;
                 dl->AddQuadFilled(p1, p2, p3, p4, col);
             }
@@ -613,7 +617,19 @@ void ChartView::drawLines(const ind::Output& out, size_t i0, size_t i1, int uid)
         spec.Flags = ImPlotItemFlags_NoLegend | ImPlotItemFlags_NoFit;
         switch (l.draw) {
             case ind::Draw::Line: ImPlot::PlotLine(label, xp, l.v.data() + j0, count, spec); break;
-            case ind::Draw::Step: ImPlot::PlotStairs(label, xp, l.v.data() + j0, count, spec); break;
+            case ind::Draw::Step: {
+                // Each bar's level holds until the next bar. A level that moves starts a new piece with
+                // no vertical joint: a support zone that is replaced by a lower one is not a wall.
+                ImPlot::PushPlotClipRect();
+                ImDrawList* dl = ImPlot::GetPlotDrawList();
+                for (int q = 0; q + 1 < count; ++q) {
+                    const double v = l.v[j0 + static_cast<size_t>(q)];
+                    if (!isNum(v)) continue;
+                    dl->AddLine(ImPlot::PlotToPixels(xp[q], v), ImPlot::PlotToPixels(xp[q + 1], v), l.color, l.width);
+                }
+                ImPlot::PopPlotClipRect();
+                break;
+            }
             case ind::Draw::Dots:
                 spec.Marker = ImPlotMarker_Circle;
                 spec.MarkerSize = 2.0f;

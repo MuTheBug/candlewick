@@ -286,6 +286,31 @@ std::vector<Spec> libraryStrategies() {
         s.entryShort = all({C(call, Op::Lt, V(-0.5))});
         out.push_back(s);
     }
+    // 20. Fibonacci clusters: zones where retracements and extensions of at least 4
+    // different swing legs agree. Bounce: a rising bar dips into the support zone and
+    // closes back above it (the mirror at resistance), with the EMA 200 trend.
+    // Breakout: a rising bar closes above the whole resistance zone (the mirror below
+    // support), with the trend. 21. The same on support / resistance from the two
+    // higher timeframes (a zone where both agree, or three swings of the nearer one).
+    // Chosen on 2020-2023 on 661 Binance perpetuals; on 2024-2026 they earned what the
+    // same rules earned on levels moved 1-3% off (docs/levels-study.md): what they
+    // make comes from trading with the trend, not from the levels.
+    {
+        const Operand ema200 = I("ema", {200});
+        auto levels = [&](const char* name, const char* id, std::vector<double> params, int line, StopRule stop) {
+            Spec s = base(name, 1.5, 2.5);
+            s.stop = stop;
+            Operand sig = I(id, std::move(params), line);
+            s.entryLong = all({C(sig, Op::Gt, V(0.5)), C(close, Op::Gt, ema200)});
+            s.entryShort = all({C(sig, Op::Lt, V(-0.5)), C(close, Op::Lt, ema200)});
+            out.push_back(s);
+        };
+        const StopRule atr15{StopRule::Type::Atr, 1.5, 14}, swing{StopRule::Type::Swing, 0.2, 3};
+        levels(kFibBounceStrategy, "fibcluster", {4, 0.25, 3}, 4, atr15);
+        levels(kFibBreakoutStrategy, "fibcluster", {4, 0.25, 3}, 5, atr15);
+        levels(kMtfBounceStrategy, "mtfsr", {3, 0.25, 8}, 4, atr15);
+        levels(kMtfBreakoutStrategy, "mtfsr", {3, 0.25, 8}, 5, swing);
+    }
     return out;
 }
 
