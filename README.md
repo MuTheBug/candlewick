@@ -588,6 +588,15 @@ same engine and a touch interface: see [android/README.md](android/README.md).
     there. Following the New York open's break has a small edge before costs (about +0.04R a trade
     in 2024-2026), but fees, slippage and funding take about 0.11R.
   - [docs/orb-study.md](docs/orb-study.md) has the numbers.
+- **Single-coin study** (no new strategy).
+  - Strategies were tuned for each coin on its own: 1,258 variants per coin, plus the app's
+    library, chosen on that coin's 2020-2023 and judged once on 2024-2026, after costs and
+    funding.
+  - On 2020-2023 every coin's best looked strong (median +66% a year). On 2024-2026 those picks
+    made money on 41% of coins (median −5% a year). One rule for all coins did better than each
+    coin's own pick.
+  - Bitcoin's pick made +5% a year, the same as holding it.
+  - [docs/single-coin-study.md](docs/single-coin-study.md) has the numbers.
 - **Risk setup** (since 0.10.0, off by default): one choice of how much risk to take sets every
   risk setting for the balance you have. **Conservative**, **Balanced**, **Aggressive** or
   **Gambler** decides the Auto Trader's risk per trade, Kelly fraction, pairs at once, max
