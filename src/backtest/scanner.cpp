@@ -266,7 +266,8 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
         const std::string chart = chartSignalOf(spec);
         if ((chart == "compass" && !s.searchCompass) || (chart == "tide" && !s.searchTide) ||
             (chart == "proof" && !s.searchProof) || (chart == "odds" && !s.searchOdds) || chart == "forecast" ||
-            spec.pyramid.units > 1)  // adding units is backtest-only
+            spec.pyramid.units > 1 ||  // adding units is backtest-only
+            (s.trendOnly && !isTrendRule(spec.name)))
             continue;
         lib.push_back(std::move(spec));
     }

@@ -147,7 +147,13 @@ struct AutoSettings {
     double ddHalfPct = 5, ddQuarterPct = 10, ddStopPct = 20;
     bool watchdog = true;             // pause a pair whose live results break from its backtest
     // How hard the scan searches.
-    bool allTimeframes = true;        // test 30m, 1h, 2h, 4h, 6h and 12h, each pair on its best one
+    // Trend rules only (EMA crosses, Supertrend, Donchian, Turtle) on 4h and daily candles:
+    // in a walk-forward test of the whole library (docs/tuning-study.md), picking each pair's
+    // best past strategy out of everything did not pay in the months after; only the trend
+    // rules on 4h and daily bars kept making money (on the 20 most traded coins: no losing year
+    // on 4h, 6 of 7 on daily). On: the bar types, the charts' calls and the AI's tailored rules are not searched.
+    bool trendOnly = true;
+    bool allTimeframes = true;        // test 30m, 1h, 2h, 4h, 6h and 12h (trend rules: 4h and 1D), each pair on its best one
     int tailorPairs = 6;              // the AI designs strategies for this many promising pairs (0 = off)
     bool fillUniverse = true;         // lower the turnover minimum (down to 5M) to reach "pairs to scan"
     bool searchHeikinAshi = true;     // also read signals on Heikin-Ashi candles

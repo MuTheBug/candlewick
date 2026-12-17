@@ -37,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -86,6 +87,9 @@ private val MODE_HELP = mapOf(
 fun AutoScreen(state: AppState, onStart: () -> Unit, beforeTrading: (() -> Unit) -> Unit = { it() }) {
     var auto by remember { mutableStateOf<JSONObject?>(null) }
     val settings by Repo.settings.collectAsState()
+    val remoteStatus by com.candlewick.app.core.RemoteLink.status.collectAsState()
+    val oldForTrend = Repo.remote && com.candlewick.app.core.ServerVersion.older(remoteStatus.version,
+        com.candlewick.app.core.ServerVersion.TREND_RULES)
     var showSettings by com.candlewick.app.core.rememberSaved("auto.settings", false)
     var confirmStart by remember { mutableStateOf(false) }
     var confirmStop by remember { mutableStateOf(false) }
@@ -188,9 +192,12 @@ fun AutoScreen(state: AppState, onStart: () -> Unit, beforeTrading: (() -> Unit)
                             "pulse candles".takeIf { a.optBoolean("pulse", true) }, "Odds".takeIf { a.optBoolean("odds", true) },
                             "Compass".takeIf { a.optBoolean("compass", true) },
                             "Tide".takeIf { a.optBoolean("tide", true) }, "Proof".takeIf { a.optBoolean("proof", true) })
+                        val trend = a.optBoolean("trendOnly", true)
+                        val tfs = if (a.optBoolean("allTimeframes", true)) (if (trend) "4h + 1D" else "30m–12h")
+                            else TIMEFRAMES.getOrElse(a.optInt("tf", 5)) { "1h" }
                         Text(if (!a.optBoolean("scanPairs", true)) "Your strategies only (no scanning)"
-                            else "${a.optInt("pairs", 3)} pairs · ${if (a.optBoolean("allTimeframes", true)) "30m–12h" else TIMEFRAMES.getOrElse(a.optInt("tf", 5)) { "1h" }} · " +
-                                bars.joinToString(", "), color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
+                            else "${a.optInt("pairs", 3)} pairs · $tfs · " + (if (trend) "trend rules on candles" else bars.joinToString(", ")),
+                            color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
                     }
                     Icon(if (showSettings) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = Palette.Dim)
                 }
@@ -207,6 +214,25 @@ fun AutoScreen(state: AppState, onStart: () -> Unit, beforeTrading: (() -> Unit)
                                 colorOf = { if (it == "rules") Palette.Accent else Palette.Violet })
                             Text(MODE_HELP[mode] ?: "", color = Palette.Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
                         }
+                        val trendOnly = a.optBoolean("trendOnly", true)
+                        SectionTitle("Strategies to search")
+                        SwitchRow("Trend rules only", trendOnly, { setAuto("trendOnly", it) },
+                            subtitle = "EMA crosses, Supertrend, Donchian and Turtle breakouts on 4h and daily candles")
+                        Text(if (trendOnly) "Tested on 661 coins, 2020–2026, choosing only from earlier months each time: picking each pair's " +
+                            "best past strategy out of everything did not pay in the months after. Only the trend rules kept making money: on " +
+                            "the 20 most traded coins, no losing year on 4h bars and 6 of 7 years up on daily bars, about +0.05 to +0.14R a " +
+                            "trade. A small edge, not a big one."
+                            else "Every strategy, bar type and chart call below is searched. In the walk-forward test, picking each pair's " +
+                            "best past strategy this way did not pay in the months after (about −0.05R a trade on daily bars, −0.03R on 4h).",
+                            color = if (trendOnly) Palette.Dim else Palette.Warn, style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(top = 4.dp).testTag("trendNote"))
+                        if (oldForTrend) {
+                            Text("Your VPS runs ${remoteStatus.version}: it searches every strategy whatever this switch says, until you " +
+                                "update it to ${com.candlewick.app.core.ServerVersion.TREND_RULES}.", color = Palette.Warn,
+                                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+                            com.candlewick.app.ui.settings.UpdateServer(remoteStatus.version)
+                        }
+                        if (!trendOnly) {
                         SectionTitle("Bars to search")
                         Text("Each pair is tested on every kind of bar below; it trades on the one where its best strategy is.",
                             color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
@@ -239,9 +265,10 @@ fun AutoScreen(state: AppState, onStart: () -> Unit, beforeTrading: (() -> Unit)
                             "draw the same candles, so they are covered by Candles. To trade one chart on one pair, open it and " +
                             "tap Auto-trade above the chart.", color = Palette.Faint,
                             style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+                        }
                         SectionTitle("Timeframes")
-                        SwitchRow("Search 30m, 1h, 2h, 4h, 6h and 12h", a.optBoolean("allTimeframes", true), { setAuto("allTimeframes", it) },
-                            subtitle = "Each pair trades on its best timeframe")
+                        SwitchRow(if (trendOnly) "Search 4h and 1D" else "Search 30m, 1h, 2h, 4h, 6h and 12h", a.optBoolean("allTimeframes", true),
+                            { setAuto("allTimeframes", it) }, subtitle = "Each pair trades on its best timeframe")
                         if (!a.optBoolean("allTimeframes", true)) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             for (i in 3..10) Chip(TIMEFRAMES[i], a.optInt("tf", 5) == i, { setAuto("tf", i) })
@@ -293,8 +320,9 @@ fun AutoScreen(state: AppState, onStart: () -> Unit, beforeTrading: (() -> Unit)
                         if (aiOn) {
                             SectionTitle("AI (${state.aiName})")
                             SwitchRow("AI reviews the scan with the news", a.optBoolean("aiInScan", true), { setAuto("aiInScan", it) })
-                            Stepper("AI designs strategies for", a.optInt("tailorPairs", 6), 0..12, { setAuto("tailorPairs", it) },
-                                format = { if (it == 0) "off" else "$it pairs" })
+                            if (!a.optBoolean("trendOnly", true))  // with the trend rules only, the AI reviews but designs nothing
+                                Stepper("AI designs strategies for", a.optInt("tailorPairs", 6), 0..12, { setAuto("tailorPairs", it) },
+                                    format = { if (it == 0) "off" else "$it pairs" })
                             SwitchRow("Use news headlines", a.optBoolean("useNews", true), { setAuto("useNews", it) })
                             if (!state.aiHasKey) Text("Add your AI key in Settings to use these; without it the scan runs on rules only.",
                                 color = Palette.Warn, style = MaterialTheme.typography.bodySmall)

@@ -328,7 +328,21 @@ same engine and a touch interface: see [android/README.md](android/README.md).
 - Scans the most liquid USDT perpetuals (crypto only by default; or your own list), backtests every
   built-in strategy on each pair with that pair's funding history and the checks above, and picks
   the validated ones. Pairs are backtested in parallel on all CPU cores.
-- **Searches hard, honestly.** By default every pair is tested on 30m, 1h, 2h, 4h, 6h and 12h, and
+- **Trend rules only, by default** (since 0.20.0). The scan tests only the 55 trend rules, on 4h
+  and daily candles, each pair on its better one. These are the EMA crosses, Supertrend flips,
+  Donchian breakouts and the Turtle systems.
+  - **Why:** in a walk-forward test of the whole library ([docs/tuning-study.md](docs/tuning-study.md)),
+    picking each pair's best past strategy out of everything did not pay in the months after.
+    The test covered 661 coins, 2020-2026, choosing only from earlier months each time. Results:
+    about −0.05R a trade on daily bars and −0.03R on 4h. Of 544 ways of choosing, the best on
+    2022-23 made −0.004R a trade on 2024-26.
+  - **What held up:** only the trend rules. On the 20 most traded coins: no losing year on 4h bars
+    and 6 of 7 up years on daily bars, +0.05 to +0.14R a trade. A small edge, not a large one.
+  - **What is left out:** the bar types, the signal charts' calls and the AI's own strategies.
+    The AI can still review the pairs with the news.
+  - **Switching it off:** use **Trend rules only** in the window or `--all-rules` in the
+    terminal. That gives the full search below.
+- **Searches hard, honestly** (with **Trend rules only** off). Every pair is tested on 30m, 1h, 2h, 4h, 6h and 12h, and
   on each of them with five kinds of bars: ordinary candles, Heikin-Ashi candles, Renko bricks
   (box = ATR 14 of the history, the chart's default), equal-volume candles (each holds the
   history's average candle volume in USDT, the chart's default) and pulse candles (each holds the
@@ -526,6 +540,13 @@ same engine and a touch interface: see [android/README.md](android/README.md).
     - Longs lost and shorts made all of it, because altcoins fell in those years.
     - Wedges, doubles and heads and shoulders beat both controls; triangles and flags did not.
     - [docs/patterns-study.md](docs/patterns-study.md) has the numbers.
+- **Tuning study and trend rules only** (since 0.20.0):
+  - Every library strategy was run on 661 coins, 2020-2026, and the choosing itself was tested
+    walk-forward. Picking each pair's best past strategy, as the Auto Trader's scan did, did not
+    pay in the months after.
+  - Only the trend rules held up (EMA crosses, Supertrend, Donchian, Turtle on 4h and daily
+    bars), at a small +0.05 to +0.14R a trade. The scan now searches only these by default.
+  - [docs/tuning-study.md](docs/tuning-study.md) has the numbers.
 - **Turtles and Elliott waves** (since 0.19.0): two indicators on the price and 11 built-in
   strategies, which the Lab backtests on any market (a result can be auto-traded from there) and
   the Auto Trader searches.

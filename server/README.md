@@ -147,7 +147,10 @@ says so with the update command. 0.18.0 brings the Chart patterns indicator (wed
 tops and bottoms, heads and shoulders, flags) and its five built-in strategies; on an older server the
 indicator list says so the same way. 0.19.0 brings the Turtle channels and Elliott waves indicators
 (wave counts drawn with their numbers) and their 11 built-in strategies; an older server lacks them
-and the indicator list says so the same way.
+and the indicator list says so the same way. 0.20.0 makes the Auto Trader's scan search only the
+trend rules on 4h and daily candles by default (the one group that held up in
+[docs/tuning-study.md](../docs/tuning-study.md)); an older server keeps searching everything, and
+the phone's **How it trades** says so with the update command.
 
 `git pull` updates the branch your copy was cloned from. If the server's code came from
 another branch, fetch and switch to it first, for example

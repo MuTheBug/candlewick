@@ -238,11 +238,23 @@ void App::drawAutoWindow() {
         ImGui::TextDisabled("%s", kModeHelp[mode]);
 
         float w = 150;
-        ImGui::Checkbox("Search every timeframe (30m to 12h)", &a.allTimeframes);
+        ImGui::Checkbox("Trend rules only (4h and 1D)", &a.trendOnly);
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Each pair is tested on 30m, 1h, 2h, 4h, 6h and 12h and trades on the timeframe\n"
-                              "where its best strategy is. The luck bar is measured with the same wide search,\n"
-                              "so looking harder does not let more luck through.");
+            ImGui::SetTooltip("Search only the trend rules (EMA crosses, Supertrend flips, Donchian breakouts, the Turtle\n"
+                              "systems) on 4h and daily candles. Measured on 661 coins, 2020-2026, choosing only from\n"
+                              "earlier months each time: picking each pair's best past strategy out of everything did not\n"
+                              "pay in the months after (about -0.05R a trade on daily bars, -0.03R on 4h). The trend rules\n"
+                              "on the 20 most traded coins had no losing year on 4h bars and 6 of 7 up years on daily bars\n"
+                              "(+0.05 to +0.14R a trade): a small edge, not a large one. See docs/tuning-study.md.");
+        ImGui::SameLine(0, 24);
+        ImGui::Checkbox(a.trendOnly ? "Search both (4h and 1D)" : "Search every timeframe (30m to 12h)", &a.allTimeframes);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(a.trendOnly ? "Each pair is tested on 4h and daily bars and trades on the one where its best\n"
+                                            "trend rule is."
+                                          : "Each pair is tested on 30m, 1h, 2h, 4h, 6h and 12h and trades on the timeframe\n"
+                                            "where its best strategy is. The luck bar is measured with the same wide search,\n"
+                                            "so looking harder does not let more luck through.");
+        ImGui::BeginDisabled(a.trendOnly);  // the trend rules are searched on candles only
         ImGui::SameLine(0, 24);
         ImGui::TextUnformatted("Bars:");
         ImGui::SameLine();
@@ -301,6 +313,7 @@ void App::drawAutoWindow() {
             ImGui::SetTooltip("Every chart is in the search: candles and the bar charts above, and the signal charts\n"
                               "here. Line, area and the other candle styles draw the same candles. The luck bar\n"
                               "includes everything searched, so searching more does not let more luck through.");
+        ImGui::EndDisabled();
         if (!a.allTimeframes) {
             ImGui::SameLine(0, 24);
             ImGui::SetNextItemWidth(w);
@@ -339,7 +352,7 @@ void App::drawAutoWindow() {
             ImGui::SetTooltip("The AI designs strategies tailored to the most promising pairs (from their\n"
                               "development data only; it never sees the final test) and reviews the\n"
                               "validated pairs with the news before they are traded.");
-        if (a.aiInScan) {
+        if (a.aiInScan && !a.trendOnly) {  // with the trend rules only, the AI reviews but designs nothing
             ImGui::SameLine(0, 24);
             ImGui::SetNextItemWidth(w);
             ImGui::SliderInt("Pairs it designs strategies for", &a.tailorPairs, 0, 20);

@@ -94,16 +94,23 @@ bt::ScanSettings scanSettingsFrom(const Config& cfg) {
     const auto& a = cfg.autoTrade;
     bt::ScanSettings s;
     s.tfIndex = a.tfIndex;
-    if (a.allTimeframes) s.tfIndices = {4, 5, 6, 7, 8, 9};  // 30m, 1h, 2h, 4h, 6h, 12h
     s.barKinds = {bt::BarSource::Kind::Candles};
-    if (a.searchHeikinAshi) s.barKinds.push_back(bt::BarSource::Kind::HeikinAshi);
-    if (a.searchRenko) s.barKinds.push_back(bt::BarSource::Kind::Renko);
-    if (a.searchVolume) s.barKinds.push_back(bt::BarSource::Kind::Volume);
-    if (a.searchPulse) s.barKinds.push_back(bt::BarSource::Kind::Pulse);
-    s.searchCompass = a.searchCompass;
-    s.searchTide = a.searchTide;
-    s.searchProof = a.searchProof;
-    s.searchOdds = a.searchOdds;
+    if (a.trendOnly) {
+        // The trend rules on candles, where they were measured (docs/tuning-study.md).
+        s.trendOnly = true;
+        if (a.allTimeframes) s.tfIndices = {7, 10};  // 4h, 1D
+        s.searchCompass = s.searchTide = s.searchProof = s.searchOdds = false;
+    } else {
+        if (a.allTimeframes) s.tfIndices = {4, 5, 6, 7, 8, 9};  // 30m, 1h, 2h, 4h, 6h, 12h
+        if (a.searchHeikinAshi) s.barKinds.push_back(bt::BarSource::Kind::HeikinAshi);
+        if (a.searchRenko) s.barKinds.push_back(bt::BarSource::Kind::Renko);
+        if (a.searchVolume) s.barKinds.push_back(bt::BarSource::Kind::Volume);
+        if (a.searchPulse) s.barKinds.push_back(bt::BarSource::Kind::Pulse);
+        s.searchCompass = a.searchCompass;
+        s.searchTide = a.searchTide;
+        s.searchProof = a.searchProof;
+        s.searchOdds = a.searchOdds;
+    }
     s.bars = a.bars;
     s.universe = a.universe;
     s.minTurnoverMillions = a.minTurnoverMillions;
@@ -116,7 +123,7 @@ bt::ScanSettings scanSettingsFrom(const Config& cfg) {
     }
     s.picks = a.pairs;
     s.useAi = a.aiInScan && cfg.aiEnabled;
-    s.tailorPairs = s.useAi ? a.tailorPairs : 0;
+    s.tailorPairs = s.useAi && !a.trendOnly ? a.tailorPairs : 0;  // the AI's own rules are not trend rules
     s.useNews = a.useNews;
     s.cryptoOnly = a.cryptoOnly;
     s.kellyFraction = kellyFractionFor(a.sizing);
@@ -2133,8 +2140,10 @@ void AutoTrader::testHandleBar(AutoSlot& slot, const std::vector<Candle>& closed
 
 void AutoTrader::loop() {
     const auto& a = cfg_.autoTrade;
-    std::string tfText = a.allTimeframes ? "each pair on its best timeframe (30m-12h)"
-                                         : std::string(kTimeframes[static_cast<size_t>(a.tfIndex)].label);
+    std::string tfText = a.allTimeframes ? (a.trendOnly ? "trend rules, each pair on its best timeframe (4h or 1D)"
+                                                        : "each pair on its best timeframe (30m-12h)")
+                                         : (a.trendOnly ? "trend rules on " : "") +
+                                               std::string(kTimeframes[static_cast<size_t>(a.tfIndex)].label);
     startedAt_ = nowSeconds();
     finished_ = false;
     if (gainers()) {

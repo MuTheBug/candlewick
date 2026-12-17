@@ -49,10 +49,12 @@ Eight tabs at the bottom (Markets, Chart, Trade, Lab, Auto, Odds, Gainers and Ec
   the luck bar from shuffled prices, nudged settings and the untouched holdout. Optional AI rounds
   propose more strategies. Each result shows its checks, equity curve against buy and hold, rules
   and trades; **Trade it** runs it on the chart's market through your risk limits.
-- **Auto** (Auto Trader): scans the most liquid USDT perpetuals on 30m to 12h and on five kinds of
-  bars (candles, Heikin-Ashi, Renko, **volume candles** and **pulse candles**), and tries the calls of
-  the four charts that make their own (**Odds**, **Compass**, **Tide** and **Proof**) as strategies too; each
-  can be switched off. It keeps only validated strategies and trades the best pairs, with Kelly-based sizing, portfolio and drawdown
+- **Auto** (Auto Trader): scans the most liquid USDT perpetuals. By default it searches only the
+  **trend rules** on 4h and daily candles, the one group that held up when the choice itself was
+  tested (below). With **Trend rules only** off, it searches everything: 30m to 12h, five kinds of
+  bars (candles, Heikin-Ashi, Renko, **volume candles** and **pulse candles**), and the calls of
+  the four charts that make their own (**Odds**, **Compass**, **Tide** and **Proof**). Each of
+  those can be switched off. It keeps only validated strategies and trades the best pairs, with Kelly-based sizing, portfolio and drawdown
   limits, the watchdog and the three modes (Rules, Rules + AI check, AI decides). It keeps running
   with the screen off: a notification shows what it is doing and has a **Stop** button. **Caps**
   switches its open-risk caps and daily loss limit on or off, and risk per trade goes up to 100%
@@ -470,6 +472,33 @@ Two indicators on the price (since 0.19.0; **Indicators**, then **Add on the pri
 
   The numbers are in [docs/turtle-elliott-study.md](../docs/turtle-elliott-study.md). A VPS older
   than 0.19.0 does not have them, and the list says so with the update command.
+
+## Trend rules only (the Auto Trader's default)
+
+<img src="docs/trend-rules.png" width="300" align="right">
+
+Since 0.20.0 the Auto Trader's scan tests only the 55 **trend rules**, on 4h and daily candles.
+These are the EMA crosses, Supertrend flips, Donchian breakouts and the Turtle systems. Each
+pair trades on whichever of the two bar lengths gives its best trend rule. Turn **Trend rules
+only** off in **How it trades** to search everything again.
+
+**Why:**
+
+- Every library strategy was run on 661 Binance perpetuals, 2020-2026, on daily, 4h and 1h bars,
+  after costs.
+- Then the choosing itself was tested walk-forward. Each month, strategies were picked from
+  earlier months only and traded the month after.
+- Picking each pair's best past strategy out of everything, as the scan used to, did not pay in
+  the months after: about −0.05R a trade on daily bars and −0.03R on 4h. Of 544 ways of
+  choosing, the best on 2022-23 made −0.004R a trade on 2024-26.
+- Only the trend rules kept making money. On the 20 most traded coins, 4h bars had no losing
+  year and daily bars had 6 of 7 up years, at +0.05 to +0.14R a trade.
+
+**This is a small edge, not a large one.** With 3 pairs at 1% risk, it is roughly 5-8% a year
+before funding. The AI can still review the pairs with the news, but it designs no strategies
+in this mode. A VPS older than 0.20.0 keeps the old search, and the screen says so with the
+update command. The numbers are in [docs/tuning-study.md](../docs/tuning-study.md).
+<br clear="right">
 
 ## Full screen and landscape
 

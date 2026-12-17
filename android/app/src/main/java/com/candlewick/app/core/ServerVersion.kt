@@ -49,6 +49,9 @@ object ServerVersion {
     /** The first server with the Turtle and Elliott wave indicators, their strategies and numbered wave drawings. */
     const val TURTLE_ELLIOTT = "0.19.0"
 
+    /** The first server whose Auto Trader scan can search only the trend rules (4h and 1D), the default since then. */
+    const val TREND_RULES = "0.20.0"
+
     val app: String get() = BuildConfig.VERSION_NAME
 
     /** Dotted versions compared number by number: 0.5.0 < 0.6.0 < 0.10.0; missing parts count as 0. */

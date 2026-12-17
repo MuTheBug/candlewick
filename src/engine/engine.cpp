@@ -2392,7 +2392,7 @@ json Engine::settingsJson() const {
                   {"useNews", a.useNews}, {"cryptoOnly", a.cryptoOnly}, {"rescanHours", a.rescanHours}, {"sizing", a.sizing},
                   {"maxTotalRiskPct", a.maxTotalRiskPct}, {"maxSameSideRiskPct", a.maxSameSideRiskPct},
                   {"maxPositionPctEquity", a.maxPositionPctEquity}, {"ddHalf", a.ddHalfPct}, {"ddQuarter", a.ddQuarterPct},
-                  {"ddStop", a.ddStopPct}, {"watchdog", a.watchdog}, {"allTimeframes", a.allTimeframes},
+                  {"ddStop", a.ddStopPct}, {"watchdog", a.watchdog}, {"trendOnly", a.trendOnly}, {"allTimeframes", a.allTimeframes},
                   {"tailorPairs", a.tailorPairs}, {"fillUniverse", a.fillUniverse}, {"heikinAshi", a.searchHeikinAshi},
                   {"renko", a.searchRenko}, {"volume", a.searchVolume}, {"pulse", a.searchPulse},
                   {"compass", a.searchCompass}, {"tide", a.searchTide}, {"proof", a.searchProof},
@@ -2486,6 +2486,7 @@ void Engine::applySettings(const json& j) {
         A.ddQuarterPct = std::clamp(a.value("ddQuarter", A.ddQuarterPct), A.ddHalfPct, 95.0);
         A.ddStopPct = std::clamp(a.value("ddStop", A.ddStopPct), A.ddQuarterPct, 99.0);
         A.watchdog = a.value("watchdog", A.watchdog);
+        A.trendOnly = a.value("trendOnly", A.trendOnly);
         A.allTimeframes = a.value("allTimeframes", A.allTimeframes);
         A.tailorPairs = std::clamp(a.value("tailorPairs", A.tailorPairs), 0, 20);
         A.fillUniverse = a.value("fillUniverse", A.fillUniverse);

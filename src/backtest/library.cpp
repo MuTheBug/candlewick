@@ -424,6 +424,20 @@ std::vector<Spec> libraryStrategies() {
     return out;
 }
 
+bool isTrendRule(const std::string& name) {
+    auto starts = [&](const char* p) { return name.rfind(p, 0) == 0; };
+    if (starts("EMA ")) return name.find(" cross") != std::string::npos;
+    return starts("Supertrend ") || starts("Donchian ") || name == kTurtleS1Strategy || name == kTurtleS1FilteredStrategy ||
+           name == kTurtleS2Strategy;
+}
+
+std::vector<Spec> trendStrategies() {
+    std::vector<Spec> out;
+    for (auto& s : libraryStrategies())
+        if (isTrendRule(s.name)) out.push_back(std::move(s));
+    return out;
+}
+
 std::optional<Spec> libraryStrategy(const std::string& name) {
     for (auto& s : libraryStrategies())
         if (s.name == name) return s;

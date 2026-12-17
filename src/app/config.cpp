@@ -209,6 +209,7 @@ Config loadConfig() {
             t.ddQuarterPct = std::clamp(a.value("ddQuarterPct", 10.0), t.ddHalfPct, 95.0);
             t.ddStopPct = std::clamp(a.value("ddStopPct", 20.0), t.ddQuarterPct, 99.0);
             t.watchdog = a.value("watchdog", true);
+            t.trendOnly = a.value("trendOnly", true);  // settings saved before 0.20.0 get the trend rules too
             t.allTimeframes = a.value("allTimeframes", true);
             t.tailorPairs = std::clamp(a.value("tailorPairs", 6), 0, 20);
             t.fillUniverse = a.value("fillUniverse", true);
@@ -402,6 +403,7 @@ std::string serializeConfig(const Config& c) {
                       {"ddQuarterPct", t.ddQuarterPct},
                       {"ddStopPct", t.ddStopPct},
                       {"watchdog", t.watchdog},
+                      {"trendOnly", t.trendOnly},
                       {"allTimeframes", t.allTimeframes},
                       {"tailorPairs", t.tailorPairs},
                       {"fillUniverse", t.fillUniverse},

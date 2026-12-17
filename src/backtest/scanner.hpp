@@ -4,7 +4,7 @@
 //      user's own list. When fewer pairs pass the turnover minimum than were
 //      asked for, the minimum is lowered (down to a floor) to reach the count.
 //   2. For every pair, on one or several timeframes: backtest every built-in
-//      strategy, measure the luck bar on shuffled prices, and rank on the
+//      strategy (or only the trend rules, see bt::isTrendRule), measure the luck bar on shuffled prices, and rank on the
 //      development data. With several timeframes the luck bar is the best
 //      result the same multi-timeframe search reaches on shuffled prices, so
 //      searching more does not let more luck through. Pairs run in parallel.
@@ -45,6 +45,8 @@ struct ScanSettings {
     // chart's calls, the Tide chart's strong turns, the Proof chart's signals,
     // the Odds chart's calls.
     bool searchCompass = true, searchTide = true, searchProof = true, searchOdds = true;
+    // Search only the trend rules (bt::isTrendRule): the signal charts' calls are left out too.
+    bool trendOnly = false;
     int bars = 4000;                 // per timeframe, fewer if the market is younger
     int minBars = 1200;              // a timeframe with less history is skipped
     int universe = 20;               // how many liquid symbols to test

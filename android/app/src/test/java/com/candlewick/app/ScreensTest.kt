@@ -29,6 +29,7 @@ import com.candlewick.app.ui.ai.AiSheet
 import com.candlewick.app.ui.ai.AiTradeSheet
 import com.candlewick.app.ui.trade.OrderPreset
 import com.candlewick.app.ui.settings.SettingsScreen
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -199,6 +200,43 @@ class ScreensTest {
         compose.onAllNodesWithText("How it trades").onFirst().performClick()
         settle(2500)
         compose.onRoot().captureRoboImage("screens/09_auto.png")
+    }
+
+    @Test
+    fun a49_trend_rules_scan() {
+        // The Auto Trader searches only the trend rules on 4h and 1D candles by default (docs/tuning-study.md).
+        call("setSettings", "auto" to mapOf("allTimeframes" to false, "tf" to 7, "universe" to 4, "aiInScan" to false,
+            "useNews" to false, "minTurnover" to 0.0, "bars" to 2500))
+        runBlocking { Repo.loadSettings() }
+        assertTrue(call("settings").getJSONObject("auto").optBoolean("trendOnly"))
+        call("autoScan")
+        assertTrue(waitFor(600_000) { call("autoStatus").let { !it.optBoolean("scanBusy") && it.has("scan") } })
+        val pairs = call("autoStatus").getJSONObject("scan").optJSONArray("pairs")!!
+        val names = (0 until pairs.length()).map { pairs.getJSONObject(it).optString("strategy") }.filter { it.isNotEmpty() }
+        println("Trend scan picks: $names")
+        assertTrue(names.isNotEmpty())
+        assertTrue(names.toString(), names.all { n -> listOf("EMA ", "Supertrend ", "Donchian ", "Turtle System").any { n.startsWith(it) } })
+        assertTrue((0 until pairs.length()).all { pairs.getJSONObject(it).optString("bars").isEmpty() })  // plain candles have no bar label
+        show(Tab.Auto)
+        settle(2000)
+        compose.onAllNodesWithText("trend rules on candles", substring = true).onFirst().assertExists()
+        compose.onAllNodesWithText("How it trades").onFirst().performClick()
+        settle(1500)
+        compose.onNode(hasScrollAction()).performScrollToNode(hasTestTag("trendNote"))
+        settle(1000)
+        compose.onAllNodesWithText("Trend rules only").onFirst().assertExists()
+        compose.onAllNodesWithText("BARS TO SEARCH").assertCountEquals(0)  // section titles are upper case
+        compose.onAllNodesWithText("Heikin-Ashi").assertCountEquals(0)
+        compose.onAllNodesWithText("AI designs strategies for").assertCountEquals(0)
+        compose.onRoot().captureRoboImage("screens/62_trend_rules.png")
+        // Off: every strategy, bar type and chart call again, with the warning.
+        compose.onAllNodesWithText("Trend rules only").onFirst().performClick()
+        assertTrue(waitFor(10_000) { call("settings").optJSONObject("auto")?.optBoolean("trendOnly", true) == false })
+        settle(1500)
+        compose.onAllNodesWithText("BARS TO SEARCH").onFirst().assertExists()
+        compose.onAllNodesWithText("did not pay in the months after", substring = true).onFirst().assertExists()
+        call("setSettings", "auto" to mapOf("trendOnly" to true, "tf" to 5, "universe" to 20, "bars" to 4000))
+        runBlocking { Repo.loadSettings() }
     }
 
     @Test

@@ -56,6 +56,14 @@ inline constexpr const char* kElliottFiveWavesStrategy =
 inline constexpr const char* kElliottAbcStrategy = "Elliott ABC done in EMA 200 trend (swing 8, wave stop, wave target)";
 inline constexpr const char* kElliottAnyStrategy = "Elliott waves, any setup (swing 8, wave stop, 2.5R)";
 
+// The trend rules: entries that buy strength and sell weakness with no other filter (the
+// EMA crosses, the Supertrend flips, the Donchian breakouts and the one-unit Turtle
+// systems, 55 strategies). In a walk-forward test of the whole library on 2020-2026
+// they were the only group that kept making money, on 4h and daily bars (see
+// docs/tuning-study.md); the Auto Trader's scan searches only these by default.
+bool isTrendRule(const std::string& name);
+std::vector<Spec> trendStrategies();
+
 // A library strategy by its name (nullopt if there is none).
 std::optional<Spec> libraryStrategy(const std::string& name);
 

@@ -1990,6 +1990,7 @@ TEST(auto_bar_types_shadows_and_state) {
         CHECK_NEAR(st3.slots[0].source.barVolume, 12500000, 1e-6);
         CHECK(st3.slots[0].source.shortLabel() == "Volume 12.50M");
     }
+    cfg.autoTrade.trendOnly = false;  // every bar type is searched only without the trend rules
     auto kinds = scanSettingsFrom(cfg).barKinds;
     CHECK(std::find(kinds.begin(), kinds.end(), bt::BarSource::Kind::Volume) != kinds.end());
     cfg.autoTrade.searchVolume = false;
@@ -6263,6 +6264,79 @@ TEST(echo_trader_locks_profit) {
               std::fabs(saved->trading - st.trading) < 1e-6);
     }
     std::remove(path.c_str());
+}
+
+// ---- Trend rules only (docs/tuning-study.md) ------------------------------------
+
+TEST(trend_rules_set) {
+    auto trend = bt::trendStrategies();
+    CHECK(trend.size() == 55);  // 26 EMA crosses, 12 Supertrend flips, 14 Donchian breakouts, 3 Turtle systems
+    int ema = 0, st = 0, don = 0, turtle = 0;
+    for (const auto& s : trend) {
+        CHECK(bt::isTrendRule(s.name));
+        CHECK(bt::chartSignalOf(s).empty());
+        CHECK(s.pyramid.units == 1);
+        if (s.name.rfind("EMA ", 0) == 0) ++ema;
+        else if (s.name.rfind("Supertrend ", 0) == 0) ++st;
+        else if (s.name.rfind("Donchian ", 0) == 0) ++don;
+        else if (s.name.rfind("Turtle System", 0) == 0) ++turtle;
+    }
+    CHECK(ema == 26 && st == 12 && don == 14 && turtle == 3);
+    // Filtered, pullback, reversal, pattern, chart-call and multi-unit rules are not trend rules.
+    for (const char* name : {bt::kTurtleUnitsStrategy, bt::kTurtleSoupStrategy, bt::kElliottWave3Strategy, bt::kWedgeStrategy,
+                             bt::kFibBreakoutStrategy, bt::kCompassStrategy, bt::kOddsStrategy, bt::kForecastStrategy})
+        CHECK(!bt::isTrendRule(name));
+    CHECK(!bt::isTrendRule("Pullback to EMA 20 in EMA 200 trend (stop 1.5xATR, 1.5R)"));
+    CHECK(!bt::isTrendRule("MACD cross with EMA 200 trend (stop 1.5xATR, 2R)"));
+    CHECK(!bt::isTrendRule("RSI 14 reversal at 30/70 (stop 2xATR, 2R)"));
+    CHECK(bt::isTrendRule(bt::kTurtleS1Strategy) && bt::isTrendRule(bt::kTurtleS1FilteredStrategy) &&
+          bt::isTrendRule(bt::kTurtleS2Strategy));
+    // Every trend rule trades on trending prices (both sides can fire).
+    auto c = trendRegimes(2500, 21);
+    bt::Evaluator ev(c);
+    bt::Config bc;
+    int traded = 0;
+    for (const auto& s : trend)
+        if (bt::run(s, ev, bc).all.trades > 0) ++traded;
+    CHECK(traded == static_cast<int>(trend.size()));
+}
+
+TEST(trend_rules_scan_settings) {
+    Config cfg;
+    CHECK(cfg.autoTrade.trendOnly);  // the default since 0.20.0
+    auto s = scanSettingsFrom(cfg);
+    CHECK(s.trendOnly);
+    CHECK((s.tfIndices == std::vector<int>{7, 10}));  // 4h and 1D
+    CHECK(s.barKinds.size() == 1 && s.barKinds[0] == bt::BarSource::Kind::Candles);
+    CHECK(!s.searchCompass && !s.searchTide && !s.searchProof && !s.searchOdds);
+    CHECK(s.tailorPairs == 0);  // the AI's own rules are not trend rules (it may still review the pairs)
+    cfg.autoTrade.allTimeframes = false;
+    cfg.autoTrade.tfIndex = 10;
+    s = scanSettingsFrom(cfg);
+    CHECK(s.tfIndices.empty() && s.tfIndex == 10);
+    // Off: every strategy, bar type and chart call, as before 0.20.0.
+    cfg.autoTrade.trendOnly = false;
+    cfg.autoTrade.allTimeframes = true;
+    s = scanSettingsFrom(cfg);
+    CHECK(!s.trendOnly);
+    CHECK((s.tfIndices == std::vector<int>{4, 5, 6, 7, 8, 9}));
+    CHECK(s.barKinds.size() == 5);
+    CHECK(s.searchCompass && s.searchTide && s.searchProof && s.searchOdds);
+    CHECK(s.tailorPairs == cfg.autoTrade.tailorPairs);
+    // Kept in the settings file; files from before 0.20.0 (no key) get the trend rules.
+    char tmpl[] = "/tmp/cw_cfg_trend_XXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    const char* oldHome = std::getenv("XDG_CONFIG_HOME");
+    std::string keep = oldHome ? oldHome : "";
+    setenv("XDG_CONFIG_HOME", dir.c_str(), 1);
+    Config saved;
+    saved.autoTrade.trendOnly = false;
+    saveConfig(saved);
+    CHECK(!loadConfig().autoTrade.trendOnly);
+    writeFile(dir + "/candlewick/config.json", R"({"autoTrade": {"universe": 20}})");
+    CHECK(loadConfig().autoTrade.trendOnly);
+    if (keep.empty()) unsetenv("XDG_CONFIG_HOME");
+    else setenv("XDG_CONFIG_HOME", keep.c_str(), 1);
 }
 
 int main() {
