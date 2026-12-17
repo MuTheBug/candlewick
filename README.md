@@ -580,6 +580,14 @@ same engine and a touch interface: see [android/README.md](android/README.md).
   costs and funding, out of sample and with a few trades open at a time. Nothing held up better
   than the existing traders, so nothing was added; [docs/mtf-study.md](docs/mtf-study.md) has the
   numbers. It did find and fix a crash in the Proof chart on markets that sat almost flat.
+- **Opening range breakout study** (no new strategy).
+  - The breakout of the first 5-60 minutes after 00:00 UTC, the London open or the New York open
+    was tested on 5-minute bars of each month's 10 most traded perpetuals: 1,728 variants, chosen
+    on 2020-2023 and judged once on 2024-2026, after costs, against random entries.
+  - No variant made money after costs in 2024-2026, and the best of 2020-2023 lost −0.07R a trade
+    there. Following the New York open's break has a small edge before costs (about +0.04R a trade
+    in 2024-2026), but fees, slippage and funding take about 0.11R.
+  - [docs/orb-study.md](docs/orb-study.md) has the numbers.
 - **Risk setup** (since 0.10.0, off by default): one choice of how much risk to take sets every
   risk setting for the balance you have. **Conservative**, **Balanced**, **Aggressive** or
   **Gambler** decides the Auto Trader's risk per trade, Kelly fraction, pairs at once, max
