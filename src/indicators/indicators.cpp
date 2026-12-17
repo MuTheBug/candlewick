@@ -10,6 +10,7 @@
 #include "indicators/compass.hpp"
 #include "indicators/gainers.hpp"
 #include "indicators/levels.hpp"
+#include "indicators/patterns.hpp"
 #include "indicators/forecast.hpp"
 #include "indicators/odds.hpp"
 
@@ -623,6 +624,59 @@ OutLine line(std::string name, Series v, uint32_t color, float width = 1.5f) {
     return l;
 }
 
+// Chart patterns: each pattern drawn (its swings dashed, the lines it breaks out of solid,
+// green when it broke up, red when it broke down, blue while it waits, named where it broke
+// out) and the breakouts for strategies. The newest 250 are drawn.
+Output patternsOutput(patterns::Out po) {
+    using patterns::Family;
+    Output o;
+    auto hide = [](OutLine l) {
+        l.hidden = true;
+        return l;
+    };
+    const uint32_t kWait = rgba(90, 160, 255);
+    o.pathColor = kWait;
+    size_t drawn = 0;
+    for (auto it = po.patterns.rbegin(); it != po.patterns.rend() && drawn < 250; ++it, ++drawn) {
+        const patterns::Pattern& pt = *it;
+        const uint32_t col = pt.dir > 0 ? kGreen : pt.dir < 0 ? kRed : kWait;
+        OutPath swings;
+        swings.bar = pt.bars;
+        swings.price = pt.prices;
+        swings.color = withAlpha(col, 150);
+        swings.width = 1.0f;
+        swings.dashed = true;
+        o.paths.push_back(std::move(swings));
+        auto edge = [&](const patterns::Line& l, bool upper) {
+            OutPath e;
+            e.bar = {pt.from, pt.end};
+            e.price = {l.at(pt.from), l.at(pt.end)};
+            e.color = col;
+            e.width = 1.6f;
+            e.textAbove = upper;
+            return e;
+        };
+        const int want = patterns::expectedDir(pt.kind);
+        const bool upSide = pt.dir != 0 ? pt.dir > 0 : want >= 0;  // the line it broke out of, or waits on
+        const Family fam = patterns::familyOf(pt.kind);
+        const bool necklineOnly = fam == Family::Double || fam == Family::HeadShoulders;
+        OutPath up = edge(pt.upper, true), lo = edge(pt.lower, false);
+        std::string name = patterns::name(pt.kind);
+        if (pt.dir == 0) name += " (waiting)";
+        (upSide ? up : lo).text = name;
+        if (!necklineOnly || upSide) o.paths.push_back(std::move(up));
+        if (!necklineOnly || !upSide) o.paths.push_back(std::move(lo));
+    }
+    o.lines.push_back(hide(line("Upper line", std::move(po.upper), kWait, 1.4f)));
+    o.lines.push_back(hide(line("Lower line", std::move(po.lower), kWait, 1.4f)));
+    o.lines.push_back(hide(line("Signal", std::move(po.signal), kGray)));
+    static const char* kFam[] = {"Wedges", "Triangles", "Doubles", "Head and shoulders", "Flags"};
+    for (int f = 0; f < patterns::kFamilies; ++f)
+        o.lines.push_back(hide(line(kFam[f], std::move(po.family[static_cast<size_t>(f)]), kGray)));
+    o.lines.push_back(hide(line("Pattern", std::move(po.kind), kGray)));
+    return o;
+}
+
 // Fibonacci clusters and MTF levels: the nearest zone each side as shaded steps,
 // and the signals for strategies.
 Output levelsOutput(levels::Out lo, const std::vector<Candle>& c) {
@@ -786,6 +840,30 @@ std::vector<IndicatorDef> buildRegistry() {
                      mp.zoneAtr = p[1];
                      mp.pivots = P(p, 2);
                      return levelsOutput(levels::mtfLevels(c, mp), c);
+                 }});
+    r.push_back({"patterns", "Chart patterns",
+                 "Wedges, triangles, double tops and bottoms, heads and shoulders and flags, found on swing highs and "
+                 "lows of Swing bars each side and traded when a close breaks out of them. A pattern needs a height of "
+                 "Min height x ATR(14); prices within Equal within x ATR count as equal; with Volume above 0 the "
+                 "breakout bar must trade that many times its 20-bar average volume. Signal is +1 / -1 on a breakout "
+                 "up / down from any pattern; Wedges, Triangles, Doubles, Head and shoulders and Flags give the same "
+                 "for one family each. Upper and Lower line are the newest waiting pattern's lines. Measured on 661 "
+                 "Binance perpetuals, 2024-2026, after costs, with the EMA 200 trend: on 4h bars wedges -0.07R a "
+                 "trade, triangles and doubles +0.04R, heads and shoulders +0.11R, flags +0.01R, none reliably above "
+                 "zero and all of it from shorts; on 1h bars about nothing. Wedges, doubles and heads and shoulders "
+                 "beat the same trades at random nearby bars; triangles and flags did not.",
+                 Pane::Overlay,
+                 {{"Swing bars", 5, 2, 20, true},
+                  {"Min height ATR", 2, 0.5, 10, false},
+                  {"Equal within ATR", 0.5, 0.1, 2, false},
+                  {"Volume x", 0, 0, 5, false}},
+                 [](const auto& c, const auto& p, uint32_t) {
+                     patterns::Params pp;
+                     pp.swing = P(p, 0);
+                     pp.minHeight = p[1];
+                     pp.tol = p[2];
+                     pp.volume = std::max(0.0, p[3]);
+                     return patternsOutput(patterns::detect(c, pp));
                  }});
     r.push_back({"proof", "Proof chart",
                  "Fair value and noise band, with signals graded by their own walk-forward record. "
@@ -1098,14 +1176,23 @@ std::string label(const Instance& inst) {
         {"psar", "SAR"}, {"vwap", "VWAP"}, {"ichimoku", "Ichimoku"}, {"supertrend", "Supertrend"},
         {"macd", "MACD"}, {"volume", "Vol"}, {"proof", "Proof"}, {"tide", "Tide"}, {"compass", "Compass"},
         {"odds", "Odds"}, {"gainers", "Gainers"}, {"forecast", "Forecast"}, {"fibcluster", "Fib clusters"},
-        {"mtfsr", "MTF S/R"},
+        {"mtfsr", "MTF S/R"}, {"patterns", "Patterns"},
     };
     for (const auto& [id, name] : shortNames)
         if (inst.id == id) s = name;
     for (size_t i = 0; i < inst.params.size() && i < def->params.size(); ++i) {
         s += i == 0 ? " " : ", ";
-        s += def->params[i].integer ? std::to_string(static_cast<long>(std::lround(inst.params[i])))
-                                    : fmt(inst.params[i], inst.params[i] < 0.1 ? 3 : 2);
+        if (def->params[i].integer) {
+            s += std::to_string(static_cast<long>(std::lround(inst.params[i])));
+            continue;
+        }
+        // 2, 0.5, 0.25, 0.015: no trailing zeros.
+        std::string v = fmt(inst.params[i], std::fabs(inst.params[i]) < 0.1 ? 3 : 2);
+        if (v.find('.') != std::string::npos) {
+            while (v.back() == '0') v.pop_back();
+            if (v.back() == '.') v.pop_back();
+        }
+        s += v == "-0" ? "0" : v;
     }
     return s;
 }

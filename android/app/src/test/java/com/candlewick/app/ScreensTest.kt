@@ -1326,12 +1326,59 @@ class ScreensTest {
             assertTrue(waitFor(300_000) { call("lab").let { !it.optBoolean("busy") && it.optBoolean("has") } })
             val lab = call("lab").optJSONObject("result")!!
             assertEquals("", lab.optString("error"))
-            assertEquals(107, lab.optInt("library"))
-            println("lab with the level strategies: " + lab.optJSONArray("entries").objects()
-                .filter { it.optString("name").startsWith("Fibonacci") || it.optString("name").startsWith("MTF") }
+            assertEquals(112, lab.optInt("library"))
+            println("lab with the level and pattern strategies: " + lab.optJSONArray("entries").objects()
+                .filter { it.optString("name").startsWith("Fibonacci") || it.optString("name").startsWith("MTF") ||
+                    it.optString("name").contains("EMA 200 trend (swing") }
                 .joinToString { "${it.optString("name")}: ${it.optJSONObject("all")}" })
         } finally {
             for (uid in added) call("removeIndicator", "uid" to uid)
+            call("setChart", "type" to 0, "showPositions" to true, "showBacktestTrades" to true, "showFills" to true,
+                "showAiTrades" to true, "showAiLevels" to true)
+            setIndicatorsVisible(true)
+            call("setSeries", "cat" to 1, "symbol" to "BTCUSDT", "tf" to 5)
+            runBlocking { Repo.loadSettings() }
+        }
+    }
+
+    @Test
+    fun a47_chart_patterns() {
+        // Chart patterns on 4h candles: each pattern's swings and the lines it broke out of, named where it broke out.
+        // Zoomed out to 200 bars, so several patterns are on screen.
+        val view = "view.BTCUSDT|4h|0|0"
+        com.candlewick.app.core.Session.put("$view.count", 200f)
+        com.candlewick.app.core.Session.put("$view.offset", null)
+        setIndicatorsVisible(false)
+        call("setSeries", "cat" to 1, "symbol" to "BTCUSDT", "tf" to 7)
+        call("setChart", "type" to 0, "showPositions" to false, "showBacktestTrades" to false, "showFills" to false,
+            "showAiTrades" to false, "showAiLevels" to false)
+        var uid = -1
+        try {
+            show(Tab.Chart)
+            val r = call("addIndicator", "id" to "patterns")
+            assertTrue(r.toString(), r.optBoolean("ok"))
+            uid = r.optInt("uid")
+            runBlocking { Repo.loadSettings() }
+            assertTrue(waitUi(60_000) { Repo.chart.value?.let { f -> !f.loading && f.tf == "4h" && f.paths.any { it.uid == uid } } == true })
+            settle(3000)
+            val f = Repo.chart.value!!
+            // Strategies read its lines; the chart draws the patterns instead.
+            assertTrue(f.lines.none { it.uid == uid })
+            val g = f.paths.single { it.uid == uid }
+            assertTrue(g.label, g.label.startsWith("Patterns 5"))
+            assertTrue(g.items.all { p -> p.bars.size == p.prices.size && p.bars.all { it in 0 until f.n } })
+            val names = listOf("Falling wedge", "Rising wedge", "Ascending triangle", "Descending triangle", "Symmetrical triangle",
+                "Double bottom", "Double top", "Inverse head and shoulders", "Head and shoulders", "Bull flag", "Bear flag")
+            val named = g.items.filter { it.text.isNotEmpty() }
+            assertTrue("${named.size} patterns", named.size >= 5)
+            assertTrue(named.all { it.text.removeSuffix(" (waiting)") in names })
+            // Each one: its swings dashed, and one named line where it broke out (green up, red down) or waits (blue).
+            assertEquals(named.size, g.items.count { it.dashed })
+            println("patterns on ${f.n} 4h bars: " + named.groupingBy { it.text }.eachCount())
+            compose.onRoot().captureRoboImage("screens/60_chart_patterns.png")
+        } finally {
+            if (uid >= 0) call("removeIndicator", "uid" to uid)
+            com.candlewick.app.core.Session.put("$view.count", null)
             call("setChart", "type" to 0, "showPositions" to true, "showBacktestTrades" to true, "showFills" to true,
                 "showAiTrades" to true, "showAiLevels" to true)
             setIndicatorsVisible(true)
@@ -1348,13 +1395,20 @@ class ScreensTest {
             CandlewickTheme { IndicatorSheet(Repo.settings.value?.optJSONObject("chart"), remote = true, serverVersion = version.value) {} }
         }
         settle(2000)
-        compose.onNode(hasScrollAction()).performScrollToKey("levelsNeedUpdate")
+        compose.onNode(hasScrollAction()).performScrollToKey("serverNeedsUpdate")
         settle(800)
-        compose.onNodeWithTag("levelsNeedUpdate").assertExists()
+        compose.onNodeWithTag("serverNeedsUpdate").assertExists()
         compose.onAllNodesWithText(com.candlewick.app.core.ServerVersion.UPDATE_COMMAND, substring = true).onFirst().assertExists()
+        compose.onAllNodesWithText("Fibonacci clusters and MTF support / resistance (server 0.17.0) and chart patterns (server 0.18.0)",
+            substring = true).onFirst().assertExists()
+        // A 0.17.0 server has the levels but not the patterns.
         version.value = "0.17.0"
         settle(1500)
-        assertTrue(compose.onAllNodesWithTag("levelsNeedUpdate").fetchSemanticsNodes().isEmpty())
+        compose.onAllNodesWithText("Chart patterns (server 0.18.0) need a newer VPS server; yours runs 0.17.0", substring = true)
+            .onFirst().assertExists()
+        version.value = "0.18.0"
+        settle(1500)
+        assertTrue(compose.onAllNodesWithTag("serverNeedsUpdate").fetchSemanticsNodes().isEmpty())
         compose.onNode(hasScrollAction()).performScrollToKey("deffibcluster")
         settle(1000)
         compose.onNodeWithTag("about_fibcluster").performClick()
@@ -1492,7 +1546,7 @@ class ScreensTest {
             // Only the paired key and token get in.
             val (good, err) = runBlocking { VpsSetup.check(cfg) }
             assertNotNull(err, good)
-            assertEquals("0.17.0", good!!.version)
+            assertEquals("0.18.0", good!!.version)
             val wrongPin = runBlocking { VpsSetup.check(cfg.copy(pin = "A".repeat(43))) }
             assertEquals(PinnedTrust.MISMATCH, wrongPin.second)
             val wrongToken = runBlocking { VpsSetup.check(cfg.copy(token = "B".repeat(43))) }

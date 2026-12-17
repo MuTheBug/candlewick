@@ -390,6 +390,46 @@ the nearest **support** zone below the close (green) and the nearest **resistanc
 
 ![MTF support / resistance on simulated BTCUSDT 1h candles: zones from the 4h and daily swings, flatter and farther apart than the Fibonacci zones](docs/mtf-levels.png)
 
+## Chart patterns
+
+![Chart patterns on simulated BTCUSDT 4h candles: falling wedges, symmetrical triangles and a bear flag, each drawn with its two lines, a dashed line through its swings and its name, green where it broke up, red where it broke down, blue while it waits](docs/chart-patterns.png)
+
+One indicator on the price (since 0.18.0; **Indicators**, then **Add on the price**, then
+**Chart patterns**) finds eleven classic patterns on swing highs and lows:
+
+- **Wedges**: falling (bullish) and rising (bearish).
+- **Triangles**: ascending (bullish), descending (bearish) and symmetrical (either way).
+- **Doubles**: double bottom (bullish) and double top (bearish).
+- **Heads and shoulders**: inverse (bullish) and plain (bearish).
+- **Flags**: bull and bear, after a fast move.
+
+Each pattern is drawn from its first swing to where it broke out or ended: its two lines (for
+doubles and heads and shoulders, the neckline), a dashed line through its swings, and its name.
+**Green** broke out up, **red** broke out down, **blue** is still waiting for a breakout. Names show
+while the text on the chart is shown (the eye button) or while you hold the crosshair, and only on
+patterns wide enough to read.
+
+- **Swing bars** (5): how many bars on each side make a swing high or low. Bigger finds fewer,
+  larger patterns.
+- **Min height ATR** (2): the smallest pattern, in typical bar ranges (ATR).
+- **Equal within ATR** (0.5): how close two prices must be to count as equal (double tops, flat
+  triangle sides).
+- **Volume x** (0): above 0, a breakout bar must trade that many times its 20-bar average volume.
+- Five built-in strategies trade a close out of a pattern, the way it points, with the EMA 200
+  trend: one each for wedges, triangles, doubles, heads and shoulders and flags. The Strategy Lab
+  backtests them on any market (**Trade it** auto-trades a result), and the Auto Trader searches
+  them.
+- **They were measured before they were added, and they did not pay reliably.** On 661 Binance
+  perpetuals in 2024-2026, after costs:
+  - on 4h bars they made between −0.07R (wedges) and +0.11R (heads and shoulders) a trade, none
+    reliably above zero, and all of it from shorts;
+  - on 1h bars they made about nothing;
+  - wedges, doubles and heads and shoulders did better than the same trades at random nearby bars;
+    triangles and flags did not.
+
+  The numbers are in [docs/patterns-study.md](../docs/patterns-study.md). A VPS older than 0.18.0
+  does not have the indicator, and the list says so with the update command.
+
 ## Full screen and landscape
 
 ![The Tide chart in full screen, in landscape](docs/fullscreen.png)

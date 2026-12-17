@@ -3585,7 +3585,7 @@ void Engine::rebuildChart() {
                                {"text", pulse::qualityText(q)}}}};
     }
 
-    json lines = json::array(), bands = json::array(), panes = json::array();
+    json lines = json::array(), bands = json::array(), panes = json::array(), paths = json::array();
     for (const auto& in : s.indicators) {
         if (!in.visible || n == 0) continue;
         const ind::IndicatorDef* def = ind::find(in.id);
@@ -3614,6 +3614,24 @@ void Engine::rebuildChart() {
             if (idx[static_cast<size_t>(b.a)] < 0 || idx[static_cast<size_t>(b.b)] < 0) continue;
             bands.push_back({{"a", idx[static_cast<size_t>(b.a)]}, {"b", idx[static_cast<size_t>(b.b)]},
                              {"above", argb(b.colorAbove)}, {"below", argb(b.colorBelow)}, {"pane", def->pane == ind::Pane::Overlay ? 0 : in.uid}});
+        }
+        if (def->pane == ind::Pane::Overlay && !out.paths.empty()) {
+            // Drawings (chart patterns): polylines over bar indices, with their text.
+            json items = json::array();
+            for (const auto& p : out.paths) {
+                if (p.bar.empty() || p.bar.size() != p.price.size()) continue;
+                bool ok = true;
+                for (size_t k = 0; k < p.bar.size(); ++k) ok = ok && p.bar[k] < src.size() && std::isfinite(p.price[k]);
+                if (!ok) continue;
+                json it = {{"bar", p.bar}, {"price", p.price}, {"color", argb(p.color)}, {"width", p.width}};
+                if (p.dashed) it["dashed"] = true;
+                if (!p.text.empty()) {
+                    it["text"] = p.text;
+                    it["above"] = p.textAbove;
+                }
+                items.push_back(std::move(it));
+            }
+            paths.push_back({{"uid", in.uid}, {"label", ind::label(in)}, {"color", argb(out.pathColor)}, {"items", items}});
         }
         if (def->pane == ind::Pane::Separate) {
             json li = json::array();
@@ -3705,6 +3723,7 @@ void Engine::rebuildChart() {
                    {"exhausted", md_->historyExhausted()},
                    {"lines", lines},
                    {"bands", bands},
+                   {"paths", paths},
                    {"panes", panes},
                    {"priceLines", priceLines},
                    {"markers", markers},

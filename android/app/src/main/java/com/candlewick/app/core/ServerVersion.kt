@@ -43,6 +43,9 @@ object ServerVersion {
     /** The first server with the Fibonacci cluster and MTF support / resistance indicators and their strategies. */
     const val LEVELS = "0.17.0"
 
+    /** The first server with the chart patterns indicator, its drawings and the pattern strategies. */
+    const val PATTERNS = "0.18.0"
+
     val app: String get() = BuildConfig.VERSION_NAME
 
     /** Dotted versions compared number by number: 0.5.0 < 0.6.0 < 0.10.0; missing parts count as 0. */

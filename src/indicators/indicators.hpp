@@ -149,9 +149,23 @@ struct OutBand {
     uint32_t colorBelow;  // used where lines[a] <  lines[b]
 };
 
+// A drawing over bar indices and prices (chart patterns): a polyline, with an optional
+// text at its last point. Drawings are for the eye only; strategies read the lines.
+struct OutPath {
+    std::vector<size_t> bar;
+    std::vector<double> price;
+    uint32_t color = 0xFFFFFFFFu;
+    float width = 1.5f;
+    bool dashed = false;
+    std::string text;       // drawn at the last point
+    bool textAbove = true;  // above that point, else below
+};
+
 struct Output {
     std::vector<OutLine> lines;
     std::vector<OutBand> bands;
+    std::vector<OutPath> paths;  // overlay drawings; `pathColor` is their legend color
+    uint32_t pathColor = 0;
     std::vector<double> levels;  // horizontal guide lines (e.g. RSI 30 / 70)
     double fixedMin = 0, fixedMax = 0;  // y-range for bounded oscillators (both 0 = auto)
 };

@@ -27,6 +27,17 @@ inline constexpr const char* kFibBounceStrategy = "Fibonacci cluster bounce in E
 inline constexpr const char* kFibBreakoutStrategy = "Fibonacci cluster breakout in EMA 200 trend (4 legs, stop 1.5xATR, 2.5R)";
 inline constexpr const char* kMtfBounceStrategy = "MTF support bounce in EMA 200 trend (weight 3, stop 1.5xATR, 2.5R)";
 inline constexpr const char* kMtfBreakoutStrategy = "MTF resistance breakout in EMA 200 trend (weight 3, swing stop, 2.5R)";
+// Chart pattern breakouts, one family each: the settings chosen on 2020-2023 on 4h bars
+// (see docs/patterns-study.md).
+inline constexpr const char* kWedgeStrategy =
+    "Wedge breakout in EMA 200 trend (swing 5, volume 1.5x, swing stop, 2.5R)";
+inline constexpr const char* kTriangleStrategy =
+    "Triangle breakout in EMA 200 trend (swing 8, volume 1.5x, stop 1.5xATR, 2.5R)";
+inline constexpr const char* kDoubleStrategy =
+    "Double top / bottom breakout in EMA 200 trend (swing 8, volume 1.5x, stop 1.5xATR, 2.5R)";
+inline constexpr const char* kHeadShouldersStrategy =
+    "Head and shoulders breakout in EMA 200 trend (swing 5, volume 1.5x, swing stop, 2.5R)";
+inline constexpr const char* kFlagStrategy = "Flag breakout in EMA 200 trend (swing 8, volume 1.5x, swing stop, 1.5R)";
 
 // A library strategy by its name (nullopt if there is none).
 std::optional<Spec> libraryStrategy(const std::string& name);

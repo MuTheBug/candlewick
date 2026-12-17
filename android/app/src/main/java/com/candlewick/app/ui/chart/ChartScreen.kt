@@ -1832,7 +1832,11 @@ fun IndicatorSheet(chart: JSONObject?, remote: Boolean = Repo.remote, serverVers
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val status by com.candlewick.app.core.RemoteLink.status.collectAsState()
     val version = serverVersion ?: status.version
-    val noLevels = remote && com.candlewick.app.core.ServerVersion.older(version, com.candlewick.app.core.ServerVersion.LEVELS)
+    // What an older VPS lacks, newest last: it lists only the indicators it has.
+    val missing = listOf(
+        com.candlewick.app.core.ServerVersion.LEVELS to "Fibonacci clusters and MTF support / resistance",
+        com.candlewick.app.core.ServerVersion.PATTERNS to "chart patterns",
+    ).filter { remote && com.candlewick.app.core.ServerVersion.older(version, it.first) }
     var defs by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var editing by remember { mutableStateOf<JSONObject?>(null) }
     LaunchedEffect(Unit) { defs = Repo.call("indicatorDefs").optJSONArray("defs").objects() }
@@ -1861,12 +1865,12 @@ fun IndicatorSheet(chart: JSONObject?, remote: Boolean = Repo.remote, serverVers
             for ((title, pane) in listOf("Add on the price" to 0, "Add in its own pane" to 1)) {
                 item { SectionTitle(title) }
                 // The VPS lists its own indicators: an older server lacks the newer ones.
-                if (pane == 0 && noLevels) item(key = "levelsNeedUpdate") {
-                    Text("Fibonacci clusters and MTF support / resistance come with server " +
-                        "${com.candlewick.app.core.ServerVersion.LEVELS}; your VPS runs $version. Update it with: " +
+                if (pane == 0 && missing.isNotEmpty()) item(key = "serverNeedsUpdate") {
+                    Text(missing.joinToString(" and ") { "${it.second} (server ${it.first})" }.replaceFirstChar { it.uppercase() } +
+                        " need a newer VPS server; yours runs $version. Update it with: " +
                         com.candlewick.app.core.ServerVersion.UPDATE_COMMAND,
                         color = Palette.Warn, style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(vertical = 6.dp).testTag("levelsNeedUpdate"))
+                        modifier = Modifier.padding(vertical = 6.dp).testTag("serverNeedsUpdate"))
                 }
                 items(defs.filter { it.optInt("pane") == pane }, key = { "def" + it.optString("id") }) { d ->
                     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))

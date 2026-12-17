@@ -311,6 +311,33 @@ std::vector<Spec> libraryStrategies() {
         levels(kMtfBounceStrategy, "mtfsr", {3, 0.25, 8}, 4, atr15);
         levels(kMtfBreakoutStrategy, "mtfsr", {3, 0.25, 8}, 5, swing);
     }
+    // 22. Chart patterns: a close out of a wedge, triangle, double top or bottom, head and
+    // shoulders or flag, the way the pattern points (a symmetrical triangle either way),
+    // with the EMA 200 trend. One strategy per family, each with the swing size, volume
+    // rule, stop and target that did best on 4h bars in 2020-2023 (docs/patterns-study.md).
+    // In 2024-2026, the years kept back for the test, they made on 4h bars: wedges -0.07R a
+    // trade, triangles +0.04R, doubles +0.04R, heads and shoulders +0.11R, flags +0.01R, none
+    // of it reliably above zero; longs lost and shorts made all of it. On 1h bars they made
+    // about nothing. Averaged over every setting, wedges, doubles and heads and shoulders beat
+    // the same trades at random nearby bars and plain breakouts; triangles and flags did not.
+    {
+        const Operand ema200 = I("ema", {200});
+        auto pattern = [&](const char* name, std::vector<double> params, int line, StopRule stop, double target) {
+            Spec s = base(name, 1.5, target);
+            s.stop = stop;
+            Operand sig = I("patterns", std::move(params), line);
+            s.entryLong = all({C(sig, Op::Gt, V(0.5)), C(close, Op::Gt, ema200)});
+            s.entryShort = all({C(sig, Op::Lt, V(-0.5)), C(close, Op::Lt, ema200)});
+            out.push_back(s);
+        };
+        const StopRule atr15{StopRule::Type::Atr, 1.5, 14};
+        auto below = [](int swing) { return StopRule{StopRule::Type::Swing, 0.2, 3 * swing}; };
+        pattern(kWedgeStrategy, {5, 2, 0.5, 1.5}, 3, below(5), 2.5);
+        pattern(kTriangleStrategy, {8, 2, 0.5, 1.5}, 4, atr15, 2.5);
+        pattern(kDoubleStrategy, {8, 2, 0.5, 1.5}, 5, atr15, 2.5);
+        pattern(kHeadShouldersStrategy, {5, 2, 0.5, 1.5}, 6, below(5), 2.5);
+        pattern(kFlagStrategy, {8, 2, 0.5, 1.5}, 7, below(8), 1.5);
+    }
     return out;
 }
 

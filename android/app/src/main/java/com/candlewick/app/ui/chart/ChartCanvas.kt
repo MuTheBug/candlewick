@@ -501,6 +501,23 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
         if (proof != null) drawProofOver(f, first, last, barW, ::x, ::y, m, hits, selected as? ProofSignal)
         // ---- Tide: where it turned, and for a tapped turn the bars its record counts
         if (tide != null) drawTideTurns(f, first, last, barW, ::x, ::y, mainTop, mainH, m, hits, selected as? TideSignal)
+        // ---- chart patterns: each pattern's swings (dashed) and lines, named where it broke out
+        for (g in f.paths) for (p in g.items) {
+            val lo = p.bars.min(); val hi = p.bars.max()
+            if (hi < first - 2 || lo > last + 2 || hi >= n) continue
+            val path = Path()
+            for (k in p.bars.indices) {
+                val xx = x(p.bars[k]); val yy = y(p.prices[k])
+                if (k == 0) path.moveTo(xx, yy) else path.lineTo(xx, yy)
+            }
+            drawPath(path, Color(p.color), style = Stroke((p.width * 1.6f).coerceAtLeast(1.5f), cap = StrokeCap.Round,
+                pathEffect = if (p.dashed) PathEffect.dashPathEffect(floatArrayOf(9f, 7f)) else null))
+            if (p.text.isNotEmpty() && x(hi) - x(lo) >= 40f && (labels || cross != null)) {
+                val ey = y(p.prices.last())
+                text(m, p.text, x(p.bars.last()), if (p.above) ey - 16.sp.toPx() else ey + 3f,
+                    TextStyle(color = Color(p.color), fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold), alignRight = true)
+            }
+        }
 
         // ---- backtest / AI trades
         for (t in f.trades) {
@@ -739,6 +756,11 @@ private fun DrawScope.drawChart(f: ChartFrame, view: ViewState, cross: Offset?, 
         val shownUid = HashSet<Int>()
         for (li in f.lines) if (li.overlay && shownUid.add(li.uid)) {
             text(m, li.label, 8f, ly, TextStyle(color = Color(li.color), fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                bg = Palette.ChartBg.copy(alpha = 0.75f))
+            ly += 15.sp.toPx()
+        }
+        for (g in f.paths) if (shownUid.add(g.uid)) {
+            text(m, g.label, 8f, ly, TextStyle(color = Color(g.color), fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
                 bg = Palette.ChartBg.copy(alpha = 0.75f))
             ly += 15.sp.toPx()
         }

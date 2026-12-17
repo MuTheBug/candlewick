@@ -13,25 +13,6 @@ namespace {
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 
-// Wilder's ATR, seeded with the average true range of the first n bars.
-Series wilderAtr(const std::vector<double>& h, const std::vector<double>& l, const std::vector<double>& c, int n) {
-    Series out(c.size(), kNaN);
-    double sum = 0;
-    double a = kNaN;
-    for (size_t i = 0; i < c.size(); ++i) {
-        double tr = h[i] - l[i];
-        if (i > 0) tr = std::max({tr, std::fabs(h[i] - c[i - 1]), std::fabs(l[i] - c[i - 1])});
-        if (i < static_cast<size_t>(n)) {
-            sum += tr;
-            if (i + 1 == static_cast<size_t>(n)) a = sum / n;
-        } else {
-            a = (a * (n - 1) + tr) / n;
-        }
-        out[i] = a;
-    }
-    return out;
-}
-
 uint64_t mix(uint64_t x) {
     x += 0x9E3779B97F4A7C15ull;
     x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
@@ -143,52 +124,6 @@ private:
     const std::vector<Candle>& c_;
     Out& o_;
     const Series& atr_;
-};
-
-// Alternating swing highs and lows of one size, built bar by bar.
-class ZigZag {
-public:
-    explicit ZigZag(int swing) : L_(swing) {}
-
-    // Swings confirmed at the close of bar i; true when the list changed.
-    bool update(const std::vector<double>& h, const std::vector<double>& l, size_t i) {
-        const size_t L = static_cast<size_t>(L_);
-        if (i < 2 * L) return false;
-        const size_t j = i - L;
-        bool isHigh = true, isLow = true;
-        for (size_t q = j - L; q < j; ++q) {
-            if (h[q] >= h[j]) isHigh = false;
-            if (l[q] <= l[j]) isLow = false;
-        }
-        for (size_t q = j + 1; q <= i; ++q) {
-            if (h[q] > h[j]) isHigh = false;
-            if (l[q] < l[j]) isLow = false;
-        }
-        bool changed = false;
-        // An outside bar can be both: take first the kind the list does not end with.
-        const bool lowFirst = !list.empty() && list.back().high;
-        for (int pass = 0; pass < 2; ++pass) {
-            const bool wantHigh = (pass == 0) != lowFirst;
-            if (wantHigh ? !isHigh : !isLow) continue;
-            Swing s{j, i, wantHigh ? h[j] : l[j], wantHigh};
-            if (!list.empty() && list.back().high == wantHigh) {
-                Swing& last = list.back();
-                if (wantHigh ? s.price > last.price : s.price < last.price) {
-                    last = s;
-                    changed = true;
-                }
-            } else {
-                list.push_back(s);
-                changed = true;
-            }
-        }
-        return changed;
-    }
-
-    std::vector<Swing> list;
-
-private:
-    int L_;
 };
 
 // ---- Calendar blocks for higher timeframes (UTC) -------------------------------
@@ -309,6 +244,59 @@ void split(const std::vector<Candle>& c, std::vector<double>* h, std::vector<dou
 }
 
 }  // namespace
+
+// Wilder's ATR, seeded with the average true range of the first n bars.
+Series wilderAtr(const std::vector<double>& h, const std::vector<double>& l, const std::vector<double>& c, int n) {
+    Series out(c.size(), kNaN);
+    double sum = 0;
+    double a = kNaN;
+    for (size_t i = 0; i < c.size(); ++i) {
+        double tr = h[i] - l[i];
+        if (i > 0) tr = std::max({tr, std::fabs(h[i] - c[i - 1]), std::fabs(l[i] - c[i - 1])});
+        if (i < static_cast<size_t>(n)) {
+            sum += tr;
+            if (i + 1 == static_cast<size_t>(n)) a = sum / n;
+        } else {
+            a = (a * (n - 1) + tr) / n;
+        }
+        out[i] = a;
+    }
+    return out;
+}
+
+bool ZigZag::update(const std::vector<double>& h, const std::vector<double>& l, size_t i) {
+    const size_t L = static_cast<size_t>(L_);
+    if (i < 2 * L) return false;
+    const size_t j = i - L;
+    bool isHigh = true, isLow = true;
+    for (size_t q = j - L; q < j; ++q) {
+        if (h[q] >= h[j]) isHigh = false;
+        if (l[q] <= l[j]) isLow = false;
+    }
+    for (size_t q = j + 1; q <= i; ++q) {
+        if (h[q] > h[j]) isHigh = false;
+        if (l[q] < l[j]) isLow = false;
+    }
+    bool changed = false;
+    // An outside bar can be both: take first the kind the list does not end with.
+    const bool lowFirst = !list.empty() && list.back().high;
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool wantHigh = (pass == 0) != lowFirst;
+        if (wantHigh ? !isHigh : !isLow) continue;
+        Swing s{j, i, wantHigh ? h[j] : l[j], wantHigh};
+        if (!list.empty() && list.back().high == wantHigh) {
+            Swing& last = list.back();
+            if (wantHigh ? s.price > last.price : s.price < last.price) {
+                last = s;
+                changed = true;
+            }
+        } else {
+            list.push_back(s);
+            changed = true;
+        }
+    }
+    return changed;
+}
 
 std::vector<Swing> swings(const std::vector<double>& h, const std::vector<double>& l, int swing) {
     ZigZag z(std::max(1, swing));

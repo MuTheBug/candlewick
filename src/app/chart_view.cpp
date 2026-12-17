@@ -657,6 +657,39 @@ void ChartView::drawLines(const ind::Output& out, size_t i0, size_t i1, int uid)
             }
         }
     }
+
+    // Drawings (chart patterns): polylines over bar indices, named at their last point.
+    if (!out.paths.empty()) {
+        ImPlot::PushPlotClipRect();
+        ImDrawList* dl = ImPlot::GetPlotDrawList();
+        for (const auto& p : out.paths) {
+            if (p.bar.empty() || p.bar.size() != p.price.size()) continue;
+            const auto [lo, hi] = std::minmax_element(p.bar.begin(), p.bar.end());
+            if (*hi >= n || *hi + 2 < i0 || *lo > i1 + 2) continue;
+            for (size_t k = 0; k + 1 < p.bar.size(); ++k) {
+                const ImVec2 a = ImPlot::PlotToPixels(xs_[p.bar[k]], p.price[k]);
+                const ImVec2 b = ImPlot::PlotToPixels(xs_[p.bar[k + 1]], p.price[k + 1]);
+                if (!p.dashed) {
+                    dl->AddLine(a, b, p.color, p.width);
+                    continue;
+                }
+                const float len = std::hypot(b.x - a.x, b.y - a.y);
+                for (float s = 0; s < len; s += 9.0f) {
+                    const float e = std::min(len, s + 5.0f);
+                    dl->AddLine(ImVec2(a.x + (b.x - a.x) * s / len, a.y + (b.y - a.y) * s / len),
+                                ImVec2(a.x + (b.x - a.x) * e / len, a.y + (b.y - a.y) * e / len), p.color, p.width);
+                }
+            }
+            if (!p.text.empty()) {
+                const ImVec2 end = ImPlot::PlotToPixels(xs_[p.bar.back()], p.price.back());
+                const ImVec2 first = ImPlot::PlotToPixels(xs_[p.bar.front()], p.price.front());
+                const ImVec2 ts = ImGui::CalcTextSize(p.text.c_str());
+                if (end.x - first.x >= 30.0f)  // named only when the pattern is wide enough to read
+                    dl->AddText(ImVec2(end.x - ts.x, p.textAbove ? end.y - ts.y - 3 : end.y + 3), p.color, p.text.c_str());
+            }
+        }
+        ImPlot::PopPlotClipRect();
+    }
 }
 
 void ChartView::drawCrosshair(bool hoveredHere, bool bottom, bool pricePane) {

@@ -44,6 +44,7 @@
 #include "indicators/indicators.hpp"
 #include "indicators/compass.hpp"
 #include "indicators/levels.hpp"
+#include "indicators/patterns.hpp"
 #include "indicators/forecast.hpp"
 #include "indicators/forecast_model.hpp"
 #include "indicators/gainers.hpp"
@@ -4456,6 +4457,216 @@ TEST(levels_indicators_and_strategies_backtest) {
             CHECK(t.isLong ? sig > 0 && c[i].c > ema[i] : sig < 0 && c[i].c < ema[i]);
         }
     }
+}
+
+// ---- Chart patterns -------------------------------------------------------------
+
+// Candles along straight lines between waypoints (bar, price), each opening at the last
+// close with 0.3 of wick each side; `mirror` flips every price around 100.
+static std::vector<Candle> waypointCandles(const std::vector<std::pair<int, double>>& w, bool mirror = false) {
+    std::vector<Candle> c;
+    auto at = [&](double p) { return mirror ? 200 - p : p; };
+    double prev = at(w[0].second);
+    for (size_t k = 0; k + 1 < w.size(); ++k) {
+        const auto [b0, p0] = w[k];
+        const auto [b1, p1] = w[k + 1];
+        for (int b = k == 0 ? b0 : b0 + 1; b <= b1; ++b) {
+            const double m = at(p0 + (p1 - p0) * (b - b0) / static_cast<double>(b1 - b0));
+            Candle x;
+            x.t = 1.7e9 + 3600.0 * b;
+            x.o = prev;
+            x.c = m;
+            x.h = std::max(x.o, x.c) + 0.3;
+            x.l = std::min(x.o, x.c) - 0.3;
+            x.v = 100;
+            c.push_back(x);
+            prev = m;
+        }
+    }
+    return c;
+}
+
+TEST(patterns_never_look_ahead) {
+    // Every signal and line on a bar must be the same when the bars after it do not exist yet.
+    auto c = trendRegimes(3000, 7);
+    for (double vol : {0.0, 1.5}) {
+        patterns::Params p;
+        p.volume = vol;
+        const patterns::Out full = patterns::detect(c, p);
+        int signals = 0;
+        for (double s : full.signal) signals += s == 1 || s == -1;
+        CHECK(signals > (vol > 0 ? 5 : 20));
+        auto same = [](double a, double b) { return (std::isnan(a) && std::isnan(b)) || a == b; };
+        for (size_t m : {400, 1234, 2001, 2999}) {
+            std::vector<Candle> pre(c.begin(), c.begin() + static_cast<long>(m));
+            const patterns::Out q = patterns::detect(pre, p);
+            size_t bad = 0;
+            for (size_t i = 0; i < m; ++i) {
+                bad += !same(q.signal[i], full.signal[i]) || !same(q.kind[i], full.kind[i]) ||
+                       !same(q.upper[i], full.upper[i]) || !same(q.lower[i], full.lower[i]);
+                for (int f = 0; f < patterns::kFamilies; ++f)
+                    bad += !same(q.family[static_cast<size_t>(f)][i], full.family[static_cast<size_t>(f)][i]);
+            }
+            CHECK(bad == 0);
+        }
+    }
+}
+
+TEST(patterns_break_out_by_their_rules) {
+    // Each breakout is a close beyond the pattern's line on a bar after the one that formed
+    // it, in the pattern's own direction, and it is the one signal its family gives there.
+    auto c = trendRegimes(3000, 3);
+    const patterns::Out o = patterns::detect(c, {});
+    int broke = 0, marks = 0, wrong = 0;
+    for (const auto& pt : o.patterns) {
+        if (pt.dir == 0) continue;
+        ++broke;
+        const double x = c[pt.end].c;
+        const int want = patterns::expectedDir(pt.kind);
+        wrong += !(pt.formed < pt.end) || (want != 0 && want != pt.dir) ||
+                 (pt.dir > 0 ? !(x > pt.upper.at(pt.end)) : !(x < pt.lower.at(pt.end))) ||
+                 o.family[static_cast<size_t>(patterns::familyOf(pt.kind))][pt.end] != pt.dir;
+    }
+    for (const auto& f : o.family)
+        for (double v : f) marks += v == 1 || v == -1;
+    CHECK(broke > 20);
+    CHECK(wrong == 0);
+    CHECK(marks == broke);
+    // Every family finds something on 3000 bars of trends and ranges.
+    std::array<int, patterns::kFamilies> per{};
+    for (const auto& pt : o.patterns) per[static_cast<size_t>(patterns::familyOf(pt.kind))] += pt.dir != 0;
+    for (int n : per) CHECK(n > 0);
+}
+
+TEST(patterns_find_each_shape) {
+    using K = patterns::Kind;
+    struct Shape {
+        const char* what;
+        std::vector<std::pair<int, double>> w;
+        K kind, mirrored;
+        int dir;  // the breakout direction of the shape as written (the mirror breaks the other way)
+    };
+    const std::vector<Shape> shapes = {
+        {"falling wedge", {{0, 92}, {10, 100}, {20, 80}, {30, 92}, {40, 76}, {55, 95}, {60, 93}},
+         K::FallingWedge, K::RisingWedge, 1},
+        {"ascending triangle", {{0, 92}, {10, 100}, {20, 84}, {30, 100}, {40, 90}, {52, 108}, {56, 106}},
+         K::AscendingTriangle, K::DescendingTriangle, 1},
+        {"symmetrical triangle", {{0, 92}, {10, 100}, {20, 80}, {30, 95}, {40, 85}, {45, 90}, {57, 70}, {60, 72}},
+         K::SymmetricalTriangle, K::SymmetricalTriangle, -1},
+        {"double bottom", {{0, 104}, {5, 110}, {15, 90}, {25, 100}, {35, 90.3}, {47, 108}, {50, 107}},
+         K::DoubleBottom, K::DoubleTop, 1},
+        {"inverse head and shoulders",
+         {{0, 108}, {3, 112}, {12, 92}, {20, 102}, {30, 86}, {40, 102.5}, {50, 92.5}, {62, 112}, {65, 110}},
+         K::InverseHeadShoulders, K::HeadShoulders, 1},
+        {"bull flag", {{0, 74}, {4, 70}, {14, 90}, {20, 85}, {28, 95}, {31, 94}}, K::BullFlag, K::BearFlag, 1},
+    };
+    patterns::Params p;
+    p.swing = 3;
+    for (const auto& s : shapes)
+        for (int mirror = 0; mirror < 2; ++mirror) {
+            const auto c = waypointCandles(s.w, mirror == 1);
+            const patterns::Out o = patterns::detect(c, p);
+            const K want = mirror ? s.mirrored : s.kind;
+            const int dir = mirror ? -s.dir : s.dir;
+            int found = 0;
+            for (const auto& pt : o.patterns)
+                if (pt.kind == want && pt.dir == dir) {
+                    ++found;
+                    CHECK(o.signal[pt.end] == dir);
+                    // The bar names a pattern that broke out on it (an inverse head and shoulders
+                    // also holds an ascending triangle on its right half; both break out together).
+                    bool named = false;
+                    for (const auto& q : o.patterns)
+                        named |= q.end == pt.end && q.dir == dir && o.kind[pt.end] == static_cast<double>(q.kind);
+                    CHECK(named);
+                    CHECK(pt.height > 0);
+                }
+            if (found != 1) std::printf("    %s%s: found %d\n", mirror ? "mirrored " : "", s.what, found);
+            CHECK(found == 1);
+        }
+}
+
+TEST(patterns_indicator_and_strategies_backtest) {
+    const auto* def = ind::find("patterns");
+    CHECK(def != nullptr);
+    if (!def) return;
+    CHECK(def->pane == ind::Pane::Overlay && def->params.size() == 4);
+    std::vector<double> p;
+    for (const auto& ps : def->params) p.push_back(ps.def);
+    const auto c0 = trendRegimes(1500, 2);
+    const auto out = def->compute(c0, p, 0);
+    // Strategies read hidden lines; the chart draws each pattern instead.
+    CHECK(out.lines.size() == 9);
+    for (const auto& l : out.lines) CHECK(l.hidden);
+    CHECK(out.lines[2].name == "Signal" && out.lines[3].name == "Wedges" && out.lines[7].name == "Flags");
+    CHECK(out.paths.size() > 20 && out.pathColor != 0);
+    int named = 0, dashed = 0, bad = 0;
+    for (const auto& path : out.paths) {
+        named += !path.text.empty();
+        dashed += path.dashed;
+        bad += path.bar.size() != path.price.size() || path.bar.empty();
+        for (size_t b : path.bar) bad += b >= c0.size();
+    }
+    CHECK(bad == 0);
+    CHECK(named > 10 && named == dashed);  // each pattern: its swings dashed, one named line
+    // As on real markets, big moves trade more: bars with a body above 1.5x the average trade
+    // twice the volume (else the volume rule would almost never pass here).
+    auto c = trendRegimes(12000, 21);
+    double body = 0;
+    for (const auto& k : c) body += std::fabs(k.c - k.o) / static_cast<double>(c.size());
+    for (auto& k : c)
+        if (std::fabs(k.c - k.o) > 1.5 * body) k.v *= 2;
+    bt::Evaluator ev(c);
+    bt::Config cfg;
+    const auto ema = ind::ema(ind::closes(c), 200);
+    int line = 3;
+    for (const char* name : {bt::kWedgeStrategy, bt::kTriangleStrategy, bt::kDoubleStrategy, bt::kHeadShouldersStrategy,
+                             bt::kFlagStrategy}) {
+        auto s = bt::libraryStrategy(name);
+        CHECK(s.has_value());
+        if (!s) continue;
+        CHECK(bt::chartSignalOf(*s).empty());  // ordinary strategies: the Auto Trader searches them
+        auto r = bt::run(*s, ev, cfg);
+        CHECK(r.all.trades > 0);
+        // Entries only on a breakout of the strategy's family, with the EMA 200 trend.
+        const auto& cond = s->entryLong.conditions.front().left;
+        CHECK(cond.id == "patterns" && cond.line == line);
+        patterns::Params pp;
+        pp.swing = static_cast<int>(cond.params[0]);
+        pp.minHeight = cond.params[1];
+        pp.tol = cond.params[2];
+        pp.volume = cond.params[3];
+        const patterns::Out o = patterns::detect(c, pp);
+        const auto& fam = o.family[static_cast<size_t>(line - 3)];
+        for (const auto& t : r.trades) {
+            const size_t i = t.entrySignalBar;
+            CHECK(t.isLong ? fam[i] > 0 && c[i].c > ema[i] : fam[i] < 0 && c[i].c < ema[i]);
+        }
+        ++line;
+    }
+}
+
+TEST(patterns_volume_rule_and_waiting_lines) {
+    // The double bottom again, its breakout bar on thin volume: with the volume rule on it
+    // gives no trade.
+    auto c = waypointCandles({{0, 104}, {5, 110}, {15, 90}, {25, 100}, {35, 90.3}, {47, 108}, {50, 107}});
+    patterns::Params p;
+    p.swing = 3;
+    const patterns::Out plain = patterns::detect(c, p);
+    size_t at = 0;
+    for (const auto& pt : plain.patterns)
+        if (pt.kind == patterns::Kind::DoubleBottom && pt.dir == 1) at = pt.end;
+    CHECK(at > 38);
+    // While it waits, its lines are drawn: the neckline above, the line of the two lows below.
+    CHECK(std::isfinite(plain.upper[at - 1]) && std::fabs(plain.upper[at - 1] - 100.3) < 1e-9);
+    CHECK(std::isfinite(plain.lower[at - 1]) && plain.lower[at - 1] < 91);
+    p.volume = 1.5;
+    c[at].v = 120;  // 1.2x the average
+    const patterns::Out thin = patterns::detect(c, p);
+    CHECK(thin.signal[at] == 0);
+    c[at].v = 200;  // 2x
+    const patterns::Out loud = patterns::detect(c, p);
+    CHECK(loud.signal[at] == 1);
 }
 
 TEST(lab_result_survives_a_restart) {

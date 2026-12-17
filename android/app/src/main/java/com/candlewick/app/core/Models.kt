@@ -275,6 +275,11 @@ data class IndLine(val uid: Int, val name: String, val label: String, val color:
                    val off: Int, val signOff: Int, val overlay: Boolean)
 
 data class IndBand(val a: Int, val b: Int, val above: Int, val below: Int)
+/** One drawing of an overlay indicator (chart patterns): a polyline over bar indices, named at its last point. */
+data class IndPath(val bars: IntArray, val prices: DoubleArray, val color: Int, val width: Float, val dashed: Boolean,
+                   val text: String, val above: Boolean)
+/** The drawings of one overlay indicator, with its legend label and color. */
+data class IndPaths(val uid: Int, val label: String, val color: Int, val items: List<IndPath>)
 data class IndPane(val uid: Int, val name: String, val levels: List<Double>, val min: Double, val max: Double, val lines: List<Int>)
 data class PriceLine(val price: Double, val label: String, val kind: String)
 data class FillMarker(val t: Double, val price: Double, val buy: Boolean)
@@ -668,6 +673,8 @@ class ChartFrame(
     val forecast: ForecastData? = null,
     /** The strategy of the trade opened from the Trade tab, drawn on this chart (null: none). */
     val strategy: TradeChartInfo? = null,
+    /** Overlay drawings (chart patterns); empty from engines before 0.18.0. */
+    val paths: List<IndPaths> = emptyList(),
 ) {
     fun t(i: Int) = data[i]
     /** Odds: the typical day move at bar [i] as a fraction of the price, and the chance a LONG or SHORT call made
@@ -780,6 +787,16 @@ class ChartFrame(
                 compass = CompassData.parse(j.optJSONObject("compass")),
                 odds = OddsData.parse(j.optJSONObject("odds")),
                 forecast = ForecastData.parse(j.optJSONObject("forecast")),
+                paths = j.optJSONArray("paths").objects().map { g ->
+                    IndPaths(g.optInt("uid"), g.optString("label"), g.optLong("color").toInt(),
+                        g.optJSONArray("items").objects().mapNotNull {
+                            val bars = it.optJSONArray("bar").ints().toIntArray()
+                            val prices = it.optJSONArray("price").doubles().toDoubleArray()
+                            if (bars.isEmpty() || bars.size != prices.size) null
+                            else IndPath(bars, prices, it.optLong("color").toInt(), it.optDouble("width", 1.5).toFloat(),
+                                it.optBoolean("dashed"), it.optString("text"), it.optBoolean("above", true))
+                        })
+                },
                 strategy = j.optJSONObject("strategy")?.let {
                     TradeChartInfo(it.optString("role"), it.optString("name"), it.optString("bars"), it.optString("summary"),
                         it.optString("verdict"))
