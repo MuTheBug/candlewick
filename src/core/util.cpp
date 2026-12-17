@@ -36,10 +36,20 @@ double toDouble(std::string_view s) {
     while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
     if (s.empty()) return 0.0;
     if (s.front() == '+') s.remove_prefix(1);
+#if defined(__ANDROID__)
+    // The NDK's libc++ has no floating-point from_chars. Bionic's strtod always
+    // uses the C locale, so '.' is the decimal point there too.
+    std::string tmp(s.substr(0, 64));
+    char* end = nullptr;
+    double out = std::strtod(tmp.c_str(), &end);
+    if (end == tmp.c_str() || !std::isfinite(out)) return 0.0;
+    return out;
+#else
     double out = 0.0;
     auto res = std::from_chars(s.data(), s.data() + s.size(), out);
     if (res.ec != std::errc()) return 0.0;
     return out;
+#endif
 }
 
 int decimalsOf(std::string_view step) {

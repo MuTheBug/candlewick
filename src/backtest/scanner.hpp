@@ -4,7 +4,7 @@
 //      user's own list. When fewer pairs pass the turnover minimum than were
 //      asked for, the minimum is lowered (down to a floor) to reach the count.
 //   2. For every pair, on one or several timeframes: backtest every built-in
-//      strategy, measure the luck bar on shuffled prices, and rank on the
+//      strategy (or only the trend rules, see bt::isTrendRule), measure the luck bar on shuffled prices, and rank on the
 //      development data. With several timeframes the luck bar is the best
 //      result the same multi-timeframe search reaches on shuffled prices, so
 //      searching more does not let more luck through. Pairs run in parallel.
@@ -37,8 +37,16 @@ struct ScanSettings {
     int tfIndex = 5;                 // 1h
     std::vector<int> tfIndices;      // timeframes to search; empty = only tfIndex
     // Bar types to search on every timeframe: candles, Heikin-Ashi, Renko (box =
-    // ATR 14 of the history, like the chart's default). Candles are always included.
+    // ATR 14 of the history, like the chart's default), equal-volume candles
+    // (each holds the history's average candle volume, like the chart's
+    // default). Candles are always included.
     std::vector<BarSource::Kind> barKinds = {BarSource::Kind::Candles};
+    // Signal charts whose own calls are searched too, as strategies: the Compass
+    // chart's calls, the Tide chart's strong turns, the Proof chart's signals,
+    // the Odds chart's calls.
+    bool searchCompass = true, searchTide = true, searchProof = true, searchOdds = true;
+    // Search only the trend rules (bt::isTrendRule): the signal charts' calls are left out too.
+    bool trendOnly = false;
     int bars = 4000;                 // per timeframe, fewer if the market is younger
     int minBars = 1200;              // a timeframe with less history is skipped
     int universe = 20;               // how many liquid symbols to test
@@ -66,7 +74,7 @@ struct PairResult {
     Ticker ticker;
     LabEntry best;                     // best strategy for this pair (chosen on development data)
     int tfIndex = 5;                   // timeframe of the best strategy
-    BarSource source;                  // bars its signals are read on (candles, Heikin-Ashi, Renko)
+    BarSource source;                  // bars its signals are read on (candles, Heikin-Ashi, Renko, volume)
     int seriesTested = 0;              // timeframe x bar type combinations tested
     int timeframesTested = 0;
     bool tailored = false;             // the AI designed strategies for this pair
@@ -81,6 +89,7 @@ struct PairResult {
     std::string aiReason;
     bool picked = false;
     double riskPct = 0;                // suggested risk per trade
+    double kellyPct = 0;               // full Kelly from the backtest (with the AI's weight), uncapped up to 100
 };
 
 struct ScanResult {

@@ -77,6 +77,7 @@ Instrument parseInstrument(const json& item) {
     ins.quote = str(item, "quoteCoin");
     ins.status = str(item, "status");
     ins.symbolType = str(item, "symbolType");
+    ins.contractType = str(item, "contractType");
     if (auto pf = item.find("priceFilter"); pf != item.end()) {
         std::string ts = str(*pf, "tickSize");
         if (!ts.empty()) {
