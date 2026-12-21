@@ -472,7 +472,11 @@ void Engine::setStrategySettings(const json& a) {
         e.lockShare = std::clamp(a["lockShare"].get<double>(), 0.0, 1.0);
     if (a.contains("lockToFunding") && a["lockToFunding"].is_boolean()) e.lockToFunding = a["lockToFunding"].get<bool>();
     // How much it risks: the yearly volatility it aims at.
-    if (a.contains("targetVol") && a["targetVol"].is_number()) e.targetVol = std::clamp(a["targetVol"].get<double>(), 0.1, 0.6);
+    if (a.contains("targetVol") && a["targetVol"].is_number()) {
+        e.targetVol = std::clamp(a["targetVol"].get<double>(), 0.1, 0.8);
+        // Above 40% it can hold up to 6x its money, which needs less margin per position to fit.
+        e.leverage = e.targetVol > 0.401 ? 10 : flowDefaults().leverage;
+    }
     if (e == was) return;
     saveConfig(cfg_);
     savedConfig_ = serializeConfig(cfg_);

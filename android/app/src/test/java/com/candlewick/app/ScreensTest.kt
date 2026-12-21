@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.performTouchInput
@@ -614,8 +615,17 @@ class ScreensTest {
             assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").optDouble("targetVol") == 0.2 })
             settle(2500)
             compose.onAllNodesWithText("46% a year, worst fall 13%", substring = true).onFirst().assertExists()
-            compose.onNodeWithTag("riskFull").performClick()
-            assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").optDouble("targetVol") == 0.4 })
+            // More than its normal risk is asked first, with what it can cost.
+            compose.onNodeWithTag("riskMax").performClick()
+            settle(1000)
+            assertEquals(0.2, call("strategyStatus").getJSONObject("settings").optDouble("targetVol"), 0.0)
+            compose.onAllNodesWithText("once lost 49% of its money", substring = true).onFirst().assertExists()
+            compose.onNodeWithText("Use Max").performClick()
+            assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").let { it.optDouble("targetVol") == 0.8 && it.optInt("leverage") == 10 } })
+            settle(2500)
+            compose.onRoot().captureRoboImage("screens/56_strategy_risk.png")
+            compose.onNodeWithTag("riskNormal").performClick()
+            assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").let { it.optDouble("targetVol") == 0.4 && it.optInt("leverage") == 5 } })
 
             // Started from the screen: asked once, then it rebalances with market orders on paper.
             compose.onNode(hasScrollAction()).performScrollToKey("status")
@@ -725,7 +735,12 @@ class ScreensTest {
         // After the update: what the removed strategies left open is listed, and a tap closes it once confirmed.
         val s = Repo.state.value.copy(oldPositions = listOf(com.candlewick.app.core.OldPosition("DOGEUSDT", -250.0, 3.2, false),
             com.candlewick.app.core.OldPosition("LINKUSDT", 120.0, -1.4, true)))
-        compose.setContent { CandlewickTheme { com.candlewick.app.ui.strategy.StrategyScreen(s) } }
+        compose.setContent {
+            CandlewickTheme {
+                androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides
+                    com.candlewick.app.ui.theme.Palette.Text) { com.candlewick.app.ui.strategy.StrategyScreen(s) }
+            }
+        }
         settle(2500)
         compose.onAllNodesWithText("Left by the old strategies").onFirst().assertExists()
         compose.onAllNodesWithText("no stop", substring = true).onFirst().assertExists()

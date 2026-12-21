@@ -237,8 +237,13 @@ EchoMarketData download(const bybit::Rest& rest, const Params& prm, const std::a
 
 Params paramsFrom(const EchoSettings& s) {
     Params p;
+    // Above its normal risk the caps grow with it (strategy/risk_levels.py). With fixed caps more risk
+    // only bends the book out of shape: a deeper fall for hardly more profit.
+    const double grow = std::max(1.0, s.targetVol / p.targetVol);
     p.targetVol = s.targetVol;
-    p.maxGross = s.maxGross;
+    p.maxGross = s.maxGross * grow;
+    p.maxWeight *= grow;
+    p.maxShort *= grow;
     p.minTurnover = s.minDollarVolM * 1e6;
     return p;
 }

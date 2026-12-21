@@ -15,7 +15,7 @@ def init(end, off):
     else: B.init(end)
 def job(a): end, off, part = a; init(end, off); return sum(B.build(c) for c in C[part::2]) / 50, B.P["syms"], np.array(B.P["dates"])
 def finish(L, W0, vt, scale=True, disp=True, win=240):
-    x = S.vol_target(L, W0, V.net(L, W0), vt, max_gross=1e9, max_w=1e9); a = vt / .4 if scale else 1.
+    x = S.vol_target(L, W0, V.net(L, W0), vt, max_gross=1e9, max_w=1e9); a = max(1., vt / .4) if scale else 1.
     if disp: x = x * boost(L, win)[:, None]
     lo = np.full(x.shape[1], -.05 * a); lo[[L["btc"], L["eth"]]] = -.25 * a; x = np.clip(x, lo, .25 * a); return x * np.minimum(1, 3 * a / np.maximum(np.abs(x).sum(1, keepdims=True), 1e-9))
 def boost(L, win=240):   # 0.6 when funding is about the same everywhere, 1.4 when it differs most, against the last `win` days

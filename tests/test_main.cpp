@@ -5900,6 +5900,16 @@ TEST(flow_matches_python) {
     flow::Params wild;
     wild.targetVol = 0.8;
     CHECK(std::fabs(flow::targetWeights(p, wild).weights[2]) > std::fabs(b.weights[2]));
+    // The app's levels: up to its normal risk the caps stay; above it they grow with the risk.
+    EchoSettings set = flowDefaults();
+    set.targetVol = 0.2;
+    flow::Params lv = flow::paramsFrom(set);
+    CHECK(lv.targetVol == 0.2 && lv.maxGross == 3.0 && lv.maxWeight == 0.25 && lv.maxShort == 0.05);
+    set.targetVol = 0.8;
+    lv = flow::paramsFrom(set);
+    CHECK(lv.targetVol == 0.8 && lv.maxGross == 6.0 && lv.maxWeight == 0.5 && lv.maxShort == 0.1);
+    const flow::Book twice = flow::targetWeights(p, lv);
+    for (size_t j = 0; j < 40; ++j) CHECK(std::fabs(twice.weights[j] - 2 * want[j]) < 2e-9);  // the same book, twice the size
     // Coins it must not hold stay in cash; the others keep their size.
     std::map<std::string, std::string> syms;
     for (const auto& c : p.coins) syms[c] = c + "USDT";

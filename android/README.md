@@ -56,8 +56,9 @@ ones short, and adds a trend part. It decides on the 00:00 UTC close and trades 
 - **Start**: set a budget, look at **Today's picks (no trading)**, then **Start**. It trades with
   market orders on the account you are on (Paper, Demo, Testnet or Live) and only touches its own
   positions. A coin you already hold is left alone.
-- **Risk**: Low, Medium or Full, which size it to 20%, 30% or 40% yearly volatility. At most 3x its
-  money in positions, 25% in one coin, 5% in one short (25% for BTC and ETH).
+- **Risk**: Low, Medium, Normal, High or Max, which size it to 20%, 30%, 40%, 60% or 80% yearly volatility. Up to
+  Normal: at most 3x its money in positions, 25% in one coin, 5% in one short (25% for BTC and ETH). High allows
+  1.5 times that and Max twice, and the app asks before it uses them.
 - **Pause** keeps its positions open; **Stop and close its positions** closes them.
 - **Lock profit** sets new profit aside each day (Off, Half or All), and can move it to the Funding wallet.
 - **No stops.** Its positions have no stop-loss on Bybit, and nothing rebalances them while the app or
@@ -65,12 +66,16 @@ ones short, and adds a trend part. It decides on the 00:00 UTC close and trades 
 
 What the backtest showed, after fees, slippage and funding:
 
-| January 2025 to November 2026 | A year | Sharpe | Worst fall |
-|---|---|---|---|
-| Full risk | 82% | 1.83 | -26% |
-| Medium | 70% | 1.99 | -19% |
-| Low | 46% | 1.97 | -13% |
-| Full risk on a $200 account | 53% | 1.38 | -29% |
+| January 2025 to November 2026 | A year | Sharpe | Worst fall | Worst day |
+|---|---|---|---|---|
+| Low | 46% | 1.97 | -13% | -7% |
+| Medium | 70% | 1.99 | -19% | -10% |
+| Normal | 82% | 1.83 | -26% | -14% |
+| High | 142% | 1.90 | -38% | -21% |
+| Max | 208% | 1.91 | -49% | -28% |
+| Normal on a $200 account | 53% | 1.38 | -29% | |
+
+High and Max are not a better strategy, only bigger positions: a year like 2026 made 73% and 98%.
 
 Do not take that as a promise. The prices are Binance's history standing in for Bybit's, earlier versions
 had been looked at on the same period, and 2026 (48% a year) made less than half of 2025 (120%). The

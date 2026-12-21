@@ -1,11 +1,13 @@
 // Reads candles and funding (see parity.py) and prints the weights the app would hold.
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 
 #include "auto/flow.hpp"
 
-int main(int, char** a) {
+int main(int n_, char** a) {
     std::ifstream in(a[1]);
     const long today = std::stol(a[2]) / 86400;
     std::map<std::string, cw::flow::Days> coins;
@@ -31,7 +33,10 @@ int main(int, char** a) {
     }
     const auto p = cw::flow::makePanel(coins, today);
     const auto t0 = std::chrono::steady_clock::now();
-    const auto b = cw::flow::targetWeights(p, {});
+    cw::flow::Params prm;  // the caps as the app sets them (paramsFrom in src/auto/flow_trader.cpp)
+    const double vol = n_ > 3 ? std::atof(a[3]) : prm.targetVol, grow = std::max(1.0, vol / prm.targetVol);
+    prm.targetVol = vol, prm.maxGross *= grow, prm.maxWeight *= grow, prm.maxShort *= grow;
+    const auto b = cw::flow::targetWeights(p, prm);
     std::printf("# C++ %.1f s, scale %.3f, %d eligible\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), b.scale, b.eligible);
     for (size_t j = 0; j < p.coins.size(); ++j) std::printf("%s %.17g\n", p.coins[j].c_str(), b.weights[j]);
 }

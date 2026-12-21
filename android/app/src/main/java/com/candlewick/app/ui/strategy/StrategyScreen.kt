@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -74,9 +75,17 @@ import kotlin.math.abs
 private val BUDGETS = listOf(200.0, 500.0, 1000.0, 2000.0)
 
 /** A risk level: the yearly volatility it sizes to, and what the backtest made with it (2025 to November 2026). */
-private class Risk(val label: String, val vol: Double, val yearlyPct: Int, val dropPct: Int)
+private class Risk(val label: String, val vol: Double, val yearlyPct: Int, val dropPct: Int, val dayPct: Int, val gross: String) {
+    val high get() = vol > 0.401
+}
 
-private val RISKS = listOf(Risk("Low", 0.20, 46, 13), Risk("Medium", 0.30, 70, 19), Risk("Full", 0.40, 82, 26))
+private val RISKS = listOf(Risk("Low", 0.20, 46, 13, 7, "3x"), Risk("Medium", 0.30, 70, 19, 10, "3x"), Risk("Normal", 0.40, 82, 26, 14, "3x"),
+    Risk("High", 0.60, 142, 38, 21, "4.5x"), Risk("Max", 0.80, 208, 49, 28, "6x"))
+
+private fun riskOf(e: JSONObject?): Risk? {
+    val vol = e?.optJSONObject("settings")?.optDouble("targetVol", 0.40) ?: 0.40
+    return RISKS.firstOrNull { abs(it.vol - vol) < 1e-6 }
+}
 
 /** "$200" for whole dollars, "$212.40" otherwise. */
 private fun usd(v: Double): String = (if (v < 0) "-$" else "$") + abs(v).let { if (abs(it - Math.round(it)) < 0.005 && it >= 100) it.price(0) else it.price(2) }
@@ -311,8 +320,8 @@ private fun StatusPanel(e: JSONObject?, state: AppState, beforeTrading: (() -> U
             Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (b in BUDGETS) Chip(usd(b), budget != null && abs(budget - b) < 0.005, { budgetText = b.fixed(0); problem = "" })
             }
-            if (budgetOk && budget!! < 500) Text("Small budgets did worse: many coins' smallest order is too big. ${usd(200.0)} made about " +
-                "53% a year in the backtest, ${usd(2000.0)} about 82%.", color = Palette.Dim, style = MaterialTheme.typography.bodySmall,
+            if (budgetOk && budget!! < 500) Text("Small budgets did worse: many coins' smallest order is too big. At Normal risk ${usd(200.0)} " +
+                "made about 53% a year in the backtest, ${usd(2000.0)} about 82%.", color = Palette.Dim, style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 6.dp))
             if (!budgetOk) Text("A budget of at least 10 USDT.", color = Palette.Warn, style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 6.dp))
@@ -360,10 +369,11 @@ private fun StatusPanel(e: JSONObject?, state: AppState, beforeTrading: (() -> U
 
     if (confirmStart && budgetOk) {
         val live = state.env == TradeEnv.Live
+        val risk = riskOf(e) ?: RISKS[2]
         ConfirmDialog("Start the strategy?",
             "It trades ${usd(budget!!)} of your ${state.env.label} account with market orders: now, then every day at 01:00 UTC, long and " +
-                "short, with at most 3x its money in positions. There are no stops. In the backtest its worst day lost 14% and its " +
-                "worst fall was 26%; it can lose more than that. It runs " +
+                "short, with at most ${risk.gross} its money in positions. There are no stops. At ${risk.label} risk its worst day in the " +
+                "backtest lost ${risk.dayPct}% and its worst fall was ${risk.dropPct}%; it can lose more than that. It runs " +
                 (if (Repo.remote) "on your VPS, whatever this phone does," else "in the background, also after the app closes,") +
                 " until you stop it." + if (live) " This is REAL money." else "",
             if (live) "Start with real money" else "Start",
@@ -388,16 +398,25 @@ private fun StatusPanel(e: JSONObject?, state: AppState, beforeTrading: (() -> U
 /** How much it risks: the yearly volatility its positions are sized to. */
 @Composable
 private fun RiskPanel(e: JSONObject) {
-    val vol = e.optJSONObject("settings")?.optDouble("targetVol", 0.40) ?: 0.40
-    val now = RISKS.firstOrNull { abs(it.vol - vol) < 1e-6 }
+    val now = riskOf(e)
+    var ask by remember { mutableStateOf<Risk?>(null) }
+    fun use(r: Risk) = Repo.send("strategySettings", "targetVol" to r.vol)
     Panel(Modifier.testTag("strategyRisk")) {
         Text("Risk", style = MaterialTheme.typography.titleMedium)
-        Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (r in RISKS) Chip(r.label, r === now, { Repo.send("strategySettings", "targetVol" to r.vol) }, Modifier.testTag("risk${r.label}"))
+        FlowRow(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (r in RISKS) Chip(r.label, r === now, { if (r.high && r !== now) ask = r else use(r) }, Modifier.testTag("risk${r.label}"),
+                color = if (r.high) Palette.Warn else Palette.Accent)
         }
-        Text(if (now != null) "Backtest 2025-2026: ${now.yearlyPct}% a year, worst fall ${now.dropPct}%. Follows at the next rebalance."
-            else "Sized to ${(vol * 100).fixed(0)}% yearly volatility.",
+        if (now != null) Text("Backtest 2025-2026: ${now.yearlyPct}% a year, worst fall ${now.dropPct}%, worst day ${now.dayPct}%. " +
+            "Follows at the next rebalance.", color = if (now.high) Palette.Warn else Palette.Dim, style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(top = 8.dp))
+        else Text("Sized to ${((e.optJSONObject("settings")?.optDouble("targetVol") ?: 0.0) * 100).fixed(0)}% yearly volatility.",
             color = Palette.Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+    }
+    ask?.let { r ->
+        ConfirmDialog("Use ${r.label} risk?", "The same coins in bigger positions, up to ${r.gross} its money. In the backtest it made " +
+            "${r.yearlyPct}% a year, but once lost ${r.dropPct}% of its money from a high, and ${r.dayPct}% in one day. Live can be worse.",
+            "Use ${r.label}", { use(r) }, { ask = null }, color = Palette.Warn)
     }
 }
 
@@ -451,7 +470,7 @@ private fun MeasuredPanel(m: JSONObject?) {
         Row(Modifier.fillMaxWidth().clickable { open = !open }, verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("What the backtest showed", style = MaterialTheme.typography.titleMedium)
-                Text("Jan 2025 - Nov 2026, after costs · ${n("yearlyPct", 82.0)}% a year · worst fall ${n("maxDrawdownPct", -26.0)}%",
+                Text("Normal risk, Jan 2025 - Nov 2026, after costs · ${n("yearlyPct", 82.0)}% a year · worst fall ${n("maxDrawdownPct", -26.0)}%",
                     color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
             }
             Icon(if (open) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = Palette.Dim)

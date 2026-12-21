@@ -16,3 +16,6 @@ Goal: clearly more profit than the frozen version at the same worst fall, not mo
 - 2024, first look: frozen daily 2.36; same settings on an 8h clock 2.51; new search of 3,598 trials 1.44 (overfitted, rejected); both averaged 1.84.
 - Fifth and last finalist, frozen here before its 2024 run (`roll.py`): the frozen 50 settings recomputed at 00:00, 08:00 and 16:00 UTC, the mean of
   the last three books held; 0.6-1.4x size by how far funding differs between coins (rank in 240 days); limits grow with the volatility target.
+- Its 2024 run: Sharpe 2.21, 100%, -27% (without the funding sizing 2.37, 113%, -27%). Below the frozen version's 2.48, so it fails.
+- **Result: nothing accepted.** The frozen daily version stays. 2025-2026 was not run for any candidate. It was used once more, for the frozen
+  version only, to report what the app's higher risk levels would have done (`risk_levels.py`); no choice was made on it.

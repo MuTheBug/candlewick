@@ -9,7 +9,7 @@ This is the strategy in the Android app and its server. The C++ port is `src/aut
 - **Universe**: Bybit's most traded USDT perps (30-day median turnover >= $10M, 30+ days old). No stocks, metals or stablecoins.
 - **Signal** (daily, 00:00 UTC): cross-sectional ranks of funding, its change, momentum, momentum left after BTC's, distance from high and low, volatility and close position in the range, plus a multi-horizon trend sleeve. Average of 50 settings (`bybit_configs.json`). Uses only what Bybit publishes: 4h candles and funding.
 - **Trade**: once a day at 01:00 UTC, only when a position is more than 20% off target. No stops.
-- **Sizing**: 40% volatility target, gross <= 3x, any coin <= 25%, any alt short <= 5%.
+- **Sizing**: 40% volatility target, gross <= 3x, any coin <= 25%, any alt short <= 5% (Normal risk; see the levels below).
 - **Costs in every number**: 5.5 bps taker fee, 1-50 bps slippage by liquidity, actual funding.
 
 ## Results (net)
@@ -29,11 +29,30 @@ This is the strategy in the Android app and its server. The C++ port is `src/aut
 | $500 | 1.72 | 73% | -26% |
 | $2,000 | 1.83 | 82% | -26% |
 
-| Holdout by volatility target | 20% | 30% | **40%** | 50% | 60% |
+Risk levels in the app (`risk_levels.py`). Up to Normal the caps stay; above it they grow with the risk, because
+with fixed caps 60% volatility made only 86% a year with a -42% fall.
+
+| Holdout by volatility target | 20% Low | 30% Medium | **40% Normal** | 60% High | 80% Max |
 |---|---|---|---|---|---|
-| Sharpe | 1.97 | 1.99 | **1.83** | 1.60 | 1.51 |
-| CAGR | 46% | 70% | **82%** | 81% | 86% |
-| Max DD | -13% | -19% | **-26%** | -35% | -42% |
+| Sharpe | 1.97 | 1.99 | **1.83** | 1.90 | 1.91 |
+| CAGR | 46% | 70% | **82%** | 142% | 208% |
+| CAGR 2025 / 2026 | 56% / 35% | 94% / 46% | **120% / 48%** | 229% / 73% | 361% / 98% |
+| Max DD | -13% | -19% | **-26%** | -38% | -49% |
+| Worst day | -7% | -10% | **-14%** | -21% | -28% |
+
+## The search for something better
+A second search (`PROTOCOL2.md`, rules written first) did not beat this version, so it stays.
+
+| 2024, volatility target 40% | Sharpe | CAGR | Max DD |
+|---|---|---|---|
+| **This version** | **2.48** | **126%** | **-25%** |
+| Its settings on an 8-hour clock | 2.51 | 120% | -22% |
+| New search, 3,598 trials (`search8.py`) | 1.44 | 54% | -28% |
+| Mean of three 8-hour books, sized by funding spread (`roll.py`) | 2.21 | 100% | -27% |
+
+Dropped earlier, on 2020-2023: intraday reversal and momentum, learned weights, 4-hour refresh, buying crashes,
+shorting new listings, the perp premium, open interest and crowd positioning. The rows above come from two backtest
+engines (daily and 8-hour); the daily version scores 2.36 on the 8-hour one's code. None was run on 2025-2026.
 
 ## Reasons for doubt
 - **Not Bybit's own history**: prices and funding are Binance's, standing in for Bybit's. Bybit's turnover is assumed to be 35% of Binance's. Bybit's API could not be reached where this was built.
@@ -46,7 +65,7 @@ Expect the holdout row or worse.
 
 ## Checks passed
 - Deleting 2025+ changes no earlier weight (largest difference 2e-16).
-- The C++ port gives the same weights as the Python version on real candles, to 1e-6.
+- The C++ port gives the same weights as the Python version on real candles, to 1e-6, at 20%, 40%, 60% and 80% volatility.
 - 300 days of history is what the app downloads. With 250 days the book differs by 1.1%, with 200 days by 3.3%.
 
 ## The first version
