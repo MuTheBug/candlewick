@@ -89,6 +89,7 @@ struct Instrument {
     double minNotional = 0;
     double maxLeverage = 1;
     std::string symbolType;  // Bybit: "" for crypto, "commodity", stock types for TradFi perpetuals
+    std::string contractType;  // Bybit: "LinearPerpetual", "LinearFutures", ... ("" when not given)
     bool isCrypto() const { return symbolType.empty() || symbolType == "innovation" || symbolType == "adventure"; }
 };
 

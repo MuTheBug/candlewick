@@ -513,6 +513,10 @@ void App::drawClaudeTab() {
 }
 
 void App::drawAutopilotTab() {
+    if (!cfg_.aiEnabled && !autopilot_.enabled()) {
+        ImGui::TextWrapped("AI is turned off (Settings, AI). The autopilot asks the AI for every decision, so it is off too.");
+        return;
+    }
     ImGui::BeginChild("##apScroll", ImVec2(0, 0));
     const bool on = autopilot_.enabled();
     const bool live = cfg_.env == TradeEnv::Live;
@@ -541,7 +545,6 @@ void App::drawAutopilotTab() {
         ImGui::PushStyleColor(ImGuiCol_Button, theme::v4(IM_COL32(40, 120, 90, 255)));
         if (ImGui::Button(label.c_str(), ImVec2(-1, 0))) {
             if (live) {
-                confirmText_.clear();
                 armAutopilotOpen_ = true;
             } else {
                 runner_.stop("the AI autopilot took over");
@@ -622,16 +625,21 @@ void App::drawAutopilotTab() {
     ImGui::BeginDisabled(on);
     auto& l = cfg_.autopilot.limits;
     float iw = 150;
+    if (cfg_.riskSetup.on)
+        ImGui::TextColored(theme::v4(theme::kWarn), "Position, leverage, loss and trade limits are set by the risk setup (%s).",
+                           riskModeName(cfg_.riskSetup.mode));
+    ImGui::BeginDisabled(cfg_.riskSetup.on);
     ImGui::SetNextItemWidth(iw);
     ImGui::InputDouble("Max position (USDT)", &l.maxPositionUsdt, 10, 100, "%.2f");
     ImGui::SetNextItemWidth(iw);
-    ImGui::SliderInt("Max leverage", &l.maxLeverage, 1, 25, "%dx");
+    ImGui::SliderInt("Max leverage", &l.maxLeverage, 1, 100, "%dx");
     ImGui::SetNextItemWidth(iw);
     ImGui::InputDouble("Max loss per trade (% equity)", &l.maxRiskPerTradePct, 0.1, 0.5, "%.2f");
     ImGui::SetNextItemWidth(iw);
     ImGui::InputDouble("Daily loss limit (%)", &l.maxDailyLossPct, 0.5, 1, "%.2f");
     ImGui::SetNextItemWidth(iw);
-    ImGui::SliderInt("Max trades per day", &l.maxTradesPerDay, 1, 50);
+    ImGui::SliderInt("Max trades per day", &l.maxTradesPerDay, 1, 200);
+    ImGui::EndDisabled();
     ImGui::SetNextItemWidth(iw);
     float conf = static_cast<float>(l.minConfidence);
     if (ImGui::SliderFloat("Min confidence", &conf, 0.0f, 1.0f, "%.2f")) l.minConfidence = conf;
