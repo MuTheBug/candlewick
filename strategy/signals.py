@@ -64,9 +64,30 @@ def xs(P, U, score, q=0.4, smooth=1, neutral="beta", hedge=False):
     return np.where(ok, 0.5 * L / np.where(sl > 0, sl, 1) - 0.5 * S / np.where(ss > 0, ss, 1), 0)
 
 # ---- sizing
-def vol_target(P, W, sim_net, target=0.2, hl=30, max_gross=3.0, max_w=0.25):
+def vol_target(P, W, sim_net, target=0.2, hl=30, max_gross=3.0, max_w=0.25, max_short=None):
     """scale by trailing realised vol of the sleeve's own (lagged) returns; sim_net[d] is realised after d+1, so lag 2"""
     v = pd.Series(sim_net).where(np.abs(W).sum(1) > 0).ewm(halflife=hl, min_periods=20).std().shift(2) * 365 ** .5
     k = (target / v).fillna(0).clip(upper=1e3).values[:, None]; X = W * k
-    X = np.clip(X, -max_w, max_w); g = np.abs(X).sum(1, keepdims=True)
+    lo = np.full(X.shape[1], -(max_short or max_w)); lo[[P["btc"], P["eth"]]] = -max_w   # alt shorts can squeeze +400% in a day
+    X = np.clip(X, lo, max_w); g = np.abs(X).sum(1, keepdims=True)
     return X * np.minimum(1, max_gross / np.maximum(g, 1e-9))
+
+# ---- second batch
+def _resid(P):
+    if "resid" not in P: P["resid"] = P["ret"] - P["beta"].shift(1).mul(P["ret"][P["btc"]], axis=0)
+    return P["resid"]
+def f_resmom(P, L=30):       r = _resid(P); return r.rolling(L, min_periods=L // 2).sum() / (r.rolling(L, min_periods=L // 2).std() * np.sqrt(L))
+def f_dcarry(P, a=3, b=30):  f = P["fs"]; return -(f.rolling(a, min_periods=1).mean() - f.rolling(b, min_periods=10).mean())
+def f_takerres(P, k=5, b=60):
+    x = f_taker(P, 1); return x.rolling(k, min_periods=k // 2 + 1).mean() - x.rolling(b, min_periods=20).mean()
+def f_pvcorr(P, k=20):
+    v = np.log(pd.DataFrame(P["qv"]).where(P["qv"] > 0)).diff(); return -P["ret"].rolling(k, min_periods=k // 2).corr(v)
+def f_skew(P, k=30):         return -P["ret"].rolling(k, min_periods=k // 2).skew()
+def f_clv(P, k=10):
+    h, l, c = (pd.DataFrame(P[x]) for x in ("high", "low", "close")); return ((2 * c - h - l) / (h - l).where(h > l)).rolling(k, min_periods=k // 2).mean()
+def f_smooth(P, L=30):       return P["lc"].diff(L) / P["ret"].abs().rolling(L, min_periods=L // 2).sum()
+def f_late(P, k=5):          return pd.DataFrame(P["ret_last4h"]).where(P["lc"].notna()).rolling(k, min_periods=1).mean()
+def f_illiq(P, k=20):        return np.log((P["ret"].abs() / pd.DataFrame(P["qv"]).where(P["qv"] > 0)).rolling(k, min_periods=k // 2).mean())
+def f_beta(P):               return -P["beta"].where(P["lc"].notna())
+def f_season(P, w=8):        return sum(P["ret"].shift(7 * i - 1) for i in range(1, w + 1)) / w
+FACTORS.update(resmom=f_resmom, dcarry=f_dcarry, takerres=f_takerres, pvcorr=f_pvcorr, skew=f_skew, clv=f_clv, smooth=f_smooth, late=f_late, illiq=f_illiq, beta=f_beta, season=f_season)

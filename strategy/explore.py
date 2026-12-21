@@ -33,6 +33,11 @@ if __name__ == "__main__":
         for kw in L:
             for n in (40, 100):
                 for sm in (1, 5): J.append((f, n, dict(f=kw, smooth=sm)))
+    if len(sys.argv) > 1:                                   # batch 2
+        J = []; G = dict(resmom=[dict(L=l) for l in (7, 14, 30, 60)], dcarry=[dict(a=1, b=14), dict(a=3, b=30), dict(a=7, b=60)], takerres=[dict(k=k) for k in (3, 5, 10, 20)],
+            pvcorr=[dict(k=k) for k in (10, 20, 40)], skew=[dict(k=k) for k in (20, 60)], clv=[dict(k=k) for k in (5, 10, 20)], smooth=[dict(L=l) for l in (7, 14, 30, 60)],
+            late=[dict(k=k) for k in (1, 5, 20)], illiq=[dict(k=20)], beta=[{}], season=[dict(w=w) for w in (4, 8)])
+        J = [(f, n, dict(f=kw, smooth=sm)) for f, L in G.items() for kw in L for n in (40, 80) for sm in (1, 5)]
     with ProcessPoolExecutor(4, initializer=init) as ex: R = pd.DataFrame(ex.map(job, J, chunksize=2))
-    R.to_csv(D + "/round1.csv", index=False); pd.set_option("display.width", 250, "display.max_rows", 500, "display.max_colwidth", 70)
+    R.to_csv(D + f"/round{len(sys.argv)}.csv", index=False); pd.set_option("display.width", 250, "display.max_rows", 500, "display.max_colwidth", 70)
     print(len(R), "trials"); print(R.sort_values("sharpe", ascending=False).groupby("kind").head(4).to_string(index=False))
