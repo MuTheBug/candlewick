@@ -61,11 +61,22 @@ fun SettingsScreen(nav: NavController) {
         pendingImport = uri
     }
 
-    AppScaffold("الإعدادات", nav, snackbar = snack) { pad ->
+    AppScaffold("الإعدادات", nav, Tab.SETTINGS, snackbar = snack) { pad ->
         Column(
             Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            OutlinedCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("طريقة الاستخدام", fontWeight = FontWeight.Bold)
+                    listOf(
+                        "«الحرس»: أضف كل حارس مرة واحدة، واختر إداري أو مناوب وأيام عمله.",
+                        "«اليوم»: يظهر فيه من عليه دوام أو نوبة. اضغط «حضر» أو «غاب» أو «إجازة»، ثم قيّم المناوب بضغطة.",
+                        "للتأخير أو الملاحظات أو تغيير ساعة النوبة استعمل الزر ⋮ في بطاقة الحارس.",
+                        "«التقارير»: تقرير كل شهر جاهز للحفظ PDF أو الإرسال Excel.",
+                    ).forEach { Text("• $it", style = MaterialTheme.typography.bodyMedium) }
+                }
+            }
             OutlinedTextField(
                 Prefs.orgName, { Prefs.orgName = it; Prefs.save() },
                 label = { Text("اسم الجهة / الموقع (يظهر في التقارير)") },
@@ -79,14 +90,14 @@ fun SettingsScreen(nav: NavController) {
 
             OutlinedCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("دوام الحرس الإداريين", fontWeight = FontWeight.Bold)
+                    Text("الدوام المعتاد للإداريين", fontWeight = FontWeight.Bold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PickerField("من", fmtTime(Prefs.adminStart), Modifier.weight(1f)) { pick = "as" }
                         PickerField("إلى", fmtTime(Prefs.adminEnd), Modifier.weight(1f)) { pick = "ae" }
                     }
-                    Stepper("سماح التأخير (دقيقة)", Prefs.graceMin, 0..120) { Prefs.graceMin = it; Prefs.save() }
+                    Stepper("دقائق السماح قبل اعتباره متأخراً", Prefs.graceMin, 0..120) { Prefs.graceMin = it; Prefs.save() }
                     Text(
-                        "يُطبّق على كل حارس إداري ليست له ساعات خاصة في ملفه.",
+                        "يُقترح عند إضافة حارس إداري جديد، ويمكن تغييره في ملف كل حارس.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
@@ -94,11 +105,10 @@ fun SettingsScreen(nav: NavController) {
 
             OutlinedCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("نوبات المناوبين", fontWeight = FontWeight.Bold)
-                    Stepper("مدة النوبة بالساعات (N+…)", Prefs.shiftHours, 1..24) { Prefs.shiftHours = it; Prefs.save() }
-                    Stepper("عدد النوبات في الأسبوع", Prefs.shiftsPerWeek, 1..7) { Prefs.shiftsPerWeek = it; Prefs.save() }
+                    Text("نوبة المناوبين", fontWeight = FontWeight.Bold)
+                    Stepper("مدة النوبة (ساعات)", Prefs.shiftHours, 1..24) { Prefs.shiftHours = it; Prefs.save() }
                     Text(
-                        "المدة تُطبّق على النوبات التي تولَّد أو تضاف من الآن. وقت البداية N يُحدد في ملف كل مناوب.",
+                        "تُطبّق المدة على النوبات القادمة. ساعة البداية وأيام النوبة تُحدد في ملف كل مناوب.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
@@ -108,7 +118,7 @@ fun SettingsScreen(nav: NavController) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("النسخ الاحتياطي", fontWeight = FontWeight.Bold)
                     Text(
-                        "البيانات محفوظة على هذا الهاتف فقط. احفظ نسخة احتياطية دورياً، وانقلها قبل تغيير الهاتف أو إعادة تثبيت التطبيق.",
+                        "البيانات محفوظة على هذا الهاتف فقط. احفظ نسخة احتياطية كل أسبوع (في Drive أو أرسلها لنفسك)، فإذا ضاع الهاتف أو تغيّر تسترجع منها كل شيء.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Button(
@@ -121,7 +131,7 @@ fun SettingsScreen(nav: NavController) {
                     ) { Text("استرجاع من نسخة احتياطية") }
                 }
             }
-            Text("تطبيق الحرس · الإصدار 1.0", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("تطبيق الحرس · الإصدار 1.1", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 

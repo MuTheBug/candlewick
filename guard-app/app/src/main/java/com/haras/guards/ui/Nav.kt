@@ -13,9 +13,8 @@ fun AppNav() {
     NavHost(nav, startDestination = Tab.TODAY.route) {
         composable(Tab.TODAY.route) { TodayScreen(nav) }
         composable(Tab.GUARDS.route) { GuardsScreen(nav) }
-        composable(Tab.SCHEDULE.route) { ScheduleScreen(nav) }
         composable(Tab.REPORTS.route) { ReportsScreen(nav) }
-        composable("settings") { SettingsScreen(nav) }
+        composable(Tab.SETTINGS.route) { SettingsScreen(nav) }
         composable("guard/{id}", listOf(navArgument("id") { type = NavType.LongType })) {
             GuardDetailScreen(nav, it.arguments?.getLong("id") ?: 0L)
         }

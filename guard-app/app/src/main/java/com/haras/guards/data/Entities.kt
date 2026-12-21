@@ -8,11 +8,11 @@ import androidx.room.PrimaryKey
 enum class GuardType(val label: String) { ADMIN("إداري"), SHIFT("مناوب") }
 
 enum class ShiftStatus(val label: String) {
-    SCHEDULED("مجدولة"), DONE("منجزة"), ABSENT("غياب"), LEAVE("إجازة")
+    SCHEDULED("لم تُسجّل"), DONE("حضر"), ABSENT("غاب"), LEAVE("إجازة"), CANCELLED("ملغاة")
 }
 
 enum class AttStatus(val label: String) {
-    PRESENT("حاضر"), LATE("متأخر"), ABSENT("غائب"), LEAVE("إجازة"), SICK("مرضية")
+    PRESENT("حضر"), LATE("تأخر"), ABSENT("غاب"), LEAVE("إجازة"), SICK("مرضية")
 }
 
 enum class NoteKind(val label: String) {
@@ -30,7 +30,8 @@ val CRITERIA = listOf(
 
 /**
  * A guard's file. Times are minutes from midnight; dates elsewhere are epoch days.
- * Admin guards work [workStart]..[workEnd] when [customHours], else the app default.
+ * Admin guards work [workStart]..[workEnd] when [customHours], else the app default, on the
+ * weekdays in [shiftDays] (0 means every day, as saved by version 1).
  * Shift guards start at [shiftStart] (N) and work the app's shift length (N+8 by default)
  * on the weekdays set in [shiftDays] (bit (dayOfWeek.value - 1)).
  */
@@ -58,7 +59,9 @@ data class Guard(
         entity = Guard::class, parentColumns = ["id"], childColumns = ["guardId"],
         onDelete = ForeignKey.CASCADE,
     )],
-    indices = [Index("guardId"), Index("date")],
+    // One shift per guard per day, so shifts can be filled in from each guard's weekdays
+    // whenever a day is shown, without duplicates.
+    indices = [Index(value = ["guardId", "date"], unique = true), Index("date")],
 )
 data class Shift(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -130,10 +133,16 @@ data class Note(
     val createdAt: Long = System.currentTimeMillis(),
 )
 
-fun grade(percent: Int): String = when {
-    percent >= 90 -> "ممتاز"
-    percent >= 80 -> "جيد جداً"
-    percent >= 70 -> "جيد"
-    percent >= 60 -> "مقبول"
-    else -> "ضعيف"
+/** The five grades, best first; grade i corresponds to every criterion at 5 - i stars. */
+val GRADES = listOf("ممتاز", "جيد جداً", "جيد", "مقبول", "ضعيف")
+
+/** Index into [GRADES] for a 0..100 score: an average of 5 stars is ممتاز, 4 جيد جداً, and so on. */
+fun gradeIndex(percent: Int): Int = when {
+    percent >= 90 -> 0
+    percent >= 70 -> 1
+    percent >= 50 -> 2
+    percent >= 30 -> 3
+    else -> 4
 }
+
+fun grade(percent: Int): String = GRADES[gradeIndex(percent)]

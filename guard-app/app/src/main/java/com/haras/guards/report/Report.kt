@@ -24,6 +24,7 @@ import com.haras.guards.util.fmtDateShort
 import com.haras.guards.util.fmtHours
 import com.haras.guards.util.fmtRange
 import com.haras.guards.util.fmtTime
+import com.haras.guards.util.ensureShifts
 import com.haras.guards.util.lastDay
 import com.haras.guards.util.monthTitle
 import com.haras.guards.util.scheduleLabel
@@ -36,11 +37,13 @@ import kotlin.math.roundToInt
 /** One guard's records for one month. */
 class GuardMonth(
     val g: Guard,
-    val shifts: List<Shift>,
+    allShifts: List<Shift>,
     val attendance: List<Attendance>,
     val ratings: List<Rating>,
     val notes: List<Note>,
 ) {
+    /** Cancelled shifts (no shift that day after all) are left out of every count. */
+    val shifts = allShifts.filter { it.status != ShiftStatus.CANCELLED }
     val hasData get() = shifts.isNotEmpty() || attendance.isNotEmpty() || ratings.isNotEmpty() || notes.isNotEmpty()
     fun shifts(s: ShiftStatus) = shifts.count { it.status == s }
     fun att(vararg s: AttStatus) = attendance.count { it.status in s }
@@ -64,7 +67,10 @@ object Reports {
         val db = dao()
         val from = ym.firstDay()
         val to = ym.lastDay()
-        val shifts = db.shifts().range(from, to).groupBy { it.guardId }
+        // Only days up to today count: later shifts have not happened yet.
+        val until = minOf(to, todayEpoch())
+        ensureShifts(from, until)
+        val shifts = db.shifts().range(from, until).groupBy { it.guardId }
         val atts = db.attendance().range(from, to).groupBy { it.guardId }
         val ratings = db.ratings().range(from, to).groupBy { it.guardId }
         val notes = db.notes().range(from, to).groupBy { it.guardId }
@@ -128,7 +134,7 @@ td.n, th.n { text-align: center; white-space: nowrap; }
 
         if (shiftRows.isNotEmpty()) {
             sb.append("<h2>ملخص الحرس المناوبين</h2><table><tr><th class=n>#</th><th>الاسم</th><th class=n>النوبات</th>")
-            sb.append("<th class=n>منجزة</th><th class=n>غياب</th><th class=n>إجازة</th><th class=n>غير مؤكدة</th><th class=n>الساعات</th>")
+            sb.append("<th class=n>حضر</th><th class=n>غاب</th><th class=n>إجازة</th><th class=n>لم تُسجّل</th><th class=n>الساعات</th>")
             sb.append("<th class=n>التقييم</th><th>التقدير</th><th class=n>ملاحظات +/−</th></tr>")
             shiftRows.forEachIndexed { i, r ->
                 sb.append("<tr><td class=n>${i + 1}</td><td>${esc(r.g.name)}</td><td class=n>${r.shifts.size}</td>")
@@ -142,7 +148,7 @@ td.n, th.n { text-align: center; white-space: nowrap; }
         }
         if (adminRows.isNotEmpty()) {
             sb.append("<h2>ملخص الحرس الإداريين</h2><table><tr><th class=n>#</th><th>الاسم</th><th>الدوام</th>")
-            sb.append("<th class=n>حضور</th><th class=n>منها تأخير</th><th class=n>دقائق التأخير</th><th class=n>غياب</th>")
+            sb.append("<th class=n>أيام الحضور</th><th class=n>منها تأخير</th><th class=n>دقائق التأخير</th><th class=n>غياب</th>")
             sb.append("<th class=n>إجازة</th><th class=n>مرضية</th><th class=n>ملاحظات +/−</th></tr>")
             adminRows.forEachIndexed { i, r ->
                 sb.append("<tr><td class=n>${i + 1}</td><td>${esc(r.g.name)}</td>")
@@ -188,7 +194,7 @@ td.n, th.n { text-align: center; white-space: nowrap; }
         sb.append("</table>")
 
         if (g.type == GuardType.SHIFT) {
-            sb.append("<h3>النوبات (${r.shifts.size}) · منجزة ${r.shifts(ShiftStatus.DONE)} · ساعات ${fmtHours(r.hours)}</h3>")
+            sb.append("<h3>النوبات (${r.shifts.size}) · حضر ${r.shifts(ShiftStatus.DONE)} · ساعات العمل ${fmtHours(r.hours)}</h3>")
             if (r.shifts.isEmpty()) sb.append("<p class=empty>لا نوبات</p>") else {
                 sb.append("<table><tr><th>التاريخ</th><th>الوقت</th><th class=n>الحالة</th><th class=n>التقييم</th><th>ملاحظة</th></tr>")
                 r.shifts.forEach { s ->
@@ -248,8 +254,8 @@ td.n, th.n { text-align: center; white-space: nowrap; }
         line()
         line(
             "الاسم", "الرقم الوظيفي", "الرتبة", "النوع",
-            "النوبات", "منجزة", "غياب نوبات", "إجازة نوبات", "ساعات العمل", "معدل التقييم %", "التقدير",
-            "أيام الحضور", "تأخير", "دقائق التأخير", "غياب", "إجازة", "مرضية",
+            "النوبات", "حضر", "غاب", "إجازة", "ساعات العمل", "معدل التقييم %", "التقدير",
+            "أيام الحضور", "تأخير", "دقائق التأخير", "أيام الغياب", "أيام الإجازة", "مرضية",
             "ملاحظات إيجابية", "ملاحظات سلبية", "مخالفات",
         )
         rows.forEach { r ->
@@ -298,4 +304,26 @@ fun shareText(ctx: Context, fileName: String, content: String, mime: String, bom
         .putExtra(Intent.EXTRA_SUBJECT, fileName)
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     ctx.startActivity(Intent.createChooser(send, "مشاركة التقرير"))
+}
+
+private var printing: android.webkit.WebView? = null
+
+/** Opens Android's print screen for [html], where it can be saved as PDF or sent to a printer. */
+fun printHtml(ctx: Context, html: String, name: String) {
+    val web = android.webkit.WebView(ctx)
+    printing = web // keep it alive until the page has loaded
+    web.webViewClient = object : android.webkit.WebViewClient() {
+        private var sent = false
+        override fun onPageFinished(view: android.webkit.WebView, url: String?) {
+            if (sent) return
+            sent = true
+            val pm = ctx.getSystemService(Context.PRINT_SERVICE) as android.print.PrintManager
+            pm.print(
+                name,
+                view.createPrintDocumentAdapter(name),
+                android.print.PrintAttributes.Builder().setMediaSize(android.print.PrintAttributes.MediaSize.ISO_A4).build(),
+            )
+        }
+    }
+    web.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
 }

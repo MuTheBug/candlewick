@@ -12,6 +12,8 @@ import androidx.room.RoomDatabase
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
 import androidx.room.Update
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 class Converters {
@@ -62,16 +64,26 @@ interface ShiftDao {
     @Query("SELECT * FROM shifts WHERE date BETWEEN :from AND :to ORDER BY date, startMin")
     suspend fun range(from: Long, to: Long): List<Shift>
 
+    @Query("SELECT * FROM shifts WHERE guardId = :guardId AND date BETWEEN :from AND :to ORDER BY date")
+    fun observeForGuard(guardId: Long, from: Long, to: Long): Flow<List<Shift>>
+
+    @Query("SELECT * FROM shifts WHERE guardId = :guardId AND date = :date")
+    suspend fun get(guardId: Long, date: Long): Shift?
+
     @Query("SELECT * FROM shifts")
     suspend fun all(): List<Shift>
 
     @Insert suspend fun insert(s: Shift): Long
     @Insert suspend fun insertAll(list: List<Shift>)
+
+    /** Adds the shifts a guard does not have yet on those days; existing ones are kept as they are. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertMissing(list: List<Shift>)
     @Update suspend fun update(s: Shift)
     @Delete suspend fun delete(s: Shift)
 
-    @Query("DELETE FROM shifts WHERE status = 'SCHEDULED' AND date BETWEEN :from AND :to")
-    suspend fun deleteScheduled(from: Long, to: Long): Int
+    /** Unrecorded shifts from [from] on, e.g. after a guard's weekdays or start time change. */
+    @Query("DELETE FROM shifts WHERE guardId = :guardId AND status = 'SCHEDULED' AND date >= :from")
+    suspend fun deleteUnrecordedFrom(guardId: Long, from: Long)
 }
 
 @Dao
@@ -81,6 +93,9 @@ interface AttendanceDao {
 
     @Query("SELECT * FROM attendance WHERE guardId = :guardId ORDER BY date DESC")
     fun observeForGuard(guardId: Long): Flow<List<Attendance>>
+
+    @Query("SELECT * FROM attendance WHERE guardId = :guardId AND date BETWEEN :from AND :to ORDER BY date")
+    fun observeForGuard(guardId: Long, from: Long, to: Long): Flow<List<Attendance>>
 
     @Query("SELECT * FROM attendance WHERE date BETWEEN :from AND :to ORDER BY date")
     suspend fun range(from: Long, to: Long): List<Attendance>
@@ -105,6 +120,9 @@ interface RatingDao {
     @Query("SELECT * FROM ratings WHERE guardId = :guardId ORDER BY date DESC")
     fun observeForGuard(guardId: Long): Flow<List<Rating>>
 
+    @Query("SELECT * FROM ratings WHERE guardId = :guardId AND date BETWEEN :from AND :to")
+    fun observeForGuard(guardId: Long, from: Long, to: Long): Flow<List<Rating>>
+
     @Query("SELECT * FROM ratings WHERE date BETWEEN :from AND :to ORDER BY date")
     suspend fun range(from: Long, to: Long): List<Rating>
 
@@ -122,6 +140,12 @@ interface NoteDao {
     @Query("SELECT * FROM notes WHERE guardId = :guardId ORDER BY date DESC, createdAt DESC")
     fun observeForGuard(guardId: Long): Flow<List<Note>>
 
+    @Query("SELECT * FROM notes WHERE guardId = :guardId AND date BETWEEN :from AND :to ORDER BY date DESC, createdAt DESC")
+    fun observeForGuard(guardId: Long, from: Long, to: Long): Flow<List<Note>>
+
+    @Query("SELECT * FROM notes WHERE date = :date")
+    fun observeByDate(date: Long): Flow<List<Note>>
+
     @Query("SELECT * FROM notes WHERE date BETWEEN :from AND :to ORDER BY date, createdAt")
     suspend fun range(from: Long, to: Long): List<Note>
 
@@ -136,7 +160,7 @@ interface NoteDao {
 
 @Database(
     entities = [Guard::class, Shift::class, Attendance::class, Rating::class, Note::class],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 @TypeConverters(Converters::class)
@@ -148,7 +172,18 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun notes(): NoteDao
 
     companion object {
+        /** Version 2 allows one shift per guard per day. */
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DELETE FROM shifts WHERE id NOT IN (SELECT MIN(id) FROM shifts GROUP BY guardId, date)")
+                db.execSQL("DROP INDEX IF EXISTS index_shifts_guardId")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_shifts_guardId_date ON shifts (guardId, date)")
+            }
+        }
+
+        val MIGRATIONS = arrayOf(MIGRATION_1_2)
+
         fun build(ctx: Context): AppDatabase =
-            Room.databaseBuilder(ctx, AppDatabase::class.java, "guards.db").build()
+            Room.databaseBuilder(ctx, AppDatabase::class.java, "guards.db").addMigrations(*MIGRATIONS).build()
     }
 }

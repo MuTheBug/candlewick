@@ -1,6 +1,14 @@
 package com.haras.guards.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import com.haras.guards.util.fmtDayMonth
+import java.time.DayOfWeek
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,7 +25,8 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Star
@@ -72,7 +81,6 @@ import com.haras.guards.data.NoteKind
 import com.haras.guards.data.ShiftStatus
 import com.haras.guards.util.dayName
 import com.haras.guards.util.date
-import com.haras.guards.util.fmtDateShort
 import com.haras.guards.util.monthTitle
 import com.haras.guards.util.todayEpoch
 import java.time.YearMonth
@@ -124,6 +132,7 @@ fun shiftColor(s: ShiftStatus) = when (s) {
     ShiftStatus.DONE -> Green
     ShiftStatus.ABSENT -> Red
     ShiftStatus.LEAVE -> Blue
+    ShiftStatus.CANCELLED -> Gray
 }
 
 fun attColor(s: AttStatus) = when (s) {
@@ -151,8 +160,8 @@ fun scoreColor(p: Int) = when {
 enum class Tab(val route: String, val label: String, val icon: ImageVector) {
     TODAY("today", "اليوم", Icons.Filled.Home),
     GUARDS("guards", "الحرس", Icons.Filled.Person),
-    SCHEDULE("schedule", "الجدول", Icons.Filled.DateRange),
     REPORTS("reports", "التقارير", Icons.AutoMirrored.Filled.List),
+    SETTINGS("settings", "الإعدادات", Icons.Filled.Settings),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -337,15 +346,15 @@ fun DatePickDialog(initial: Long, onDismiss: () -> Unit, onPick: (Long) -> Unit)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TimePickDialog(initial: Int, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
+fun TimePickDialog(initial: Int, onDismiss: () -> Unit, title: String = "اختر الوقت", skipLabel: String = "إلغاء", onPick: (Int) -> Unit) {
     val m = ((initial % 1440) + 1440) % 1440
     val state = rememberTimePickerState(initialHour = m / 60, initialMinute = m % 60, is24Hour = false)
     Dialog(onDismissRequest = onDismiss) {
         Surface(shape = MaterialTheme.shapes.extraLarge, tonalElevation = 6.dp) {
             Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
-                    "اختر الوقت",
-                    style = MaterialTheme.typography.labelLarge,
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
                 )
                 // Hours then minutes, left to right, as on any clock.
@@ -353,42 +362,12 @@ fun TimePickDialog(initial: Int, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
                     TimePicker(state = state)
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onDismiss) { Text("إلغاء") }
+                    TextButton(onClick = onDismiss) { Text(skipLabel) }
                     TextButton(onClick = { onPick(state.hour * 60 + state.minute); onDismiss() }) { Text("تم") }
                 }
             }
         }
     }
-}
-
-@Composable
-fun DayNavigator(day: Long, onChange: (Long) -> Unit) {
-    var pick by remember { mutableStateOf(false) }
-    val today = todayEpoch()
-    Card(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { onChange(day - 1) }) {
-                Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "اليوم السابق")
-            }
-            Column(Modifier.weight(1f).clickable { pick = true }, horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(dayName(date(day).dayOfWeek), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text(
-                    fmtDateShort(day) + when (day - today) {
-                        0L -> " · اليوم"
-                        -1L -> " · أمس"
-                        1L -> " · غداً"
-                        else -> ""
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-            if (day != today) TextButton(onClick = { onChange(today) }) { Text("اليوم") }
-            IconButton(onClick = { onChange(day + 1) }) {
-                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "اليوم التالي")
-            }
-        }
-    }
-    if (pick) DatePickDialog(day, { pick = false }, onChange)
 }
 
 @Composable
@@ -400,12 +379,141 @@ fun MonthNavigator(ym: YearMonth, onChange: (YearMonth) -> Unit) {
             }
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(monthTitle(ym), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text("الشهر ${ym.monthValue}", style = MaterialTheme.typography.bodySmall)
+                if (ym == YearMonth.now()) Text("هذا الشهر", style = MaterialTheme.typography.bodySmall)
             }
-            if (ym != YearMonth.now()) TextButton(onClick = { onChange(YearMonth.now()) }) { Text("الحالي") }
+            if (ym != YearMonth.now()) TextButton(onClick = { onChange(YearMonth.now()) }) { Text("هذا الشهر") }
             IconButton(onClick = { onChange(ym.plusMonths(1)) }) {
                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "الشهر التالي")
             }
+        }
+    }
+}
+
+/** One choice among a few, as a row of big buttons; tapping the chosen one again clears it. */
+@Composable
+fun <T> ChoiceRow(
+    options: List<Triple<T, String, Color>>,
+    selected: T?,
+    small: Boolean = false,
+    onSelect: (T?) -> Unit,
+) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        options.forEach { (value, label, color) ->
+            val on = value == selected
+            Surface(
+                onClick = { onSelect(if (on) null else value) },
+                shape = RoundedCornerShape(12.dp),
+                color = if (on) color else Color.Transparent,
+                contentColor = if (on) Color.White else color,
+                border = BorderStroke(1.5.dp, color.copy(alpha = if (on) 1f else 0.5f)),
+                modifier = Modifier.weight(1f).heightIn(min = if (small) 40.dp else 48.dp),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 2.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (on && !small) Icon(Icons.Filled.Check, null, Modifier.size(18.dp))
+                    Text(
+                        label,
+                        style = if (small) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private val SHORT_DAYS = mapOf(
+    DayOfWeek.SATURDAY to "سبت", DayOfWeek.SUNDAY to "أحد", DayOfWeek.MONDAY to "اثنين",
+    DayOfWeek.TUESDAY to "ثلاثاء", DayOfWeek.WEDNESDAY to "أربعاء", DayOfWeek.THURSDAY to "خميس",
+    DayOfWeek.FRIDAY to "جمعة",
+)
+
+/** The week (Saturday to Friday) around [day]; tap a day to open it. */
+@Composable
+fun WeekStrip(day: Long, onPick: (Long) -> Unit) {
+    val today = todayEpoch()
+    val start = day - ((date(day).dayOfWeek.value - DayOfWeek.SATURDAY.value + 7) % 7)
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(vertical = 6.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { onPick(day - 7) }) {
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "الأسبوع السابق")
+                }
+                Text(
+                    "${dayName(date(day).dayOfWeek)} ${fmtDayMonth(day)}" + when (day - today) {
+                        0L -> " (اليوم)"
+                        -1L -> " (أمس)"
+                        1L -> " (غداً)"
+                        else -> ""
+                    },
+                    Modifier.weight(1f),
+                    textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                IconButton(onClick = { onPick(day + 7) }) {
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "الأسبوع التالي")
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
+                for (i in 0..6) {
+                    val d = start + i
+                    val on = d == day
+                    Column(
+                        Modifier.weight(1f).padding(2.dp).clip(RoundedCornerShape(12.dp))
+                            .background(if (on) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            .clickable { onPick(d) }
+                            .padding(vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        val fg = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                        Text(SHORT_DAYS.getValue(date(d).dayOfWeek), style = MaterialTheme.typography.labelSmall, color = fg, maxLines = 1)
+                        Text("${date(d).dayOfMonth}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = fg)
+                        Box(
+                            Modifier.size(5.dp).clip(RoundedCornerShape(50))
+                                .background(if (d == today) (if (on) fg else MaterialTheme.colorScheme.primary) else Color.Transparent),
+                        )
+                    }
+                }
+            }
+            if (day != today) TextButton(onClick = { onPick(today) }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                Text("العودة إلى اليوم")
+            }
+        }
+    }
+}
+
+@Composable
+fun Avatar(name: String, size: Int = 44) {
+    Box(
+        Modifier.size(size.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            name.trim().take(1),
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.titleMedium,
+        )
+    }
+}
+
+/** A short explanation shown where people need to know what to do next. */
+@Composable
+fun HintCard(text: String, modifier: Modifier = Modifier, action: (@Composable () -> Unit)? = null) {
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        shape = RoundedCornerShape(16.dp),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(text, style = MaterialTheme.typography.bodyMedium)
+            if (action != null) action()
         }
     }
 }

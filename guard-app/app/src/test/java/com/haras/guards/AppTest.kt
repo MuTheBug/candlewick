@@ -1,18 +1,22 @@
 package com.haras.guards
 
+import android.app.Activity
+import android.database.sqlite.SQLiteDatabase
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.test.core.app.ApplicationProvider
+import com.haras.guards.data.AppDatabase
 import com.haras.guards.data.AttStatus
 import com.haras.guards.data.Attendance
 import com.haras.guards.data.Backup
@@ -26,8 +30,8 @@ import com.haras.guards.report.Reports
 import com.haras.guards.ui.AppNav
 import com.haras.guards.ui.GuardTheme
 import com.haras.guards.util.dayBit
+import com.haras.guards.util.ensureShifts
 import com.haras.guards.util.firstDay
-import com.haras.guards.util.generateMonth
 import com.haras.guards.util.lastDay
 import com.haras.guards.util.todayEpoch
 import kotlinx.coroutines.runBlocking
@@ -41,7 +45,9 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import java.time.DayOfWeek
+import java.time.LocalDate
 import java.time.YearMonth
+import java.time.ZoneId
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -53,13 +59,14 @@ class AppTest {
     private val today = todayEpoch()
 
     @Test
-    fun generatesTwoWeeklyShiftsAndReportsTheMonth() = runBlocking {
+    fun fillsInTwoWeeklyShiftsAndReportsTheMonth() = runBlocking {
         seed(ym, today)
         val shifts = dao().shifts().range(ym.firstDay(), ym.lastDay())
         // Every shift guard works on two weekdays, so 7-10 shifts each in any month.
         shifts.groupBy { it.guardId }.values.forEach { assertTrue(it.size in 7..10) }
         assertEquals(3, shifts.map { it.guardId }.distinct().size)
-        assertEquals("running generation again adds nothing", 0, generateMonth(ym))
+        ensureShifts(ym.firstDay(), ym.lastDay())
+        assertEquals("filling in again adds nothing", shifts.size, dao().shifts().range(ym.firstDay(), ym.lastDay()).size)
 
         val report = Reports.build(ym, null)
         assertEquals(5, report.rows.size)
@@ -73,16 +80,51 @@ class AppTest {
     }
 
     @Test
+    fun cancelledShiftIsNotFilledInAgainNorCounted() = runBlocking {
+        val (_, _, s1) = seed(ym, today)
+        val first = dao().shifts().range(ym.firstDay(), ym.lastDay()).first { it.guardId == s1 }
+        dao().shifts().update(first.copy(status = ShiftStatus.CANCELLED))
+        ensureShifts(ym.firstDay(), ym.lastDay())
+        assertEquals(ShiftStatus.CANCELLED, dao().shifts().get(s1, first.date)!!.status)
+        val row = Reports.build(ym, s1).rows.single()
+        assertTrue(row.shifts.none { it.status == ShiftStatus.CANCELLED })
+    }
+
+    @Test
     fun backupRoundTrip() = runBlocking {
         seed(ym, today)
         val json = Backup.export()
-        val before = listOf(dao().guards().all().size, dao().shifts().all().size, dao().ratings().all().size,
-            dao().attendance().all().size, dao().notes().all().size)
+        val before = counts()
         dao().guards().delete(dao().guards().all().first())
         Backup.import(json)
-        val after = listOf(dao().guards().all().size, dao().shifts().all().size, dao().ratings().all().size,
-            dao().attendance().all().size, dao().notes().all().size)
-        assertEquals(before, after)
+        assertEquals(before, counts())
+    }
+
+    private suspend fun counts() = listOf(
+        dao().guards().all().size, dao().shifts().all().size, dao().ratings().all().size,
+        dao().attendance().all().size, dao().notes().all().size,
+    )
+
+    /** A phone with version 1 installed keeps its data when this version opens the database. */
+    @Test
+    fun upgradesVersion1Database() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val file = ctx.getDatabasePath("v1-test.db").apply { parentFile?.mkdirs() }
+        SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
+            V1_SCHEMA.forEach { db.execSQL(it) }
+            db.execSQL("INSERT INTO guards VALUES (1,'حارس قديم','','','','SHIFT',0,480,960,480,${dayBit(DayOfWeek.SUNDAY)},1,'',0)")
+            db.execSQL("INSERT INTO shifts VALUES (1,1,20000,480,480,'DONE','')")
+            db.execSQL("INSERT INTO shifts VALUES (2,1,20000,480,480,'SCHEDULED','')") // a duplicate v1 allowed
+            db.execSQL("INSERT INTO shifts VALUES (3,1,20001,480,480,'ABSENT','')")
+            db.execSQL("INSERT INTO notes VALUES (1,1,20000,'POSITIVE','ممتاز',0)")
+            db.version = 1
+        }
+        val room = androidx.room.Room.databaseBuilder(ctx, AppDatabase::class.java, "v1-test.db")
+            .addMigrations(*AppDatabase.MIGRATIONS).build()
+        assertEquals("حارس قديم", room.guards().all().single().name)
+        assertEquals(listOf(1L, 3L), room.shifts().all().map { it.id }.sorted())
+        assertEquals(1, room.notes().all().size)
+        room.close()
     }
 
     private fun waitText(text: String, substring: Boolean = true) {
@@ -93,12 +135,11 @@ class AppTest {
         }
     }
 
-
-    private fun AndroidComposeTestRule<*, *>.click(text: String, substring: Boolean = false) {
-        val node = onAllNodesWithText(text, substring = substring).onFirst()
+    private fun click(text: String, substring: Boolean = false) {
+        val node = compose.onAllNodesWithText(text, substring = substring).onFirst()
         if (SemanticsActions.OnClick in node.fetchSemanticsNode().config) node.performSemanticsAction(SemanticsActions.OnClick)
         else node.performClick()
-        waitForIdle()
+        compose.waitForIdle()
     }
 
     private fun clickIcon(label: String) {
@@ -106,81 +147,80 @@ class AppTest {
         compose.waitForIdle()
     }
 
-    private fun back() = clickIcon("رجوع")
+    private fun shot(name: String) {
+        compose.waitForIdle()
+        saveWindow(compose.activity, name)
+    }
+
+    @Test
+    fun welcomeOnFirstStart() {
+        compose.setContent { GuardTheme { AppNav() } }
+        waitText("أهلاً بك")
+        shot("0-welcome")
+        click("أضف أول حارس")
+        waitText("نوع العمل")
+        click("مناوب")
+        click("السبت")
+        click("الثلاثاء")
+        shot("5-new-guard")
+    }
 
     @Test
     fun screens() {
         seed(ym, today)
         compose.setContent { GuardTheme { AppNav() } }
         waitText("حيدر عباس")
-        compose.waitForIdle()
-        compose.waitForIdle()
-        saveWindow(compose.activity, "1-today")
+        shot("1-today")
 
-        compose.click("الحرس")
+        // Mark Haidar present and grade him with one tap.
+        click("حضر")
+        waitText("كيف كان أداؤه؟")
+        click("جيد جداً")
+        waitText("التقييم 80%")
+        shot("1b-today-rated")
+
+        click("الحرس")
         waitText("سعد كاظم")
-        compose.waitForIdle()
-        saveWindow(compose.activity, "2-guards")
+        shot("2-guards")
 
-        compose.click("محمد جاسم")
-        waitText("ملخص")
-        compose.waitForIdle()
-        compose.waitForIdle()
-        saveWindow(compose.activity, "3-guard-file")
-        compose.click("التقييمات (", substring = true)
-        compose.waitForIdle()
-        compose.waitForIdle()
-        saveWindow(compose.activity, "4-guard-ratings")
-        back()
-        compose.waitForIdle()
+        click("محمد جاسم")
+        waitText("سجل ", substring = true)
+        shot("3-guard-file")
+        clickIcon("رجوع")
 
-        clickIcon("إضافة حارس")
-        compose.waitForIdle()
-        compose.click("مناوب (نوبات)")
-        compose.waitForIdle()
-        compose.waitForIdle()
-        saveWindow(compose.activity, "5-new-guard")
-        back()
-        compose.waitForIdle()
+        click("التقارير")
+        waitText("حفظ PDF أو طباعة", substring = false)
+        shot("6-reports")
 
-        compose.click("الجدول")
-        waitText("توليد نوبات")
-        compose.waitForIdle()
-        compose.waitForIdle()
-        saveWindow(compose.activity, "6-schedule")
-
-        compose.click("التقارير")
-        waitText("إنشاء التقرير")
-        compose.click("إنشاء التقرير")
-        waitText("PDF / طباعة", substring = false)
-        compose.waitForIdle()
-        compose.waitForIdle()
-        saveWindow(compose.activity, "7-reports")
+        click("الإعدادات")
+        waitText("طريقة الاستخدام")
+        shot("7-settings")
     }
 }
 
-/** Two admin guards and three shift guards, each shift guard on two weekdays. */
+/** Two admin guards and three shift guards, each shift guard on two weekdays, all hired at the month's start. */
 internal fun seed(ym: YearMonth, today: Long): List<Long> = runBlocking {
     val db = dao()
-    val a1 = db.guards().insert(Guard(name = "أحمد علي حسين", employeeNo = "1021", rank = "حارس أول", type = GuardType.ADMIN))
+    val hired = ym.atDay(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+    val a1 = db.guards().insert(Guard(name = "أحمد علي حسين", employeeNo = "1021", rank = "حارس أول", type = GuardType.ADMIN, createdAt = hired))
     val a2 = db.guards().insert(
-        Guard(name = "سعد كاظم", employeeNo = "1022", type = GuardType.ADMIN, customHours = true, workStart = 9 * 60, workEnd = 15 * 60),
+        Guard(name = "سعد كاظم", employeeNo = "1022", type = GuardType.ADMIN, customHours = true, workStart = 9 * 60, workEnd = 15 * 60, createdAt = hired),
     )
     val s1 = db.guards().insert(
         Guard(
             name = "محمد جاسم", employeeNo = "2031", rank = "حارس", type = GuardType.SHIFT, shiftStart = 20 * 60,
-            shiftDays = dayBit(DayOfWeek.SATURDAY) or dayBit(DayOfWeek.TUESDAY), phone = "07700000000",
+            shiftDays = dayBit(DayOfWeek.SATURDAY) or dayBit(DayOfWeek.TUESDAY), phone = "07700000000", createdAt = hired,
         ),
     )
     val s2 = db.guards().insert(
         Guard(name = "علي حسن", employeeNo = "2032", type = GuardType.SHIFT, shiftStart = 8 * 60,
-            shiftDays = dayBit(DayOfWeek.SUNDAY) or dayBit(DayOfWeek.WEDNESDAY)),
+            shiftDays = dayBit(DayOfWeek.SUNDAY) or dayBit(DayOfWeek.WEDNESDAY), createdAt = hired),
     )
     val s3 = db.guards().insert(
         Guard(name = "حيدر عباس", employeeNo = "2033", type = GuardType.SHIFT, shiftStart = 16 * 60,
-            shiftDays = dayBit(today.let { java.time.LocalDate.ofEpochDay(it).dayOfWeek }) or dayBit(DayOfWeek.THURSDAY)),
+            shiftDays = dayBit(LocalDate.ofEpochDay(today).dayOfWeek) or dayBit(DayOfWeek.THURSDAY), createdAt = hired),
     )
-    generateMonth(ym)
+    ensureShifts(ym.firstDay(), ym.lastDay())
     db.shifts().range(ym.firstDay(), today - 1).forEachIndexed { i, s ->
         db.shifts().update(s.copy(status = if (i % 7 == 3) ShiftStatus.ABSENT else ShiftStatus.DONE))
         if (i % 7 != 3) db.ratings().put(
@@ -200,8 +240,27 @@ internal fun seed(ym: YearMonth, today: Long): List<Long> = runBlocking {
     listOf(a1, a2, s1, s2, s3)
 }
 
+/** The tables as version 1 of the app created them. */
+private val V1_SCHEMA = listOf(
+    "CREATE TABLE IF NOT EXISTS `guards` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `employeeNo` TEXT NOT NULL, `rank` TEXT NOT NULL, `phone` TEXT NOT NULL, `type` TEXT NOT NULL, `customHours` INTEGER NOT NULL, `workStart` INTEGER NOT NULL, `workEnd` INTEGER NOT NULL, `shiftStart` INTEGER NOT NULL, `shiftDays` INTEGER NOT NULL, `active` INTEGER NOT NULL, `info` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS `shifts` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `guardId` INTEGER NOT NULL, `date` INTEGER NOT NULL, `startMin` INTEGER NOT NULL, `durationMin` INTEGER NOT NULL, `status` TEXT NOT NULL, `note` TEXT NOT NULL, FOREIGN KEY(`guardId`) REFERENCES `guards`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+    "CREATE INDEX IF NOT EXISTS `index_shifts_guardId` ON `shifts` (`guardId`)",
+    "CREATE INDEX IF NOT EXISTS `index_shifts_date` ON `shifts` (`date`)",
+    "CREATE TABLE IF NOT EXISTS `attendance` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `guardId` INTEGER NOT NULL, `date` INTEGER NOT NULL, `status` TEXT NOT NULL, `arriveMin` INTEGER, `leaveMin` INTEGER, `note` TEXT NOT NULL, FOREIGN KEY(`guardId`) REFERENCES `guards`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+    "CREATE UNIQUE INDEX IF NOT EXISTS `index_attendance_guardId_date` ON `attendance` (`guardId`, `date`)",
+    "CREATE INDEX IF NOT EXISTS `index_attendance_date` ON `attendance` (`date`)",
+    "CREATE TABLE IF NOT EXISTS `ratings` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `guardId` INTEGER NOT NULL, `date` INTEGER NOT NULL, `c1` INTEGER NOT NULL, `c2` INTEGER NOT NULL, `c3` INTEGER NOT NULL, `c4` INTEGER NOT NULL, `c5` INTEGER NOT NULL, `comment` TEXT NOT NULL, FOREIGN KEY(`guardId`) REFERENCES `guards`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+    "CREATE UNIQUE INDEX IF NOT EXISTS `index_ratings_guardId_date` ON `ratings` (`guardId`, `date`)",
+    "CREATE INDEX IF NOT EXISTS `index_ratings_date` ON `ratings` (`date`)",
+    "CREATE TABLE IF NOT EXISTS `notes` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `guardId` INTEGER NOT NULL, `date` INTEGER NOT NULL, `kind` TEXT NOT NULL, `text` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, FOREIGN KEY(`guardId`) REFERENCES `guards`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+    "CREATE INDEX IF NOT EXISTS `index_notes_guardId` ON `notes` (`guardId`)",
+    "CREATE INDEX IF NOT EXISTS `index_notes_date` ON `notes` (`date`)",
+    "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+    "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'version-1')",
+)
+
 /** Draws the top window (the activity, or a dialog over it) to a PNG in build/screenshots. */
-fun saveWindow(activity: android.app.Activity, name: String, dialog: Boolean = false) {
+fun saveWindow(activity: Activity, name: String, dialog: Boolean = false) {
     val global = Class.forName("android.view.WindowManagerGlobal")
     val instance = global.getMethod("getInstance").invoke(null)
     @Suppress("UNCHECKED_CAST")

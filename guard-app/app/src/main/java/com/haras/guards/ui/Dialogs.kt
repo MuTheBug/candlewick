@@ -42,6 +42,7 @@ import com.haras.guards.data.startMin
 import com.haras.guards.io
 import com.haras.guards.util.fmtDate
 import com.haras.guards.util.fmtTime
+import com.haras.guards.util.endSuffix
 
 @Composable
 private fun DeleteOrCancel(canDelete: Boolean, onDelete: () -> Unit, onDismiss: () -> Unit) {
@@ -56,7 +57,7 @@ private fun DeleteOrCancel(canDelete: Boolean, onDelete: () -> Unit, onDismiss: 
 /** Daily evaluation of a shift guard: five criteria, 1..5 stars each. */
 @Composable
 fun RatingDialog(guard: Guard, day: Long, existing: Rating?, onDismiss: () -> Unit) {
-    val values = remember { mutableStateListOf(*(existing?.scores() ?: List(5) { 0 }).toTypedArray()) }
+    val values = remember { mutableStateListOf(*(existing?.scores() ?: List(5) { 5 }).toTypedArray()) }
     var comment by remember { mutableStateOf(existing?.comment ?: "") }
     val complete = values.all { it > 0 }
     val percent = values.sum() * 4
@@ -66,6 +67,11 @@ fun RatingDialog(guard: Guard, day: Long, existing: Rating?, onDismiss: () -> Un
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(fmtDate(day), style = MaterialTheme.typography.bodySmall)
+                Text(
+                    "خمس نجوم تعني ممتاز. اضغط نجمة أقل في أي بند فيه تقصير.",
+                    Modifier.padding(top = 6.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
                 CRITERIA.forEachIndexed { i, c ->
                     Text(c, Modifier.padding(top = 10.dp), fontWeight = FontWeight.SemiBold)
                     StarRow(values[i]) { values[i] = it }
@@ -100,72 +106,52 @@ fun RatingDialog(guard: Guard, day: Long, existing: Rating?, onDismiss: () -> Un
     )
 }
 
-/** Add or edit one shift. The shift ends N + hours after it starts. */
-@OptIn(ExperimentalLayoutApi::class)
+/** A recorded shift, opened from the guard's file: what happened, when it started, a note. */
 @Composable
-fun ShiftDialog(
-    shift: Shift?,
-    guards: List<Guard>,
-    presetDay: Long,
-    presetGuard: Long? = null,
-    onDismiss: () -> Unit,
-) {
-    val choices = guards.filter { it.type == GuardType.SHIFT && (it.active || it.id == shift?.guardId) }
-    var guardId by remember { mutableStateOf(shift?.guardId ?: presetGuard ?: choices.firstOrNull()?.id) }
-    var day by remember { mutableStateOf(shift?.date ?: presetDay) }
-    var start by remember {
-        mutableStateOf(shift?.startMin ?: choices.find { it.id == guardId }?.shiftStart ?: (8 * 60))
-    }
-    var hours by remember { mutableStateOf((shift?.durationMin ?: (Prefs.shiftHours * 60)) / 60) }
-    var status by remember { mutableStateOf(shift?.status ?: ShiftStatus.SCHEDULED) }
-    var note by remember { mutableStateOf(shift?.note ?: "") }
-    var pickDay by remember { mutableStateOf(false) }
+fun ShiftDialog(guard: Guard, shift: Shift, onDismiss: () -> Unit) {
+    var start by remember { mutableStateOf(shift.startMin) }
+    var status by remember { mutableStateOf(shift.status) }
+    var note by remember { mutableStateOf(shift.note) }
     var pickStart by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (shift == null) "إضافة نوبة" else "تعديل نوبة") },
+        title = { Text("نوبة ${guard.name}") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (choices.isEmpty()) {
-                    Text("لا يوجد حرس مناوبون. أضف حارساً من نوع «مناوب» أولاً.", color = MaterialTheme.colorScheme.error)
-                } else {
-                    GuardPicker(choices, guardId) { id ->
-                        guardId = id
-                        if (shift == null) choices.find { it.id == id }?.let { start = it.shiftStart }
-                    }
-                }
-                PickerField("التاريخ", fmtDate(day)) { pickDay = true }
-                PickerField("بداية النوبة (N)", fmtTime(start)) { pickStart = true }
-                Stepper("مدة النوبة (ساعة)", hours, 1..24) { hours = it }
-                Text(
-                    "تنتهي (N+$hours): ${fmtTime(start + hours * 60)}" +
-                        if (start + hours * 60 > 1440) " في اليوم التالي" else "",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Text("الحالة", style = MaterialTheme.typography.labelMedium)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ShiftStatus.entries.forEach { s ->
-                        FilterChip(selected = status == s, onClick = { status = s }, label = { Text(s.label) })
-                    }
-                }
-                OutlinedTextField(note, { note = it }, label = { Text("ملاحظة") }, modifier = Modifier.fillMaxWidth())
+                Text(fmtDate(shift.date), fontWeight = FontWeight.SemiBold)
+                ChoiceRow(
+                    listOf(
+                        Triple(ShiftStatus.DONE, "حضر", Green),
+                        Triple(ShiftStatus.ABSENT, "غاب", Red),
+                        Triple(ShiftStatus.LEAVE, "إجازة", Blue),
+                    ),
+                    status.takeIf { it == ShiftStatus.DONE || it == ShiftStatus.ABSENT || it == ShiftStatus.LEAVE },
+                ) { status = it ?: ShiftStatus.SCHEDULED }
+                ChoiceRow(
+                    listOf(Triple(ShiftStatus.CANCELLED, "ملغاة (لا نوبة له هذا اليوم)", Gray)),
+                    status.takeIf { it == ShiftStatus.CANCELLED },
+                    small = true,
+                ) { status = it ?: ShiftStatus.SCHEDULED }
+                PickerField("تبدأ النوبة الساعة", fmtTime(start)) { pickStart = true }
+                Text("وتنتهي ${fmtTime(start + shift.durationMin)}" + endSuffix(start + shift.durationMin, " صباح اليوم التالي"))
+                OutlinedTextField(note, { note = it }, label = { Text("ملاحظة (اختياري)") }, modifier = Modifier.fillMaxWidth())
             }
         },
         confirmButton = {
-            TextButton(enabled = guardId != null, onClick = {
-                val s = Shift(
-                    id = shift?.id ?: 0, guardId = guardId!!, date = day, startMin = start,
-                    durationMin = hours * 60, status = status, note = note.trim(),
-                )
-                io { if (s.id == 0L) dao().shifts().insert(s) else dao().shifts().update(s) }
+            TextButton(onClick = {
+                val s = shift.copy(startMin = start, status = status, note = note.trim())
+                io {
+                    dao().shifts().update(s)
+                    if (status != ShiftStatus.DONE) dao().ratings().range(s.date, s.date)
+                        .filter { it.guardId == s.guardId }.forEach { dao().ratings().delete(it) }
+                }
                 onDismiss()
             }) { Text("حفظ") }
         },
-        dismissButton = { DeleteOrCancel(shift != null, { io { dao().shifts().delete(shift!!) } }, onDismiss) },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } },
     )
-    if (pickDay) DatePickDialog(day, { pickDay = false }) { day = it }
-    if (pickStart) TimePickDialog(start, { pickStart = false }) { start = it }
+    if (pickStart) TimePickDialog(start, { pickStart = false }, title = "متى تبدأ النوبة؟") { start = it }
 }
 
 /** Attendance of an admin guard for one day. Arriving after start + grace marks them late. */
@@ -183,7 +169,7 @@ fun AttendanceDialog(guard: Guard, day: Long, existing: Attendance?, onDismiss: 
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("حضور ${guard.name}") },
+        title = { Text("دوام ${guard.name}") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -196,15 +182,15 @@ fun AttendanceDialog(guard: Guard, day: Long, existing: Attendance?, onDismiss: 
                     }
                 }
                 if (atWork) {
-                    PickerField("وقت الحضور", arrive?.let { fmtTime(it) } ?: "غير محدد") { pickArrive = true }
-                    PickerField("وقت الانصراف", leave?.let { fmtTime(it) } ?: "غير محدد") { pickLeave = true }
+                    PickerField("متى وصل؟", arrive?.let { fmtTime(it) } ?: "اضغط لتحديد الوقت") { pickArrive = true }
+                    PickerField("متى انصرف؟", leave?.let { fmtTime(it) } ?: "اضغط لتحديد الوقت") { pickLeave = true }
                     val a = arrive
                     if (a != null && a > start) Text(
                         "تأخير ${a - start} دقيقة",
                         color = if (a > start + Prefs.graceMin) Red else Amber,
                     )
                 }
-                OutlinedTextField(note, { note = it }, label = { Text("ملاحظة") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(note, { note = it }, label = { Text("ملاحظة (اختياري)") }, modifier = Modifier.fillMaxWidth())
             }
         },
         confirmButton = {
@@ -221,38 +207,39 @@ fun AttendanceDialog(guard: Guard, day: Long, existing: Attendance?, onDismiss: 
         },
         dismissButton = { DeleteOrCancel(existing != null, { io { dao().attendance().delete(existing!!) } }, onDismiss) },
     )
-    if (pickArrive) TimePickDialog(arrive ?: start, { pickArrive = false }) {
+    if (pickArrive) TimePickDialog(arrive ?: start, { pickArrive = false }, title = "متى وصل؟") {
         arrive = it
         if (status == AttStatus.PRESENT && it > start + Prefs.graceMin) status = AttStatus.LATE
         if (status == AttStatus.LATE && it <= start + Prefs.graceMin) status = AttStatus.PRESENT
     }
-    if (pickLeave) TimePickDialog(leave ?: guard.endMin(), { pickLeave = false }) { leave = it }
+    if (pickLeave) TimePickDialog(leave ?: guard.endMin(), { pickLeave = false }, title = "متى انصرف؟") { leave = it }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun NoteDialog(guardId: Long, note: Note?, presetDay: Long, onDismiss: () -> Unit) {
+fun NoteDialog(guardId: Long, note: Note?, presetDay: Long, guardName: String = "", onDismiss: () -> Unit) {
     var day by remember { mutableStateOf(note?.date ?: presetDay) }
     var kind by remember { mutableStateOf(note?.kind ?: NoteKind.GENERAL) }
     var text by remember { mutableStateOf(note?.text ?: "") }
     var pickDay by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (note == null) "ملاحظة جديدة" else "تعديل ملاحظة") },
+        title = { Text(if (note != null) "تعديل ملاحظة" else if (guardName.isNotBlank()) "ملاحظة عن $guardName" else "ملاحظة جديدة") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                PickerField("التاريخ", fmtDate(day)) { pickDay = true }
+                OutlinedTextField(
+                    text, { text = it },
+                    label = { Text("اكتب الملاحظة") },
+                    minLines = 3,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text("نوعها", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     NoteKind.entries.forEach { k ->
                         FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text(k.label) })
                     }
                 }
-                OutlinedTextField(
-                    text, { text = it },
-                    label = { Text("نص الملاحظة") },
-                    minLines = 3,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                PickerField("التاريخ", fmtDate(day)) { pickDay = true }
             }
         },
         confirmButton = {

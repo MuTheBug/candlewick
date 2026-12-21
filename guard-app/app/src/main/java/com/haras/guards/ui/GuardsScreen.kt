@@ -1,8 +1,7 @@
 package com.haras.guards.ui
 
-import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -12,30 +11,28 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -50,7 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -60,21 +57,25 @@ import com.haras.guards.data.Guard
 import com.haras.guards.data.GuardType
 import com.haras.guards.data.Prefs
 import com.haras.guards.io
+import com.haras.guards.util.ADMIN_DEFAULT_DAYS
 import com.haras.guards.util.WEEK_ORDER
 import com.haras.guards.util.dayBit
 import com.haras.guards.util.dayName
 import com.haras.guards.util.fmtTime
+import com.haras.guards.util.endSuffix
 import com.haras.guards.util.scheduleLabel
+import com.haras.guards.util.todayEpoch
 
 @Composable
 fun GuardsScreen(nav: NavController) {
-    val guards by remember { dao().guards().observeAll() }.collectAsState(initial = emptyList())
+    val guards by remember { dao().guards().observeAll() }.collectAsState(initial = null)
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf<GuardType?>(null) }
+    val all = guards.orEmpty()
     val q = query.trim()
-    val list = guards.filter {
+    val list = all.filter {
         (filter == null || it.type == filter) &&
-            (q.isEmpty() || it.name.contains(q, ignoreCase = true) || it.employeeNo.contains(q) || it.rank.contains(q))
+            (q.isEmpty() || it.name.contains(q, ignoreCase = true) || it.employeeNo.contains(q))
     }
 
     AppScaffold(
@@ -87,46 +88,32 @@ fun GuardsScreen(nav: NavController) {
             )
         },
     ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize()) {
-            OutlinedTextField(
-                query, { query = it },
-                placeholder = { Text("بحث بالاسم أو الرقم الوظيفي") },
-                leadingIcon = { Icon(Icons.Filled.Search, null) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp),
-            )
-            Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                FilterChip(filter == null, { filter = null }, { Text("الكل (${guards.size})") })
-                GuardType.entries.forEach { t ->
-                    FilterChip(filter == t, { filter = t }, { Text("${t.label} (${guards.count { it.type == t }})") })
+        LazyColumn(
+            Modifier.padding(pad).fillMaxSize(),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 96.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (guards != null && all.isEmpty()) item {
+                HintCard("لا يوجد حرس بعد. اضغط «إضافة حارس» في الأسفل لإنشاء ملف أول حارس.")
+            }
+            if (all.size > 6) item {
+                OutlinedTextField(
+                    query, { query = it },
+                    placeholder = { Text("ابحث بالاسم أو الرقم") },
+                    leadingIcon = { Icon(Icons.Filled.Search, null) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (all.isNotEmpty()) item {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(filter == null, { filter = null }, { Text("الكل (${all.size})") })
+                    FilterChip(filter == GuardType.ADMIN, { filter = GuardType.ADMIN }, { Text("الإداريون (${all.count { it.type == GuardType.ADMIN }})") })
+                    FilterChip(filter == GuardType.SHIFT, { filter = GuardType.SHIFT }, { Text("المناوبون (${all.count { it.type == GuardType.SHIFT }})") })
                 }
             }
-            LazyColumn(
-                Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 88.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (list.isEmpty()) item {
-                    EmptyHint(if (guards.isEmpty()) "لا يوجد حرس بعد.\nاضغط «إضافة حارس» لإنشاء ملف أول حارس." else "لا نتائج")
-                }
-                items(list, key = { it.id }) { g -> GuardCard(g) { nav.navigate("guard/${g.id}") } }
-            }
+            items(list, key = { it.id }) { g -> GuardCard(g) { nav.navigate("guard/${g.id}") } }
         }
-    }
-}
-
-@Composable
-fun Avatar(name: String) {
-    Box(
-        Modifier.size(44.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            name.trim().take(1),
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
-            fontWeight = FontWeight.Bold,
-            style = MaterialTheme.typography.titleMedium,
-        )
     }
 }
 
@@ -137,133 +124,201 @@ private fun GuardCard(g: Guard, onClick: () -> Unit) {
             Avatar(g.name)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(g.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                val sub = listOf(g.rank, g.employeeNo.takeIf { it.isNotBlank() }?.let { "رقم $it" } ?: "")
-                    .filter { it.isNotBlank() }.joinToString(" · ")
-                if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.bodySmall)
-                Text(g.scheduleLabel(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Column(horizontalAlignment = Alignment.End) {
-                Pill(g.type.label, if (g.type == GuardType.SHIFT) Blue else Green)
-                if (!g.active) {
-                    Spacer(Modifier.height(4.dp))
-                    Pill("غير فعّال", Gray)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(g.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, fill = false))
+                    Spacer(Modifier.width(8.dp))
+                    Pill(if (g.type == GuardType.SHIFT) "مناوب" else "إداري", if (g.type == GuardType.SHIFT) Blue else Green)
                 }
+                Text(g.scheduleLabel(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (!g.active) Text("متوقف عن العمل", style = MaterialTheme.typography.bodySmall, color = Red)
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+/** A big selectable card with a title and one line explaining it. */
+@Composable
+private fun BigChoice(title: String, explain: String, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = if (on) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+        border = BorderStroke(if (on) 2.dp else 1.dp, if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline),
+        modifier = modifier.heightIn(min = 96.dp),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text((if (on) "✓ " else "") + title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(explain, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DaysPicker(mask: Int, onChange: (Int) -> Unit) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        WEEK_ORDER.forEach { d ->
+            FilterChip(mask and dayBit(d) != 0, { onChange(mask xor dayBit(d)) }, { Text(dayName(d)) })
+        }
+    }
+}
+
 @Composable
 fun GuardEditScreen(nav: NavController, id: Long) {
     var loaded by remember { mutableStateOf(id == 0L) }
-    var g by remember { mutableStateOf(Guard(name = "", type = GuardType.ADMIN)) }
-    var pickWhich by remember { mutableStateOf<String?>(null) }
+    var original by remember { mutableStateOf<Guard?>(null) }
+    var g by remember {
+        mutableStateOf(
+            Guard(name = "", type = GuardType.SHIFT, workStart = Prefs.adminStart, workEnd = Prefs.adminEnd, shiftStart = 8 * 60),
+        )
+    }
+    var typeChosen by remember { mutableStateOf(id != 0L) }
+    var more by remember { mutableStateOf(false) }
+    var pick by remember { mutableStateOf<String?>(null) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var tried by remember { mutableStateOf(false) }
     LaunchedEffect(id) {
         if (id != 0L) {
-            dao().guards().get(id)?.let { g = it }
+            dao().guards().get(id)?.let { found ->
+                // Version 1 saved admin guards with no weekdays, meaning every day.
+                g = if (found.type == GuardType.ADMIN && found.shiftDays == 0) found.copy(shiftDays = 127) else found
+                original = found
+                if (found.customHours.not()) g = g.copy(workStart = Prefs.adminStart, workEnd = Prefs.adminEnd)
+                more = found.employeeNo.isNotBlank() || found.rank.isNotBlank() || found.phone.isNotBlank() || found.info.isNotBlank() || !found.active
+            }
             loaded = true
         }
     }
-    val canSave = loaded && g.name.isNotBlank()
-    val save = {
-        if (canSave) {
-            val clean = g.copy(name = g.name.trim(), employeeNo = g.employeeNo.trim(), rank = g.rank.trim(), phone = g.phone.trim())
-            io { if (clean.id == 0L) dao().guards().insert(clean) else dao().guards().update(clean) }
-            nav.popBackStack()
+    val days = Integer.bitCount(g.shiftDays)
+    val problem = when {
+        g.name.isBlank() -> "اكتب اسم الحارس"
+        !typeChosen -> "اختر نوع العمل: إداري أو مناوب"
+        days == 0 -> if (g.type == GuardType.SHIFT) "اختر أيام النوبة" else "اختر أيام الدوام"
+        else -> null
+    }
+    val save = save@{
+        tried = true
+        if (problem != null) return@save
+        val clean = g.copy(
+            name = g.name.trim(), employeeNo = g.employeeNo.trim(), rank = g.rank.trim(), phone = g.phone.trim(),
+            customHours = g.workStart != Prefs.adminStart || g.workEnd != Prefs.adminEnd,
+        )
+        val before = original
+        io {
+            val db = dao()
+            if (clean.id == 0L) db.guards().insert(clean)
+            else {
+                db.guards().update(clean)
+                // Unrecorded shifts from today on follow the new weekdays and start time.
+                if (before != null && (before.type != clean.type || before.shiftDays != clean.shiftDays ||
+                        before.shiftStart != clean.shiftStart || before.active != clean.active)
+                ) db.shifts().deleteUnrecordedFrom(clean.id, todayEpoch())
+            }
         }
+        nav.popBackStack()
     }
 
-    AppScaffold(
-        if (id == 0L) "حارس جديد" else "تعديل ملف الحارس", nav,
-        actions = { TextButton(onClick = save, enabled = canSave) { Text("حفظ", color = MaterialTheme.colorScheme.onPrimary) } },
-    ) { pad ->
+    AppScaffold(if (id == 0L) "حارس جديد" else "تعديل ${g.name}", nav) { pad ->
         if (loaded) Column(
             Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            OutlinedTextField(g.name, { g = g.copy(name = it) }, label = { Text("الاسم الكامل *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(g.employeeNo, { g = g.copy(employeeNo = it) }, label = { Text("الرقم الوظيفي") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(g.rank, { g = g.copy(rank = it) }, label = { Text("الرتبة / الصفة") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(
-                g.phone, { g = g.copy(phone = it) },
-                label = { Text("رقم الهاتف") },
+                g.name, { g = g.copy(name = it) },
+                label = { Text("اسم الحارس") },
                 singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                isError = tried && g.name.isBlank(),
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            Text("طبيعة العمل", fontWeight = FontWeight.Bold)
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                GuardType.entries.forEachIndexed { i, t ->
-                    SegmentedButton(
-                        selected = g.type == t,
-                        onClick = { g = g.copy(type = t) },
-                        shape = SegmentedButtonDefaults.itemShape(i, GuardType.entries.size),
-                    ) { Text(if (t == GuardType.ADMIN) "إداري (دوام ثابت)" else "مناوب (نوبات)") }
+            Text("نوع العمل", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                BigChoice(
+                    "مناوب", "يعمل بنوبات، عادة نوبتين في الأسبوع، ${Prefs.shiftHours} ساعات لكل نوبة",
+                    typeChosen && g.type == GuardType.SHIFT, Modifier.weight(1f),
+                ) {
+                    typeChosen = true
+                    if (g.type != GuardType.SHIFT) g = g.copy(type = GuardType.SHIFT, shiftDays = 0)
+                }
+                BigChoice(
+                    "إداري", "دوام يومي ثابت من ${fmtTime(Prefs.adminStart)} إلى ${fmtTime(Prefs.adminEnd)}",
+                    typeChosen && g.type == GuardType.ADMIN, Modifier.weight(1f),
+                ) {
+                    typeChosen = true
+                    if (g.type != GuardType.ADMIN) g = g.copy(type = GuardType.ADMIN, shiftDays = ADMIN_DEFAULT_DAYS)
                 }
             }
 
-            OutlinedCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (g.type == GuardType.ADMIN) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("ساعات دوام خاصة بهذا الحارس", Modifier.weight(1f))
-                            Switch(g.customHours, { g = g.copy(customHours = it) })
-                        }
-                        if (g.customHours) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                PickerField("من", fmtTime(g.workStart), Modifier.weight(1f)) { pickWhich = "ws" }
-                                PickerField("إلى", fmtTime(g.workEnd), Modifier.weight(1f)) { pickWhich = "we" }
-                            }
-                        } else {
-                            Text(
-                                "الدوام الافتراضي ${fmtTime(Prefs.adminStart)} – ${fmtTime(Prefs.adminEnd)} (يتغير من الإعدادات)",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                    } else {
-                        PickerField("بداية النوبة (N)", fmtTime(g.shiftStart)) { pickWhich = "ss" }
-                        Text(
-                            "تنتهي N+${Prefs.shiftHours}: ${fmtTime(g.shiftStart + Prefs.shiftHours * 60)}" +
-                                if (g.shiftStart + Prefs.shiftHours * 60 > 1440) " في اليوم التالي" else "",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        val count = Integer.bitCount(g.shiftDays)
-                        Text("أيام النوبات في الأسبوع ($count من ${Prefs.shiftsPerWeek})", fontWeight = FontWeight.SemiBold)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            WEEK_ORDER.forEach { d ->
-                                val on = g.shiftDays and dayBit(d) != 0
-                                FilterChip(on, { g = g.copy(shiftDays = g.shiftDays xor dayBit(d)) }, { Text(dayName(d)) })
-                            }
-                        }
-                        if (count != Prefs.shiftsPerWeek) Text(
-                            "المعتاد ${Prefs.shiftsPerWeek} نوبة أسبوعياً",
-                            color = Amber,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+            if (typeChosen && g.type == GuardType.SHIFT) {
+                Text("في أي أيام يناوب؟ (عادة يومان)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                DaysPicker(g.shiftDays) { g = g.copy(shiftDays = it) }
+                PickerField("تبدأ النوبة الساعة", fmtTime(g.shiftStart)) { pick = "ss" }
+                val end = g.shiftStart + Prefs.shiftHours * 60
+                Text(
+                    "وتنتهي الساعة ${fmtTime(end)}" + endSuffix(end, " صباح اليوم التالي") +
+                        " (بعد ${Prefs.shiftHours} ساعات)",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (typeChosen && g.type == GuardType.ADMIN) {
+                Text("أيام الدوام", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                DaysPicker(g.shiftDays) { g = g.copy(shiftDays = it) }
+                Text("ساعات الدوام", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PickerField("من", fmtTime(g.workStart), Modifier.weight(1f)) { pick = "ws" }
+                    PickerField("إلى", fmtTime(g.workEnd), Modifier.weight(1f)) { pick = "we" }
+                }
+            }
+
+            TextButton(onClick = { more = !more }) {
+                Text("معلومات إضافية (اختياري)")
+                Icon(if (more) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, null)
+            }
+            if (more) {
+                OutlinedTextField(g.employeeNo, { g = g.copy(employeeNo = it) }, label = { Text("الرقم الوظيفي") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(g.rank, { g = g.copy(rank = it) }, label = { Text("الرتبة أو الصفة") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    g.phone, { g = g.copy(phone = it) },
+                    label = { Text("رقم الهاتف") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    g.info, { g = g.copy(info = it) },
+                    label = { Text("ملاحظات عامة (تاريخ التعيين، العنوان…)") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("على رأس العمل")
+                        Text("أطفئه إذا ترك العمل، فيبقى ملفه وتقاريره دون أن يظهر في اليوم", style = MaterialTheme.typography.bodySmall)
                     }
+                    Switch(g.active, { g = g.copy(active = it) })
                 }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("فعّال (على رأس العمل)", Modifier.weight(1f))
-                Switch(g.active, { g = g.copy(active = it) })
+            if (tried && problem != null) Text(problem, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+            Button(onClick = { save() }, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("حفظ") }
+            if (id != 0L) TextButton(onClick = { confirmDelete = true }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                Text("حذف الحارس نهائياً", color = MaterialTheme.colorScheme.error)
             }
-            OutlinedTextField(
-                g.info, { g = g.copy(info = it) },
-                label = { Text("معلومات إضافية (تاريخ التعيين، العنوان، ...)") },
-                minLines = 3,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Button(onClick = save, enabled = canSave, modifier = Modifier.fillMaxWidth()) { Text("حفظ") }
         }
     }
 
-    when (pickWhich) {
-        "ws" -> TimePickDialog(g.workStart, { pickWhich = null }) { g = g.copy(workStart = it) }
-        "we" -> TimePickDialog(g.workEnd, { pickWhich = null }) { g = g.copy(workEnd = it) }
-        "ss" -> TimePickDialog(g.shiftStart, { pickWhich = null }) { g = g.copy(shiftStart = it) }
+    when (pick) {
+        "ws" -> TimePickDialog(g.workStart, { pick = null }, title = "يبدأ الدوام الساعة") { g = g.copy(workStart = it) }
+        "we" -> TimePickDialog(g.workEnd, { pick = null }, title = "ينتهي الدوام الساعة") { g = g.copy(workEnd = it) }
+        "ss" -> TimePickDialog(g.shiftStart, { pick = null }, title = "تبدأ النوبة الساعة") { g = g.copy(shiftStart = it) }
+    }
+    if (confirmDelete) ConfirmDialog(
+        "حذف ${g.name}",
+        "سيُحذف ملفه مع كل نوباته وتقييماته وملاحظاته وحضوره، ولا يمكن التراجع.\nإذا ترك العمل فالأفضل إطفاء «على رأس العمل» بدلاً من الحذف.",
+        confirm = "حذف نهائياً",
+        onDismiss = { confirmDelete = false },
+    ) {
+        original?.let { o -> io { dao().guards().delete(o) } }
+        nav.navigate(Tab.GUARDS.route) { popUpTo(Tab.TODAY.route) }
     }
 }

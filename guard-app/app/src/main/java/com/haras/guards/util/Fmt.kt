@@ -8,6 +8,8 @@ import com.haras.guards.data.Shift
 import com.haras.guards.data.endMin
 import com.haras.guards.data.startMin
 import java.time.DayOfWeek
+import java.time.Instant
+import java.time.ZoneId
 import java.time.LocalDate
 import java.time.YearMonth
 import java.util.Locale
@@ -42,6 +44,9 @@ fun todayEpoch(): Long = LocalDate.now().toEpochDay()
 
 fun date(epochDay: Long): LocalDate = LocalDate.ofEpochDay(epochDay)
 
+/** 21 كانون الأول */
+fun fmtDayMonth(epochDay: Long): String = date(epochDay).let { "${it.dayOfMonth} ${MONTHS[it.monthValue - 1]}" }
+
 /** 21/12/2026 */
 fun fmtDateShort(epochDay: Long): String {
     val d = date(epochDay)
@@ -61,7 +66,14 @@ fun fmtTime(minutes: Int): String {
 
 /** 8:00 م – 4:00 ص (اليوم التالي) */
 fun fmtRange(start: Int, duration: Int): String =
-    "${fmtTime(start)} – ${fmtTime(start + duration)}" + if (start + duration > 1440) " (اليوم التالي)" else ""
+    "${fmtTime(start)} – ${fmtTime(start + duration)}" + endSuffix(start + duration, " (اليوم التالي)")
+
+/** Text after an end time: midnight, or the next morning. */
+fun endSuffix(end: Int, nextDay: String): String = when {
+    end % 1440 == 0 && end > 0 -> " (منتصف الليل)"
+    end > 1440 -> nextDay
+    else -> ""
+}
 
 fun monthTitle(ym: YearMonth): String = "${MONTHS[ym.monthValue - 1]} ${ym.year}"
 
@@ -71,29 +83,56 @@ fun YearMonth.lastDay(): Long = atEndOfMonth().toEpochDay()
 fun fmtHours(h: Double): String =
     if (h == Math.floor(h)) h.toLong().toString() else String.format(Locale.US, "%.1f", h)
 
+/** Admin guards default to every day but Friday. */
+val ADMIN_DEFAULT_DAYS: Int = WEEK_ORDER.filter { it != DayOfWeek.FRIDAY }.sumOf { dayBit(it) }
+
+/** Whether the guard is due at work that day by their weekly days. */
+fun Guard.worksOn(day: Long): Boolean {
+    if (!active) return false
+    val bit = dayBit(date(day).dayOfWeek)
+    return when (type) {
+        GuardType.ADMIN -> shiftDays == 0 || shiftDays and bit != 0
+        GuardType.SHIFT -> shiftDays and bit != 0
+    }
+}
+
+/** The day the guard's file was created: no shifts are filled in before it. */
+fun Guard.createdDay(): Long =
+    Instant.ofEpochMilli(createdAt).atZone(ZoneId.systemDefault()).toLocalDate().toEpochDay()
+
+/** "السبت والثلاثاء", "كل الأيام عدا الجمعة", ... */
+fun weekdaysLabel(mask: Int): String {
+    val days = WEEK_ORDER.filter { mask and dayBit(it) != 0 }
+    return when {
+        days.isEmpty() -> "لم تُحدد الأيام"
+        days.size == 7 -> "كل الأيام"
+        days.size == 6 -> "كل الأيام عدا ${dayName(WEEK_ORDER.first { it !in days })}"
+        days.size == 1 -> days[0].let { dayName(it) }
+        else -> days.dropLast(1).joinToString("، ") { dayName(it) } + " و" + dayName(days.last())
+    }
+}
+
 fun Guard.scheduleLabel(): String = when (type) {
-    GuardType.ADMIN -> "الدوام ${fmtTime(startMin())} – ${fmtTime(endMin())}"
-    GuardType.SHIFT -> "النوبة ${fmtRange(shiftStart, Prefs.shiftHours * 60)}" +
-        if (shiftDays != 0) " · ${daysLabel(shiftDays)}" else " · لم تحدد الأيام"
+    GuardType.ADMIN -> "${weekdaysLabel(if (shiftDays == 0) 127 else shiftDays)} · ${fmtTime(startMin())} – ${fmtTime(endMin())}"
+    GuardType.SHIFT -> if (shiftDays == 0) "لم تُحدد أيام النوبة"
+    else "${weekdaysLabel(shiftDays)} · ${fmtRange(shiftStart, Prefs.shiftHours * 60)}"
 }
 
 /**
- * Creates the month's shifts for every active shift guard on the weekdays in their file,
- * skipping days that already have a shift for that guard. Returns how many were added.
+ * Makes sure every active shift guard has a shift on each of their weekdays between [from] and [to]
+ * (from the day their file was created). Shifts already there, recorded or cancelled, stay as they are.
  */
-suspend fun generateMonth(ym: YearMonth): Int {
+suspend fun ensureShifts(from: Long, to: Long) {
     val db = dao()
-    val guards = db.guards().all().filter { it.active && it.type == GuardType.SHIFT && it.shiftDays != 0 }
-    val existing = db.shifts().range(ym.firstDay(), ym.lastDay()).map { it.guardId to it.date }.toSet()
-    val added = mutableListOf<Shift>()
-    for (day in ym.firstDay()..ym.lastDay()) {
-        val bit = dayBit(date(day).dayOfWeek)
+    val guards = db.guards().all().filter { it.type == GuardType.SHIFT && it.active && it.shiftDays != 0 }
+    if (guards.isEmpty()) return
+    val missing = mutableListOf<Shift>()
+    for (day in from..to) {
         for (g in guards) {
-            if (g.shiftDays and bit != 0 && (g.id to day) !in existing) {
-                added += Shift(guardId = g.id, date = day, startMin = g.shiftStart, durationMin = Prefs.shiftHours * 60)
+            if (day >= g.createdDay() && g.worksOn(day)) {
+                missing += Shift(guardId = g.id, date = day, startMin = g.shiftStart, durationMin = Prefs.shiftHours * 60)
             }
         }
     }
-    db.shifts().insertAll(added)
-    return added.size
+    db.shifts().insertMissing(missing)
 }

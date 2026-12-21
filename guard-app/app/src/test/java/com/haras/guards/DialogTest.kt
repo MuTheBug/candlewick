@@ -38,8 +38,14 @@ class DialogTest {
     }
 
     @Test fun shift() {
-        compose.setContent { GuardTheme { ShiftDialog(null, listOf(shiftGuard), todayEpoch(), presetGuard = 3) {} } }
+        val s = com.haras.guards.data.Shift(id = 1, guardId = 3, date = todayEpoch(), startMin = 20 * 60, status = com.haras.guards.data.ShiftStatus.DONE)
+        compose.setContent { GuardTheme { ShiftDialog(shiftGuard, s) {} } }
         shot("9-shift-dialog")
+    }
+
+    @Test fun note() {
+        compose.setContent { GuardTheme { com.haras.guards.ui.NoteDialog(3, null, todayEpoch(), guardName = shiftGuard.name) {} } }
+        shot("11-note-dialog")
     }
 
     @Test fun attendance() {
