@@ -345,11 +345,12 @@ std::vector<PlannedOrder> reconcile(const std::map<std::string, double>& weights
             if (qty <= 0) continue;
         }
         if (qty < minQty && !isClose) continue;  // the exchange would refuse it
+        const bool shrink = cur != 0 && (cur > 0) == (tgtQty > 0) && std::fabs(tgtQty) < std::fabs(cur);
+        if (!isClose && !shrink && qty * price < symMin) continue;  // too small once rounded down: refused as well
         PlannedOrder o;
         o.symbol = sym;
         o.buy = deltaQty > 0;
         o.qty = qty;
-        const bool shrink = cur != 0 && (cur > 0) == (tgtQty > 0) && std::fabs(tgtQty) < std::fabs(cur);
         o.reduceOnly = isClose || shrink;
         o.notional = qty * price;
         o.reason = isNew ? "open" : isClose ? "close" : o.reduceOnly ? "trim" : "adjust";

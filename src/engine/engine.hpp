@@ -1,7 +1,6 @@
 // The engine behind the Android app and the VPS server: everything the
-// desktop App does except drawing. It owns the settings, market data,
-// brokers, Strategy Lab, strategy runner, Auto Trader and AI helpers, and runs
-// them on one thread (the "main thread" of the shared core: MainThreadQueue
+// Kotlin app needs except drawing. It owns the settings, market data,
+// brokers, the strategy (auto/flow.hpp) and the AI's answers, and runs them on one thread (the "main thread" of the shared core: MainThreadQueue
 // callbacks and MarketData updates happen here). The Kotlin UI talks to it
 // with small JSON commands (call()) and fetches chart data as one header plus
 // one array of numbers (chartFrame()): through JNI on the phone, or over HTTPS
@@ -22,13 +21,10 @@
 #include <vector>
 
 #include "ai/async_claude.hpp"
-#include "ai/strategy.hpp"
+#include "ai/prompt.hpp"
 #include "app/config.hpp"
-#include "auto/auto_trader.hpp"
 #include "auto/echo_trader.hpp"
-#include "backtest/lab.hpp"
-#include "backtest/runner.hpp"
-#include "backtest/scanner.hpp"
+#include "backtest/bars.hpp"
 #include "core/task_queue.hpp"
 #include "indicators/proof.hpp"
 #include "indicators/pulse.hpp"
@@ -38,7 +34,6 @@
 #include "indicators/forecast.hpp"
 #include "market/market_data.hpp"
 #include "trading/paper_broker.hpp"
-#include "trading/risk_setup.hpp"
 
 namespace cw {
 
@@ -60,13 +55,6 @@ public:
     // The files that make up the user's setup, relative to the init() folder
     // (moved from a phone to the VPS; the server accepts only these).
     static const std::vector<std::string>& setupFiles();
-    // The Odds trader's files among them (a server older than 0.9.1 refuses those).
-    static bool isOddsSetupFile(const std::string& rel);
-    // The Gainers trader's files among them (a server older than 0.12.0 refuses those).
-    static bool isGainersSetupFile(const std::string& rel);
-    // The Echo trader's files among them (a server older than 0.14.0 refuses those).
-    static bool isEchoSetupFile(const std::string& rel);
-
     // Stops for good (the server shuts down or restarts): trading pauses
     // without forgetting that it was on, so the next start carries on, and
     // settings and work in progress are saved. Open positions keep their stops.
@@ -93,12 +81,7 @@ private:
     void applySettings(const nlohmann::json& j);
     nlohmann::json placeOrder(const nlohmann::json& j);
     nlohmann::json orderResult(const nlohmann::json& j) const;
-    nlohmann::json labJson() const;
-    nlohmann::json labDetail(int index) const;
-    nlohmann::json autoJson() const;
     nlohmann::json analysesJson() const;
-    nlohmann::json startLab(const nlohmann::json& j);
-    nlohmann::json startRunner(const nlohmann::json& j);
     nlohmann::json startAi(const nlohmann::json& j);
 
     // Same behaviour as the desktop App.
@@ -106,82 +89,34 @@ private:
     void changeSeries(Category cat, const std::string& symbol, int tf);
     void requestRefresh();
     void periodic();
-    void pollLab();
     void pollAi();
-    void stopAuto(const std::string& reason);
-    // Starts (or restarts) the Auto Trader and remembers to keep it running
-    // across app restarts until the user stops it.
-    void startAuto(bool scanPairs);
-    void forgetKeepRunning();  // the user stopped trading
-    void resumeIfWanted();     // at start: carry on trading if it was running
-    nlohmann::json pinStrategy(AutoSlot slot);
-    // AI strategy -> rules -> backtest -> pinned in the Auto Trader.
-    nlohmann::json aiTradePrepare(int index);
-    nlohmann::json aiTradeJson();
-    nlohmann::json aiTradeStart(const nlohmann::json& j);
-    nlohmann::json chartTradePrepare();
-    nlohmann::json labPin(const nlohmann::json& j);
-    // The Odds trader: the Odds chart on many markets, a trade on each call; a trader of
-    // its own beside the Auto Trader (its own start and stop, state, log and limits).
-    nlohmann::json oddsWatchStart(const nlohmann::json& j);
-    nlohmann::json oddsWatchStop();     // no new trades; open ones are managed until they close
-    nlohmann::json oddsStopNow();       // stops at once; open trades keep their target and stop
-    nlohmann::json oddsJson() const;
-    void startOdds();
-    void stopOdds(const std::string& reason);
-    void forgetOddsKeepRunning();
-    void resumeOddsIfWanted(bool legacy);
-    void setWatchSettings(const nlohmann::json& a);
-    // The Gainers trader: the Gainers radar on many markets' 1h bars, a buy on each setup; a
-    // trader of its own like the Odds trader.
-    nlohmann::json gainersStart(const nlohmann::json& j);
-    nlohmann::json gainersStop();       // no new trades; open ones are managed until they close
-    nlohmann::json gainersStopNow();    // stops at once; open trades keep their stop
-    nlohmann::json gainersJson() const;
-    void startGainers();
-    void stopGainers(const std::string& reason);
-    void forgetGainersKeepRunning();
-    void resumeGainersIfWanted();
-    void setGainersSettings(const nlohmann::json& a);
-    // The Echo trader: echobot's daily trend book on a budget of its own (auto/echo_trader.hpp).
-    nlohmann::json echoStart(const nlohmann::json& j);
-    nlohmann::json echoStop();     // closes its positions, then stops
-    nlohmann::json echoPause();    // stops at once; its positions stay open (no stops)
-    nlohmann::json echoJson() const;
-    void startEcho();
-    void stopEcho(const std::string& reason);
-    void forgetEchoKeepRunning();
-    void resumeEchoIfWanted();
-    void setEchoSettings(const nlohmann::json& a);
-    // Before a trader starts, the trades in the other traders' saved states are theirs.
-    void claimSaved(TraderRole except);
-    void pushLimits();  // risk settings to the running traders
-    // Risk setup: every risk setting from one mode and the balance (AI or rules).
-    RiskInputs riskInputs() const;
-    void pollRiskSetup();
-    nlohmann::json riskSetupJson() const;
-    nlohmann::json setRiskSetup(const nlohmann::json& j);
-    // A trade's chart: its symbol, timeframe and bars as the trader that holds it trades
-    // them, with that strategy's trades drawn on it.
+    // The strategy: a daily long/short book on a budget of its own (auto/flow_trader.hpp).
+    nlohmann::json strategyStart(const nlohmann::json& j);
+    nlohmann::json strategyStop();     // closes its positions, then stops
+    nlohmann::json strategyPause();    // stops at once; its positions stay open (no stops)
+    nlohmann::json strategyJson() const;
+    std::unique_ptr<EchoTrader> makeStrategy();
+    void startStrategy();
+    void stopStrategy(const std::string& reason);
+    void forgetStrategyRunning();
+    void resumeStrategyIfWanted();
+    void setStrategySettings(const nlohmann::json& a);
+    // Positions left open by the strategies the app had before 0.21.0.
+    void migrateOldStrategies();
+    std::vector<Position> openOldPositions() const;
+    void pruneOldPositions();
+    nlohmann::json oldPositionsJson() const;
+    nlohmann::json closeOldPositions();
+    // A trade's chart: its symbol, on the strategy's daily candles when the strategy holds it.
     nlohmann::json openTradeChart(const std::string& symbol);
-    void updateTradeChartTrades(const std::vector<Candle>& c);
-    double defaultRiskPct(const bt::Result& r) const;
     void stopAll();
     MarketSnapshot marketSnapshot() const;
     AccountSnapshot accountSnapshot() const;
     const Instrument* tradeInstrument(const std::string& symbol) const;
     bt::BarSource chartBarSource() const;
-    bool labMatchesChart() const;
     void saveAiHistory() const;
     void loadAiHistory();
-    // What you were doing, kept across restarts: the Lab result, the last
-    // scan, the AI strategy's backtest and what was selected.
-    void loadSavedWork();
-    void saveLabResult() const;
-    void saveAiTradeJob();
-    void saveSessionIfChanged();
-    nlohmann::json scanJson(const bt::ScanResult& scan) const;
-    nlohmann::json exportSetup(bool withOdds, bool withGainers, bool withEcho);
+    nlohmann::json exportSetup();
     void notice(const std::string& text, bool ok = true);
 
     // Chart (computed on the engine thread).
@@ -225,8 +160,6 @@ private:
     std::shared_ptr<std::string> aiTest_ = std::make_shared<std::string>();
     std::shared_ptr<std::string> alertTest_ = std::make_shared<std::string>();
     AsyncClaude aiTester_;
-    RiskTuner riskTuner_;
-    double riskCheckAt_ = 0;
 
     // AI answers.
     struct Analysis {
@@ -234,83 +167,25 @@ private:
         std::string symbol, timeframe, question, text, error;
         double seconds = 0;
         long tokens = 0;
-        bool isStrategy = false;
-        std::optional<Strategy> strategy;
-        nlohmann::json raw;
     };
     AsyncClaude analyst_;
     std::vector<Analysis> analyses_;
-    int aiShown_ = -1;  // drawn on the chart (-1 = none)
-    // The strategy of the trade opened from the Trade tab, drawn on its chart.
+    // The chart opened from a position.
     struct TradeChart {
         bool on = false;
         std::string symbol;
         int tfIndex = 5;
-        std::string role;      // "Auto Trader", "Your strategy", "Odds trader"
-        std::string name;      // the strategy
-        std::string bars;      // "Renko 12.5", "" for candles
-        std::string verdict;
-        std::optional<bt::Spec> spec;  // none for the Odds trader (the Odds chart shows its calls)
-        std::string cacheKey;  // the candles its trades were computed on
-        nlohmann::json trades = nlohmann::json::array();
-        std::string summary;
+        std::string role;     // "Strategy", or empty for your own trade
+        std::string name, summary;
     } tradeChart_;
     std::string pendingQuestion_, pendingSymbol_, pendingTf_;
-    bool pendingStrategy_ = false;
-    std::vector<Candle> pendingCandles_;
-    double pendingTfSeconds_ = 3600;
 
-    // Strategy Lab, runner, Auto Trader.
-    bt::Lab lab_;
-    std::optional<bt::LabResult> labResult_;
-    int labSelected_ = 0;
-    std::string labNotice_;
-    bt::Runner runner_;
-    std::unique_ptr<AutoTrader> auto_;
-    std::optional<AutoStatus> autoLast_;
-    std::unique_ptr<AutoTrader> odds_;  // the Odds trader
-    std::optional<AutoStatus> oddsLast_;
-    std::shared_ptr<SymbolClaims> claims_ = std::make_shared<SymbolClaims>();
-    bool oddsKeepRunning_ = false;  // odds_keep_running.json exists
-    double lastOddsRestart_ = 0;
-    std::unique_ptr<AutoTrader> gainers_;  // the Gainers trader
-    std::optional<AutoStatus> gainersLast_;
-    bool gainersKeepRunning_ = false;  // gainers_keep_running.json exists
-    double lastGainersRestart_ = 0;
-    oddswatch::Scanner gainersScan_;  // the Gainers scan: many markets' radar read once, no trading
-    std::unique_ptr<EchoTrader> echo_;  // the Echo trader
-    std::optional<EchoStatus> echoLast_;
-    bool echoKeepRunning_ = false;  // echo_keep_running.json exists
-    double lastEchoRestart_ = 0;
-    EchoPreview echoPreview_;  // today's picks without trading
-    bt::Scanner scanner_;
-    oddswatch::Scanner oddsScan_;  // the Odds scan: many markets read once, no trading
-    std::optional<bt::ScanResult> scanResult_;
-    bool keepRunning_ = false;   // keep_running.json exists
-    bool autoScanPairs_ = true;  // the running Auto Trader also finds pairs by scanning
-    bool resumed_ = false;       // trading was resumed after the app restarted
-    double resumedAt_ = 0;
-    double lastAutoRestart_ = 0;
-
-    // Auto-trading an AI-suggested strategy: its rules and their backtest.
-    struct AiTradeJob {
-        std::thread th;
-        std::atomic<bool> busy{false}, cancel{false};
-        std::mutex mu;
-        std::string status, error, notes;
-        int analysis = -1;
-        std::string chart;   // "Compass", "Tide" or "Proof": it trades that chart's calls ("": an AI answer)
-        int bars = 3000;     // bars of history it is backtested and traded on
-        std::string symbol;
-        int tfIndex = 5;
-        std::optional<bt::StrategyTest> test;
-        bool started = false;
-        std::atomic<bool> dirty{false};  // changed since it was last saved
-    } aiTrade_;
-    nlohmann::json scanCache_;     // the last scan as the UI shows it, kept across restarts
-    nlohmann::json labRestart_;    // a Lab run the app was closed during: started again once the chart has loaded
-    double labRestartSince_ = 0;
-    std::string savedSession_;
+    std::unique_ptr<EchoTrader> strategy_;
+    std::optional<EchoStatus> strategyLast_;
+    bool strategyOn_ = false;  // flow_keep_running.json exists: it stays on until the user stops it
+    double lastRestart_ = 0;
+    EchoPreview preview_;      // today's picks without trading
+    nlohmann::json oldPositions_ = nlohmann::json::object();  // account -> symbols of the removed strategies
 
     // Chart cache.
     mutable std::mutex chartMu_;

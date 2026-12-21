@@ -30,6 +30,7 @@
 #include "auto/auto_trader.hpp"
 #include "auto/echo.hpp"
 #include "auto/echo_trader.hpp"
+#include "auto/flow_trader.hpp"
 #include "auto/watchdog.hpp"
 #include "backtest/engine.hpp"
 #include "backtest/lab.hpp"
@@ -5814,6 +5815,235 @@ TEST(websocket_client_talks_to_a_server) {
 }
 
 // ---------------------------------------------------------------------------
+// The Flow strategy (strategy/ in Python, src/auto/flow.cpp in the app)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// The made-up market of strategy/test_vector.py: late listings, gaps, a coin that stops.
+flow::Panel flowSynthPanel() {
+    const int N = 40, T = 260;
+    flow::Panel p;
+    for (int t = 0; t < T; ++t) p.days.push_back(1735689600.0 + t * 86400.0);
+    for (int j = 0; j < N; ++j) {
+        std::vector<double> c(T), h(T), l(T), q(T), rv(T), fs(T);
+        for (int t = 0; t < T; ++t) {
+            c[t] = std::exp(std::log(100.0) + 0.003 * ((j % 7) - 3) * t +
+                            0.05 * (std::sin(0.37 * t * (j + 1)) + 0.5 * std::sin(1.3 * t + j) + 2 * std::sin(0.05 * t + j)));
+            q[t] = 3e7 * (1 + 0.5 * std::sin(0.11 * t + j)) * (j % 5 == 4 ? 0.3 : 1.0) * (1 + j / 40.0);
+            h[t] = c[t] * (1.01 + 0.01 * std::sin(t + j));
+            l[t] = c[t] * (0.985 - 0.01 * std::cos(2 * t + j));
+            rv[t] = 0.03 + 0.02 * std::sin(0.2 * t + 3 * j);
+            fs[t] = 3e-4 * std::sin(0.07 * t + 1.7 * j) + 1e-4 * std::cos(0.9 * t * (j % 3 + 1));
+            const int start = j == 39 ? 170 : j % 4 == 3 ? 20 + j : 0;
+            if (t < start || (j == 13 && t % 37 == 0) || (j == 15 && t >= 250)) c[t] = h[t] = l[t] = q[t] = rv[t] = fs[t] = kNaN;
+        }
+        char name[8];
+        std::snprintf(name, sizeof name, "C%02d", j);
+        p.coins.push_back(j == 0 ? "BTC" : j == 1 ? "ETH" : name);
+        p.close.push_back(c);
+        p.high.push_back(h);
+        p.low.push_back(l);
+        p.turnover.push_back(q);
+        p.rv.push_back(rv);
+        p.fund.push_back(fs);
+    }
+    return p;
+}
+
+EchoMarketData flowMarket(flow::Panel p) {
+    EchoMarketData d;
+    for (size_t j = 0; j < p.coins.size(); ++j) {
+        Instrument ins;
+        ins.base = p.coins[j];
+        ins.symbol = ins.base + "USDT";
+        ins.quote = "USDT";
+        ins.status = "Trading";
+        ins.contractType = "LinearPerpetual";
+        ins.qtyStep = ins.minOrderQty = 0.001;
+        ins.qtyStepStr = "0.001";
+        ins.minNotional = 5;
+        ins.maxLeverage = 25;
+        d.symbols[ins.base] = ins.symbol;
+        d.instruments[ins.symbol] = ins;
+        for (double c : p.close[j])
+            if (!std::isnan(c)) d.prices[ins.symbol] = c;
+    }
+    d.flow = std::make_shared<const flow::Panel>(std::move(p));
+    return d;
+}
+
+}  // namespace
+
+TEST(flow_matches_python) {
+    const flow::Panel p = flowSynthPanel();
+    // python3 strategy/test_vector.py
+    const double want[] = {
+        0.00894956637635, -0.0487933065252, -0.0274963101426, -0.00519039796481, 0,
+        0.012723904063, 0.0811585315888, -0.0113932775824, -0.0125391177055, 0,
+        -0.00845619855966, 0.0455836673239, 0.0605135467164, 0, -0.00644530402454,
+        0, -0.05, -0.00493119036845, 0.052474208011, 0.0223126937752,
+        0.0259262258436, -0.0231142471193, -0.0401185700251, -0.0280740309768, -0.00719266560871,
+        0.0884565152181, 0.0450830284255, 0.0391951498674, -0.05, -0.0005874266892,
+        -0.0336966706148, 0.0196432409987, 0.0732561852691, 0.0998647500939, 0.00674288831567,
+        -0.05, -0.00973913487889, -0.00136257681375, 0.0134552252239, 0.00835105714949};
+    const flow::Book b = flow::targetWeights(p, {});
+    CHECK(b.weights.size() == 40);
+    double gross = 0;
+    for (size_t j = 0; j < b.weights.size(); ++j) {
+        CHECK(std::fabs(b.weights[j] - want[j]) < 1e-9);
+        CHECK(b.weights[j] <= 0.25 && b.weights[j] >= (j < 2 ? -0.25 : -0.05) - 1e-12);
+        gross += std::fabs(b.weights[j]);
+    }
+    CHECK(gross <= 3.0 + 1e-9);
+    // Twice the target volatility: the same book, larger where no cap holds it.
+    flow::Params wild;
+    wild.targetVol = 0.8;
+    CHECK(std::fabs(flow::targetWeights(p, wild).weights[2]) > std::fabs(b.weights[2]));
+    // Coins it must not hold stay in cash; the others keep their size.
+    std::map<std::string, std::string> syms;
+    for (const auto& c : p.coins) syms[c] = c + "USDT";
+    const auto t = flow::computeTargets(p, syms, {}, {"C06"});
+    CHECK(t.error.empty() && t.asof == "2025-09-17");
+    CHECK(!t.weights.count("C06USDT") && t.skipped == std::vector<std::string>{"C06"});
+    CHECK(std::fabs(t.weights.at("C11USDT") - want[11]) < 1e-9);
+    // Without Bitcoin or enough days there is no book.
+    flow::Panel q = p;
+    q.coins[0] = "NOTBTC";
+    CHECK(!flow::computeTargets(q, syms, {}, {}).error.empty());
+    q = p;
+    q.days.resize(150);
+    CHECK(!flow::computeTargets(q, syms, {}, {}).error.empty());
+}
+
+TEST(flow_universe) {
+    Instrument ins;
+    ins.base = "SOL";
+    ins.quote = "USDT";
+    ins.status = "Trading";
+    ins.contractType = "LinearPerpetual";
+    CHECK(flow::inUniverse(ins));
+    for (const char* no : {"TSLA", "AAPL", "XAU", "BTCDOM"}) {
+        ins.base = no;
+        CHECK(!flow::inUniverse(ins));
+    }
+}
+
+TEST(flow_days_from_candles_and_cache) {
+    const long day = 20000;  // three whole days and a day in progress
+    std::vector<Candle> bars;
+    for (int i = 0; i < 20; ++i) {
+        Candle c;
+        c.t = day * 86400.0 + i * 14400.0;
+        c.c = 100 + i;
+        c.o = 99 + i;
+        c.h = 102 + i;
+        c.l = 98 + i;
+        c.turnover = 10;
+        bars.push_back(c);
+    }
+    flow::Days d;
+    flow::addCandles(d, bars, day + 3);
+    CHECK(d.rows.size() == 3);
+    const auto& r = d.rows.at(day + 1);
+    CHECK(r[0] == 111 && r[1] == 113 && r[2] == 104 && r[3] == 60 && r[5] == 111 && r[6] == 6);
+    double ss = 0;
+    for (int i = 6; i < 12; ++i) ss += std::pow(std::log((100.0 + i) / (99.0 + i)), 2);
+    CHECK(std::fabs(r[4] - std::sqrt(ss)) < 1e-12);
+    // Added a day at a time it is the same: the first candle's return comes from what was kept.
+    flow::Days e;
+    flow::addCandles(e, {bars.begin(), bars.begin() + 6}, day + 1);
+    flow::addCandles(e, {bars.begin() + 6, bars.end()}, day + 3);
+    CHECK(e.rows == d.rows);
+    // A listing day of two candles is not a trading day yet.
+    flow::Days f;
+    flow::addCandles(f, {bars.begin() + 4, bars.end()}, day + 3);
+    d.fund = {{day, 0.01}, {day + 1, -0.02}};
+    d.fundFrom = day;
+    d.fundTo = day + 2;
+    const flow::Panel p = flow::makePanel({{"BTC", d}, {"NEW", f}}, day + 3);
+    CHECK(p.rows() == static_cast<size_t>(flow::kDays) && p.coins.size() == 2);
+    const size_t n = p.rows();
+    CHECK(p.close[0][n - 1] == 117 && std::isnan(p.close[0][n - 4]));
+    CHECK(p.fund[0][n - 3] == 0.01 && p.fund[0][n - 1] == 0 && std::isnan(p.fund[0][n - 4]) && std::isnan(p.fund[1][n - 1]));
+    CHECK(std::isnan(p.close[1][n - 3]) && p.close[1][n - 2] == 111);
+    // Kept on disk and read back; not for another exchange address, nor when it was cut off.
+    const std::string bytes = flow::packCache("https://a", {{"BTCUSDT", d}});
+    const auto back = flow::unpackCache("https://a", bytes);
+    CHECK(back.size() == 1 && back.at("BTCUSDT").rows == d.rows && back.at("BTCUSDT").fund == d.fund);
+    CHECK(back.at("BTCUSDT").fundFrom == day && back.at("BTCUSDT").fundTo == day + 2);
+    CHECK(flow::unpackCache("https://b", bytes).empty());
+    for (size_t cut : {bytes.size() - 1, bytes.size() / 2, size_t{9}, size_t{0}}) CHECK(flow::unpackCache("https://a", bytes.substr(0, cut)).empty());
+}
+
+TEST(flow_trades_its_budget_on_paper) {
+    auto paper = std::make_shared<PaperBroker>("", 10000);
+    Config cfg;
+    CHECK(cfg.flow.targetVol == 0.40 && cfg.flow.band == 0.20 && cfg.flow.rebalanceMinute == 60 && !cfg.flow.on);
+    cfg.flow.budget = 1000;
+    auto claims = std::make_shared<SymbolClaims>();
+    const std::string path = EchoTrader::statePath(TradeEnv::Paper, "flow");
+    CHECK(path.find("/flow_state_paper.json") != std::string::npos);
+    std::remove(path.c_str());
+    EchoMarketData d = flowMarket(flowSynthPanel());
+    // A position of the user's own: that coin is left alone.
+    OrderRequest own;
+    own.symbol = "C11USDT";
+    own.side = Side::Sell;
+    own.qty = 1;
+    own.leverage = 5;
+    paper->onPrice("C11USDT", d.prices.at("C11USDT"));
+    CHECK(paper->placeOrder(own, d.instruments.at("C11USDT")).ok);
+    EchoTrader tr(paper, "http://127.0.0.1:9", cfg, cfg.flow, flow::book(), claims);
+    tr.testLoad();
+    CHECK(tr.testRebalance(d));
+    EchoStatus st = tr.status();
+    CHECK(st.targets.error.empty() && st.lastFailed == 0);
+    CHECK(st.holdings.size() > 15);
+    CHECK(st.targets.skipped == std::vector<std::string>{"C11"});
+    for (const auto& h : st.holdings) {
+        const double want = st.targets.weights.at(h.symbol) * 1000 / d.prices.at(h.symbol);
+        CHECK(std::fabs(h.qty - want) <= 0.001 + 1e-9);
+        CHECK(std::fabs(want) * d.prices.at(h.symbol) >= 5 - 1e-9);  // smaller ones cannot be ordered
+        CHECK(h.symbol != "C11USDT");
+        CHECK(claims->heldByOther(TraderRole::Echo, h.symbol));
+    }
+    // Its orders carry its own tag, and its state its own file.
+    CHECK(EchoTrader::savedOpenSymbols(TradeEnv::Paper, "flow").size() == st.holdings.size());
+    CHECK(EchoTrader::savedStatus(TradeEnv::Paper, cfg.flow, "flow")->holdings.size() == st.holdings.size());
+    // The next day a coin could not be downloaded: its position stays, the rest follows.
+    const EchoHolding kept = st.holdings[0];
+    flow::Panel less = flowSynthPanel();
+    const size_t at = static_cast<size_t>(std::find(less.coins.begin(), less.coins.end(), kept.symbol.substr(0, kept.symbol.size() - 4)) - less.coins.begin());
+    for (auto* m : {&less.close, &less.high, &less.low, &less.turnover, &less.rv, &less.fund}) m->erase(m->begin() + static_cast<long>(at));
+    less.coins.erase(less.coins.begin() + static_cast<long>(at));
+    if (kept.symbol != "BTCUSDT" && kept.symbol != "ETHUSDT") {
+        EchoMarketData d2 = d;
+        d2.flow = std::make_shared<const flow::Panel>(less);
+        d2.stale = {kept.symbol};
+        CHECK(tr.testRebalance(d2));
+        st = tr.status();
+        CHECK(std::any_of(st.holdings.begin(), st.holdings.end(), [&](const EchoHolding& h) { return h.symbol == kept.symbol && h.qty == kept.qty; }));
+        d2.stale.clear();  // gone for good: closed
+        CHECK(tr.testRebalance(d2));
+        st = tr.status();
+        CHECK(std::none_of(st.holdings.begin(), st.holdings.end(), [&](const EchoHolding& h) { return h.symbol == kept.symbol; }));
+    }
+    // No candles of yesterday yet: nothing is traded.
+    flow::Panel early = flowSynthPanel();
+    early.close[0].back() = kNaN;
+    EchoMarketData d3 = d;
+    d3.flow = std::make_shared<const flow::Panel>(early);
+    CHECK(!tr.testRebalance(d3));
+    // Settings survive a save.
+    cfg.flow.targetVol = 0.3;
+    saveConfig(cfg);
+    const Config back = loadConfig();
+    CHECK(back.flow == cfg.flow && back.echo == cfg.echo);
+    std::remove(path.c_str());
+}
+
+// ---------------------------------------------------------------------------
 // The Echo trader (echobot 2.0's strategy)
 // ---------------------------------------------------------------------------
 
@@ -5996,6 +6226,20 @@ TEST(echo_reconcile_rules) {
     // No price: left alone.
     orders = echo::reconcile({{"ZUSDT", 0.5}}, 200, {}, px, ins, 5, 0.10);
     CHECK(orders.empty());
+}
+
+TEST(reconcile_skips_orders_rounded_below_the_minimum) {
+    // 5.4 USDT of a coin at 38 with steps of 0.1 rounds down to 3.8 USDT, which Bybit refuses.
+    Instrument ins;
+    ins.symbol = "ORDIUSDT";
+    ins.qtyStep = ins.minOrderQty = 0.1;
+    ins.minNotional = 5;
+    const std::map<std::string, Instrument> m = {{"ORDIUSDT", ins}};
+    const std::map<std::string, double> px = {{"ORDIUSDT", 38}};
+    CHECK(echo::reconcile({{"ORDIUSDT", 0.0054}}, 1000, {}, px, m, 5, 0.2).empty());
+    CHECK(echo::reconcile({{"ORDIUSDT", 0.0078}}, 1000, {}, px, m, 5, 0.2).size() == 1);
+    // Closing is never held back.
+    CHECK(echo::reconcile({}, 1000, {{"ORDIUSDT", 0.1}}, px, m, 5, 0.2).size() == 1);
 }
 
 TEST(echo_trader_trades_its_budget_on_paper) {

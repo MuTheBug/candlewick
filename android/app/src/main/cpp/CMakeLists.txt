@@ -33,27 +33,18 @@ add_library(candlewick SHARED
     ${CW_SRC}/trading/paper_broker.cpp
     ${CW_SRC}/trading/bybit_broker.cpp
     ${CW_SRC}/trading/risk.cpp
-    ${CW_SRC}/trading/risk_setup.cpp
     ${CW_SRC}/ai/api_client.cpp
     ${CW_SRC}/ai/prompt.cpp
-    ${CW_SRC}/ai/autopilot.cpp
-    ${CW_SRC}/ai/strategy.cpp
     ${CW_SRC}/market/market_data.cpp
     ${CW_SRC}/app/config.cpp
     ${CW_SRC}/backtest/bars.cpp
     ${CW_SRC}/backtest/spec.cpp
-    ${CW_SRC}/backtest/engine.cpp
-    ${CW_SRC}/backtest/library.cpp
-    ${CW_SRC}/backtest/lab.cpp
-    ${CW_SRC}/backtest/lab_store.cpp
-    ${CW_SRC}/backtest/runner.cpp
-    ${CW_SRC}/backtest/scanner.cpp
     ${CW_SRC}/news/news.cpp
-    ${CW_SRC}/auto/auto_trader.cpp
-    ${CW_SRC}/auto/odds_watch.cpp
-    ${CW_SRC}/auto/watchdog.cpp
+    ${CW_SRC}/auto/claims.cpp
     ${CW_SRC}/auto/echo.cpp
     ${CW_SRC}/auto/echo_trader.cpp
+    ${CW_SRC}/auto/flow.cpp
+    ${CW_SRC}/auto/flow_trader.cpp
     ${CW_SRC}/notify/notifier.cpp
     ${CW_SRC}/notify/feed.cpp
     # The engine the UI talks to (the VPS server runs the same one).

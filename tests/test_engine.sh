@@ -1,0 +1,11 @@
+#!/bin/sh
+# The app's engine against the simulated exchange. Usage: test_engine.sh BINARY  (make test-engine)
+set -e
+D=$(mktemp -d)
+PORT=${PORT:-8098}
+python3 "$(dirname "$0")/../android/tools/fake_bybit.py" "$PORT" >/dev/null 2>&1 &
+P=$!
+trap 'kill $P; rm -rf "$D"' EXIT
+export CANDLEWICK_BYBIT_REST=http://127.0.0.1:$PORT CANDLEWICK_BYBIT_WS=ws://127.0.0.1:$PORT/v5/public/
+sleep 1
+for step in before update resume; do "$1" "$D" $step; done

@@ -36,8 +36,8 @@ def series(sym, iv):
     out, drift, regime = [], 0.0, 0
     hot = HOT.get(sym)
     base_turn = hot * (iv / 3600) if hot else p0 * 40 * (iv / 3600) * (1 if sym == "BTCUSDT" else 0.3)
-    if iv >= 86400:  # daily bars and longer: every coin but ADA trades the Echo trader's 20M a day
-        base_turn = max(base_turn, (12e6 if sym == "ADAUSDT" else 50e6) * iv / 86400)
+    if iv >= 14400:  # 4-hour bars and longer: every coin trades the strategy's 10M a day
+        base_turn = max(base_turn, 50e6 * iv / 86400)
     for k in range(NBARS):
         t = start + k * iv
         if regime <= 0:
@@ -248,7 +248,8 @@ class H(BaseHTTPRequestHandler):
             end = int(q.get("endTime", str(int(time.time() * 1000)))); lst = []
             t = end // 28800000 * 28800000
             for k in range(200):
-                lst.append({"symbol": q.get("symbol"), "fundingRate": "0.0001", "fundingRateTimestamp": str(t - k * 28800000)})
+                ts = t - k * 28800000; rate = 0.0002 * math.sin(ts / 28800000 / 9 + len(q.get("symbol", "")) + ord(q.get("symbol", "B")[0]))
+                lst.append({"symbol": q.get("symbol"), "fundingRate": f"{rate:.8f}", "fundingRateTimestamp": str(ts)})
             return self.send({"category": "linear", "list": lst})
         if u.path.startswith("/v5/announcements"):
             return self.send({"list": [], "total": 0})

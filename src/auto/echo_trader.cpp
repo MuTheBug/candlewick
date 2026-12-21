@@ -593,6 +593,10 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
             instruments[sym] = h.ins;
         }
     }
+    for (const auto& sym : d.stale) {
+        positions.erase(sym);
+        t.weights.erase(sym);
+    }
     for (const auto& [sym, w] : t.weights) instruments[sym] = d.instruments.at(sym);
     for (const auto& [sym, ins] : instruments) {
         auto pit = d.prices.find(sym);
@@ -682,7 +686,10 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
     {
         std::vector<std::pair<std::string, double>> w(t.weights.begin(), t.weights.end());
         std::sort(w.begin(), w.end(), [](const auto& a, const auto& b) { return std::fabs(a.second) > std::fabs(b.second); });
-        for (const auto& [sym, x] : w) picks += (picks.empty() ? "" : ", ") + std::string(x > 0 ? "long " : "short ") + sym;
+        const size_t shown = w.size() > 12 ? 10 : w.size();  // the biggest; the app lists them all
+        for (size_t i = 0; i < shown; ++i)
+            picks += (picks.empty() ? "" : ", ") + std::string(w[i].second > 0 ? "long " : "short ") + w[i].first;
+        if (shown < w.size()) picks += " and " + std::to_string(w.size() - shown) + " more";
     }
     std::string text = "rebalanced on the " + t.asof + " close: " + std::to_string(t.longs) + " long, " + std::to_string(t.shorts) +
                        " short (" + (picks.empty() ? std::string("no positions") : picks) + "), positions " + fmt(t.gross, 2) +

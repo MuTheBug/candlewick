@@ -195,6 +195,17 @@ struct EchoSettings {
     bool operator==(const EchoSettings&) const = default;
 };
 
+// The Flow strategy (auto/flow.hpp) trades with the same settings; only its values differ.
+inline EchoSettings flowDefaults() {
+    EchoSettings s;
+    s.targetVol = 0.40;
+    s.maxGross = 3.0;
+    s.band = 0.20;
+    s.minDollarVolM = 10;
+    s.rebalanceMinute = 60;  // 01:00 UTC, as it was tested
+    return s;
+}
+
 // Optional Telegram alerts. The bot token is a secret and lives with the
 // other keys (keys.json or CANDLEWICK_TELEGRAM_TOKEN), not in config.json.
 struct AlertSettings {
@@ -252,6 +263,7 @@ struct Config {
     RiskSetupSettings riskSetup;
     AlertSettings alerts;
     EchoSettings echo;
+    EchoSettings flow = flowDefaults();  // the app's and the server's strategy
     std::string telegramToken;  // runtime only, never written to config.json
 };
 

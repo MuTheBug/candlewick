@@ -35,7 +35,9 @@
 #include <vector>
 
 #include "app/config.hpp"
-#include "auto/auto_trader.hpp"
+#include "auto/claims.hpp"
+#include "bybit/rest.hpp"
+#include "trading/broker.hpp"
 #include "auto/echo.hpp"
 #include "bybit/rest.hpp"
 #include "notify/notifier.hpp"
@@ -55,7 +57,8 @@ struct EchoMarketData {
     std::map<std::string, double> prices;               // symbol -> last price
     int failed = 0;                                     // markets whose bars could not be downloaded
     std::string error;
-    std::shared_ptr<const flow::Panel> flow;            // the Flow trader's daily history (no `bars` then)
+    std::shared_ptr<const flow::Panel> flow;            // the Flow strategy's daily history (no `bars` then)
+    std::set<std::string> stale;                        // symbols not downloaded this time: positions in them stay as they are
 };
 
 // What makes one daily book trader different from another: its name, its files, what it

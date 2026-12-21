@@ -1,0 +1,270 @@
+#include "auto/flow_trader.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <mutex>
+#include <thread>
+
+#include "bybit/rest.hpp"
+#include "core/log.hpp"
+#include "core/util.hpp"
+
+namespace cw::flow {
+
+namespace {
+
+constexpr double kDay = 86400, kBar = 14400;
+constexpr char kMagic[] = "CWFLOW1";
+
+std::string cachePath() { return dataDir() + "/flow_cache.bin"; }
+
+void put(std::string& out, const void* p, size_t n) { out.append(static_cast<const char*>(p), n); }
+template <class T>
+void put(std::string& out, T v) {
+    put(out, &v, sizeof v);
+}
+void put(std::string& out, const std::string& s) {
+    put(out, static_cast<uint32_t>(s.size()));
+    out += s;
+}
+
+struct Reader {
+    const std::string& s;
+    size_t at = 0;
+    bool ok = true;
+    template <class T>
+    T get() {
+        T v{};
+        if (!ok || s.size() - at < sizeof v) {
+            ok = false;
+            return v;
+        }
+        std::memcpy(&v, s.data() + at, sizeof v);
+        at += sizeof v;
+        return v;
+    }
+    std::string text() {
+        const uint32_t n = get<uint32_t>();
+        if (!ok || s.size() - at < n) {
+            ok = false;
+            return {};
+        }
+        at += n;
+        return s.substr(at - n, n);
+    }
+};
+
+bool pause(const std::atomic<bool>* cancel, int ms) {
+    for (int t = 0; t < ms; t += 50) {
+        if (cancel && cancel->load()) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    return true;
+}
+
+// Brings one market up to yesterday's close. False when Bybit did not answer.
+bool update(const bybit::Rest& rest, const std::string& symbol, Days& d, const Params& prm, long today, double now,
+            const std::atomic<bool>* cancel) {
+    const long oldest = today - kDays;
+    d.rows.erase(d.rows.begin(), d.rows.lower_bound(oldest));
+    d.rows.erase(d.rows.lower_bound(today), d.rows.end());
+    // From the day after the last complete one (a day without its 20:00 candle is read again).
+    while (!d.rows.empty() && std::isnan(d.rows.rbegin()->second[5])) d.rows.erase(std::prev(d.rows.end()));
+    const long from = d.rows.empty() ? oldest : d.rows.rbegin()->first + 1;
+    std::string err;
+    if (from < today) {
+        std::vector<Candle> all;
+        const double start = static_cast<double>(from) * kDay;
+        int64_t end = 0;
+        for (int page = 0; page < 4; ++page) {
+            const double newest = end > 0 ? static_cast<double>(end) / 1000.0 : now;
+            const int want = std::clamp(static_cast<int>((newest - start) / kBar) + 2, 2, 1000);
+            std::vector<Candle> bars;
+            for (int attempt = 0; attempt < 3; ++attempt) {
+                err.clear();
+                bars = rest.klines(Category::Linear, symbol, "240", end, want, &err);
+                if (err.empty()) break;
+                if (!pause(cancel, 500 * (attempt + 1))) return false;
+            }
+            if (!err.empty()) return false;
+            if (bars.empty()) break;
+            const double first = bars.front().t;
+            const bool full = static_cast<int>(bars.size()) >= want;
+            all.insert(all.begin(), bars.begin(), bars.end());
+            if (first <= start || !full) break;
+            end = static_cast<int64_t>(first) * 1000 - 1;
+        }
+        all.erase(std::remove_if(all.begin(), all.end(), [&](const Candle& c) { return c.t < start; }), all.end());
+        addCandles(d, all, today);
+    }
+    if (d.rows.empty() || !everLiquid(d, prm.minTurnover, today)) return true;
+    d.fund.erase(d.fund.begin(), d.fund.lower_bound(oldest));
+    d.fund.erase(d.fund.lower_bound(today), d.fund.end());
+    const long since = d.fundFrom >= 0 && d.fundFrom <= std::max(oldest, d.rows.begin()->first) && d.fundTo >= oldest ? d.fundTo + 1 : oldest;
+    if (since >= today) return true;
+    std::vector<std::pair<double, double>> got;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        err.clear();
+        got = rest.fundingHistory(symbol, static_cast<int64_t>(since) * 86400000, static_cast<int64_t>(today) * 86400000 - 1, &err);
+        if (err.empty()) break;
+        if (!pause(cancel, 500 * (attempt + 1))) return false;
+    }
+    if (!err.empty()) return false;
+    d.fund.erase(d.fund.lower_bound(since), d.fund.end());
+    for (const auto& [t, r] : got) d.fund[static_cast<long>(std::floor(t / kDay))] += r;
+    if (since == oldest) d.fundFrom = oldest;
+    d.fundTo = today - 1;
+    return true;
+}
+
+}  // namespace
+
+std::string packCache(const std::string& host, const std::map<std::string, Days>& coins) {
+    std::string out(kMagic, sizeof kMagic);
+    put(out, host);
+    put(out, static_cast<uint32_t>(coins.size()));
+    for (const auto& [symbol, d] : coins) {
+        put(out, symbol);
+        put(out, static_cast<int64_t>(d.fundFrom));
+        put(out, static_cast<int64_t>(d.fundTo));
+        put(out, static_cast<uint32_t>(d.rows.size()));
+        for (const auto& [day, r] : d.rows) {
+            put(out, static_cast<int64_t>(day));
+            put(out, r.data(), 7 * sizeof(double));
+        }
+        put(out, static_cast<uint32_t>(d.fund.size()));
+        for (const auto& [day, x] : d.fund) {
+            put(out, static_cast<int64_t>(day));
+            put(out, x);
+        }
+    }
+    put(out, static_cast<uint32_t>(0xF10F10));  // written whole
+    return out;
+}
+
+std::map<std::string, Days> unpackCache(const std::string& host, const std::string& bytes) {
+    std::map<std::string, Days> coins;
+    if (bytes.compare(0, sizeof kMagic, std::string(kMagic, sizeof kMagic)) != 0) return coins;
+    Reader in{bytes, sizeof kMagic};
+    if (in.text() != host) return coins;
+    const uint32_t n = in.get<uint32_t>();
+    for (uint32_t i = 0; i < n && in.ok; ++i) {
+        const std::string symbol = in.text();
+        Days d;
+        d.fundFrom = static_cast<long>(in.get<int64_t>());
+        d.fundTo = static_cast<long>(in.get<int64_t>());
+        for (uint32_t k = in.get<uint32_t>(); k-- > 0 && in.ok;) {
+            auto& r = d.rows[static_cast<long>(in.get<int64_t>())];
+            r.resize(7);
+            for (double& x : r) x = in.get<double>();
+        }
+        for (uint32_t k = in.get<uint32_t>(); k-- > 0 && in.ok;) {
+            const long day = static_cast<long>(in.get<int64_t>());
+            d.fund[day] = in.get<double>();
+        }
+        coins[symbol] = std::move(d);
+    }
+    if (in.get<uint32_t>() != 0xF10F10 || !in.ok || in.at != bytes.size()) coins.clear();
+    return coins;
+}
+
+EchoMarketData download(const bybit::Rest& rest, const Params& prm, const std::atomic<bool>* cancel,
+                        const std::function<void(int, int)>& progress) {
+    EchoMarketData d;
+    std::string err;
+    const auto list = rest.instruments(Category::Linear, &err);
+    if (list.empty() || !err.empty()) {
+        d.error = "could not load the markets" + (err.empty() ? std::string() : ": " + err);
+        return d;
+    }
+    for (const auto& ins : list)
+        if (inUniverse(ins) && !d.symbols.count(ins.base)) {
+            d.symbols[ins.base] = ins.symbol;
+            d.instruments[ins.symbol] = ins;
+        }
+    const double now = nowSeconds();
+    const long today = static_cast<long>(std::floor(now / kDay));
+    std::map<std::string, Days> cache;
+    if (auto bytes = readFile(cachePath())) cache = unpackCache(rest.baseUrl(), *bytes);
+    std::vector<std::pair<std::string, Days>> todo;  // base, what is known
+    for (const auto& [base, symbol] : d.symbols) todo.push_back({base, cache.count(symbol) ? std::move(cache[symbol]) : Days{}});
+    cache.clear();
+    std::vector<char> ok(todo.size(), 0);
+    std::atomic<size_t> next{0}, done{0};
+    std::mutex pmu;
+    auto work = [&] {
+        for (size_t k; (k = next++) < todo.size();) {
+            if (cancel && cancel->load()) return;
+            ok[k] = update(rest, d.symbols.at(todo[k].first), todo[k].second, prm, today, now, cancel);
+            const size_t n = ++done;
+            if (progress) {
+                std::lock_guard lock(pmu);
+                progress(static_cast<int>(n), static_cast<int>(todo.size()));
+            }
+        }
+    };
+    std::vector<std::thread> pool;
+    for (size_t t = 0; t < std::min<size_t>(4, todo.size()); ++t) pool.emplace_back(work);
+    for (auto& t : pool) t.join();
+
+    std::map<std::string, Days> bySymbol, good;
+    for (size_t k = 0; k < todo.size(); ++k) {
+        const std::string& symbol = d.symbols.at(todo[k].first);
+        if (ok[k]) {
+            good[todo[k].first] = todo[k].second;
+        } else {
+            ++d.failed;
+            d.stale.insert(symbol);
+        }
+        bySymbol[symbol] = std::move(todo[k].second);
+    }
+    if (!writeFile(cachePath(), packCache(rest.baseUrl(), bySymbol))) logWarn("could not save " + cachePath());
+    if (cancel && cancel->load()) {
+        d.error = "cancelled";
+        return d;
+    }
+    for (const auto& t : rest.tickers(Category::Linear, &err))  // last: the prices it sizes and orders with
+        if (t.last > 0) d.prices[t.symbol] = t.last;
+    if (d.prices.empty()) {
+        d.error = "could not load the prices" + (err.empty() ? std::string() : ": " + err);
+        return d;
+    }
+    d.flow = std::make_shared<const Panel>(makePanel(good, today));
+    return d;
+}
+
+Params paramsFrom(const EchoSettings& s) {
+    Params p;
+    p.targetVol = s.targetVol;
+    p.maxGross = s.maxGross;
+    p.minTurnover = s.minDollarVolM * 1e6;
+    return p;
+}
+
+BookStrategy book() {
+    BookStrategy b;
+    b.name = "Strategy";
+    b.file = "flow";
+    b.role = TraderRole::Flow;
+    b.data = "4-hour candles and funding";
+    b.about = [](const EchoSettings& s) { return "a daily long/short book (" + fmt(s.targetVol * 100, 0) + "% target volatility"; };
+    b.skipped = [](const EchoSettings&) { return std::string("another position is open there"); };
+    b.download = [](const bybit::Rest& rest, const EchoSettings& s, const std::atomic<bool>* cancel, const BookStrategy::Progress& progress) {
+        return download(rest, paramsFrom(s), cancel, progress);
+    };
+    b.targets = [](const EchoMarketData& d, const EchoSettings& s, std::set<std::string> skip, double) {
+        echo::Targets t;
+        const Panel* p = d.flow.get();
+        const auto btc = p ? std::find(p->coins.begin(), p->coins.end(), "BTC") : std::vector<std::string>::const_iterator{};
+        if (!p || btc == p->coins.end() || std::isnan(p->close[static_cast<size_t>(btc - p->coins.begin())].back())) {
+            t.error = "yesterday's candles are not there yet";
+            return t;
+        }
+        return computeTargets(*p, d.symbols, paramsFrom(s), skip);
+    };
+    return b;
+}
+
+}  // namespace cw::flow

@@ -34,11 +34,15 @@ CORE_SRC := \
 	src/ai/claude_cli.cpp src/ai/api_client.cpp src/ai/prompt.cpp src/ai/autopilot.cpp src/ai/strategy.cpp \
 	src/market/market_data.cpp src/app/config.cpp \
 	src/backtest/bars.cpp src/backtest/spec.cpp src/backtest/engine.cpp src/backtest/library.cpp src/backtest/lab.cpp src/backtest/lab_store.cpp src/backtest/runner.cpp src/backtest/scanner.cpp \
-	src/news/news.cpp src/auto/auto_trader.cpp src/auto/odds_watch.cpp src/auto/watchdog.cpp src/auto/echo.cpp src/auto/echo_trader.cpp src/notify/notifier.cpp src/notify/feed.cpp
+	src/news/news.cpp src/auto/claims.cpp src/auto/auto_trader.cpp src/auto/odds_watch.cpp src/auto/watchdog.cpp src/auto/echo.cpp src/auto/echo_trader.cpp src/auto/flow.cpp src/auto/flow_trader.cpp src/notify/notifier.cpp src/notify/feed.cpp
 
 # The VPS server: the Android app's engine behind HTTPS.
 SERVER_SRC := src/engine/engine.cpp src/server/identity.cpp src/server/https.cpp src/server/frame_delta.cpp \
 	src/server/server.cpp src/server/main.cpp
+# What that engine needs of the core: no Auto Trader, scans, Lab or runner (those are the desktop's).
+ENGINE_CORE := $(filter-out src/ai/autopilot.cpp src/ai/strategy.cpp src/trading/risk_setup.cpp \
+	src/backtest/engine.cpp src/backtest/library.cpp src/backtest/lab.cpp src/backtest/lab_store.cpp src/backtest/runner.cpp \
+	src/backtest/scanner.cpp src/auto/auto_trader.cpp src/auto/odds_watch.cpp src/auto/watchdog.cpp,$(CORE_SRC))
 # Server parts the unit tests cover.
 TESTED_SERVER_SRC := src/server/frame_delta.cpp src/server/identity.cpp
 
@@ -58,10 +62,10 @@ CORE_OBJ  := $(CORE_SRC:%.cpp=$(BUILD)/obj/%.o)
 APP_OBJ   := $(APP_SRC:%.cpp=$(BUILD)/obj/%.o)
 THIRD_OBJ := $(THIRD_SRC:%.cpp=$(BUILD)/obj/%.o)
 TEST_OBJ  := $(TEST_SRC:%.cpp=$(BUILD)/obj/%.o)
-SERVER_OBJ := $(SERVER_SRC:%.cpp=$(BUILD)/obj/%.o)
+SERVER_OBJ := $(SERVER_SRC:%.cpp=$(BUILD)/obj/%.o) $(ENGINE_CORE:%.cpp=$(BUILD)/obj/%.o)
 TESTED_SERVER_OBJ := $(TESTED_SERVER_SRC:%.cpp=$(BUILD)/obj/%.o)
 
-.PHONY: all test run clean server
+.PHONY: all test test-engine run clean server
 
 all: $(BUILD)/candlewick $(BUILD)/candlewick_tests
 
@@ -73,7 +77,7 @@ $(BUILD)/candlewick_tests: $(CORE_OBJ) $(TESTED_SERVER_OBJ) $(TEST_OBJ)
 
 server: $(BUILD)/candlewick-server
 
-$(BUILD)/candlewick-server: $(CORE_OBJ) $(SERVER_OBJ)
+$(BUILD)/candlewick-server: $(SERVER_OBJ)
 	$(CXX) $^ -o $@ $(SERVER_LIBS) -lpthread
 
 # Our code: warnings on.
@@ -89,6 +93,13 @@ $(BUILD)/obj/tests/%.o: tests/%.cpp
 $(BUILD)/obj/third_party/%.o: third_party/%.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXSTD) $(OPT) -w $(DEPFLAGS) $(INCLUDES) $(PKG_CFLAGS) -c $< -o $@
+
+# The app's engine end to end, against the simulated exchange (needs python3).
+$(BUILD)/candlewick_test_engine: $(filter-out $(BUILD)/obj/src/server/main.o,$(SERVER_OBJ)) $(BUILD)/obj/tests/test_engine.o
+	$(CXX) $^ -o $@ $(SERVER_LIBS) -lpthread
+
+test-engine: $(BUILD)/candlewick_test_engine
+	sh tests/test_engine.sh $(BUILD)/candlewick_test_engine
 
 test: $(BUILD)/candlewick_tests
 	./$(BUILD)/candlewick_tests

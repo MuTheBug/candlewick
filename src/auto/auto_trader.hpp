@@ -59,6 +59,7 @@
 #include <vector>
 
 #include "app/config.hpp"
+#include "auto/claims.hpp"
 #include "auto/odds_watch.hpp"
 #include "auto/watchdog.hpp"
 #include "backtest/scanner.hpp"
@@ -71,23 +72,6 @@ namespace cw {
 // Scan settings from the Auto Trader settings (shared by the window, the
 // Auto Trader and the terminal).
 bt::ScanSettings scanSettingsFrom(const Config& cfg);
-
-enum class TraderRole { Auto, Odds, Gainers, Echo };
-// "Auto Trader", "Odds trader", "Gainers trader" or "Echo trader" (auto/echo_trader.hpp)
-const char* traderName(TraderRole role);
-
-// The symbols each trader has a trade open on, shared by the two traders so
-// neither manages, adopts or trades over the other's positions.
-class SymbolClaims {
-public:
-    void set(TraderRole who, std::set<std::string> symbols);
-    void add(TraderRole who, const std::string& symbol);
-    bool heldByOther(TraderRole me, const std::string& symbol) const;
-
-private:
-    mutable std::mutex mu_;
-    std::map<int, std::set<std::string>> held_;
-};
 
 // A live position opened by the Auto Trader, kept to score it when it closes.
 struct OpenTrade {
