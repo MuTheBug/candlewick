@@ -43,6 +43,10 @@
 
 namespace cw {
 
+namespace flow {
+struct Panel;
+}
+
 // What a rebalance reads: the markets, their closed daily bars and their prices.
 struct EchoMarketData {
     std::map<std::string, Instrument> instruments;      // symbol -> contract (the universe)
@@ -51,7 +55,26 @@ struct EchoMarketData {
     std::map<std::string, double> prices;               // symbol -> last price
     int failed = 0;                                     // markets whose bars could not be downloaded
     std::string error;
+    std::shared_ptr<const flow::Panel> flow;            // the Flow trader's daily history (no `bars` then)
 };
+
+// What makes one daily book trader different from another: its name, its files, what it
+// downloads and the targets it works out. Everything else (money, orders, restarts, the
+// profit lock) is shared. The default is echobot's trend book; auto/flow_trader.hpp has
+// the other one.
+struct BookStrategy {
+    using Progress = std::function<void(int, int)>;
+    std::string name = "Echo trader";
+    std::string file = "echo";             // <file>_state_<env>.json, and the tag of its orders
+    TraderRole role = TraderRole::Echo;
+    std::string data = "daily bars";       // what it downloads, in words
+    std::function<std::string(const EchoSettings&)> about;  // for the line it logs when it starts
+    std::function<std::string(const EchoSettings&)> skipped;  // why Targets::skipped coins are left out
+    std::function<EchoMarketData(const bybit::Rest&, const EchoSettings&, const std::atomic<bool>*, const Progress&)> download;
+    // `skip`: bases it must not hold; `money`: what it sizes on.
+    std::function<echo::Targets(const EchoMarketData&, const EchoSettings&, std::set<std::string> skip, double money)> targets;
+};
+BookStrategy echoBook();
 
 // Downloads what a rebalance needs (4 at a time). `progress` gets "done of total".
 EchoMarketData echoDownload(const bybit::Rest& rest, int minBars, const std::atomic<bool>* cancel,
@@ -100,6 +123,8 @@ public:
     using LogSink = std::function<void(const std::string&)>;
 
     EchoTrader(std::shared_ptr<Broker> broker, std::string marketRest, Config cfg, std::shared_ptr<SymbolClaims> claims = {});
+    EchoTrader(std::shared_ptr<Broker> broker, std::string marketRest, Config cfg, EchoSettings settings, BookStrategy book,
+               std::shared_ptr<SymbolClaims> claims = {});
     ~EchoTrader();
     EchoTrader(const EchoTrader&) = delete;
     EchoTrader& operator=(const EchoTrader&) = delete;
@@ -120,11 +145,11 @@ public:
     void setLogSink(LogSink sink) { sink_ = std::move(sink); }
     EchoStatus status() const;
 
-    static std::string statePath(TradeEnv env);
+    static std::string statePath(TradeEnv env, const std::string& file = "echo");
     // Symbols it holds in its saved state (to claim them before it starts).
-    static std::set<std::string> savedOpenSymbols(TradeEnv env);
+    static std::set<std::string> savedOpenSymbols(TradeEnv env, const std::string& file = "echo");
     // Its saved state as a status (while it is not running), if there is one.
-    static std::optional<EchoStatus> savedStatus(TradeEnv env, const EchoSettings& settings);
+    static std::optional<EchoStatus> savedStatus(TradeEnv env, const EchoSettings& settings, const std::string& file = "echo");
 
     // For tests: one rebalance on this data now (no download, no loop).
     bool testRebalance(const EchoMarketData& d);
@@ -163,6 +188,7 @@ private:
     std::shared_ptr<Broker> broker_;
     std::string marketRest_;
     Config cfg_;
+    BookStrategy book_;
     std::shared_ptr<SymbolClaims> claims_;
     bybit::Rest rest_;
     LogSink sink_;
@@ -191,7 +217,7 @@ private:
 class EchoPreview {
 public:
     ~EchoPreview();
-    void start(std::string marketRest, EchoSettings settings, double money);
+    void start(std::string marketRest, EchoSettings settings, double money, BookStrategy book = echoBook());
     bool busy() const { return busy_.load(); }
     float progress() const { return progress_.load(); }
     std::string status() const;

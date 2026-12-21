@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <nlohmann/json.hpp>
 
 #include "core/log.hpp"
@@ -83,6 +84,13 @@ std::string durationText(double s) {
     return std::to_string(m / 60) + " h " + std::to_string(m % 60) + " min";
 }
 
+// 5 -> "00:05"
+std::string utcMinute(int m) {
+    char b[16];
+    std::snprintf(b, sizeof b, "%02d:%02d", (m / 60) % 24, m % 60);
+    return b;
+}
+
 // The last known close of a coin (close.ffill().iloc[-1]).
 double lastClose(const std::vector<Candle>& bars) { return bars.empty() ? 0.0 : bars.back().c; }
 
@@ -160,24 +168,54 @@ EchoMarketData echoDownload(const bybit::Rest& rest, int minBars, const std::ato
     return d;
 }
 
+BookStrategy echoBook() {
+    BookStrategy b;
+    b.about = [](const EchoSettings& s) {
+        return "echobot 2.0 defaults (" + fmt(s.targetVol * 100, 0) + "% target volatility, " + std::to_string(s.topN) + " coins";
+    };
+    b.skipped = [](const EchoSettings& s) {
+        return "smallest order over " + fmt(s.maxLotPct * 100, 0) + "% of its money, or held elsewhere";
+    };
+    b.download = [](const bybit::Rest& rest, const EchoSettings& s, const std::atomic<bool>* cancel, const BookStrategy::Progress& progress) {
+        return echoDownload(rest, echoParams(s).minHistory, cancel, progress);
+    };
+    b.targets = [](const EchoMarketData& d, const EchoSettings& s, std::set<std::string> skip, double money) {
+        // Coins too coarse for its money are left out on every day.
+        for (const auto& [base, bars] : d.bars) {
+            const double px = lastClose(bars);
+            const Instrument& ins = d.instruments.at(d.symbols.at(base));
+            if (px > 0 && echo::minTradeUsdt(ins, px) > s.maxLotPct * money) skip.insert(base);
+        }
+        const echo::Panel panel = echo::makePanel(d.bars);
+        std::map<std::string, std::string> symbols;
+        for (const auto& c : panel.coins) symbols[c] = d.symbols.at(c);
+        return echo::computeTargets(panel, symbols, echoParams(s), skip, 1.0);
+    };
+    return b;
+}
+
 EchoTrader::EchoTrader(std::shared_ptr<Broker> broker, std::string marketRest, Config cfg, std::shared_ptr<SymbolClaims> claims)
-    : broker_(std::move(broker)), marketRest_(std::move(marketRest)), cfg_(std::move(cfg)), claims_(std::move(claims)),
-      rest_(marketRest_) {
+    : EchoTrader(std::move(broker), std::move(marketRest), cfg, cfg.echo, echoBook(), std::move(claims)) {}
+
+EchoTrader::EchoTrader(std::shared_ptr<Broker> broker, std::string marketRest, Config cfg, EchoSettings settings, BookStrategy book,
+                       std::shared_ptr<SymbolClaims> claims)
+    : broker_(std::move(broker)), marketRest_(std::move(marketRest)), cfg_(std::move(cfg)), book_(std::move(book)),
+      claims_(std::move(claims)), rest_(marketRest_) {
     st_.env = broker_->env();
-    st_.settings = cfg_.echo;
+    st_.settings = settings;
     notify_ = std::make_unique<Notifier>(cfg_.telegramToken, cfg_.alerts.telegramChatId);
 }
 
 EchoTrader::~EchoTrader() { stop(); }
 
-std::string EchoTrader::statePath(TradeEnv env) {
+std::string EchoTrader::statePath(TradeEnv env, const std::string& file) {
     std::string name = env == TradeEnv::Live ? "live" : env == TradeEnv::Testnet ? "testnet" : env == TradeEnv::Demo ? "demo" : "paper";
-    return dataDir() + "/echo_state_" + name + ".json";
+    return dataDir() + "/" + file + "_state_" + name + ".json";
 }
 
-std::set<std::string> EchoTrader::savedOpenSymbols(TradeEnv env) {
+std::set<std::string> EchoTrader::savedOpenSymbols(TradeEnv env, const std::string& file) {
     std::set<std::string> out;
-    auto text = readFile(statePath(env));
+    auto text = readFile(statePath(env, file));
     if (!text) return out;
     try {
         json j = json::parse(*text);
@@ -199,7 +237,7 @@ void EchoTrader::start() {
             loop();
         } catch (const std::exception& e) {
             log(std::string("stopped by an error: ") + e.what());
-            alert(1, std::string("Echo trader stopped by an error: ") + e.what());
+            alert(1, book_.name + " stopped by an error: " + e.what());
         }
         running_ = false;
         setPhase("stopped");
@@ -246,9 +284,9 @@ void EchoTrader::log(const std::string& text) {
         st_.log.push_back(line);
         while (st_.log.size() > 400) st_.log.pop_front();
     }
-    logTrade("[echo] " + text);
+    logTrade("[" + book_.file + "] " + text);
     appendLine(dataDir() + "/journal.jsonl",
-               json({{"stage", "echo-trader"}, {"time", fmtTime(nowSeconds(), false, true)}, {"env", envLabel(st_.env)}, {"event", text}})
+               json({{"stage", book_.file + "-trader"}, {"time", fmtTime(nowSeconds(), false, true)}, {"env", envLabel(st_.env)}, {"event", text}})
                    .dump());
     if (sink_) sink_(line);
 }
@@ -322,7 +360,7 @@ void EchoTrader::moveLockedOut(const EchoSettings& set) {
     }
     saveState();  // at once: a restart must never move the same money twice
     log("moved the " + usd(pending) + " it set aside to the Funding wallet (moved so far " + usd(status().lockedOut) + ")");
-    alert(0, "Echo trader moved " + usd(pending) + " of profit to the Funding wallet");
+    alert(0, book_.name + " moved " + usd(pending) + " of profit to the Funding wallet");
 }
 
 double EchoTrader::nextRebalanceAt() const {
@@ -438,7 +476,7 @@ void EchoTrader::syncHoldings() {
                 // difference counts as sold at the mark, so its money stays right.
                 const double px = h.mark > 0 ? h.mark : h.entry;
                 st_.cash += (h.qty - actual) * px;
-                notes.push_back(h.symbol + ": the position changed outside the Echo trader (" + fmt(h.qty, 8) + " -> " + fmt(actual, 8) +
+                notes.push_back(h.symbol + ": the position changed outside the " + book_.name + " (" + fmt(h.qty, 8) + " -> " + fmt(actual, 8) +
                                 "); its money counts the change at " + fmt(px, decimalsOf(h.ins.tickSizeStr)));
                 h.qty = actual;
                 dirty_ = true;
@@ -465,14 +503,17 @@ void EchoTrader::publishClaims() {
         for (const auto& [sym, h] : holdings_)
             if (h.qty != 0) mine.insert(sym);
     }
-    claims_->set(TraderRole::Echo, std::move(mine));
+    claims_->set(book_.role, std::move(mine));
 }
 
 bool EchoTrader::rebalance() {
-    const int minBars = echoParams(st_.settings).minHistory;
-    setPhase("downloading the markets' daily bars");
-    EchoMarketData d = echoDownload(rest_, minBars, &stop_, [this](int done, int total) {
-        setPhase("downloading daily bars: " + std::to_string(done) + " of " + std::to_string(total) + " markets");
+    const EchoSettings set = [&] {
+        std::lock_guard lock(mu_);
+        return st_.settings;
+    }();
+    setPhase("downloading the markets' " + book_.data);
+    EchoMarketData d = book_.download(rest_, set, &stop_, [this](int done, int total) {
+        setPhase("downloading " + book_.data + ": " + std::to_string(done) + " of " + std::to_string(total) + " markets");
     });
     if (stop_) return false;
     if (!d.error.empty()) {
@@ -481,7 +522,7 @@ bool EchoTrader::rebalance() {
     }
     const int total = static_cast<int>(d.symbols.size());
     if (total > 0 && d.failed * 10 > total) {
-        log("rebalance put off: the bars of " + std::to_string(d.failed) + " of " + std::to_string(total) +
+        log("rebalance put off: the " + book_.data + " of " + std::to_string(d.failed) + " of " + std::to_string(total) +
             " markets could not be downloaded; trying again in 5 min");
         return false;
     }
@@ -499,7 +540,6 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
         std::lock_guard lock(mu_);
         return st_.settings;
     }();
-    const echo::Params prm = echoParams(set);
     Account acct = broker_->account();
     double money = 0;
     std::string lockNote;
@@ -525,11 +565,8 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
         return true;
     }
 
-    // Coins left out on every day: too coarse for its money, held by another trader, or
-    // with a position it did not open.
+    // Coins it must not hold: held by another trader, or with a position it did not open.
     std::set<std::string> skip;
-    std::map<std::string, std::string> baseOf;
-    for (const auto& [base, sym] : d.symbols) baseOf[sym] = base;
     std::set<std::string> mine;
     {
         std::lock_guard lock(mu_);
@@ -538,19 +575,9 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
     std::set<std::string> foreign;
     for (const auto& p : broker_->positions())
         if (!mine.count(p.symbol) && p.size != 0) foreign.insert(p.symbol);
-    for (const auto& [base, bars] : d.bars) {
-        auto sit = d.symbols.find(base);
-        if (sit == d.symbols.end()) continue;
-        const std::string& sym = sit->second;
-        const Instrument& ins = d.instruments.at(sym);
-        const double px = lastClose(bars);
-        if (px > 0 && echo::minTradeUsdt(ins, px) > set.maxLotPct * sized) skip.insert(base);
-        if (!mine.count(sym) && (foreign.count(sym) || (claims_ && claims_->heldByOther(TraderRole::Echo, sym)))) skip.insert(base);
-    }
-    const echo::Panel panel = echo::makePanel(d.bars);
-    std::map<std::string, std::string> symbols;
-    for (const auto& c : panel.coins) symbols[c] = d.symbols.at(c);
-    echo::Targets t = echo::computeTargets(panel, symbols, prm, skip, 1.0);
+    for (const auto& [base, sym] : d.symbols)
+        if (!mine.count(sym) && (foreign.count(sym) || (claims_ && claims_->heldByOther(book_.role, sym)))) skip.insert(base);
+    echo::Targets t = book_.targets(d, set, skip, sized);
     if (!t.error.empty()) {
         log("rebalance put off: " + t.error + "; trying again in 5 min");
         return false;
@@ -593,7 +620,7 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
         req.qty = o.qty;
         req.reduceOnly = o.reduceOnly;
         req.leverage = std::clamp(set.leverage, 1, std::max(1, static_cast<int>(ins.maxLeverage)));
-        req.tag = "echo";
+        req.tag = book_.file;
         ActionResult r = broker_->placeOrder(req, ins);
         const std::string qtyText = formatStepFloor(o.qty, ins.qtyStep, decimalsOf(ins.qtyStepStr));
         lines.push_back(std::string(o.buy ? "buy " : "sell ") + qtyText + " " + o.symbol + " (" + o.reason + ", ~" + fmt(o.notional, 2) +
@@ -667,11 +694,10 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
         text += "; set aside " + usd(done.locked) + (!lockNote.empty() ? " (+" + fmt(done.lastLocked, 2) + " today)" : std::string()) +
                 ", never traded again";
     if (!t.skipped.empty())
-        text += "; left out " + std::to_string(t.skipped.size()) + " coins (smallest order over " + fmt(set.maxLotPct * 100, 0) +
-                "% of its money, or held elsewhere)";
+        text += "; left out " + std::to_string(t.skipped.size()) + " coins (" + book_.skipped(set) + ")";
     log(text);
     for (const auto& l : lines) log("  " + l);
-    alert(failed ? 1 : 2, "Echo trader " + text);
+    alert(failed ? 1 : 2, book_.name + " " + text);
     return true;
 }
 
@@ -728,7 +754,7 @@ void EchoTrader::closeEverything() {
                                     : "closed its positions. Its money " + usd(v) + " (" + signedPct((v / st_.settings.budget - 1) * 100) +
                                           " on its budget)";
     log(text);
-    alert(failed ? 1 : 0, "Echo trader " + text);
+    alert(failed ? 1 : 0, book_.name + " " + text);
     std::lock_guard lock(mu_);
     st_.closing = false;
 }
@@ -765,7 +791,7 @@ void EchoTrader::saveState() {
              {"log", lines}};
         dirty_ = false;
     }
-    writeFile(statePath(st_.env), j.dump(1));
+    writeFile(statePath(st_.env, book_.file), j.dump(1));
     lastSave_ = monoSeconds();
 }
 
@@ -820,8 +846,8 @@ void parseState(const json& j, EchoStatus& st, std::map<std::string, EchoHolding
 
 }  // namespace
 
-std::optional<EchoStatus> EchoTrader::savedStatus(TradeEnv env, const EchoSettings& settings) {
-    auto text = readFile(statePath(env));
+std::optional<EchoStatus> EchoTrader::savedStatus(TradeEnv env, const EchoSettings& settings, const std::string& file) {
+    auto text = readFile(statePath(env, file));
     if (!text) return std::nullopt;
     EchoStatus st;
     st.env = env;
@@ -845,7 +871,7 @@ std::optional<EchoStatus> EchoTrader::savedStatus(TradeEnv env, const EchoSettin
 }
 
 void EchoTrader::loadState() {
-    auto text = readFile(statePath(st_.env));
+    auto text = readFile(statePath(st_.env, book_.file));
     std::lock_guard lock(mu_);
     const double budget = st_.settings.budget;
     savedBudget_ = budget;
@@ -865,7 +891,7 @@ void EchoTrader::loadState() {
             st_.log.push_back(fmtTime(nowSeconds(), true, true) + "  budget changed from " + usd(was) + " to " + usd(budget) +
                               " while it was off; its money moves by the change");
     } catch (const std::exception& e) {
-        logWarn(std::string("echo state unreadable, starting fresh: ") + e.what());
+        logWarn(book_.file + " state unreadable, starting fresh: " + e.what());
         st_.cash = budget;
         st_.highValue = budget;
         st_.lockMark = budget;
@@ -881,9 +907,7 @@ void EchoTrader::loop() {
     {
         const auto s = status();
         log(std::string("started on ") + envLabel(st_.env) + ": budget " + usd(s.settings.budget) + ", its money " + usd(s.value) + ", " +
-            std::to_string(s.holdings.size()) + " positions; echobot 2.0 defaults (" + fmt(s.settings.targetVol * 100, 0) +
-            "% target volatility, " + std::to_string(s.settings.topN) + " coins, rebalanced daily at 00:" +
-            (s.settings.rebalanceMinute < 10 ? "0" : "") + std::to_string(s.settings.rebalanceMinute) + " UTC)" +
+            std::to_string(s.holdings.size()) + " positions; " + book_.about(s.settings) + ", rebalanced daily at " + utcMinute(s.settings.rebalanceMinute) + " UTC)" +
             (s.settings.lockShare > 0 ? "; profit lock " + (s.settings.lockShare >= 1 ? std::string("all") : fmt(s.settings.lockShare * 100, 0) + "%") +
                                             " above " + usd(s.lockMark > 0 ? s.lockMark : s.settings.budget) + ", set aside so far " + usd(s.locked)
                                       : std::string()));
@@ -923,7 +947,7 @@ EchoPreview::~EchoPreview() {
     if (th_.joinable()) th_.join();
 }
 
-void EchoPreview::start(std::string marketRest, EchoSettings settings, double money) {
+void EchoPreview::start(std::string marketRest, EchoSettings settings, double money, BookStrategy book) {
     if (busy_) return;
     if (th_.joinable()) th_.join();
     busy_ = true;
@@ -933,31 +957,18 @@ void EchoPreview::start(std::string marketRest, EchoSettings settings, double mo
         std::lock_guard lock(mu_);
         status_ = "loading the markets...";
     }
-    th_ = std::thread([this, marketRest = std::move(marketRest), settings, money] {
+    th_ = std::thread([this, marketRest = std::move(marketRest), settings, money, book = std::move(book)] {
         bybit::Rest rest(marketRest);
-        const echo::Params prm = echoParams(settings);
-        EchoMarketData d = echoDownload(rest, prm.minHistory, &cancel_, [this](int done, int total) {
+        EchoMarketData d = book.download(rest, settings, &cancel_, [this, &book](int done, int total) {
             progress_ = total > 0 ? static_cast<float>(done) / static_cast<float>(total) : 0.f;
             std::lock_guard lock(mu_);
-            status_ = "downloaded " + std::to_string(done) + " of " + std::to_string(total) + " markets' daily bars";
+            status_ = "downloaded " + std::to_string(done) + " of " + std::to_string(total) + " markets' " + book.data;
         });
         Result r;
         r.money = money;
         r.prices = d.prices;
-        if (d.error.empty()) {
-            std::set<std::string> skip;
-            for (const auto& [base, bars] : d.bars) {
-                const double px = lastClose(bars);
-                const auto& ins = d.instruments.at(d.symbols.at(base));
-                if (px > 0 && echo::minTradeUsdt(ins, px) > settings.maxLotPct * money) skip.insert(base);
-            }
-            const echo::Panel panel = echo::makePanel(d.bars);
-            std::map<std::string, std::string> symbols;
-            for (const auto& c : panel.coins) symbols[c] = d.symbols.at(c);
-            r.targets = echo::computeTargets(panel, symbols, prm, skip, 1.0);
-        } else {
-            r.targets.error = d.error;
-        }
+        if (d.error.empty()) r.targets = book.targets(d, settings, {}, money);
+        else r.targets.error = d.error;
         r.finishedAt = nowSeconds();
         {
             std::lock_guard lock(mu_);
