@@ -71,6 +71,14 @@ data class Order(val id: String, val symbol: String, val buy: Boolean, val limit
 data class Fill(val time: Double, val symbol: String, val buy: Boolean, val price: Double, val qty: Double,
                 val fee: Double, val pnl: Double, val note: String)
 
+/** A position one of the strategies removed in 0.21.0 left open. */
+data class OldPosition(val symbol: String, val usdt: Double, val upnl: Double, val stop: Boolean)
+
+/** A state or summary from a server older than 0.21.0 whose old strategies are on. */
+fun oldTrading(j: JSONObject): Boolean = j.optBoolean("keepRunning") || listOf("auto", "runner", "odds", "gainers", "echo").any { k ->
+    j.optJSONObject(k)?.let { it.optBoolean("running") || it.optBoolean("keepRunning") } == true
+}
+
 data class AppState(
     val ready: Boolean = false,
     val env: TradeEnv = TradeEnv.Paper,
@@ -98,45 +106,19 @@ data class AppState(
     val positions: List<Position> = emptyList(),
     val orders: List<Order> = emptyList(),
     val fills: List<Fill> = emptyList(),
-    val runnerRunning: Boolean = false,
-    val runnerStatus: String = "",
-    val runnerName: String = "",
-    val runnerSymbol: String = "",
-    val autoRunning: Boolean = false,
-    val autoPhase: String = "",
-    val autoPairs: Int = 0,
-    val autoPinned: Int = 0,
-    val keepRunning: Boolean = false,
-    val oddsRunning: Boolean = false,      // the Odds trader
-    val oddsKeepRunning: Boolean = false,
-    val oddsTaking: Boolean = false,       // taking new trades (else only managing open ones)
-    val oddsOpen: Int = 0,
-    val oddsPhase: String = "",
-    val gainersRunning: Boolean = false,   // the Gainers trader
-    val gainersKeepRunning: Boolean = false,
-    val gainersTaking: Boolean = false,
-    val gainersOpen: Int = 0,
-    val echoRunning: Boolean = false,      // the Echo trader
-    val echoKeepRunning: Boolean = false,
-    val echoOpen: Int = 0,
-    val echoValue: Double = 0.0,
-    val echoBudget: Double = 0.0,
+    val strategyRunning: Boolean = false,
+    val strategyKeepRunning: Boolean = false,
+    val strategyOpen: Int = 0,
+    val strategyValue: Double = 0.0,
+    val oldTrading: Boolean = false,       // a VPS server older than 0.21.0 still trades the removed strategies
+    val oldPositions: List<OldPosition> = emptyList(),
     val aiEnabled: Boolean = true,         // off: no AI anywhere
     val resumed: Boolean = false,
-    val aiTradeBusy: Boolean = false,
-    val autoEquity: Double = 0.0,
     val aiBusy: Boolean = false,
     val aiElapsed: Double = 0.0,
     val aiName: String = "Claude",
     val aiCount: Int = 0,
     val aiHasKey: Boolean = false,
-    val labBusy: Boolean = false,
-    val labProgress: Float = 0f,
-    val labStatus: String = "",
-    val labBars: String = "candles",
-    val scanBusy: Boolean = false,
-    val scanProgress: Float = 0f,
-    val scanStatus: String = "",
     val keyTest: String = "",
     val aiTest: String = "",
     val alertTest: String = "",
@@ -149,6 +131,7 @@ data class AppState(
     val keysTestnet: Boolean = false,
     val keysLive: Boolean = false,
 ) {
+    val trading get() = strategyRunning || strategyKeepRunning || oldTrading
     val positionHere get() = positions.firstOrNull { it.symbol == symbol }
     fun hasKeys(e: TradeEnv) = when (e) {
         TradeEnv.Paper -> true
@@ -160,14 +143,8 @@ data class AppState(
     companion object {
         fun parse(j: JSONObject): AppState {
             val a = j.optJSONObject("account") ?: JSONObject()
-            val runner = j.optJSONObject("runner") ?: JSONObject()
-            val auto = j.optJSONObject("auto") ?: JSONObject()
-            val odds = j.optJSONObject("odds") ?: JSONObject()
-            val gainers = j.optJSONObject("gainers") ?: JSONObject()
-            val echo = j.optJSONObject("echo") ?: JSONObject()
+            val strategy = j.optJSONObject("strategy") ?: JSONObject()
             val ai = j.optJSONObject("ai") ?: JSONObject()
-            val lab = j.optJSONObject("lab") ?: JSONObject()
-            val scan = j.optJSONObject("scan") ?: JSONObject()
             val keys = j.optJSONObject("keys") ?: JSONObject()
             return AppState(
                 ready = true,
@@ -212,45 +189,21 @@ data class AppState(
                     Fill(it.optDouble("time", 0.0), it.optString("symbol"), it.optBoolean("buy"), it.optDouble("price", 0.0),
                         it.optDouble("qty", 0.0), it.optDouble("fee", 0.0), it.optDouble("pnl", 0.0), it.optString("note"))
                 },
-                runnerRunning = runner.optBoolean("running"),
-                runnerStatus = runner.optString("status"),
-                runnerName = runner.optString("name"),
-                runnerSymbol = runner.optString("symbol"),
-                autoRunning = auto.optBoolean("running"),
-                autoPhase = auto.optString("phase"),
-                autoPairs = auto.optInt("pairs"),
-                autoPinned = auto.optInt("pinned"),
-                keepRunning = j.optBoolean("keepRunning"),
-                oddsRunning = odds.optBoolean("running"),
-                oddsKeepRunning = odds.optBoolean("keepRunning"),
-                oddsTaking = odds.optBoolean("taking"),
-                oddsOpen = odds.optInt("open"),
-                oddsPhase = odds.optString("phase"),
-                gainersRunning = gainers.optBoolean("running"),
-                gainersKeepRunning = gainers.optBoolean("keepRunning"),
-                gainersTaking = gainers.optBoolean("taking"),
-                gainersOpen = gainers.optInt("open"),
-                echoRunning = echo.optBoolean("running"),
-                echoKeepRunning = echo.optBoolean("keepRunning"),
-                echoOpen = echo.optInt("open"),
-                echoValue = echo.optDouble("value", 0.0),
-                echoBudget = echo.optDouble("budget", 0.0),
+                strategyRunning = strategy.optBoolean("running"),
+                strategyKeepRunning = strategy.optBoolean("keepRunning"),
+                strategyOpen = strategy.optInt("open"),
+                strategyValue = strategy.optDouble("value", 0.0),
+                oldTrading = oldTrading(j),
+                oldPositions = j.optJSONArray("oldPositions").objects().map {
+                    OldPosition(it.optString("symbol"), it.optDouble("usdt", 0.0), it.optDouble("upnl", 0.0), it.optBoolean("stop"))
+                },
                 aiEnabled = j.optBoolean("aiEnabled", true),
                 resumed = j.optBoolean("resumed"),
-                aiTradeBusy = j.optBoolean("aiTradeBusy"),
-                autoEquity = auto.optDouble("equity", 0.0),
                 aiBusy = ai.optBoolean("busy"),
                 aiElapsed = ai.optDouble("elapsed", 0.0),
                 aiName = ai.optString("name", "AI"),
                 aiCount = ai.optInt("count"),
                 aiHasKey = ai.optBoolean("hasKey"),
-                labBusy = lab.optBoolean("busy"),
-                labProgress = lab.optDouble("progress", 0.0).toFloat(),
-                labStatus = lab.optString("status"),
-                labBars = lab.optString("bars", "candles"),
-                scanBusy = scan.optBoolean("busy"),
-                scanProgress = scan.optDouble("progress", 0.0).toFloat(),
-                scanStatus = scan.optString("status"),
                 keyTest = j.optString("keyTest"),
                 aiTest = j.optString("aiTest"),
                 alertTest = j.optString("alertTest"),
@@ -639,7 +592,7 @@ class ForecastData(
     }
 }
 
-/** Who trades the chart's market and with what: "Auto Trader", "Your strategy" or "Odds trader". */
+/** Who holds the chart's market: the strategy, and what it aims for there. */
 data class TradeChartInfo(val role: String, val name: String, val bars: String, val summary: String, val verdict: String)
 
 class ChartFrame(
@@ -672,7 +625,7 @@ class ChartFrame(
     val compass: CompassData? = null,
     val odds: OddsData? = null,
     val forecast: ForecastData? = null,
-    /** The strategy of the trade opened from the Trade tab, drawn on this chart (null: none). */
+    /** The strategy, when this chart was opened from one of its positions (null: none). */
     val strategy: TradeChartInfo? = null,
     /** Overlay drawings (chart patterns, Elliott counts); empty from engines before 0.18.0, no wave numbers before 0.19.0. */
     val paths: List<IndPaths> = emptyList(),

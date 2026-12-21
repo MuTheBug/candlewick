@@ -66,10 +66,8 @@ fun SettingsScreen(state: AppState, onClose: () -> Unit) {
     val settings by Repo.settings.collectAsState()
     val s = settings ?: JSONObject()
     val ai = s.optJSONObject("ai") ?: JSONObject()
-    val limits = s.optJSONObject("limits") ?: JSONObject()
     val alerts = s.optJSONObject("alerts") ?: JSONObject()
     fun setAi(vararg kv: Pair<String, Any>) = Repo.send("setSettings", "ai" to kv.toMap(), reloadSettings = true)
-    fun setLimit(k: String, v: Any) = Repo.send("setSettings", "limits" to mapOf(k to v), reloadSettings = true)
 
     var keyEnv by remember { mutableStateOf(TradeEnv.Demo) }
     var apiKey by remember { mutableStateOf("") }
@@ -137,12 +135,11 @@ fun SettingsScreen(state: AppState, onClose: () -> Unit) {
             item {
                 Panel {
                     Text("AI", style = MaterialTheme.typography.titleMedium)
-                    Text("Reads the chart for Ask, designs strategies in the Lab and reviews the Auto Trader's scans.",
+                    Text("Answers questions about the chart. It never trades.",
                         color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
                     val aiOn = s.optBoolean("aiEnabled", true)
                     SwitchRow("Use AI", aiOn, { Repo.send("setSettings", "aiEnabled" to it, reloadSettings = true) },
-                        subtitle = if (aiOn) "Ask AI, AI ideas in the Lab and the Auto Trader's AI modes"
-                            else "OFF: no AI anywhere. The Auto Trader trades by its rules; the Odds trader never uses AI.")
+                        subtitle = if (aiOn) "Ask AI on the chart" else "Off: no AI anywhere")
                     if (aiOn) {
                     SectionTitle("Provider")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -191,36 +188,10 @@ fun SettingsScreen(state: AppState, onClose: () -> Unit) {
                     }
                 }
             }
-            // ---- risk limits
+            // ---- orders
             item {
                 Panel {
-                    Text("Risk limits", style = MaterialTheme.typography.titleMedium)
-                    Text("Every order from a Strategy Lab strategy or the AI goes through these.", color = Palette.Dim,
-                        style = MaterialTheme.typography.bodySmall)
-                    val riskPct = limits.optDouble("maxRiskPerTradePct", 1.0)
-                    if (com.candlewick.app.ui.auto.riskSetupOn(s)) {
-                        com.candlewick.app.ui.auto.RiskSetByNote(com.candlewick.app.ui.auto.riskSetupMode(s), "Position, leverage, loss and trade limits")
-                        val pct = com.candlewick.app.ui.components.pctStep(riskPct)
-                        com.candlewick.app.ui.auto.LockedRow("Max position", "${limits.optDouble("maxPositionUsdt", 500.0).toInt()} $")
-                        com.candlewick.app.ui.auto.LockedRow("Max leverage", "${limits.optInt("maxLeverage", 3)}x")
-                        com.candlewick.app.ui.auto.LockedRow("Max loss per trade", pct)
-                        com.candlewick.app.ui.auto.LockedRow("Trades per day", limits.optInt("maxTradesPerDay", 6).toString())
-                        com.candlewick.app.ui.auto.LockedRow("Daily loss limit",
-                            com.candlewick.app.ui.components.pctStep(limits.optDouble("maxDailyLossPct", 3.0)))
-                    } else {
-                    Stepper("Max position", (limits.optDouble("maxPositionUsdt", 500.0) / 50).toInt(), 1..400,
-                        { setLimit("maxPositionUsdt", it * 50.0) }, format = { "${it * 50} $" })
-                    Stepper("Max leverage", limits.optInt("maxLeverage", 3), 1..100, { setLimit("maxLeverage", it) }, format = { "${it}x" })
-                    com.candlewick.app.ui.components.PctStepper("Max loss per trade", riskPct, com.candlewick.app.ui.components.RISK_STEPS,
-                        { setLimit("maxRiskPerTradePct", it) }, subtitle = "% of equity")
-                    if (riskPct > 5) com.candlewick.app.ui.components.RiskWarning(riskPct)
-                    Stepper("Trades per day", limits.optInt("maxTradesPerDay", 6), 1..200, { setLimit("maxTradesPerDay", it) })
-                    com.candlewick.app.ui.components.PctStepper("Daily loss limit", limits.optDouble("maxDailyLossPct", 3.0),
-                        com.candlewick.app.ui.components.CAP_STEPS, { setLimit("maxDailyLossPct", it) },
-                        subtitle = "The Auto Trader's caps switch turns this off for it")
-                    }
-                    SwitchRow("Stop-loss required", limits.optBoolean("requireStopLoss", true), { setLimit("requireStopLoss", it) })
-                    SwitchRow("Allow shorts", limits.optBoolean("allowShorts", true), { setLimit("allowShorts", it) })
+                    Text("Orders", style = MaterialTheme.typography.titleMedium)
                     SwitchRow("Confirm real-money orders", s.optBoolean("confirmReal", true),
                         { Repo.send("setSettings", "confirmReal" to it, reloadSettings = true) })
                 }
@@ -229,7 +200,7 @@ fun SettingsScreen(state: AppState, onClose: () -> Unit) {
             item {
                 Panel {
                     Text("Telegram alerts", style = MaterialTheme.typography.titleMedium)
-                    Text("Entries, exits, pauses and a daily summary from the Auto Trader. Make a bot with @BotFather and get your chat id from @userinfobot.",
+                    Text("Trades, problems and a daily summary from the strategy. Make a bot with @BotFather and get your chat id from @userinfobot.",
                         color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.height(10.dp))
                     Field(if (alerts.optBoolean("hasToken")) "Bot token (saved)" else "Bot token", tgToken, { tgToken = it }, secret = true)

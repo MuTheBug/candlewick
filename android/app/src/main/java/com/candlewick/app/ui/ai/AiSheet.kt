@@ -15,11 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Cancel
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.HelpOutline
-import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -44,11 +40,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.candlewick.app.core.AppState
 import com.candlewick.app.core.Repo
-import com.candlewick.app.core.fixed
-import com.candlewick.app.core.guessDecimals
 import com.candlewick.app.core.objects
-import com.candlewick.app.core.price
-import com.candlewick.app.core.strings
 import com.candlewick.app.core.time
 import com.candlewick.app.ui.components.BigButton
 import com.candlewick.app.ui.components.Field
@@ -63,7 +55,7 @@ import org.json.JSONObject
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AiSheet(state: AppState, onOpenSettings: () -> Unit, onAutoTrade: (Int) -> Unit = {}, onClose: () -> Unit) {
+fun AiSheet(state: AppState, onOpenSettings: () -> Unit, onClose: () -> Unit) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var question by com.candlewick.app.core.rememberSaved("ai.question", "")
     var withAccount by com.candlewick.app.core.rememberSaved("ai.withAccount", true)
@@ -71,7 +63,8 @@ fun AiSheet(state: AppState, onOpenSettings: () -> Unit, onAutoTrade: (Int) -> U
     var error by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
         while (true) {
-            list = Repo.call("analyses").optJSONArray("analyses").objects()
+            // An older VPS server may still send strategy ideas: the app only shows answers now.
+            list = Repo.call("analyses").optJSONArray("analyses").objects().filterNot { it.optBoolean("isStrategy") }
             delay(if (state.aiBusy) 1000 else 2500)
         }
     }
@@ -107,30 +100,25 @@ fun AiSheet(state: AppState, onOpenSettings: () -> Unit, onAutoTrade: (Int) -> U
                         GhostButton("Cancel", { Repo.send("aiCancel") })
                     }
                 } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        BigButton("Analyze", {
-                            Repo.send("aiAsk", "question" to question, "includeAccount" to withAccount, "strategy" to false) { error = it.optString("error") }
-                        }, Modifier.weight(1f), color = Palette.Violet, enabled = state.aiHasKey)
-                        BigButton("Suggest strategy", {
-                            Repo.send("aiAsk", "question" to question, "includeAccount" to withAccount, "strategy" to true) { error = it.optString("error") }
-                        }, Modifier.weight(1.3f), color = Palette.Accent, enabled = state.aiHasKey)
-                    }
+                    BigButton("Ask", {
+                        Repo.send("aiAsk", "question" to question, "includeAccount" to withAccount) { error = it.optString("error") }
+                    }, Modifier.fillMaxWidth(), color = Palette.Violet, enabled = state.aiHasKey)
                 }
                 if (error.isNotEmpty()) Text(error, color = Palette.Warn, style = MaterialTheme.typography.bodySmall)
             }
             if (list.isNotEmpty()) item { SectionTitle("Answers") }
-            items(list, key = { "a" + it.optInt("index") + it.optDouble("time") }) { a -> AnswerCard(a, onAutoTrade) }
+            items(list, key = { "a" + it.optInt("index") + it.optDouble("time") }) { a -> AnswerCard(a) }
             item { Spacer(Modifier.height(24.dp)) }
         }
     }
 }
 
 @Composable
-private fun AnswerCard(a: JSONObject, onAutoTrade: (Int) -> Unit) {
+private fun AnswerCard(a: JSONObject) {
     val idx = a.optInt("index")
     Panel(padding = 14.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Pill(if (a.optBoolean("isStrategy")) "Strategy" else "Analysis", if (a.optBoolean("isStrategy")) Palette.Accent else Palette.Violet)
+            Pill("Analysis", Palette.Violet)
             Spacer(Modifier.width(8.dp))
             Text("${a.optString("symbol")} ${a.optString("tf")} · ${a.optDouble("time").time()}", color = Palette.Dim,
                 style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
@@ -143,62 +131,9 @@ private fun AnswerCard(a: JSONObject, onAutoTrade: (Int) -> Unit) {
         Spacer(Modifier.height(6.dp))
         when {
             a.optString("error").isNotEmpty() -> Text(a.optString("error"), color = Palette.Down)
-            a.has("strategy") -> StrategyView(a.getJSONObject("strategy"), idx, a.optBoolean("shown")) { onAutoTrade(idx) }
             else -> Markdown(a.optString("text"))
         }
     }
-}
-
-@Composable
-private fun StrategyView(s: JSONObject, idx: Int, shown: Boolean, onAutoTrade: () -> Unit) {
-    Text(s.optString("name"), style = MaterialTheme.typography.titleMedium)
-    Text(s.optString("summary"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 4.dp))
-    if (s.optString("marketRead").isNotEmpty()) Text(s.optString("marketRead"), color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
-    SectionTitle("Rules")
-    for ((i, r) in s.optJSONArray("rules").strings().withIndex()) Text("${i + 1}. $r", style = MaterialTheme.typography.bodyMedium,
-        modifier = Modifier.padding(vertical = 2.dp))
-    val setup = s.optJSONObject("setup")
-    if (setup != null && setup.optString("bias") !in listOf("", "none")) {
-        SectionTitle("Setup now")
-        val pd = guessDecimals(setup.optDouble("entry"))
-        Text("${setup.optString("bias").uppercase()} · ${setup.optString("trigger")}", style = MaterialTheme.typography.bodyMedium)
-        Text("Entry ${setup.optDouble("entry").price(pd)} · Stop ${setup.optDouble("sl").price(pd)} · Target ${setup.optDouble("tp").price(pd)}",
-            color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
-    }
-    val ex = s.optJSONArray("examples").objects()
-    if (ex.isNotEmpty()) {
-        SectionTitle("Past examples, checked on real candles: ${s.optInt("wins")} won, ${s.optInt("losses")} lost")
-        for ((i, e) in ex.withIndex()) {
-            val r = e.optInt("result")
-            Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.Top) {
-                Icon(when { r > 0 -> Icons.Rounded.CheckCircle; r < 0 -> Icons.Rounded.Cancel; else -> Icons.Rounded.HelpOutline }, null,
-                    tint = when { r > 0 -> Palette.Up; r < 0 -> Palette.Down; else -> Palette.Dim }, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Column {
-                    Text("#${i + 1} ${if (e.optBoolean("long")) "Long" else "Short"} ${e.optDouble("entryTime").time()} · ${e.optDouble("r").fixed(1)}R",
-                        style = MaterialTheme.typography.bodyMedium)
-                    Text(e.optString("check"), color = if (e.optBoolean("matches", true)) Palette.Dim else Palette.Warn,
-                        style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        }
-    }
-    val risks = s.optJSONArray("risks").strings()
-    if (risks.isNotEmpty()) {
-        SectionTitle("Risks")
-        for (r in risks) Text("• $r", color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
-    }
-    Spacer(Modifier.height(10.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        GhostButton(if (shown) "Hide from chart" else "Show on chart", { Repo.send("aiShow", "index" to if (shown) -1 else idx) }, Modifier.weight(1f))
-        if (s.optJSONArray("indicators")?.length() ?: 0 > 0) GhostButton("Add its indicators", { Repo.send("aiAddIndicators", "index" to idx, reloadSettings = true) },
-            Modifier.weight(1f))
-    }
-    Spacer(Modifier.height(8.dp))
-    BigButton("Auto-trade this strategy", onAutoTrade, Modifier.fillMaxWidth(), color = Palette.Up,
-        icon = androidx.compose.material.icons.Icons.Rounded.SmartToy)
-    Text("Turns it into rules, backtests them with the Lab's checks, then trades them in the background until you stop it.",
-        color = Palette.Faint, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
 }
 
 /** Headings, bullets and **bold** from the AI's markdown. */

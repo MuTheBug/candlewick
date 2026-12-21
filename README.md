@@ -703,24 +703,17 @@ execution result is written to `journal.jsonl`.
 
 The `android/` folder holds Candlewick for Android: charts (all sixteen chart types, including
 the Forecast, Odds, Compass and Tide charts, pulse candles, the Proof chart and equal-volume candles, in full
-screen and landscape if you like), Paper / Demo / Testnet / Live trading, the Strategy Lab and
-the Auto Trader, the Odds trader (many markets' Odds calls traded automatically, a set number
-at once, in a tab of its own), the Gainers trader (buys the coins the Gainers radar finds likely
-to rise 10% in a day, in a tab of its own) and the Echo trader (echobot's daily trend book on a
-budget of its own, 200 USDT by default, in a tab of its own) running in the background, the risk setup's four modes, a tap on a
-position to open its chart with its strategy, built on the same C++ engine as this app
-with a Kotlin + Jetpack Compose interface. It opens where you left off, also after the phone
-restarts: the tab, the sheet or ticket that was open, how far each screen was scrolled, your forms,
-each chart's position, the Lab's results and a Lab run that was interrupted. Claude is used through the Anthropic API with your key, since the Claude Code CLI
-does not run on phones. A strategy the AI suggests can be auto-traded: it is turned into rules,
-backtested with the Lab's checks, then pinned in the Auto Trader, which keeps trading in the
-background (also after a restart) until you stop it. Or everything runs on your own VPS, with the
-phone as its screen (below). Build and install steps are in [android/README.md](android/README.md).
+screen and landscape if you like), Paper / Demo / Testnet / Live trading, and one automatic strategy: a daily
+long/short book over Bybit's USDT perpetuals on a budget you set (the research is in [strategy/](strategy/README.md)).
+The desktop app's own strategies, Lab and Auto Trader are not in it. It keeps trading in the background, also after
+a restart, until you stop it, and opens where you left off. Claude answers questions about the chart through the
+Anthropic API with your key. Or everything runs on your own VPS, with the phone as its screen (below). Build and
+install steps are in [android/README.md](android/README.md).
 
 ## Run it on your VPS
 
-`candlewick-server` runs the same engine on your own Linux server, all the time: market data, the Auto Trader,
-the Lab and the AI. The Android app becomes its screen and remote control. Closing the app or losing signal then
+`candlewick-server` runs the Android app's engine on your own Linux server, all the time: market data, the strategy
+and the AI. The Android app becomes its screen and remote control. Closing the app or losing signal then
 interrupts nothing. The connection is built for slow mobile internet: the chart travels as small changes
 (about 300 bytes for a price tick, instead of 112 KB for the whole chart). The app keeps a light connection
 that shows the server's trades and alerts as notifications.

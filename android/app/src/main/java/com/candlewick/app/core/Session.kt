@@ -17,8 +17,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * What you were doing, kept across app restarts: the tab and sub-tabs, the sheet that was open, what
- * you typed in forms, the order ticket's choices and where each chart was scrolled and zoomed. The
- * engine keeps the rest (the Lab's results, the last scan, the AI strategy's backtest).
+ * you typed in forms, the order ticket's choices and where each chart was scrolled and zoomed.
  */
 object Session {
     private var prefs: SharedPreferences? = null
@@ -98,13 +97,6 @@ class MappedState<A, B>(private val inner: MutableState<A>, private val to: (A) 
 inline fun <reified E : Enum<E>> rememberSavedEnum(key: String, def: E): MutableState<E> {
     val raw = rememberSaved(key, def.name)
     return remember(raw) { MappedState(raw, { n -> enumValues<E>().firstOrNull { it.name == n } ?: def }, { it.name }) }
-}
-
-/** An optional index remembered across app restarts (-1 = none). */
-@Composable
-fun rememberSavedIndex(key: String): MutableState<Int?> {
-    val raw = rememberSaved(key, -1)
-    return remember(raw) { MappedState(raw, { if (it < 0) null else it }, { it ?: -1 }) }
 }
 
 /**

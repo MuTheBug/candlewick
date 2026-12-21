@@ -412,108 +412,49 @@ object RemoteLink {
     }
 }
 
-/** An Auto Trader alert: 0 a trade, 1 a problem, 2 the daily summary. */
+/** A trading alert: 0 a trade, 1 a problem, 2 the daily summary. */
 data class Alert(val seq: Long, val time: Double, val kind: Int, val text: String)
 
 /** The one-line status the server sends with its alerts (for the ongoing notification). */
 data class ServerSummary(
     val env: TradeEnv = TradeEnv.Paper,
-    val autoRunning: Boolean = false,
-    val autoPairs: Int = 0,
-    val autoPinned: Int = 0,
-    val runnerRunning: Boolean = false,
-    val runnerName: String = "",
-    val runnerSymbol: String = "",
+    val running: Boolean = false,
     val keepRunning: Boolean = false,
+    val open: Int = 0,
+    val value: Double = 0.0,
+    val oldTrading: Boolean = false,  // a server older than 0.21.0 trades the strategies removed since
     val equity: Double = 0.0,
     val positions: Int = 0,
     val marketError: String = "",
-    // The Odds trader (server 0.9.1 and later say so).
-    val oddsRunning: Boolean = false,
-    val oddsKeepRunning: Boolean = false,
-    val oddsOpen: Int = 0,
-    val oddsTaking: Boolean = true,
-    // The Gainers trader (server 0.12.0 and later).
-    val gainersRunning: Boolean = false,
-    val gainersKeepRunning: Boolean = false,
-    val gainersOpen: Int = 0,
-    val gainersTaking: Boolean = true,
-    // The Echo trader (server 0.14.0 and later).
-    val echoRunning: Boolean = false,
-    val echoKeepRunning: Boolean = false,
-    val echoOpen: Int = 0,
-    val echoValue: Double = 0.0,
-    // The risk setup (server 0.10.0 and later): on, and its mode's name.
-    val riskOn: Boolean = false,
-    val riskMode: String = "",
 ) {
-    val trading get() = autoRunning || runnerRunning || keepRunning || oddsRunning || oddsKeepRunning || gainersRunning || gainersKeepRunning ||
-        echoRunning || echoKeepRunning
+    val trading get() = running || keepRunning || oldTrading
 
     fun line(): String {
         val what = when {
-            autoRunning && autoPinned > 0 ->
-                "$autoPinned of your strategies" + (if (autoPairs > autoPinned) " + ${autoPairs - autoPinned} scanned pairs" else "") + " on ${env.short}"
-            autoRunning -> "Auto Trader on ${env.short} · $autoPairs pairs"
-            runnerRunning -> "$runnerName on $runnerSymbol (${env.short})"
-            keepRunning -> "Trading on ${env.short} (starting)"
-            oddsRunning -> "Odds trader on ${env.short} · $oddsOpen trade${if (oddsOpen == 1) "" else "s"} open" +
-                if (oddsTaking) "" else " · no new trades"
-            oddsKeepRunning -> "Odds trader on ${env.short} (starting)"
-            gainersRunning -> "Gainers trader on ${env.short} · $gainersOpen trade${if (gainersOpen == 1) "" else "s"} open" +
-                if (gainersTaking) "" else " · no new trades"
-            gainersKeepRunning -> "Gainers trader on ${env.short} (starting)"
-            echoRunning -> "Echo trader on ${env.short} · $echoOpen position${if (echoOpen == 1) "" else "s"}" +
-                if (echoValue > 0) " · its money ${echoValue.price(2)}" else ""
-            echoKeepRunning -> "Echo trader on ${env.short} (starting)"
+            running -> "Strategy on ${env.short} · $open position${if (open == 1) "" else "s"}" +
+                if (value > 0) " · its money ${value.price(2)}" else ""
+            keepRunning -> "Strategy on ${env.short} (starting)"
+            oldTrading -> "Old strategies on ${env.short}: update the server"
             else -> "Not trading"
         }
-        // The Odds and Gainers traders beside the Auto Trader, a strategy or each other.
-        val odds = if (oddsRunning && (autoRunning || runnerRunning)) " · Odds trader $oddsOpen open" else ""
-        val gainers = if (gainersRunning && (autoRunning || runnerRunning || keepRunning || oddsRunning || oddsKeepRunning))
-            " · Gainers trader $gainersOpen open" else ""
-        val echo = if (echoRunning && (autoRunning || runnerRunning || keepRunning || oddsRunning || oddsKeepRunning || gainersRunning ||
-                gainersKeepRunning)) " · Echo trader $echoOpen open" else ""
-        return what + odds + gainers + echo + (if (trading && equity > 0) " · equity ${equity.price(2)}" else "") +
-            (if (positions > 0) " · $positions open" else "") +
-            (if (riskOn && riskMode.isNotEmpty()) " · risk: $riskMode" else "")
+        return what + (if (trading && equity > 0) " · equity ${equity.price(2)}" else "") +
+            (if (!running && positions > 0) " · $positions open" else "")
     }
 
     companion object {
         fun parse(s: JSONObject?): ServerSummary {
             if (s == null) return ServerSummary()
-            val auto = s.optJSONObject("auto") ?: JSONObject()
-            val runner = s.optJSONObject("runner") ?: JSONObject()
-            val odds = s.optJSONObject("odds") ?: JSONObject()
-            val gainers = s.optJSONObject("gainers") ?: JSONObject()
-            val echo = s.optJSONObject("echo") ?: JSONObject()
-            val risk = s.optJSONObject("riskSetup") ?: JSONObject()
+            val st = s.optJSONObject("strategy") ?: JSONObject()
             return ServerSummary(
                 env = TradeEnv.of(s.optInt("env")),
-                autoRunning = auto.optBoolean("running"),
-                autoPairs = auto.optInt("pairs"),
-                autoPinned = auto.optInt("pinned"),
-                runnerRunning = runner.optBoolean("running"),
-                runnerName = runner.optString("name"),
-                runnerSymbol = runner.optString("symbol"),
-                keepRunning = s.optBoolean("keepRunning"),
+                running = st.optBoolean("running"),
+                keepRunning = st.optBoolean("keepRunning"),
+                open = st.optInt("open"),
+                value = st.optDouble("value", 0.0),
+                oldTrading = oldTrading(s),
                 equity = s.optDouble("equity", 0.0),
                 positions = s.optInt("positions"),
                 marketError = s.optString("marketError"),
-                oddsRunning = odds.optBoolean("running"),
-                oddsKeepRunning = odds.optBoolean("keepRunning"),
-                oddsOpen = odds.optInt("open"),
-                oddsTaking = odds.optBoolean("taking", true),
-                gainersRunning = gainers.optBoolean("running"),
-                gainersKeepRunning = gainers.optBoolean("keepRunning"),
-                gainersOpen = gainers.optInt("open"),
-                gainersTaking = gainers.optBoolean("taking", true),
-                echoRunning = echo.optBoolean("running"),
-                echoKeepRunning = echo.optBoolean("keepRunning"),
-                echoOpen = echo.optInt("open"),
-                echoValue = echo.optDouble("value", 0.0),
-                riskOn = risk.optBoolean("on"),
-                riskMode = risk.optString("mode"),
             )
         }
     }

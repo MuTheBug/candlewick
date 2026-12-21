@@ -1,6 +1,7 @@
-package com.candlewick.app.ui.auto
+package com.candlewick.app.ui.strategy
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -34,6 +35,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,13 +66,17 @@ import com.candlewick.app.ui.components.Pill
 import com.candlewick.app.ui.components.SectionTitle
 import com.candlewick.app.ui.components.Stat
 import com.candlewick.app.ui.components.SwitchRow
-import com.candlewick.app.ui.lab.EquityChart
 import com.candlewick.app.ui.theme.Palette
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 import kotlin.math.abs
 
-private val BUDGETS = listOf(100.0, 200.0, 500.0, 1000.0)
+private val BUDGETS = listOf(200.0, 500.0, 1000.0, 2000.0)
+
+/** A risk level: the yearly volatility it sizes to, and what the backtest made with it (2025 to November 2026). */
+private class Risk(val label: String, val vol: Double, val yearlyPct: Int, val dropPct: Int)
+
+private val RISKS = listOf(Risk("Low", 0.20, 46, 13), Risk("Medium", 0.30, 70, 19), Risk("Full", 0.40, 82, 26))
 
 /** "$200" for whole dollars, "$212.40" otherwise. */
 private fun usd(v: Double): String = (if (v < 0) "-$" else "$") + abs(v).let { if (abs(it - Math.round(it)) < 0.005 && it >= 100) it.price(0) else it.price(2) }
@@ -78,58 +85,53 @@ private fun usd(v: Double): String = (if (v < 0) "-$" else "$") + abs(v).let { i
 private fun signedUsd(v: Double): String = (if (v < 0) "-$" else "+$") + abs(v).price(2)
 
 /**
- * The Echo tab: the Echo trader, echobot's daily trend book on its own budget, beside the Auto,
- * Odds and Gainers traders. Once a day (00:05 UTC) it reads the daily closes of every USDT
- * perpetual, holds up to 8 of the strongest trends long or short, sized to 80% yearly volatility
- * with at most 3x its money in positions. Its money, positions, what the replay showed, a preview
- * of today's picks and its log.
+ * The Strategy tab: the app's one strategy on a budget of its own. Once a day it ranks Bybit's USDT perpetuals,
+ * holds the strong ones long and the weak ones short, and adds a trend part. Its money, risk level, positions, a
+ * preview of today's picks, what the backtest showed and its log.
  */
 @Composable
-fun EchoScreen(state: AppState, beforeTrading: (() -> Unit) -> Unit = { it() }, onOpenChart: (String) -> Unit = {}) {
+fun StrategyScreen(state: AppState, beforeTrading: (() -> Unit) -> Unit = { it() }, onOpenChart: (String) -> Unit = {}) {
     var e by remember { mutableStateOf<JSONObject?>(null) }
     val remoteStatus by com.candlewick.app.core.RemoteLink.status.collectAsState()
     val serverVersion = remoteStatus.version
-    val oldServer = Repo.remote && ServerVersion.older(serverVersion, ServerVersion.ECHO)
+    val oldServer = Repo.remote && ServerVersion.older(serverVersion, ServerVersion.STRATEGY)
     LaunchedEffect(oldServer) {
         while (!oldServer) {
-            val r = Repo.call("echoStatus")
+            val r = Repo.call("strategyStatus")
             if (!r.has("error")) e = r
             delay(1500)
         }
     }
-    val listState = rememberSavedListState("echo.scroll")
-    LazyColumn(Modifier.fillMaxSize().background(Palette.Bg).testTag("echoScreen"), state = listState,
+    val listState = rememberSavedListState("strategy.scroll")
+    LazyColumn(Modifier.fillMaxSize().background(Palette.Bg).testTag("strategyScreen"), state = listState,
         contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item(key = "eHeader") {
-            Text("Echo trader", style = MaterialTheme.typography.titleLarge)
-            Text("echobot's trend book on a budget of its own: up to 8 coins long or short, sized to 80% yearly volatility and " +
-                "rebalanced once a day at 00:05 UTC. Separate from the Auto, Odds and Gainers traders.",
+        item(key = "header") {
+            Text("Strategy", style = MaterialTheme.typography.titleLarge)
+            Text("Long the strongest coins, short the weakest, across Bybit's USDT perpetuals. Rebalanced once a day at 01:00 UTC.",
                 color = Palette.Dim, style = MaterialTheme.typography.bodyMedium)
         }
         if (oldServer) {
-            item(key = "eOld") {
-                Panel {
-                    Text("Your VPS runs $serverVersion; the Echo trader came with ${ServerVersion.ECHO}.",
-                        color = Palette.Warn, style = MaterialTheme.typography.bodySmall)
-                    com.candlewick.app.ui.settings.UpdateServer(serverVersion)
-                }
-            }
+            item(key = "oldServer") { OldServerPanel(state, serverVersion) }
             return@LazyColumn
         }
-        item(key = "eStatus") { EchoStatusPanel(e, state, beforeTrading) }
-        e?.let { cur -> item(key = "eLock") { EchoLockPanel(cur, state, serverVersion) } }
-        item(key = "eMeasured") { EchoMeasuredPanel(e?.optJSONObject("measured")) }
+        if (state.oldPositions.isNotEmpty()) item(key = "oldPositions") { OldPositionsPanel(state) }
+        item(key = "status") { StatusPanel(e, state, beforeTrading) }
+        e?.let { cur ->
+            item(key = "risk") { RiskPanel(cur) }
+            item(key = "lock") { LockPanel(cur, state) }
+        }
+        item(key = "measured") { MeasuredPanel(e?.optJSONObject("measured")) }
         val st = e?.optJSONObject("status")
         val holdings = e?.optJSONArray("holdings").objects().sortedByDescending { abs(it.optDouble("usdt")) }
         if (holdings.isNotEmpty()) {
-            item(key = "eHoldTitle") {
+            item(key = "holdTitle") {
                 SectionTitle("Its positions" + (st?.optString("asof")?.takeIf { it.isNotEmpty() }?.let { " · targets from the $it close" } ?: ""))
             }
-            item(key = "eHoldings") {
+            item(key = "holdings") {
                 Panel(padding = 12.dp) {
                     for ((n, h) in holdings.withIndex()) {
                         if (n > 0) Spacer(Modifier.height(2.dp))
-                        EchoHoldingRow(h) { onOpenChart(h.optString("symbol")) }
+                        HoldingRow(h) { onOpenChart(h.optString("symbol")) }
                     }
                     Text("Tap a position for its daily chart.", color = Palette.Faint, style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.padding(top = 6.dp))
@@ -139,10 +141,10 @@ fun EchoScreen(state: AppState, beforeTrading: (() -> Unit) -> Unit = { it() }, 
         val history = st?.optJSONArray("history")
         val values = (0 until (history?.length() ?: 0)).mapNotNull { history?.optJSONArray(it)?.optDouble(1)?.takeIf { v -> !v.isNaN() } }
         if (st != null && values.size >= 2) {
-            item(key = "eHistory") {
+            item(key = "history") {
                 SectionTitle("Its money since it started")
                 Panel(padding = 12.dp) {
-                    EquityChart(values, emptyList(), -1f, Modifier.fillMaxWidth().height(140.dp))
+                    EquityChart(values, Modifier.fillMaxWidth().height(140.dp))
                     Row(Modifier.padding(top = 6.dp)) {
                         Text("${st.optDouble("startedAt").time("dd MMM yyyy")}: ${usd(st.optDouble("budget"))}", color = Palette.Faint,
                             style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
@@ -154,20 +156,20 @@ fun EchoScreen(state: AppState, beforeTrading: (() -> Unit) -> Unit = { it() }, 
         val preview = e?.optJSONObject("preview")
         val rows = preview?.optJSONArray("rows").objects()
         if (preview != null && preview.has("finishedAt")) {
-            item(key = "ePreviewTitle") {
-                SectionTitle("Today's picks · daily closes to ${preview.optString("asof").ifEmpty { "-" }}")
+            item(key = "previewTitle") {
+                SectionTitle("Today's picks · closes to ${preview.optString("asof").ifEmpty { "-" }}")
                 if (preview.optString("error").isNotEmpty())
                     Text(preview.optString("error"), color = Palette.Down, style = MaterialTheme.typography.bodySmall)
-                else Text("${preview.optInt("eligible")} of ${preview.optInt("universe")} coins qualified · positions worth " +
+                else Text("From ${preview.optInt("eligible")} of ${preview.optInt("universe")} coins · positions worth " +
                     "${preview.optDouble("gross").fixed(2)}x of ${usd(preview.optDouble("money"))}" +
                     (preview.optJSONArray("skipped")?.length()?.takeIf { it > 0 }?.let { " · $it skipped (smallest order too big for this money)" } ?: ""),
                     color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
             }
-            if (rows.isNotEmpty()) item(key = "ePreviewRows") {
+            if (rows.isNotEmpty()) item(key = "previewRows") {
                 Panel(padding = 12.dp) {
                     for ((n, r) in rows.withIndex()) {
                         if (n > 0) Spacer(Modifier.height(2.dp))
-                        EchoPickRow(r)
+                        PickRow(r)
                     }
                     Text("What it would hold now; nothing was traded.", color = Palette.Faint, style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.padding(top = 6.dp))
@@ -176,10 +178,10 @@ fun EchoScreen(state: AppState, beforeTrading: (() -> Unit) -> Unit = { it() }, 
         }
         val log = st?.optJSONArray("log").strings()
         if (log.isNotEmpty()) {
-            item(key = "eLogTitle") { SectionTitle("Log") }
-            item(key = "eLog") {
+            item(key = "logTitle") { SectionTitle("Log") }
+            item(key = "log") {
                 Panel(padding = 12.dp) {
-                    for (line in log.take(40)) Text(line, color = Palette.Dim, style = MaterialTheme.typography.bodySmall,
+                    for (line in log.take(60)) Text(line, color = Palette.Dim, style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(vertical = 2.dp))
                 }
             }
@@ -187,15 +189,64 @@ fun EchoScreen(state: AppState, beforeTrading: (() -> Unit) -> Unit = { it() }, 
     }
 }
 
+/** The VPS still runs the strategies that were removed: stop them from here, then update it. */
 @Composable
-private fun EchoStatusPanel(e: JSONObject?, state: AppState, beforeTrading: (() -> Unit) -> Unit) {
+private fun OldServerPanel(state: AppState, version: String) {
+    var confirm by remember { mutableStateOf(false) }
+    Panel {
+        Text("Your VPS runs $version, which still has the old strategies and not this one.",
+            color = Palette.Warn, style = MaterialTheme.typography.bodySmall)
+        if (state.oldTrading) {
+            Text("They are trading on ${state.env.label} now.", color = Palette.Down, style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 6.dp))
+            BigButton("Stop the old strategies", { confirm = true }, Modifier.fillMaxWidth().padding(top = 10.dp), color = Palette.Down,
+                icon = Icons.Rounded.Stop)
+        }
+        com.candlewick.app.ui.settings.UpdateServer(version)
+    }
+    if (confirm) ConfirmDialog("Stop the old strategies?", "They stop on your VPS. Positions they hold stay open; close them on the Trade tab.",
+        "Stop them", { Repo.launch { Repo.pauseTrading() } }, { confirm = false }, color = Palette.Down)
+}
+
+/** What the removed strategies left open: nobody manages these positions any more. */
+@Composable
+private fun OldPositionsPanel(state: AppState) {
+    var confirm by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf("") }
+    val old = state.oldPositions
+    Panel(Modifier.testTag("oldPositions")) {
+        Text("Left by the old strategies", style = MaterialTheme.typography.titleMedium, color = Palette.Warn)
+        Text("Nothing manages these any more. Close them, or keep them as your own.", color = Palette.Dim,
+            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp, bottom = 6.dp))
+        for (p in old) Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+            SidePill(p.usdt)
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text(p.symbol, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                Text(usd(abs(p.usdt)) + if (p.stop) " · has a stop" else " · no stop", color = if (p.stop) Palette.Dim else Palette.Warn,
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            Text(signedUsd(p.upnl), color = Palette.change(p.upnl), style = MaterialTheme.typography.titleSmall)
+        }
+        GhostButton(if (old.size == 1) "Close it" else "Close all ${old.size}", { confirm = true },
+            Modifier.fillMaxWidth().padding(top = 8.dp).testTag("closeOld"), color = Palette.Down)
+        if (problem.isNotEmpty()) Text(problem, color = Palette.Down, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+    }
+    if (confirm) ConfirmDialog("Close ${if (old.size == 1) old[0].symbol else "these ${old.size} positions"}?",
+        "Closed at market on your ${state.env.label} account" + (if (old.size > 1) ": " + old.joinToString { it.symbol } else "") +
+            ". The whole position closes, also any part you added yourself.",
+        "Close", { Repo.send("closeOldPositions") { r -> problem = r.optString("error") } }, { confirm = false }, color = Palette.Down)
+}
+
+@Composable
+private fun StatusPanel(e: JSONObject?, state: AppState, beforeTrading: (() -> Unit) -> Unit) {
     val running = e?.optBoolean("running") == true
     val st = e?.optJSONObject("status")
     val closing = running && st?.optBoolean("closing") == true
     val holdings = e?.optJSONArray("holdings").objects()
     val held = holdings.count { abs(it.optDouble("qty")) > 0 }
     val inPositions = holdings.sumOf { abs(it.optDouble("usdt", 0.0)) }
-    val savedBudget = e?.optJSONObject("settings")?.optDouble("budget", 200.0) ?: 200.0
+    val savedBudget = e?.optJSONObject("settings")?.optDouble("budget", 1000.0) ?: 1000.0
     var budgetText by remember(savedBudget) { mutableStateOf(if (savedBudget % 1.0 == 0.0) savedBudget.fixed(0) else savedBudget.fixed(2)) }
     val budget = budgetText.replace(",", "").replace("$", "").trim().toDoubleOrNull()
     val budgetOk = budget != null && budget >= 10
@@ -256,14 +307,17 @@ private fun EchoStatusPanel(e: JSONObject?, state: AppState, beforeTrading: (() 
 
         if (!closing) {
             Spacer(Modifier.height(14.dp))
-            Field("Budget", budgetText, { budgetText = it; problem = "" }, Modifier.testTag("echoBudget"), number = true, suffix = "USDT")
+            Field("Budget", budgetText, { budgetText = it; problem = "" }, Modifier.testTag("strategyBudget"), number = true, suffix = "USDT")
             Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (b in BUDGETS) Chip(usd(b), budget != null && abs(budget - b) < 0.005, { budgetText = b.fixed(0); problem = "" })
             }
+            if (budgetOk && budget!! < 500) Text("Small budgets did worse: many coins' smallest order is too big. ${usd(200.0)} made about " +
+                "53% a year in the backtest, ${usd(2000.0)} about 82%.", color = Palette.Dim, style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 6.dp))
             if (!budgetOk) Text("A budget of at least 10 USDT.", color = Palette.Warn, style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 6.dp))
             if (running && budgetOk && abs(budget!! - savedBudget) > 0.005) {
-                GhostButton("Use ${usd(budget)} from now on", { Repo.send("echoSettings", "echoBudget" to budget) },
+                GhostButton("Use ${usd(budget)} from now on", { Repo.send("strategySettings", "budget" to budget) },
                     Modifier.fillMaxWidth().padding(top = 8.dp))
                 Text("Its money moves by the difference at once; its positions follow at the next rebalance.", color = Palette.Faint,
                     style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
@@ -276,13 +330,13 @@ private fun EchoStatusPanel(e: JSONObject?, state: AppState, beforeTrading: (() 
             running -> {
                 BigButton("Stop and close its positions", { confirmStop = true }, Modifier.fillMaxWidth(), color = Palette.Down, icon = Icons.Rounded.Stop)
                 Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GhostButton("Rebalance now", { Repo.send("echoRebalance") { r -> problem = r.optString("error") } }, Modifier.weight(1f))
+                    GhostButton("Rebalance now", { Repo.send("strategyRebalance") { r -> problem = r.optString("error") } }, Modifier.weight(1f))
                     GhostButton("Pause", { confirmPause = true }, Modifier.weight(1f), color = Palette.Down)
                 }
             }
             else -> {
-                BigButton(if (held > 0) "Start again" else "Start the Echo trader", { confirmStart = true },
-                    Modifier.fillMaxWidth().testTag("echoStart"), color = Palette.Up, icon = Icons.Rounded.PlayArrow, enabled = budgetOk)
+                BigButton(if (held > 0) "Start again" else "Start the strategy", { confirmStart = true },
+                    Modifier.fillMaxWidth().testTag("strategyStart"), color = Palette.Up, icon = Icons.Rounded.PlayArrow, enabled = budgetOk)
                 if (held > 0) GhostButton("Close its $held positions", { confirmClose = true }, Modifier.fillMaxWidth().padding(top = 8.dp),
                     color = Palette.Down)
             }
@@ -296,39 +350,54 @@ private fun EchoStatusPanel(e: JSONObject?, state: AppState, beforeTrading: (() 
             LinearProgressIndicator(progress = { preview.optDouble("progress").toFloat() },
                 modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)), color = Palette.Accent, trackColor = Palette.Line)
             Spacer(Modifier.height(8.dp))
-            GhostButton("Cancel", { Repo.send("echoPreviewCancel") }, Modifier.fillMaxWidth())
+            GhostButton("Cancel", { Repo.send("strategyPreviewCancel") }, Modifier.fillMaxWidth())
         } else {
             GhostButton("Today's picks (no trading)", {
-                if (budgetOk) Repo.send("echoPreview", "echoBudget" to budget) else Repo.send("echoPreview")
-            }, Modifier.fillMaxWidth().testTag("echoPreview"))
+                if (budgetOk) Repo.send("strategyPreview", "budget" to budget) else Repo.send("strategyPreview")
+            }, Modifier.fillMaxWidth().testTag("strategyPreview"))
         }
     }
 
     if (confirmStart && budgetOk) {
         val live = state.env == TradeEnv.Live
-        ConfirmDialog("Start the Echo trader?",
-            "It reads the daily closes of every USDT perpetual, holds up to 8 of the strongest trends long or short, sized to 80% " +
-                "yearly volatility with at most 3x its money in positions, and trades ${usd(budget!!)} of your ${state.env.label} " +
-                "account with market orders. It rebalances now, then every day at 00:05 UTC. There are no stops: in the replay its " +
-                "worst day lost 63% and it fell 54% from a high after April 2020. It runs " +
+        ConfirmDialog("Start the strategy?",
+            "It trades ${usd(budget!!)} of your ${state.env.label} account with market orders: now, then every day at 01:00 UTC, long and " +
+                "short, with at most 3x its money in positions. There are no stops. In the backtest its worst day lost 14% and its " +
+                "worst fall was 26%; it can lose more than that. It runs " +
                 (if (Repo.remote) "on your VPS, whatever this phone does," else "in the background, also after the app closes,") +
                 " until you stop it." + if (live) " This is REAL money." else "",
             if (live) "Start with real money" else "Start",
-            { beforeTrading { Repo.send("echoStart", "echoBudget" to budget) { r -> problem = r.optString("error") } } },
+            { beforeTrading { Repo.send("strategyStart", "budget" to budget) { r -> problem = r.optString("error") } } },
             { confirmStart = false }, color = if (live) Palette.Down else Palette.Up)
     }
     if (confirmStop) {
-        ConfirmDialog("Stop and close its positions?", "The Echo trader closes all of its positions with market orders, then stops. " +
-            "Positions of your own and of the other traders are left alone.", "Stop and close",
-            { Repo.send("echoStop") }, { confirmStop = false }, color = Palette.Down)
+        ConfirmDialog("Stop and close its positions?", "It closes all of its positions with market orders, then stops. " +
+            "Your own positions are left alone.", "Stop and close",
+            { Repo.send("strategyStop") }, { confirmStop = false }, color = Palette.Down)
     }
     if (confirmPause) {
-        ConfirmDialog("Pause the Echo trader?", "It stops at once and its positions stay open, with no stops and no daily rebalance, " +
-            "until you start it again or close them here.", "Pause", { Repo.send("echoPause") }, { confirmPause = false }, color = Palette.Down)
+        ConfirmDialog("Pause the strategy?", "It stops at once and its positions stay open, with no stops and no daily rebalance, " +
+            "until you start it again or close them here.", "Pause", { Repo.send("strategyPause") }, { confirmPause = false }, color = Palette.Down)
     }
     if (confirmClose) {
-        ConfirmDialog("Close its positions?", "The Echo trader closes the $held positions it holds with market orders and stays off.",
-            "Close them", { Repo.send("echoStop") }, { confirmClose = false }, color = Palette.Down)
+        ConfirmDialog("Close its positions?", "The $held positions it holds are closed with market orders and it stays off.",
+            "Close them", { Repo.send("strategyStop") }, { confirmClose = false }, color = Palette.Down)
+    }
+}
+
+/** How much it risks: the yearly volatility its positions are sized to. */
+@Composable
+private fun RiskPanel(e: JSONObject) {
+    val vol = e.optJSONObject("settings")?.optDouble("targetVol", 0.40) ?: 0.40
+    val now = RISKS.firstOrNull { abs(it.vol - vol) < 1e-6 }
+    Panel(Modifier.testTag("strategyRisk")) {
+        Text("Risk", style = MaterialTheme.typography.titleMedium)
+        Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (r in RISKS) Chip(r.label, r === now, { Repo.send("strategySettings", "targetVol" to r.vol) }, Modifier.testTag("risk${r.label}"))
+        }
+        Text(if (now != null) "Backtest 2025-2026: ${now.yearlyPct}% a year, worst fall ${now.dropPct}%. Follows at the next rebalance."
+            else "Sized to ${(vol * 100).fixed(0)}% yearly volatility.",
+            color = Palette.Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
     }
 }
 
@@ -337,36 +406,26 @@ private fun EchoStatusPanel(e: JSONObject?, state: AppState, beforeTrading: (() 
  * later fall cannot take it back (and on a real Bybit account moved to the Funding wallet).
  */
 @Composable
-private fun EchoLockPanel(e: JSONObject, state: AppState, serverVersion: String) {
+private fun LockPanel(e: JSONObject, state: AppState) {
     val set = e.optJSONObject("settings")
     val st = e.optJSONObject("status")
     val share = set?.optDouble("lockShare", 0.0) ?: 0.0
     val toFunding = set?.optBoolean("lockToFunding") == true
-    val budget = set?.optDouble("budget", 200.0) ?: 200.0
-    val oldServer = Repo.remote && ServerVersion.older(serverVersion, ServerVersion.ECHO_LOCK)
-    Panel(Modifier.testTag("echoLock")) {
+    val budget = set?.optDouble("budget", 1000.0) ?: 1000.0
+    Panel(Modifier.testTag("strategyLock")) {
         Text("Lock profit", style = MaterialTheme.typography.titleMedium)
-        Text("At each daily rebalance it can set new profit aside and never trade it again, so a later fall cannot take it back. " +
-            "It does not make every day a winner: in the replay half of all days and 4 months in 10 lost money.",
-            color = Palette.Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
-        if (oldServer) {
-            Text("Your VPS runs $serverVersion; the profit lock came with ${ServerVersion.ECHO_LOCK}.", color = Palette.Warn,
-                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
-            com.candlewick.app.ui.settings.UpdateServer(serverVersion)
-            return@Panel
-        }
         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for ((label, v) in listOf("Off" to 0.0, "Half" to 0.5, "All" to 1.0))
-                Chip(label, abs(share - v) < 1e-9, { Repo.send("echoSettings", "echoLockShare" to v) }, Modifier.testTag("echoLock$label"))
+                Chip(label, abs(share - v) < 1e-9, { Repo.send("strategySettings", "lockShare" to v) }, Modifier.testTag("lock$label"))
         }
         Text(when {
-            share >= 1.0 -> "All profit above its budget is set aside: it keeps trading ${usd(budget)} and what it makes above that is kept."
-            share > 0 -> "Half of each new profit is set aside; the other half keeps trading and growing."
-            else -> "Off: everything it makes keeps trading (the most growth, and the deepest falls)."
-        }, color = Palette.Text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+            share >= 1.0 -> "Each day, profit above its budget is set aside and never traded again: it keeps trading ${usd(budget)}."
+            share > 0 -> "Each day, half of new profit is set aside and never traded again; the other half keeps growing."
+            else -> "Off: everything it makes keeps trading."
+        }, color = Palette.Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
         if (share > 0 && (state.env == TradeEnv.Live || state.env == TradeEnv.Testnet))
-            SwitchRow("Move it to the Funding wallet", toFunding, { Repo.send("echoSettings", "echoLockToFunding" to it) },
-                "Out of reach of any order. The API key needs the Account Transfer permission.", Modifier.testTag("echoLockFunding"))
+            SwitchRow("Move it to the Funding wallet", toFunding, { Repo.send("strategySettings", "lockToFunding" to it) },
+                "Out of reach of any order. The API key needs the Account Transfer permission.", Modifier.testTag("lockFunding"))
         val locked = st?.optDouble("locked", 0.0) ?: 0.0
         if (st != null && (locked > 0 || share > 0)) {
             Spacer(Modifier.height(10.dp))
@@ -379,50 +438,53 @@ private fun EchoLockPanel(e: JSONObject, state: AppState, serverVersion: String)
             val out = st.optDouble("lockedOut", 0.0)
             if (out > 0) Text("${usd(out)} of it is in your Funding wallet.", color = Palette.Dim, style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 6.dp))
-            if (share > 0) Text("New profit counts above ${usd(st.optDouble("lockMark", budget))}.", color = Palette.Faint,
-                style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp))
         }
-        Text("In the replay on ${usd(200.0)} from 2022 to November 2026: Off ended at \$10,711 after a 54% fall on the way; Half at " +
-            "\$2,863 with \$1,344 set aside (worst fall 37%); All at \$1,047 with \$850 set aside (worst fall 25%). Profit was set " +
-            "aside on about 1 day in 20.", color = Palette.Faint, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 8.dp))
     }
 }
 
-/** What echobot's replay measured, on real daily history with costs and funding. */
+/** What the backtest measured, and how far to trust it. */
 @Composable
-private fun EchoMeasuredPanel(m: JSONObject?) {
-    var open by rememberSaved("echo.measured", false)
-    fun d(k: String, def: Double) = m?.optDouble(k, def) ?: def
-    fun i(k: String, def: Int) = m?.optInt(k, def) ?: def
+private fun MeasuredPanel(m: JSONObject?) {
+    var open by rememberSaved("strategy.measured", false)
+    fun n(k: String, def: Double, d: Int = 0) = (m?.optDouble(k, def) ?: def).fixed(d)
     Panel {
         Row(Modifier.fillMaxWidth().clickable { open = !open }, verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("What the replay showed", style = MaterialTheme.typography.titleMedium)
-                Text("Apr 2020 - Nov 2026, 7 bps costs and real funding · ${d("yearlyPct", 181.0).fixed(0)}% a year · held out " +
-                    "2025-2026: ${d("heldOutYearlyPct", 124.0).fixed(0)}% a year · worst drop ${d("maxDrawdownPct", -54.0).fixed(0)}%",
+                Text("What the backtest showed", style = MaterialTheme.typography.titleMedium)
+                Text("Jan 2025 - Nov 2026, after costs · ${n("yearlyPct", 82.0)}% a year · worst fall ${n("maxDrawdownPct", -26.0)}%",
                     color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
             }
             Icon(if (open) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = Palette.Dim)
         }
         AnimatedVisibility(open) {
             Column(Modifier.padding(top = 8.dp)) {
-                KeyValue("A year, Apr 2020 - Nov 2026", "${d("yearlyPct", 181.0).fixed(0)}% · Sharpe ${d("sharpe", 1.60).fixed(2)}")
-                KeyValue("Held out while building (2025-2026)", "${d("heldOutYearlyPct", 124.0).fixed(0)}% · Sharpe ${d("heldOutSharpe", 1.35).fixed(2)}")
-                KeyValue("Worst drop from a high", "${d("maxDrawdownPct", -54.0).fixed(0)}%", valueColor = Palette.Down)
-                KeyValue("Worst day (13 Mar 2020)", "${d("worstDayPct", -63.0).fixed(0)}%", valueColor = Palette.Down)
-                SectionTitle("On \$200 since 2022")
-                KeyValue("A day on average", "\$" + d("usd200PerDay", 0.63).fixed(2))
-                KeyValue("Days that made \$2 or more", "${i("usd200DaysOver2Pct", 38)}%")
-                KeyValue("Made \$2+ within a month", "${i("usd200MonthsOver2Pct", 54)}% of starts")
-                KeyValue("Worst day / worst month", "-\$${abs(d("usd200WorstDay", -49.0)).fixed(0)} / -\$${abs(d("usd200WorstMonth", -75.0)).fixed(0)}",
-                    valueColor = Palette.Down)
-                KeyValue("After a year (median)", "\$" + d("usd200AfterYear", 337.0).fixed(0))
-                Text("A day loses \$2 or more about as often as it makes it. Making \$2 every day is not something this or any tested " +
-                    "strategy did: at its pace that takes about \$650-700 in the account. One sample of a young market; trend " +
-                    "following has long losing stretches (2025 made 36% with a 54% fall). Intraday swings and exchange risk limits " +
-                    "were not modelled.", color = Palette.Faint, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+                KeyValue("A year, 2025 - Nov 2026", "${n("yearlyPct", 82.0)}% · Sharpe ${n("sharpe", 1.83, 2)}")
+                KeyValue("2025 / 2026 to November", "${n("year2025Pct", 120.0)}% / ${n("year2026Pct", 48.0)}% a year")
+                KeyValue("Worst fall from a high", "${n("maxDrawdownPct", -26.0)}%", valueColor = Palette.Down)
+                KeyValue("Worst day", "${n("worstDayPct", -13.6, 1)}%", valueColor = Palette.Down)
+                KeyValue("On a \$200 account", "${n("yearlyPct200", 53.0)}% a year · fall ${n("maxDrawdownPct200", -29.0)}%")
+                KeyValue("On the years it was tuned on", "${n("tunedYearlyPct", 144.0)}% · Sharpe ${n("tunedSharpe", 2.60, 2)}")
+                Text("Not a promise. The prices are Binance's history standing in for Bybit's, with Bybit's fees, slippage and funding. " +
+                    "2025-2026 was not used to tune it, but earlier versions had been looked at on it, so expect less. 2026 made less " +
+                    "than half of 2025. Start on Paper or Bybit Demo.", color = Palette.Faint, style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 8.dp))
             }
         }
+    }
+}
+
+@Composable
+private fun EquityChart(values: List<Double>, modifier: Modifier) {
+    Canvas(modifier.clip(RoundedCornerShape(12.dp)).background(Palette.ChartBg)) {
+        val lo = values.min()
+        val span = (values.max() - lo).takeIf { it > 0 } ?: 1.0
+        val path = Path()
+        values.forEachIndexed { i, v ->
+            val x = i.toFloat() / (values.size - 1) * size.width
+            val y = (size.height * (1 - (v - lo) / span * 0.9 - 0.05)).toFloat()
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        drawPath(path, Palette.Accent, style = Stroke(3f))
     }
 }
 
@@ -432,7 +494,7 @@ private fun SidePill(weight: Double) {
 }
 
 @Composable
-private fun EchoHoldingRow(h: JSONObject, onClick: () -> Unit) {
+private fun HoldingRow(h: JSONObject, onClick: () -> Unit) {
     val qty = h.optDouble("qty")
     val usdt = h.optDouble("usdt")
     val target = h.optDouble("targetUsdt")
@@ -453,7 +515,7 @@ private fun EchoHoldingRow(h: JSONObject, onClick: () -> Unit) {
 }
 
 @Composable
-private fun EchoPickRow(r: JSONObject) {
+private fun PickRow(r: JSONObject) {
     val w = r.optDouble("weight")
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         SidePill(w)

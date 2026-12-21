@@ -116,6 +116,14 @@ object Repo {
         }
     }
 
+    /** Stops trading and leaves its positions open. A VPS server older than 0.21.0 stops its old strategies. */
+    suspend fun pauseTrading() {
+        val r = call("strategyPause")
+        if (remote && r.optString("error").startsWith("unknown op"))
+            for (op in listOf("autoStop", "runnerStop", "oddsStopNow", "gainersStopNow", "echoPause")) call(op)
+        refreshState()
+    }
+
     suspend fun loadSettings() {
         val s = call("settings")
         if (!s.has("error")) _settings.value = s

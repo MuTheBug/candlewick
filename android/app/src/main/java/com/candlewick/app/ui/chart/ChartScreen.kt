@@ -33,7 +33,6 @@ import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Functions
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -111,8 +110,6 @@ fun ChartScreen(
     onTrade: (OrderPreset) -> Unit,
     onOpenAi: () -> Unit,
     onOpenPosition: () -> Unit,
-    // Auto-trade the open chart's own calls (Forecast, Odds, Compass, Tide, Proof).
-    onAutoTrade: () -> Unit = {},
     // The Proof signal or Tide turn whose card is open, by its bar's time and side (so it survives new frames).
     pick: androidx.compose.runtime.MutableState<Pair<Double, Boolean>?> = remember { mutableStateOf(null) },
     // Full screen: just the chart and a slim bar, no system bars, landscape unless turned back.
@@ -293,20 +290,20 @@ fun ChartScreen(
             android.widget.Toast.makeText(context, "Summary hidden. The eye button above the chart shows it again.",
                 android.widget.Toast.LENGTH_SHORT).show()
         }
-        // ---- the strategy of the trade opened from the Trade tab
+        // ---- the strategy holds this market (opened from one of its positions)
         frame?.strategy?.let { StrategyStrip(it) }
         // ---- Proof chart: the state now and the chart's own record
-        if (type == ChartType.Proof && showSummary) ProofStrip(frame, onHide = hideSummary, onAuto = onAutoTrade) { sheet = "proof" }
+        if (type == ChartType.Proof && showSummary) ProofStrip(frame, onHide = hideSummary) { sheet = "proof" }
         // ---- Pulse chart: what one candle means, whether moves continue here, the forming candle
         if (type == ChartType.Pulse && showSummary) PulseStrip(frame, onHide = hideSummary) { sheet = "pulse" }
         // ---- Tide chart: the tide now, and what its turns did on this market
-        if (type == ChartType.Tide && showSummary) TideStrip(frame, onHide = hideSummary, onAuto = onAutoTrade) { sheet = "tide" }
+        if (type == ChartType.Tide && showSummary) TideStrip(frame, onHide = hideSummary) { sheet = "tide" }
         // ---- Compass chart: LONG, SHORT or NEUTRAL, and what its calls made here
-        if (type == ChartType.Compass && showSummary) CompassStrip(frame, onHide = hideSummary, onAuto = onAutoTrade) { sheet = "compass" }
+        if (type == ChartType.Compass && showSummary) CompassStrip(frame, onHide = hideSummary) { sheet = "compass" }
         // ---- Odds chart: the call now and its chance, and how often its calls here came true
-        if (type == ChartType.Odds && showSummary) OddsStrip(frame, onHide = hideSummary, onAuto = onAutoTrade) { sheet = "odds" }
+        if (type == ChartType.Odds && showSummary) OddsStrip(frame, onHide = hideSummary) { sheet = "odds" }
         // ---- Forecast chart: the lean and the line ahead, what weighs, and its record here
-        if (type == ChartType.Forecast && showSummary) ForecastStrip(frame, onHide = hideSummary, onAuto = onAutoTrade) { sheet = "forecast" }
+        if (type == ChartType.Forecast && showSummary) ForecastStrip(frame, onHide = hideSummary) { sheet = "forecast" }
         // ---- the chart
         chartArea(Modifier.weight(1f).fillMaxWidth())
         // ---- your position here
@@ -341,25 +338,21 @@ fun ChartScreen(
     }
 }
 
-// ---- a trade's strategy -----------------------------------------------------------------
+// ---- a position of the strategy ----------------------------------------------------------
 
-/** Who trades this market and with what: the strategy whose trades are drawn on the chart. */
+/** The strategy holds this market: what it aims for here. */
 @Composable
 private fun StrategyStrip(s: com.candlewick.app.core.TradeChartInfo) {
-    var more by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp).clip(RoundedCornerShape(12.dp))
-        .background(Palette.Surface).clickable { more = !more }.padding(horizontal = 12.dp, vertical = 8.dp)) {
+        .background(Palette.Surface).padding(horizontal = 12.dp, vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Pill(s.role.uppercase(), if (s.role == "Odds trader") Palette.Warn else Palette.Violet, filled = true)
+            Pill(s.role.uppercase(), Palette.Violet, filled = true)
             Spacer(Modifier.width(8.dp))
-            Text(s.name + (if (s.bars.isNotEmpty()) " · ${s.bars}" else ""), style = MaterialTheme.typography.bodyMedium,
+            Text(s.name, style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Icon(Icons.Rounded.Close, "Hide", tint = Palette.Dim, modifier = Modifier.size(20.dp).clickable { Repo.send("closeTradeChart") })
         }
-        val line = if (s.role == "Odds trader") "Trades this market's Odds calls; the chart shows them."
-            else s.summary.ifEmpty { "Its trades on the loaded bars appear once the chart has loaded." }
-        Text(line, color = Palette.Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 2.dp))
-        if (more && s.verdict.isNotEmpty()) Text("Backtest: ${s.verdict}", color = Palette.Faint, style = MaterialTheme.typography.bodySmall,
+        if (s.summary.isNotEmpty()) Text(s.summary, color = Palette.Dim, style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(top = 2.dp))
     }
 }
@@ -518,7 +511,7 @@ private fun tideStopPct(f: ChartFrame, hold: Int): Double? {
 
 /** One glance: the tide now, what turns did on this market, and the verdict. */
 @Composable
-private fun TideStrip(frame: ChartFrame?, onHide: () -> Unit = {}, onAuto: () -> Unit = {}, onMore: () -> Unit) {
+private fun TideStrip(frame: ChartFrame?, onHide: () -> Unit = {}, onMore: () -> Unit) {
     val f = frame ?: return
     val t = f.tide ?: return
     if (f.n == 0) return
@@ -537,7 +530,6 @@ private fun TideStrip(frame: ChartFrame?, onHide: () -> Unit = {}, onAuto: () ->
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(t.verdict, color = Palette.Dim, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f))
-            AutoTradeChip(onAuto)
         }
     }
 }
@@ -687,7 +679,7 @@ private fun durationText(seconds: Double): String {
 
 /** One glance: LONG, SHORT or NEUTRAL in big letters, the call's result so far, and what its calls here made. */
 @Composable
-private fun CompassStrip(frame: ChartFrame?, onHide: () -> Unit = {}, onAuto: () -> Unit = {}, onMore: () -> Unit) {
+private fun CompassStrip(frame: ChartFrame?, onHide: () -> Unit = {}, onMore: () -> Unit) {
     val f = frame ?: return
     val c = f.compass ?: return
     if (f.n == 0) return
@@ -713,7 +705,6 @@ private fun CompassStrip(frame: ChartFrame?, onHide: () -> Unit = {}, onAuto: ()
                 else c.reason,
                 color = Palette.Dim, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f))
-            AutoTradeChip(onAuto)
         }
         val r = c.record
         Text(
@@ -845,7 +836,7 @@ private fun fcColor(fc: ForecastData) = when {
 
 /** One glance: the lean and the move expected in 4 bars, Wyckoff and structure now, and how often it was right here. */
 @Composable
-private fun ForecastStrip(frame: ChartFrame?, onHide: () -> Unit = {}, onAuto: () -> Unit = {}, onMore: () -> Unit) {
+private fun ForecastStrip(frame: ChartFrame?, onHide: () -> Unit = {}, onMore: () -> Unit) {
     val f = frame ?: return
     val fc = f.forecast ?: return
     if (f.n == 0) return
@@ -872,7 +863,6 @@ private fun ForecastStrip(frame: ChartFrame?, onHide: () -> Unit = {}, onAuto: (
                     (fc.chance.getOrNull(fc.judge - 1)?.let { " · ends higher ${(it * 100).roundToInt()}%" } ?: ""),
                 color = Palette.Dim, style = MaterialTheme.typography.bodySmall.merge(Numbers), maxLines = 2,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            AutoTradeChip(onAuto)
         }
         Text(
             (if (fc.recN > 0) "Right ${"%.1f".format(100.0 * fc.recHits / fc.recN)}% of ${fc.recN} here · " +
@@ -964,7 +954,7 @@ private fun ForecastSheet(frame: ChartFrame?, onClose: () -> Unit) {
             SectionTitle("Be careful")
             Text("That is close to a coin toss. Trading its strong calls on the 50 busiest coins, in and out after 4 bars, " +
                 "made about +0.05% a trade on 1h and +0.1% on 4h after fees, too little to tell from luck, and lost on daily bars. " +
-                "The Auto Trader does not pick it; auto-trading this chart backtests it here first. Use the line as a map of " +
+                "Use the line as a map of " +
                 "what the indicators say together and the band as the likely range, not as a promise.",
                 style = MaterialTheme.typography.bodySmall, color = Palette.Dim)
         }
@@ -992,7 +982,7 @@ private fun oddsChanceAlone(o: OddsData): Double {
 
 /** One glance: the call now with its chance (or NEUTRAL and why), and how often its calls here came true. */
 @Composable
-private fun OddsStrip(frame: ChartFrame?, onHide: () -> Unit = {}, onAuto: () -> Unit = {}, onMore: () -> Unit) {
+private fun OddsStrip(frame: ChartFrame?, onHide: () -> Unit = {}, onMore: () -> Unit) {
     val f = frame ?: return
     val o = f.odds ?: return
     if (f.n == 0) return
@@ -1019,7 +1009,6 @@ private fun OddsStrip(frame: ChartFrame?, onHide: () -> Unit = {}, onAuto: () ->
                 else o.reason,
                 color = Palette.Dim, style = MaterialTheme.typography.bodySmall.merge(Numbers), maxLines = 2,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            AutoTradeChip(onAuto)
         }
         val r = o.record
         val alone = oddsChanceAlone(o)
@@ -1127,8 +1116,7 @@ private fun OddsSheet(frame: ChartFrame?, onClose: () -> Unit) {
                 "day. The chart never looks ahead: each call uses only what was known at its close.",
                 style = MaterialTheme.typography.bodySmall)
             SectionTitle("Its stop and its rest")
-            Text("The stop and the rest are the Odds trader's (Odds tab, How it trades, Loss control), so this chart shows the " +
-                "calls that trader makes. " + (if (sm > 1.25) "Wide" else if (sm > 0.9) "Medium" else "Tight") +
+            Text((if (sm > 1.25) "Wide" else if (sm > 0.9) "Medium" else "Tight") +
                 " stop: a broken call costs about ${oddsLossInWins(tm, sm)} kept ones" +
                 (if (sm <= 0.9) ", and fewer calls come true than with a wide one. " else ". ") +
                 (if (rest > 0) "After a call that lost, it makes no new call here for ${"%.0f".format(rest)} hours: broken calls " +
@@ -1183,7 +1171,7 @@ private fun OddsSheet(frame: ChartFrame?, onClose: () -> Unit) {
                 "the target on 1h bars and longer is twice as far (0.6): 61% come true and a loss costs 1.4 kept ones. Replayed " +
                 "as it runs (each month from the year of bars before it) it made +0.039 R a call in 2020-2023 and +0.063 R in " +
                 "2024-2026 (1,921 calls), against +0.014 R and +0.016 R with the near target; ahead in 2024 and 2026, about " +
-                "flat in 2025, on 5 coins of 8, worst run −45 R. On 678 Binance markets, as the Odds trader runs (the 10 most " +
+                "flat in 2025, on 5 coins of 8, worst run −45 R. On 678 Binance markets, traded as a book (the 10 most " +
                 "traded, 3 trades open), about 26 R a year in 2024-2026 against 14 R, ahead in every year since 2020. On 15m " +
                 "bars the far target did worse, so they keep the near one (+0.019 R a call). Rules that closed trades early " +
                 "all did worse.",
@@ -1272,7 +1260,7 @@ private fun PulseSheet(frame: ChartFrame?, onClose: () -> Unit) {
                 "The candle on the right is still filling: the bar under it shows how full it is. It closes at 100%.",
                 "Tap and hold a candle to see how many ordinary candles it merged, how long it took, its conviction and effort.",
                 "The time labels are uneven on purpose: busy hours take more room, quiet days less.",
-                "The Strategy Lab backtests on these candles when the chart shows them, and the Auto Trader can trade on them. Orders always fill at real prices.",
+                "Orders always fill at real prices.",
                 "Conviction and effort describe a candle; on their own they do not predict the next one. Whether moves tend to continue or reverse is measured on this market's own history, and is shown only when the evidence is clear.",
             )) {
                 Row(Modifier.padding(vertical = 3.dp)) {
@@ -1316,7 +1304,7 @@ private fun rText(r: Double) = (if (r >= 0) "+" else "−") + "%.2f".format(kotl
 
 /** One glance: the state now, the chart's record here, and what it says, in a line or two. */
 @Composable
-private fun ProofStrip(frame: ChartFrame?, onHide: () -> Unit = {}, onAuto: () -> Unit = {}, onMore: () -> Unit) {
+private fun ProofStrip(frame: ChartFrame?, onHide: () -> Unit = {}, onMore: () -> Unit) {
     val f = frame ?: return
     val p = f.proof ?: return
     if (f.n == 0) return
@@ -1342,7 +1330,6 @@ private fun ProofStrip(frame: ChartFrame?, onHide: () -> Unit = {}, onAuto: () -
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(p.verdict, color = Palette.Dim, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f))
-            AutoTradeChip(onAuto)
         }
     }
 }
@@ -1502,17 +1489,6 @@ private fun ShowItem(title: String, detail: String, checked: Boolean, onClick: (
     )
 }
 
-/** Auto-trade the open chart's own calls: backtested on this market first, then traded in the background. */
-@Composable
-private fun AutoTradeChip(onClick: () -> Unit) {
-    Row(Modifier.padding(start = 6.dp).clip(RoundedCornerShape(8.dp)).background(Palette.Up.copy(alpha = 0.14f))
-        .clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Rounded.SmartToy, null, tint = Palette.Up, modifier = Modifier.size(14.dp))
-        Spacer(Modifier.width(4.dp))
-        Text("Auto-trade", color = Palette.Up, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
-    }
-}
-
 /** The small × on a summary box. */
 @Composable
 private fun HideButton(onClick: () -> Unit) {
@@ -1588,8 +1564,7 @@ fun ChartTypeSheet(chart: JSONObject?, remote: Boolean = Repo.remote, serverVers
                 Spacer(Modifier.height(8.dp))
                 if (equal) {
                     val avg = chart?.optBoolean("volumeUseAverage") != false
-                    Text("Each candle closes once this much has traded (USDT). Quiet hours merge into one candle; a busy candle stands alone. " +
-                        "The Strategy Lab backtests on these candles and the Auto Trader can trade them.",
+                    Text("Each candle closes once this much has traded (USDT). Quiet hours merge into one candle; a busy candle stands alone.",
                         color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
                     SwitchRow("Average candle volume", avg, { Repo.send("setChart", "volumeUseAverage" to it, reloadSettings = true) },
                         subtitle = "In use: ${(chart?.optDouble("volumeInUse") ?: 0.0).compact()}")
@@ -1615,8 +1590,7 @@ fun ChartTypeSheet(chart: JSONObject?, remote: Boolean = Repo.remote, serverVers
                         Chip("${v.toInt()}×", size == v, { Repo.send("setChart", "pulseSize" to v, reloadSettings = true) })
                 }
                 val pct = chart?.optDouble("pulsePctInUse", 0.0) ?: 0.0
-                if (pct > 0) Text("In use: about ${"%.2f".format(pct)}% of the price per candle. The Strategy Lab backtests on these " +
-                    "candles and the Auto Trader can trade them.", color = Palette.Faint, style = MaterialTheme.typography.bodySmall,
+                if (pct > 0) Text("In use: about ${"%.2f".format(pct)}% of the price per candle.", color = Palette.Faint, style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(top = 6.dp))
             }
             if (type == ChartType.Renko) {
@@ -1636,8 +1610,6 @@ fun ChartTypeSheet(chart: JSONObject?, remote: Boolean = Repo.remote, serverVers
             SwitchRow("Volume", chart?.optBoolean("showVolume") != false, { Repo.send("setChart", "showVolume" to it, reloadSettings = true) })
             SwitchRow("Positions and orders", chart?.optBoolean("showPositions") != false,
                 { Repo.send("setChart", "showPositions" to it, reloadSettings = true) })
-            SwitchRow("Backtest trades (Strategy Lab)", chart?.optBoolean("showBacktestTrades") != false,
-                { Repo.send("setChart", "showBacktestTrades" to it, reloadSettings = true) })
         }
     }
 }

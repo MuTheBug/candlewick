@@ -18,7 +18,7 @@ import java.io.File
 /**
  * Keeps trading alive until the user stops it: Android may kill a background
  * app (low memory, battery savers, a swipe from recents on some phones), so
- * the engine remembers that trading was on (keep_running.json) and these
+ * the engine remembers that trading was on (flow_keep_running.json) and these
  * helpers bring the app back: a sticky foreground service, a keep-alive alarm,
  * a restart after reboot or update, and the battery-optimization exemption.
  */
@@ -27,12 +27,13 @@ object Background {
 
     /**
      * True while the service must run: trading here that the user has not stopped (the engine
-     * writes keep_running.json), or a VPS this phone listens to for updates and alerts.
+     * writes flow_keep_running.json), or a VPS this phone listens to for updates and alerts.
      */
-    fun wanted(context: Context) = Vps.active(context) || File(context.filesDir, "data/candlewick/keep_running.json").exists() ||
-        File(context.filesDir, "data/candlewick/odds_keep_running.json").exists() ||
-        File(context.filesDir, "data/candlewick/gainers_keep_running.json").exists() ||
-        File(context.filesDir, "data/candlewick/echo_keep_running.json").exists()
+    fun wanted(context: Context) = Vps.active(context) || KEEP_RUNNING.any { File(context.filesDir, "data/candlewick/$it").exists() }
+
+    /** The strategy is on; or, right after an update, an old one was (the engine then says it was removed). */
+    private val KEEP_RUNNING = listOf("flow_keep_running.json", "keep_running.json", "odds_keep_running.json",
+        "gainers_keep_running.json", "echo_keep_running.json")
 
     fun ignoringBatteryOptimizations(context: Context): Boolean =
         (context.getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(context.packageName)

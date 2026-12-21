@@ -83,60 +83,27 @@ class BalanceHelpTest {
         assertTrue(ServerVersion.hasChart("0.5.0", ChartType.Tide))
         assertTrue(!ServerVersion.hasChart("0.6.1", ChartType.Odds))
         assertTrue(ServerVersion.hasChart("0.7.0", ChartType.Odds))
-        // The Odds watch came with 0.8.0.
-        assertTrue(ServerVersion.older("0.7.0", ServerVersion.WATCH))
-        assertTrue(!ServerVersion.older("0.8.0", ServerVersion.WATCH))
-        // The Odds trader on its own came with 0.9.0.
-        assertTrue(ServerVersion.older("0.8.0", ServerVersion.ODDS))
-        assertTrue(!ServerVersion.older("0.9.0", ServerVersion.ODDS))
-        // Moving the Odds trader to the VPS and back came with 0.9.1.
-        assertTrue(ServerVersion.older("0.9.0", ServerVersion.MOVE_ODDS))
-        assertTrue(!ServerVersion.older("0.9.1", ServerVersion.MOVE_ODDS))
-        // The risk setup and trade charts came with 0.10.0 (0.10 after 0.9: compared as numbers).
-        assertTrue(ServerVersion.older("0.9.1", ServerVersion.RISK_SETUP))
-        assertTrue(!ServerVersion.older("0.10.0", ServerVersion.RISK_SETUP))
-        // The Odds stop choice and the rest after a loss came with 0.11.0.
-        assertTrue(ServerVersion.older("0.10.0", ServerVersion.ODDS_EXITS))
-        assertTrue(!ServerVersion.older("0.11.0", ServerVersion.ODDS_EXITS))
-        // The Gainers radar and trader came with 0.12.0.
-        assertTrue(ServerVersion.older("0.11.0", ServerVersion.GAINERS))
-        assertTrue(!ServerVersion.older("0.12.0", ServerVersion.GAINERS))
-        // The far Odds target on 1h bars and longer came with 0.13.0.
-        assertTrue(ServerVersion.older("0.12.0", ServerVersion.ODDS_TARGET))
-        assertTrue(!ServerVersion.older("0.13.0", ServerVersion.ODDS_TARGET))
-        // The Echo trader came with 0.14.0.
-        assertTrue(ServerVersion.older("0.13.0", ServerVersion.ECHO))
-        assertTrue(!ServerVersion.older("0.14.0", ServerVersion.ECHO))
         // The Forecast chart came with 0.15.0: an older VPS shows "update VPS" on its tile.
         assertEquals("0.15.0", ServerVersion.since(com.candlewick.app.core.ChartType.Forecast))
         assertTrue(ServerVersion.older("0.14.0", ServerVersion.since(com.candlewick.app.core.ChartType.Forecast)!!))
         assertTrue(!ServerVersion.older("0.15.0", ServerVersion.FORECAST))
-        // The Echo trader's profit lock came with 0.16.0.
-        assertTrue(ServerVersion.older("0.15.0", ServerVersion.ECHO_LOCK))
-        assertTrue(!ServerVersion.older("0.16.0", ServerVersion.ECHO_LOCK))
+        // The strategy came with 0.21.0, and the older strategies left with it.
+        assertTrue(ServerVersion.older("0.20.0", ServerVersion.STRATEGY))
+        assertTrue(!ServerVersion.older("0.21.0", ServerVersion.STRATEGY))
     }
 
     @Test
-    fun sizes_and_chances_read_cleanly() {
+    fun sizes_and_the_status_line_read_cleanly() {
         assertEquals("15.6", (15.6 + 1e-15).qty())
         assertEquals("748", 748.0.qty())
         assertEquals("0.001", 0.001.qty())
-        assertEquals("18%", com.candlewick.app.ui.auto.chancePct(0.189))
-        assertEquals("<1%", com.candlewick.app.ui.auto.chancePct(0.004))
-        assertEquals("-", com.candlewick.app.ui.auto.chancePct(-1.0))
-        // The Gainers trader in the VPS status line, beside another trader or alone.
-        val alone = com.candlewick.app.core.ServerSummary(gainersRunning = true, gainersOpen = 2)
-        assertTrue(alone.trading)
-        assertTrue(alone.line(), alone.line().startsWith("Gainers trader on PAPER · 2 trades open"))
-        val both = com.candlewick.app.core.ServerSummary(oddsRunning = true, oddsOpen = 1, gainersRunning = true, gainersOpen = 1)
-        assertTrue(both.line(), both.line().contains("Odds trader") && both.line().contains("Gainers trader 1 open"))
-        // The Echo trader too: alone with its money, beside another trader with its open positions.
-        val echo = com.candlewick.app.core.ServerSummary(echoRunning = true, echoOpen = 8, echoValue = 212.5)
-        assertTrue(echo.trading)
-        assertEquals("Echo trader on PAPER · 8 positions · its money 212.50", echo.line())
-        val echoBeside = com.candlewick.app.core.ServerSummary(gainersRunning = true, gainersOpen = 1, echoRunning = true, echoOpen = 7)
-        assertTrue(echoBeside.line(), echoBeside.line().startsWith("Gainers trader") && echoBeside.line().contains("Echo trader 7 open"))
-        assertTrue(com.candlewick.app.core.ServerSummary(echoKeepRunning = true).trading)
+        // The VPS status line: the strategy with its money, one position, and starting.
+        val on = com.candlewick.app.core.ServerSummary(running = true, open = 8, value = 212.5)
+        assertTrue(on.trading)
+        assertEquals("Strategy on PAPER · 8 positions · its money 212.50", on.line())
+        assertTrue(com.candlewick.app.core.ServerSummary(running = true, open = 1).line().endsWith("1 position"))
+        assertTrue(com.candlewick.app.core.ServerSummary(keepRunning = true).trading)
+        assertEquals("Not trading", com.candlewick.app.core.ServerSummary().line())
     }
 
     @Test

@@ -174,7 +174,7 @@ fun TradeScreen(state: AppState, onOpenSettings: () -> Unit, onOpenChart: (Strin
     }
 
     askEnv?.let { e ->
-        ConfirmDialog("Trade with real money?", "LIVE sends real orders to your Bybit account. Strategies and the Auto Trader stop " +
+        ConfirmDialog("Trade with real money?", "LIVE sends real orders to your Bybit account. The strategy stops " +
             "when you switch. Use an API key with trading permission only.", "Switch to LIVE",
             { Repo.send("env", "env" to e.ordinal) }, { askEnv = null }, color = Palette.Down)
     }
@@ -183,7 +183,7 @@ fun TradeScreen(state: AppState, onOpenSettings: () -> Unit, onOpenChart: (Strin
             "(P&L now ${p.upnl.signed(2)} USDT).", "Close", { Repo.send("close", "symbol" to p.symbol) }, { closeFor = null }, color = Palette.Down)
     }
     stopsFor?.let { p -> StopsDialog(p) { stopsFor = null } }
-    if (stopAll) ConfirmDialog("Stop everything?", "Stops the strategy runner and the Auto Trader, cancels every order and closes " +
+    if (stopAll) ConfirmDialog("Stop everything?", "Stops the strategy, cancels every order and closes " +
         "every position at market.", "Stop all", { Repo.send("stopAll") }, { stopAll = false }, color = Palette.Down)
     if (resetPaper) PaperResetDialog(state.paperBalance) { resetPaper = false }
 }
@@ -191,7 +191,7 @@ fun TradeScreen(state: AppState, onOpenSettings: () -> Unit, onOpenChart: (Strin
 @Composable
 private fun PositionCard(p: Position, onStops: () -> Unit, onClose: () -> Unit, onChart: () -> Unit) {
     val c = if (p.isLong) Palette.Up else Palette.Down
-    // Tapping the card opens its chart as the trader that holds it trades it.
+    // Tapping the card opens its chart.
     Panel(Modifier.testTag("position_${p.symbol}"), padding = 14.dp, onClick = onChart) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(p.symbol, style = MaterialTheme.typography.titleMedium)

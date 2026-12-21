@@ -15,7 +15,7 @@ import com.candlewick.app.R
 import com.candlewick.app.core.Alert
 
 /**
- * The Auto Trader's trades, problems and daily summaries as notifications,
+ * The strategy's trades, problems and daily summaries as notifications,
  * from this phone's engine or from the user's VPS. Each kind has its own
  * channel, so the user can mute daily summaries and keep problems loud.
  */
@@ -32,9 +32,9 @@ object AlertNotifier {
             if (nm.getNotificationChannel(id) == null)
                 nm.createNotificationChannel(NotificationChannel(id, name, importance).apply { description = desc })
         }
-        add(TRADES, "Trades", NotificationManager.IMPORTANCE_DEFAULT, "Each trade the Auto Trader opens or closes")
+        add(TRADES, "Trades", NotificationManager.IMPORTANCE_DEFAULT, "Each time the strategy trades")
         add(PROBLEMS, "Problems", NotificationManager.IMPORTANCE_HIGH, "When trading stops or something needs you")
-        add(DAILY, "Daily summary", NotificationManager.IMPORTANCE_LOW, "The Auto Trader's day in one line")
+        add(DAILY, "Daily summary", NotificationManager.IMPORTANCE_LOW, "The strategy's day in one line")
     }
 
     private fun allowed(context: Context) = Build.VERSION.SDK_INT < 33 ||

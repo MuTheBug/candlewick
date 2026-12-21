@@ -113,7 +113,7 @@ private fun Pairing(state: AppState) {
 
     Panel {
         Text("Run on my VPS", style = MaterialTheme.typography.titleMedium)
-        Text("Your own Linux server runs everything all the time: market data, the Auto Trader, the Lab and the AI. " +
+        Text("Your own Linux server runs everything all the time: market data, the strategy and the AI. " +
             "This phone becomes its screen. Closing the app or losing signal interrupts nothing, and slow internet is fine. " +
             "Set up the server with one script (see server/README.md in the Candlewick source), then paste the code it shows.",
             color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
@@ -136,15 +136,9 @@ private fun Pairing(state: AppState) {
     }
 
     found?.let { (cfg, info) ->
-        val tradingHere = state.autoRunning || state.runnerRunning || state.keepRunning || state.oddsRunning || state.oddsKeepRunning ||
-            state.gainersRunning || state.gainersKeepRunning || state.echoRunning || state.echoKeepRunning
-        val oddsHere = state.oddsRunning || state.oddsKeepRunning
-        val oddsMoves = !com.candlewick.app.core.ServerVersion.older(info.version, com.candlewick.app.core.ServerVersion.MOVE_ODDS)
-        val gainersHere = state.gainersRunning || state.gainersKeepRunning
-        val gainersMoves = !com.candlewick.app.core.ServerVersion.older(info.version, com.candlewick.app.core.ServerVersion.GAINERS)
-        val echoHere = state.echoRunning || state.echoKeepRunning
-        val echoMoves = !com.candlewick.app.core.ServerVersion.older(info.version, com.candlewick.app.core.ServerVersion.ECHO)
-        var move by remember { mutableStateOf(true) }
+        val tradingHere = state.trading
+        val tooOld = ServerVersion.older(info.version, ServerVersion.STRATEGY)
+        var move by remember { mutableStateOf(!tooOld) }
         var working by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { if (!working) found = null },
@@ -158,16 +152,12 @@ private fun Pairing(state: AppState) {
                         valueColor = if (info.exchange == "ok") Palette.Up else Palette.Warn)
                     if (info.trading) KeyValue("The server is", info.summary.ifEmpty { "trading" }, valueColor = Palette.Warn)
                     Text("Only connect to a server you set up yourself.", color = Palette.Warn, style = MaterialTheme.typography.bodySmall)
-                    SwitchRow("Move this phone's setup there", move, { move = it },
-                        subtitle = "Settings, API keys, strategies and Lab results" +
+                    if (tooOld) Text("This server is older than ${ServerVersion.STRATEGY}: it does not have the strategy. Update it first " +
+                        "(${ServerVersion.UPDATE_COMMAND}), then pair again to move your setup.", color = Palette.Warn,
+                        style = MaterialTheme.typography.bodySmall)
+                    else SwitchRow("Move this phone's setup there", move, { move = it },
+                        subtitle = "Settings, API keys and the strategy" +
                             (if (tradingHere) ". Trading moves too: this phone stops and the server carries on." else ".") +
-                            (if (oddsHere && !oddsMoves) " The Odds trader stops here: this server is older than " +
-                                "${com.candlewick.app.core.ServerVersion.MOVE_ODDS}, so start it there after updating the server." else "") +
-                            (if (gainersHere && !gainersMoves) " The Gainers trader stops here: this server is older than " +
-                                "${com.candlewick.app.core.ServerVersion.GAINERS} and has none; update the server, then start it there." else "") +
-                            (if (echoHere && !echoMoves) " The Echo trader stops here and its positions stay open: this server is older than " +
-                                "${com.candlewick.app.core.ServerVersion.ECHO} and has none. Close them on the Echo tab first, or update the server " +
-                                "before you move." else "") +
                             (if (info.trading) " The server's own setup is replaced and its trading stops." else ""))
                     if (!move) Text(
                         (if (tradingHere) "This phone stops trading, so your account is not traded from two places. " else "") +
@@ -195,11 +185,7 @@ private fun Pairing(state: AppState) {
                                     return@launch
                                 }
                             } else if (tradingHere) {
-                                Repo.call("autoStop")
-                                Repo.call("runnerStop")
-                                Repo.call("oddsStopNow")
-                                Repo.call("gainersStopNow")
-                                Repo.call("echoPause")
+                                Repo.pauseTrading()
                             }
                             context.activity()?.let { VpsSetup.useServer(it, cfg) }
                         }
@@ -356,14 +342,14 @@ fun UpdateServer(version: String) {
     Column(Modifier.padding(top = 8.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.Warn.copy(alpha = 0.1f))
         .padding(12.dp)) {
         Text("Update the server on your VPS", color = Palette.Warn, style = MaterialTheme.typography.titleSmall)
-        Text("It runs Candlewick $version and this app is ${ServerVersion.app}. Until you update it, newer charts " +
-            "(such as Compass) and some balance checks do not work. Log in to the VPS and run:",
+        Text("It runs Candlewick $version and this app is ${ServerVersion.app}. Until you update it, what is new " +
+            "in the app does not work there. Log in to the VPS and run:",
             color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
         Text(ServerVersion.UPDATE_COMMAND, color = Palette.Text, style = MaterialTheme.typography.bodySmall,
             fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
             modifier = Modifier.padding(vertical = 6.dp).fillMaxWidth().clip(RoundedCornerShape(8.dp))
                 .background(Palette.Bg).padding(8.dp))
-        Text("Trading pauses for the few minutes it builds; open positions keep their stops on Bybit.",
+        Text("Trading pauses for the few minutes it builds. Positions stay open on Bybit; the strategy's have no stops.",
             color = Palette.Faint, style = MaterialTheme.typography.labelSmall)
         Spacer(Modifier.height(6.dp))
         GhostButton(if (copied) "Copied" else "Copy the command", {

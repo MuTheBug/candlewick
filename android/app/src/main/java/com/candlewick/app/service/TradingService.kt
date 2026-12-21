@@ -36,7 +36,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * stops background work otherwise), a partial wake lock so bar closes are not
  * missed with the screen off, START_STICKY so Android restarts it if it has
  * to kill it, and a keep-alive alarm as a second line. Only the user ends it:
- * Stop in the notification, in the Auto tab, or "Stop everything".
+ * Stop in the notification, in the Strategy tab, or "Stop everything".
  *
  * When everything runs on the user's VPS, the service instead holds one light
  * connection to the server (no wake lock: the phone only waits) and turns the
@@ -55,13 +55,8 @@ class TradingService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (Repo.remote) return startRemote(intent)
         if (intent?.action == ACTION_STOP) {
-            // The user ends trading: the engine forgets to resume it (the Odds, Gainers and Echo traders too).
-            // The Echo trader pauses: its positions stay open until you start it again or close them.
-            Repo.send("autoStop")
-            Repo.send("runnerStop")
-            Repo.send("oddsStopNow")
-            Repo.send("gainersStopNow")
-            Repo.send("echoPause")
+            // The user ends trading: the engine forgets to resume it. The strategy's positions stay open.
+            Repo.launch { Repo.pauseTrading() }
             Background.cancelKeepAlive(this)
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -89,36 +84,9 @@ class TradingService : Service() {
             scope.launch {
                 while (isActive) {
                     val s = Repo.state.value
-                    val odds = if (s.oddsRunning) "Odds trader · ${s.oddsOpen} open" else ""
-                    val gainers = if (s.gainersRunning) "Gainers trader · ${s.gainersOpen} open" else ""
-                    val base = when {
-                        s.gainersRunning && !s.oddsRunning && !s.autoRunning && !s.runnerRunning ->
-                            "Gainers trader on ${s.env.short} · ${s.gainersOpen} trade${if (s.gainersOpen == 1) "" else "s"} open" +
-                                if (s.gainersTaking) "" else " · no new trades"
-                        s.gainersRunning && s.oddsRunning && !s.autoRunning && !s.runnerRunning ->
-                            "Odds trader · ${s.oddsOpen} open · $gainers (${s.env.short})"
-                        s.autoRunning && gainers.isNotEmpty() ->
-                            "Auto Trader on ${s.env.short} · ${s.autoPairs} pairs" + (if (odds.isNotEmpty()) " · $odds" else "") + " · $gainers"
-                        s.oddsRunning && !s.autoRunning && !s.runnerRunning ->
-                            "Odds trader on ${s.env.short} · ${s.oddsOpen} trade${if (s.oddsOpen == 1) "" else "s"} open" +
-                                if (s.oddsTaking) "" else " · no new trades"
-                        s.autoRunning && odds.isNotEmpty() -> "Auto Trader on ${s.env.short} · ${s.autoPairs} pairs · $odds"
-                        s.autoRunning && s.autoPinned > 0 && s.autoPairs > s.autoPinned ->
-                            "${s.autoPinned} of your strategies + ${s.autoPairs - s.autoPinned} scanned pairs on ${s.env.short} · equity ${s.autoEquity.price(2)}"
-                        s.autoRunning && s.autoPinned > 0 ->
-                            "${s.autoPinned} of your strategies on ${s.env.short} · equity ${s.autoEquity.price(2)}"
-                        s.autoRunning -> "Auto Trader on ${s.env.short} · ${s.autoPairs} pairs · equity ${s.autoEquity.price(2)}"
-                        s.runnerRunning -> "${s.runnerName} on ${s.runnerSymbol} (${s.env.short}) · ${s.runnerStatus}"
-                        else -> ""
-                    }
-                    // The Echo trader alone, or beside the others.
-                    val text = when {
-                        s.echoRunning && base.isEmpty() -> "Echo trader on ${s.env.short} · ${s.echoOpen} position${if (s.echoOpen == 1) "" else "s"}" +
-                            if (s.echoValue > 0) " · its money ${s.echoValue.price(2)}" else ""
-                        s.echoRunning -> "$base · Echo trader ${s.echoOpen} open"
-                        base.isEmpty() -> "Starting..."
-                        else -> base
-                    }
+                    val text = if (!s.strategyRunning) "Starting..." else
+                        "Strategy on ${s.env.short} · ${s.strategyOpen} position${if (s.strategyOpen == 1) "" else "s"}" +
+                            if (s.strategyValue > 0) " · its money ${s.strategyValue.price(2)}" else ""
                     getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, build(text))
                     delay(15_000)
                 }
@@ -139,12 +107,8 @@ class TradingService : Service() {
             }
         Background.scheduleKeepAlive(this)
         if (intent?.action == ACTION_STOP) {
-            // Stop trading on the server (the Odds, Gainers and Echo traders too); the phone keeps listening for its updates.
-            Repo.send("autoStop")
-            Repo.send("runnerStop")
-            Repo.send("oddsStopNow")
-            Repo.send("gainersStopNow")
-            Repo.send("echoPause")
+            // Stop trading on the server; the phone keeps listening for its updates.
+            Repo.launch { Repo.pauseTrading() }
             remoteText = "Stopping trading on your VPS..."
             refreshRemote()
         }
