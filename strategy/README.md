@@ -80,6 +80,21 @@ extra profit appears at one hour only. It is insurance, not more profit. Not in 
 A seventh search (`PROTOCOL7.md`) tried coins with $2-10M a day, open interest, crowd positions, perp against spot turnover, and bigger positions with the short
 guard. All failed. What it did bring is better rounding for accounts of $100 to $1,000 (`small_orders.py`), which now follow the book more closely.
 
+An eighth search (`PROTOCOL8.md`) used years nobody had looked at (Binance spot, 2017-12..2020-06) and data never used: order-book depth, dated futures, lira pairs, circulating
+supply, on-chain activity, prices on other exchanges, stablecoins, and 13 more ideas from candles. Of 32 ideas and three knobs of this version, five became candidates, and
+**all five failed their one test on later years**. The nearest (long where more orders rest to sell than to buy) made 6.0% a month against 5.0% in 2025-26, but all of the gain is 2025 and it may be luck (p 0.16).
+
+What the old years did show is that **this version, unchanged, earned in them too**:
+
+| 2017-12..2020-06, no funding, shorts assumed possible | Average month | Worst month | Worst fall |
+|---|---|---|---|
+| **This version** | **5.8%** | **-9%** | **-25%** |
+| At 2x costs | 4.7% | -10% | -29% |
+| Only its longs, since most shorts could not be made then | 1.2% | -37% | -77% |
+| Holding Bitcoin | -0.2% | -37% | -83% |
+
+2018 made 44%, 2019 82%, January to June 2020 80%. Five days, all rallies of the whole market, made a third of the profit.
+
 By month, this version:
 
 | 2025-01..2026-11 | Low | **Normal** | High | Max |
@@ -101,12 +116,13 @@ market, until the next rebalance. `guard_months.py`, closed at once at twice the
 | Worst month | -10% / -3% | **-22% / -8%** | -33% / -13% | -43% / -16% |
 | Worst fall | -13% / -8% | **-26% / -16%** | -38% / -23% | -49% / -29% |
 
-The extra profit is five days' work and shrinks to 0.1-0.2 points a month when the book is traded at 08:00 or 16:00 UTC. Count on the
-smaller losses at most.
+The extra profit is five days' work and shrinks to 0.1-0.2 points a month when the book is traded at 08:00 or 16:00 UTC. The smaller losses are seen in
+2025-26 only. **On 2017-12..2020-06, its first clean test, it failed**: the same profit and falls with days ending 00:00 or 16:00, less profit (3.9% against 4.6% a month) and a
+deeper fall (-31% against -24%) at 08:00. Better left off.
 
 ## Reasons for doubt
 - **Not Bybit's own history**: prices and funding are Binance's, standing in for Bybit's. Bybit's turnover is assumed to be 35% of Binance's. Bybit's API could not be reached where this was built.
-- **Holdout not clean**: it was not used to tune this version, but it had been looked at for an earlier one.
+- **Holdout not clean**: it was not used to tune this version, but it had been looked at for an earlier one. The clean years (2017-12..2020-06, above) held, but without funding and with shorts that mostly could not be made then.
 - **The settings were picked on 2020-2023**, so those years are flattered. Settings picked on past years only earned about the same the year after as the average of all 2,900 trials.
 - **It is in a deep fall now**: November 2026 lost 22%, and on 1 December it was 26% below its September peak. The worst 30 days of 2020-2024 were -15%. On 13 November one short (AKE, 3.8% of the account) rose 365% in a day: -13.6%.
 - **2026 rests on one month**: August made 61%.

@@ -67,7 +67,7 @@ White's check over every variant of every search is shown as well. Mixes at an e
 
 - **A2, the short guard on the old years: failed.** 00:00: +5.8% a month with and without it, fall -24% against -25%. 08:00: +3.9% against +4.6%, fall -31% against -24%. 16:00: no
   difference. At 2x costs worse at all three hours. Closing random shorts at the same hours did as well or better. There were no perps to squeeze then, so it may still help
-  against squeezes, but nothing outside 2025-26 shows it. **It stays off by default.**
+  against squeezes. But its smaller falls are seen in 2025-26 only: in 2020-07..2024-12, years it was picked on, it made 8.2% a month against 7.7% and fell just as deep (-25%). **It stays off by default.**
 - **B, chosen on the old years** (Sharpe before costs; halves): passed *peers* 0.91 (1.15, 0.75), *us hours* 1.44 (1.38, 1.50), *gain* 0.82 (0.52, 1.07), *steady turnover* 1.16 (0.36,
   1.81), *alts against BTC* 1.31 (2.02, 0.76). Failed: gap -1.05, jumps -0.74, unit price -0.13, trade size -0.34, trade count 0.37 (below 0.6), down beta 0.00, correlation -0.83,
   long reversal -0.34. The five that passed are the candidate, equally weighted, at a quarter of the risk. Their results on 2020-2026 have not been looked at.
@@ -111,3 +111,46 @@ addresses, realised value (MVRV), exchange flows. Also Binance spot taker buying
 - Ideas 4, 5, 6, 7, 10 and 11 exist on the old years and are **chosen there** (Sharpe before costs 0.6 or more, both halves the same sign), then tested on 2020-07 on. The others are **chosen on data to 2024** (1.0 or
   more, same sign in three quarters of the years) and tested on 2025-01 on. The first batch showed that a fixed sign can be plainly wrong, so here the choosing years also decide the sign.
 - Candidates: *dilution* alone if it passes, and everything else that passes as one. Quarter of the risk. With the four before that makes six: **p <= 0.0083 each**.
+
+### Second batch: the choosing
+| Idea | Chosen on | Sharpe before costs | By half or year | |
+|---|---|---|---|---|
+| users growing / cheap per user / MVRV (about 23 coins) | old years | -0.08 / 0.18 / -0.51 | +1.0 -1.0 / +0.5 -0.0 / -1.4 +0.1 | fail |
+| spot buyers | old years | 0.69 | -0.1 +1.3 | fail |
+| dollar premium | old years | 0.55 | +1.4 +0.1 | fail |
+| **exchange flows** | old years | 0.95 | +2.0 +0.1 | **pass** |
+| the book's own run | old years | 5.9% a month but a -36% fall | Sharpe 1.59 against 1.80 | fail |
+| dilution | to 2024 | 0.89 (0.59 after costs) | -0.1 +0.9 +1.0 +0.7 +1.6 | fail (1.0 needed) |
+| turnover for its size / size | to 2024 | 0.75 / 0.36 | +1.8 -0.4 +1.8 -0.9 +2.2 / +2.0 -1.0 +1.2 -1.2 +1.8 | fail |
+| other exchanges pay more / coin-margined funding | to 2024 | -0.10 / -1.15 | -4.4 -0.5 -0.2 +2.1 +0.1 / -4.4 -1.2 +0.1 | fail |
+
+- *Dilution* was looked at again on data to 2024 after it had missed the bar: 0.7-1.0 before costs and 0.3-0.7 after, at every window from 30 to 365 days, correlation with the book 0.1. Real perhaps, but
+  weak: the mean of the windows has 0.82, so the bar is missed again and it is **not a candidate**. Its 2025-26 is shown below for information only and cannot make it one.
+- So one candidate is left, the fifth: the book with a quarter of the risk in *exchange flows*, tested once on 2020-07..2026-05-23 (p <= 0.01).
+- **Test of *exchange flows* (2020-07..2026-05-23, once): failed.** Book with a quarter in it 6.6% a month and a -30% fall, without it 7.0% and -25%; Sharpe -0.07 at equal volatility, p 0.67. Alone it made 0.1% a month.
+- *Dilution*, for information: alone -4.2% a month in 2025-01..2026-05, so stopping at the bar cost nothing.
+- **A1 looked at closely** (`rounds/t11.py`). 2018 +44%, 2019 +82%, January to June 2020 +80%. In the same time holding BTC made -0.2% a month (worst fall -83%) and the liquid coins held equally -3.4% a month (worst fall -97%). Longs and shorts
+  earned about the same. At 3x costs 3.6% a month. With a random 15% of the coins missing 5.1-5.4%. Only coins above $5M a day: 3.6%, fall -37%. **Only its longs, since most of its shorts could not be made then: 1.2% a month, fall -77%.**
+  Its best five days made a third of the profit (3.7% a month without them); all are rallies of the whole market (2 April 2019, 14 January 2020), none a bad price. Slippage was worked out from the real turnover (27 bps for coins with
+  $1-2M a day).
+
+## Result: nothing accepted
+| Candidate (a quarter of the risk; tested once) | Test | Average month, with / without | Worst fall | Luck p (needed) |
+|---|---|---|---|---|
+| Five candle ideas chosen on 2017-2020 | 2025-26 of 2020-26 | 4.7% / 5.0% | -30% / -26% | 0.86 (0.0125) |
+| The 50 settings picked again (replaces the book) | 2024-01..2026-11 | 5.4% / 5.8% | -30% / -26% | worse |
+| Resting sellers | 2025-01..2026-11 | **6.0% / 5.0%** | -26% / -26% | 0.16 (0.0125) |
+| Futures premium followed | 2025-01..2026-11 | 4.6% / 5.0% | -29% / -26% | 0.67 (0.0125) |
+| Exchange flows | 2020-07..2026-05 | 6.6% / 7.0% | -30% / -25% | 0.67 (0.01) |
+
+- 32 ideas, 3 knobs of the app's strategy and the guard. White's check: p 0.77 for the best of all 142 variants stored since the sixth search.
+- **The version in the app stays as it is.** What this search adds is not more profit but a better reason to trust it: on 31 months nobody had looked at, it earned 5.8% a month with its settings untouched.
+- *Resting sellers* made all of its gain in 2025 and lost in 2026, so it is not worth a place in the app either.
+
+## Reproduce
+```
+for i in 0 1 2 3 4 5; do python3 fetch_old.py $i 6 & done; wait; for o in 0 8 16; do python3 old_panel.py $o & done; wait
+python3 fetch_spot.py; for i in 0 1 2; do python3 fetch_depth.py $i 3 & done; wait; for i in 0 1 2; do python3 fetch_index.py $i 3 & done; wait; python3 fetch_dated.py
+git clone --depth 1 https://github.com/coinmetrics/data cm; python3 fetch_cm.py cm; DATA=data/old0 python3 fetch_cm.py cm
+export PYTHONPATH=.; DATA=data/old0 python3 rounds/t1.py; DATA=data/old0 python3 rounds/t11.py; python3 rounds/t8.py; python3 rounds/t12.py
+```

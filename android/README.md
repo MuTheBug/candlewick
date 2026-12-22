@@ -97,7 +97,8 @@ With the short guard:
 
 The guard's smaller losses are its point. Its extra profit came from a few days, mostly vanished when the book was
 traded at other hours, and the rule was picked after looking at this same period, so do not count on it. That is what
-the paper comparison is for.
+the paper comparison is for. On prices from December 2017 to June 2020, which it was not picked on, it did not help:
+better left off.
 
 High and Max are not a better strategy, only bigger positions.
 
