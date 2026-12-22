@@ -74,3 +74,22 @@ White's check over every variant of every search is shown as well. Mixes at an e
 - **C1, C2**: holding 1, 3, 5, 10 days: Sharpe 1.80, 1.71, 1.56, 1.29. Trend at 0.5, 1, 2: 1.79, 1.80, 1.59, and no value beats today's in both halves. **Both stay; no candidate.**
 - **C3**: of 2,900 trials, scores in the old years and in 2020-2023 agree (rank correlation 0.39). The app's 50 have a median Sharpe of 1.42 there against 0.99 for all trials, and 82% of them
   are above the median, so picking them was not only luck. Picked again with both periods (`configs_repick.json`): 15 of the 50 are the same. Frozen here before its test.
+- **Test of B (2020-07..2026-11, once): failed.** Book 5.0% a month in 2025-26, with the five ideas 4.7% and a deeper fall (-30% against -26%); better in 3 of 7 years; Sharpe -0.15 at equal
+  volatility. Alone the five fell from about 1 in the old years to 0.5; *us hours* and *alts against BTC* turned negative.
+- **Test of C3 (2024-01..2026-11, once): failed.** Picked again: 5.4% a month, fall -30%. The app's 50: 5.8%, -26%.
+- **D with the signs fixed above, to 2024: none passes** (Sharpe before costs): book imbalance **-2.11** (2023 -2.8, 2024 -1.5), deep book 0.74 (-0.2, 1.6), book filling up 0.28, lira
+  share 0.29, steady funding 0.06, new on spot -0.80 (0.3 coins at a time), dated futures premium **-0.75** (all four years below 0).
+
+### Added after seeing D up to 2024, before anything of it after 2024 was looked at
+Two signs were wrong in every year. Turned around they are new hypotheses made on data to 2024, so that data is no evidence for them; **2025-01..2026-11 is unseen for both** and is
+their one test, as the third candidate (so p <= 0.05 / 3):
+- *resting sellers*: more money resting to sell than to buy within 2% of the price (3 days), against more to buy. *futures premium followed*: long BTC and ETH when the premium of dated futures
+  is high for its last 365 days, short when low. Settings stay as fixed above. Equal weights, a quarter of the risk.
+- First, on data to 2024 only, *resting sellers* must also hold at 1, 3 and 5% from the price, over 1, 5 and 10 days, and after taking out what the last 1, 3 and 7 days' returns explain.
+  If not, it is dropped untested.
+- Correction: depth was downloaded for the 40 most traded coins and for the two days before a coin enters them, so a coin ranked 41-60 had depth only if it was about to rise. From here on
+  depth signals rank the 40 most traded only.
+- **Resting sellers, data to 2024 (23 months), after costs**: Sharpe 1.2-1.9 at 1, 2, 3, 4 and 5% from the price; 1.4-1.8 over 1, 3, 5, 10 and 20 days; 1.3 with recent returns and volatility taken
+  out (they explain little: rank correlation 0.09-0.17). As fixed (2%, 3 days): 1.53, half-years +0.6 +1.8 +1.8 +1.6, correlation with the book 0.21. The effect lasts for over a week. It goes to its test.
+- Still before looking: the two turned-around ideas have nothing to do with each other, so they are **two candidates, not one**: the book with a quarter of the risk in *resting sellers* (2%, 3 days), and
+  the book with a quarter of the risk in *futures premium followed*. With B and C3 that makes four candidates: **p <= 0.0125 each**. Test: `rounds/t8.py`, once, 2025-01..2026-11.
