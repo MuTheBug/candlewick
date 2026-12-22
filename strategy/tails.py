@@ -1,0 +1,15 @@
+"""Tenth search: hourly inputs for the 100 most traded coins, known at each full hour, and what the price did next. Rows are only (hour, coin) pairs in the universe.
+load(end) -> dict of [hour, coin] arrays; END physically drops every later hour."""
+import numpy as np, pandas as pd, engine as E, bybit_search as B
+D, LIQ = E.D, B.LIQ; T0 = pd.Timestamp("2020-01-01")
+def load(end="2024-01-01", top=100, min_age=14, min_adv=1e7):
+    n = int((pd.Timestamp(end) - T0).total_seconds() // 3600); sy = np.load(f"{D}/panel.npz", allow_pickle=True)["syms"]; c = np.load(f"{D}/h_c.npy", mmap_mode="r")[:n]; n = len(c); keep = np.array([s not in E.NOT_CRYPTO for s in sy]) & np.isfinite(c[::24]).any(0); R = lambda f: np.array(np.load(f"{D}/h_{f}.npy", mmap_mode="r")[:n][:, keep])
+    raw = np.array(c[:, keep]); G = dict(syms=sy[keep], n=n, t=T0 + pd.to_timedelta(np.arange(n) + 1, "h"), c=pd.DataFrame(raw).ffill(limit=6).values.astype(np.float32), live=np.isfinite(raw), h=R("h"), l=R("l"), qv=np.nan_to_num(R("qv")), fund=np.nan_to_num(R("fund")))
+    G["c"] = np.where(np.isfinite(G["c"]), G["c"], np.nan); d = n // 24; dq = G["qv"][: d * 24].reshape(d, 24, -1).sum(1); adv = np.nan_to_num(pd.DataFrame(np.where(dq > 0, dq, np.nan)).rolling(30, min_periods=5).median().values) * LIQ; age = np.cumsum(np.isfinite(G["c"][23::24][:d]), 0)
+    ok = (adv >= min_adv) & (age >= min_age); rk = np.where(ok, -adv, np.inf).argsort(1).argsort(1); U = ok & (rk < top); up = lambda x, z: np.concatenate([np.full((24, x.shape[1]), z, x.dtype), np.repeat(x, 24, 0)])[:n]      # a day's universe is known from the next 00:00 on
+    G["U"], G["adv"] = up(U, False) & np.isfinite(G["c"]), up(adv, 0.); G["age"] = np.cumsum(G["live"], 0).astype(np.float32); G["slip"] = np.clip(3e-4 * np.sqrt(1e8 / np.maximum(G["adv"], 1e4)), 1e-4, 50e-4).astype(np.float32); G["cost"] = G["slip"] + B.E.FEE; G["btc"] = list(G["syms"]).index("BTCUSDT"); return G
+def base(G):      # hourly returns, volatility, the market (equal-weight mean of the universe), what is left without it
+    lc = np.log(G["c"]); r = np.vstack([np.full((1, lc.shape[1]), np.nan, np.float32), np.diff(lc, axis=0)]).astype(np.float32); v = np.sqrt(pd.DataFrame(np.clip(r, -.2, .2) ** 2).ewm(halflife=240, min_periods=72).mean()).values.astype(np.float32); G["vol"] = np.maximum(v, 1e-3); m = np.nan_to_num(np.nanmean(np.where(G["U"], r, np.nan), 1)); G["r"], G["m"], G["lc"] = r, m.astype(np.float32), lc.astype(np.float32); return G
+def ahead(G, H, late=0):      # simple return of holding the coin from the close `late` hours after the decision for H hours, funding paid, less the market's
+    c = pd.DataFrame(G["c"]).ffill(limit=72).values; n = len(c); a = np.minimum(np.arange(n) + late, n - 1); b = a + H; y = np.full(c.shape, np.nan, np.float32); k = b < n; y[k] = c[b[k]] / c[a[k]] - 1; f = np.vstack([np.zeros((1, c.shape[1])), np.cumsum(G["fund"], 0)]); y[k] -= (f[b[k] + 1] - f[a[k] + 1]); return y
+def roll(x, n, f="sum"): return getattr(pd.DataFrame(x).rolling(n, min_periods=max(1, n // 2)), f)().values.astype(np.float32)
