@@ -73,6 +73,10 @@ A fifth search (`PROTOCOL5.md`) used data left out before: 185 perps on stocks, 
 price hedged. The first two did not cover their costs. The third, added to this version, looked a fifth better up to 2024 and then made
 **+0.0% a month in 2025-01..2026-11**, its one test. Not in the app.
 
+A sixth search (`PROTOCOL6.md`) ran as a loop on all years with every variant counted: 93 of them, and none passed the test for luck. The best of them closes
+a short that jumps more than 2 daily volatilities. In 2025-26 the worst month was -9% to -16% instead of -21% to -24%, at whatever hour the day ends, but most of the
+extra profit appears at one hour only. It is insurance, not more profit. Not in the app.
+
 By month, this version:
 
 | 2025-01..2026-11 | Low | **Normal** | High | Max |
