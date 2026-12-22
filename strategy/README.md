@@ -95,6 +95,11 @@ What the old years did show is that **this version, unchanged, earned in them to
 
 2018 made 44%, 2019 82%, January to June 2020 80%. Five days, all rallies of the whole market, made a third of the profit.
 
+A ninth search (`PROTOCOL9.md`) tried **sleeves**: 81 small strategies, every earlier idea included, with a fixed rule that splits the risk by what each had earned so far. It looked better on 2020-2023, then
+**failed its one test on 66 other months: 4.8% a month against 5.8%**, with a deeper fall. The good ones are in this version already; the rest is trading costs. It also asked *when* to bet more. Of nine signals fixed beforehand one stood out:
+this version earns most while coins go their own ways and little while they all move together (right in all four periods, p 0.002 counting all nine). Risk of 0.5 to 1.5 times by it made 6.6% a month instead of 5.0% in 2025-26, but
+in 2017-2020 it paid with a deeper fall (-30% against -25%), and a clean test on 2015-2017 with the few coins of that time was undecided (p 0.22). Not in the app.
+
 By month, this version:
 
 | 2025-01..2026-11 | Low | **Normal** | High | Max |

@@ -3,6 +3,7 @@ import sys, numpy as np, pandas as pd, old as O, engine as E, sleeves as Sl, spl
 B = (("2017-12-01", "2020-06-30"), ("2020-07-01", "2023-12-31"), ("2024-01-01", "2024-12-31"), ("2025-01-01", "2026-11-30")); HERE = Sp.HERE
 if sys.argv[1] == "book":
     Sl.start("all"); x = {c: O.held(E.simulate(O.D.P, O.fin(O.D.W0), band=.2, cost_mult=c)["net"]) for c in (1., 2.)}; pd.DataFrame(x).to_pickle(f"{HERE}/data/u8_book_{'old' if O.OLD else 'new'}.pkl")
+    if O.OLD: np.save(f"{E.D}/core_ret.npy", x[1.].values)      # the anchor's own record before perps, read by u3, u5, u6, u7
 else:
     bo, bn = (pd.read_pickle(f"{HERE}/data/u8_book_{k}.pkl") for k in ("old", "new")); co, cn = (pd.read_pickle(f"{HERE}/data/u7_{k}.pkl") for k in ("old", "new"))
     for c in (1, 2):

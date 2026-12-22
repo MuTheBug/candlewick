@@ -77,14 +77,14 @@ No clean years are left, so this one is judged like the sixth search: **a rule m
 also at 2x costs, and pass White's check over all variants.
 
 ### Log of the second approach
-- **Test of the first approach (`rounds/u7.py`, once): the sleeves failed.** Over the 66 months the app's book made 5.8% a month (Sharpe 1.92, worst fall -26%), the candidate 4.8% (1.63, -29%); luck p 0.97. Worst block: 2024, 4.1% against
+- **Test of the first approach (`rounds/u7.py`, once): the sleeves failed.** Over the 66 months the app's book made 5.8% a month (Sharpe 1.92, worst fall -26%), the candidate 4.8% (1.63, -29%); luck p 0.97. Against the same book sized exactly like the candidate (5.3%, 1.80) it lost too, p 0.84. Worst block: 2024, 4.1% against
   7.2%. The sleeves alone lost 2.9% a month. Weights learned from every other period instead of the past only (`u9.py`) or from the last 5 to 365 days (`u11.py`) do not help either.
 - Entry time (`u10.py`): prices go on about 3 bps the trade's way in the hour after 00:00 (+5.9, +1.9, +4.3, +0.2 in the four periods). The app trades at 00:05, the backtest at 01:00, so nothing to change.
 - **Nine market signals (`u12.py`): *herd* has the written sign in all four periods** (t -1.4, -3.1, -1.1, -1.8). Luck, as the best of nine: p 0.002 (`u13.py`). The book's Sharpe is 2.4-4.2 in the third of days when coins move
   together least and -0.3 to 1.7 when they move together most. The other eight: nothing below p 0.07.
 - Nearby settings (`u14.py`): windows of 5 to 60 days, 20 to 100 coins, ranks over 180 to 730 days all give a higher Sharpe over the 107 months. The middle is taken: **mean rank over 10, 20 and 40 days, risk times 1.5 less that rank**.
 - Days that end at 08:00 and 16:00 (`u15.py`): the sign is right in 12 of 12 (three day ends, four periods), the average month at the same worst fall better in 11 of 12. The twelfth is the app's own day end in 2017-20 (5.3% against 5.8%),
-  so **by the rule above herd is not accepted**. It works through trend and strength; reversal sleeves gain when coins herd.
+  so **by the rule above herd is not accepted**. It works through trend and strength; reversal sleeves lean the other way (t -0.1, +2.4, +1.9, +0.3).
 
 ### One clean test of herd (written before the data was looked at)
 Coin Metrics' daily prices of 2015-01..2017-11, never used here for any return. Only 8 to 45 coins, daily closes, no turnover, so not the app's book but plain trend following on every coin with 100 days of prices (stablecoins and
@@ -92,3 +92,27 @@ second listings of a coin left out): 10, 20, 40, 80 days, equal risk, long and s
 - **Passes if** the slope of the return on herd is negative with p <= 0.05 (one-sided, blocks of 20 days) and risk by herd raises the Sharpe. Once, `rounds/u17.py clean`.
 - Negative but above 0.05: undecided. Positive: counts against it.
 - If it passes, herd is taken for real, and the user is told the odds, the failed twelfth included, and decides. If not, it stays out of the app.
+
+### Result of the clean test: undecided
+8 to 17 coins, 1,065 days: the sign is right but weak (t -0.8, p 0.22), Sharpe of plain trend 2.85 -> 2.92. **By the rule above herd stays out of the app.**
+- *All nine signals together*, each with its written sign, none dropped (`u18.py`): no gain (Sharpe 2.05 against 2.18 over the 107 months, luck p 0.91).
+- White's check over the 177 stored variants of all searches: p 0.79 for the best of them.
+
+| Average month / worst fall, after costs | 2017-12..2020-06 | 2020-07..2023-12 (tuned) | 2024 | 2025-01..2026-11 |
+|---|---|---|---|---|
+| The app's version | 5.8% / -25% | 7.8% / -20% | 7.2% / -25% | 5.0% / -26% |
+| With the sleeves | 5.1% / -27% | 8.4% / -18% (built here) | 4.1% / -29% | 4.7% / -24% |
+| Risk by herd, 0.5 to 1.5 times | 6.2% / -30% | 10.0% / -23% | 7.0% / -20% | 6.6% / -24% |
+| Risk by herd, never above usual | 5.5% / -25% | 8.0% / -19% | 6.4% / -18% | 5.4% / -24% |
+
+At the same volatility herd made 7.2% a month against 6.6% over the 107 months (luck p 0.04, alone) and 6.1% against 5.8% over the 66 the app's version was not tuned on (p 0.24), with slightly deeper falls (-28% against -26%).
+
+**Verdict: nothing accepted.** Sleeves add trading and noise, not profit: what is good in them is already in the app's version. Herd is the best lead of the nine searches, but not proven.
+
+## Running it again
+```
+cd strategy; export PYTHONPATH=.; python3 sleeves.py all 3; DATA=data/old0 python3 sleeves.py all 3
+for d in data/old0 data; do DATA=$d python3 rounds/u8.py book; done; DATA=data/old0 python3 rounds/u7.py old; python3 rounds/u7.py new; python3 rounds/u7.py both; python3 rounds/u8.py show        # the sleeves' test
+for d in data/old0 data; do DATA=$d python3 rounds/u12.py run; DATA=$d python3 rounds/u16.py run; done; python3 rounds/u12.py show; python3 rounds/u16.py show        # herd
+python3 rounds/u17.py clean        # needs Coin Metrics' public data, see PROTOCOL8.md
+```
