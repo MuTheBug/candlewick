@@ -45,3 +45,18 @@ over $13M) traded in the minutes below the order; 5 minutes later the price was 
 
 **Chosen: B, at 3x equity for all orders together.** Its one test: `python3 final_wick.py test B` (2025-01..2026-11). It must beat 5.1% a month with a worst fall
 no deeper than 30%, also at 2x costs and with 1% through.
+
+## Result of the test: failed
+| B, 2025-01..2026-11 | Average month | Months won | Worst month | Worst fall |
+|---|---|---|---|---|
+| As frozen | +0.2% | 57% | -20% | -21% |
+| 2x costs | +0.0% | 57% | -21% | -21% |
+| 1% through | -0.3% | 61% | -19% | -20% |
+| Daily book, same period (Normal) | +5.0% | 70% | -22% | -26% |
+
+- **Nothing accepted.** 1-21 December 2026: B -4.6%.
+- Why (looked at afterwards): crashes of single coins stopped bouncing. Four hours after the fill they were 0.4-8% up in every half-year to 2024H1, then 1-4% down in
+  every one to 2026H1. Crashes of the whole market still bounced but came in 14 hours of 2025-26, against 41 of 2023-24. On 10 October 2025 the orders filled
+  far above the lows (-15% that day, -7% the next).
+- Using only whole-market crashes would look better on 2025-26, but that is hindsight on the test, so it was not run.
+- Lesson: five good years, a clean validation year, real fills at minute level, and it still stopped working. The daily book can stop the same way.

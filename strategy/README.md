@@ -65,6 +65,19 @@ a coin that jumps after the daily rebalance tends to go on until the next one, s
 (Sharpe, CAGR, max DD.) It made less, so it is not in the app. It did fall less, but that was not the rule it was tested by, and on
 2020-2024 it fell about as far as this version. December's funding is worked out from the premium index (`fetch_days.py`).
 
+A fourth search (`PROTOCOL4.md`) dropped the daily book for other approaches on hourly candles. Breakouts, reversals, BTC leading and hours of the day do not
+cover their costs; trend riding (`ride.py`) made 1-3% a month at a 25% fall. Resting orders that catch crashes (`wick.py`) made 7% a month in 2020-2023 and
+9.5% in 2024 with small falls, then **+0.2% a month in 2025-01..2026-11**, its one test. Not in the app.
+
+By month, this version:
+
+| 2025-01..2026-11 | Low | **Normal** | High | Max |
+|---|---|---|---|---|
+| Average month (compounded) | 3.1% | **5.0%** | 7.5% | 9.6% |
+| 2026 only | 2.4% | **3.1%** | 4.4% | 5.5% |
+| Months won | 70% | **70%** | 70% | 70% |
+| Worst month | -10% | **-22%** | -33% | -43% |
+
 ## Reasons for doubt
 - **Not Bybit's own history**: prices and funding are Binance's, standing in for Bybit's. Bybit's turnover is assumed to be 35% of Binance's. Bybit's API could not be reached where this was built.
 - **Holdout not clean**: it was not used to tune this version, but it had been looked at for an earlier one.
