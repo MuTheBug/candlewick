@@ -67,3 +67,28 @@ Sharpe of 2, weights on the first of each month, the sleeves' part held as the m
 1. over the 66 months better than the app's book by Sharpe and by average month at the same worst fall, at usual and at 2x costs; 2. in none of the three blocks more than 0.3 Sharpe worse; 3. luck p <= 0.05 (one candidate).
 If 1 and 2 hold but not 3, the app keeps its book, and the user is told the odds and decides.
 
+
+## Second approach: when to bet more, not on what (signs written before looking)
+Nine things known the evening before, each as its rank in its own last 365 days (at least 90). The book's risk becomes 0.5 to 1.5 times by that rank, then the usual 40% volatility and limits on average.
+More risk when: *spread* (coins' 20-day returns, in their own volatility, lie further apart); *funding spread* (funding of 3 days differs more between coins); *own month*, *own quarter* (the book itself made more over
+20, 60 days); *market trending* (BTC's 40-day move is large either way, in its own volatility); *turnover rising* (all coins, 5 days against 60).
+Less risk when: *stormy* (BTC's 20-day volatility is high); *herd* (coins move together more, 20 days); *longs pay* (average funding is high).
+No clean years are left, so this one is judged like the sixth search: **a rule must have the sign written here in all four periods** (2017-20, 2020-23, 2024, 2025-26), make more a month at the same worst fall in each,
+also at 2x costs, and pass White's check over all variants.
+
+### Log of the second approach
+- **Test of the first approach (`rounds/u7.py`, once): the sleeves failed.** Over the 66 months the app's book made 5.8% a month (Sharpe 1.92, worst fall -26%), the candidate 4.8% (1.63, -29%); luck p 0.97. Worst block: 2024, 4.1% against
+  7.2%. The sleeves alone lost 2.9% a month. Weights learned from every other period instead of the past only (`u9.py`) or from the last 5 to 365 days (`u11.py`) do not help either.
+- Entry time (`u10.py`): prices go on about 3 bps the trade's way in the hour after 00:00 (+5.9, +1.9, +4.3, +0.2 in the four periods). The app trades at 00:05, the backtest at 01:00, so nothing to change.
+- **Nine market signals (`u12.py`): *herd* has the written sign in all four periods** (t -1.4, -3.1, -1.1, -1.8). Luck, as the best of nine: p 0.002 (`u13.py`). The book's Sharpe is 2.4-4.2 in the third of days when coins move
+  together least and -0.3 to 1.7 when they move together most. The other eight: nothing below p 0.07.
+- Nearby settings (`u14.py`): windows of 5 to 60 days, 20 to 100 coins, ranks over 180 to 730 days all give a higher Sharpe over the 107 months. The middle is taken: **mean rank over 10, 20 and 40 days, risk times 1.5 less that rank**.
+- Days that end at 08:00 and 16:00 (`u15.py`): the sign is right in 12 of 12 (three day ends, four periods), the average month at the same worst fall better in 11 of 12. The twelfth is the app's own day end in 2017-20 (5.3% against 5.8%),
+  so **by the rule above herd is not accepted**. It works through trend and strength; reversal sleeves gain when coins herd.
+
+### One clean test of herd (written before the data was looked at)
+Coin Metrics' daily prices of 2015-01..2017-11, never used here for any return. Only 8 to 45 coins, daily closes, no turnover, so not the app's book but plain trend following on every coin with 100 days of prices (stablecoins and
+second listings of a coin left out): 10, 20, 40, 80 days, equal risk, long and short, before costs. On a dozen coins in the known years herd shows in it with t -2.6, -1.4, -2.1, +0.4, so this test finds a real effect only about every second time.
+- **Passes if** the slope of the return on herd is negative with p <= 0.05 (one-sided, blocks of 20 days) and risk by herd raises the Sharpe. Once, `rounds/u17.py clean`.
+- Negative but above 0.05: undecided. Positive: counts against it.
+- If it passes, herd is taken for real, and the user is told the odds, the failed twelfth included, and decides. If not, it stays out of the app.
