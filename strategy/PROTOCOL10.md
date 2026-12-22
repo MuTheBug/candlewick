@@ -27,3 +27,6 @@ So the rule here is not a pattern but a way to find the current one: **each mont
 **Half the risk in the app's book, half in the engine, then 40% volatility with the app's limits** (3x, 25% a coin, 5% an alt short), traded every 4 hours, filled an hour late.
 Engine: the mix of six above, all past data, fitted again each quarter, cost x1.5, no smoothing. `rounds/v8.py`, once, on 2024-01..2026-11. Accept rule as at the top; "luck" is the gain in Sharpe over the app's book on those 35 months.
 For information only: the engine alone, a third and two thirds of the risk in it, the engine never fitted again after 2023.
+- Before the test, while its models were being fitted (no result of 2024-2026 seen): the inputs of 2020-2023 are the same to 0.001 with and without the later data (`rounds/v9.py`). The engine's own trades on minute candles, 60 random days of 2022-2023
+  (`rounds/x1.py`, 4,644 trades): the price moves against the trade by 3 bps in the first minute, 6 in five, 14 (+-4) in the hour that the backtest waits. So the hour's delay costs about 8 bps a trade more than trading at once would. Resting orders do not
+  help: what they save in fees and spread they lose in worse prices. The test keeps the hour's delay.
