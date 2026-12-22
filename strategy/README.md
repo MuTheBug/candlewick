@@ -69,6 +69,10 @@ A fourth search (`PROTOCOL4.md`) dropped the daily book for other approaches on 
 cover their costs; trend riding (`ride.py`) made 1-3% a month at a 25% fall. Resting orders that catch crashes (`wick.py`) made 7% a month in 2020-2023 and
 9.5% in 2024 with small falls, then **+0.2% a month in 2025-01..2026-11**, its one test. Not in the app.
 
+A fifth search (`PROTOCOL5.md`) used data left out before: 185 perps on stocks, metals and leveraged funds, option volatility, and funding collected with the
+price hedged. The first two did not cover their costs. The third, added to this version, looked a fifth better up to 2024 and then made
+**+0.0% a month in 2025-01..2026-11**, its one test. Not in the app.
+
 By month, this version:
 
 | 2025-01..2026-11 | Low | **Normal** | High | Max |

@@ -27,3 +27,14 @@
 ## The candidate, frozen before its test
 The daily book as it is, plus $1 of spot and $1 of short perp per $1 of equity in the 5 best-paying (30-day funding, above 5% a year) of the 30 most traded
 coins. `python3 combo.py test`, once. Rule: its average month at the book's worst fall must be a fifth better than the book's.
+
+## Result of the test: failed
+| 2025-01..2026-11, average month | At normal costs | At 2x costs | 2026 only |
+|---|---|---|---|
+| Daily book (Normal) | 5.0% | 4.3% | 3.1% |
+| Hedged funding alone | +0.0% | -0.6% | -0.1% |
+| Daily book + hedged funding | 5.1% | 3.7% | 3.0% |
+
+- Rule: a fifth better than the book. It was 2% better, and worse at 2x costs. **Nothing accepted.**
+- Funding no longer pays enough to cover the trading of the hedge.
+- Over five searches, everything that beat the daily book up to 2024 (the inside-the-day overlay, catching crashes, hedged funding) earned less than it from 2025 on.
