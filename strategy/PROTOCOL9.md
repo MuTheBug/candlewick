@@ -48,3 +48,22 @@ volatility, 3x, 25% a coin, 5% an alt short).
 - If only the luck test fails, the app keeps its book, and the user is told the odds and decides.
 
 ## Log
+- `sleeves.py` builds 81 sleeves on perps and 67 on the old years (no funding, premium or open interest there). Cutting 2023 off changes no earlier position of any sleeve (`rounds/u0.py`). Alone after costs they have a
+  Sharpe between -2.8 and 1.6 on 2020-2023, on average hardly related to each other (correlation 0.05).
+- **Building, 2020-07..2023-12** (39 variants; `rounds/u2.py`, `u3.py`, `u5.py`). The app's book makes 2.6 here, but was tuned on these years. A fair yardstick, 150 of the 2,900 trial settings drawn at random, makes 1.93.
+  - *A book of sleeves only*: 1.1-1.5 whatever the rule. Splitting by past earnings (1.1-1.3) is hardly better than equal (1.1). Below the yardstick, so **candidates 1 and 2 above are dropped untested**.
+  - *Correlation-aware sizing* of the app's book: 2.34-2.50 instead of 2.62, and falls of -33 to -37% instead of -20%. **Dropped untested.**
+  - *The book as an anchor*: it is always held, and a sleeve gets risk only for what it brings beyond it (its Sharpe less two times its correlation with the book; two is the book's own Sharpe outside its tuning years). What is
+    added has a Sharpe of about 1 and no correlation with the book. At half size, record of 3 years: yardstick 1.93 -> 2.07, app's book 2.58 -> 2.81, better at 2x costs too; a record of 1 year does about the same.
+- The limit of 40 variants is raised to 60, before any test data was used, for two more ideas: *family record* (a sleeve starts from what its family has earned instead of 0.25) and *slower trading of the sleeves* (mean of 3 or 5 days).
+- **Refinements** (`rounds/u6.py`, 5 more variants, 44 in all): family record 2.06 and 2.71, slower trading 2.05-2.11 and 2.79-2.81 (yardstick, app's book), against 2.07 and 2.81. A flat range. Slower trading holds up better at 2x costs
+  (2.51 against 2.45), so its middle value, 3 days, is taken; the family record is not.
+
+## The one candidate, frozen before its test
+**The app's book, always held, plus half of what the anchored rule gives the 81 sleeves**: record of 3 years, assumed Sharpe 0.25 worth 2 years, correlations between sleeves shrunk halfway, a sleeve's overlap with the book charged at a
+Sharpe of 2, weights on the first of each month, the sleeves' part held as the mean of its last 3 days; then sized to 40% volatility with the app's limits. `rounds/u7.py`, once. On the old years it starts with no record at all.
+
+**The accept rule is loosened here, before any test data was used.** Asking a version to win every block on both measures fails a truly better one three times out of four, because blocks of 1-2.6 years are that noisy. Now:
+1. over the 66 months better than the app's book by Sharpe and by average month at the same worst fall, at usual and at 2x costs; 2. in none of the three blocks more than 0.3 Sharpe worse; 3. luck p <= 0.05 (one candidate).
+If 1 and 2 hold but not 3, the app keeps its book, and the user is told the odds and decides.
+
