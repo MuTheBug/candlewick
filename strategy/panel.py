@@ -7,10 +7,10 @@ import glob, os
 from concurrent.futures import ProcessPoolExecutor
 import numpy as np, pandas as pd
 
-D = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+D = os.environ.get("DATA") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")   # DATA: another data folder
 H, DAY = 3600_000, 86400_000
 T0 = pd.Timestamp("2020-01-01").value // 10**6
-T1 = pd.Timestamp("2026-12-01").value // 10**6
+T1 = pd.Timestamp(os.environ.get("END", "2026-12-01")).value // 10**6
 ND = (T1 - T0) // DAY
 
 def one(sym):

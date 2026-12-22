@@ -30,3 +30,16 @@ All on 2020-07..2024-12, about 160 variants looked at. Frozen version there: Sha
 Daily book as before with a 34% volatility target (34.4% matched the frozen version's risk on 2020-2024), and the overlay with k = 1.5, x = 2, shorts
 closed, filled one hour after the hourly close at 2x the usual cost, coin cap 25% and sum cap 3x kept inside the day. 2020-2024: Sharpe 2.92, about 175%, -23%.
 Test: `python test3.py`, once. Accept rule as written above.
+
+## Result of the test: failed
+| 2025-01..2026-11 | Sharpe | CAGR | Max DD | Worst day | At 2x costs |
+|---|---|---|---|---|---|
+| Frozen version | 1.83 | 82% | -26% | -13.6% | 1.59, 67% |
+| Candidate | 1.82 | 73% | -15% | -6.8% | 1.30, 46% |
+| Same trades in random held coins (3 draws) | 1.65-1.72 | 64-70% | -24 to -26% | -11.5% | |
+
+- Rule: beat the frozen version on Sharpe and on yearly profit. It beat neither. **Nothing accepted; the frozen version stays.**
+- By year: 2025 82% against 120%, 2026 65% against 48%. Gain over the frozen version -6 points a year, 90% range -26 to +14.
+- The smaller fall comes mostly from November 2026 (-9% against -24%), when shorts were squeezed. That was not the rule, so it does not count as a pass.
+- 1-19 December 2026, never seen before: frozen +2.8%, candidate +2.6%, BTC -23%.
+- **2025-2026 is now used up.** Anything chosen from here on needs new days: paper or demo trading, or data from 2027.

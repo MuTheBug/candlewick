@@ -6,7 +6,7 @@ Costs: taker fee on every traded dollar + liquidity-scaled slippage; funding pai
 import os
 import numpy as np, pandas as pd
 
-D = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+D = os.environ.get("DATA") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")   # DATA: another data folder
 FEE = 5e-4
 SPLITS = {"train": ("2020-07-01", "2024-01-01"), "valid": ("2024-01-01", "2025-01-01"), "holdout": ("2025-01-01", "2026-11-30")}
 # Perps on stocks, ETFs, metals, fiat, stablecoins and indices. Identified by near-dead weekends (median weekend/weekday

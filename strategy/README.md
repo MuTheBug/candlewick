@@ -54,9 +54,23 @@ Dropped earlier, on 2020-2023: intraday reversal and momentum, learned weights, 
 shorting new listings, the perp premium, open interest and crowd positioning. The rows above come from two backtest
 engines (daily and 8-hour); the daily version scores 2.36 on the 8-hour one's code. None was run on 2025-2026.
 
+A third search (`PROTOCOL3.md`, rules written first, about 160 variants on 2020-2024) gave one candidate, and it failed its one test:
+a coin that jumps after the daily rebalance tends to go on until the next one, so close jumping shorts and double jumping longs.
+
+| | 2020-07..2024-12 | 2025-01..2026-11 (test) | Same, 2x costs | 1-19 December 2026 |
+|---|---|---|---|---|
+| **This version** | 2.58, 141%, -25% | **1.83, 82%, -26%** | 1.59, 67%, -28% | +2.8% |
+| With the overlay, same risk (`overlay.py`) | 2.92, about 175%, -23% | 1.82, 73%, -15% | 1.30, 46%, -17% | +2.6% |
+
+(Sharpe, CAGR, max DD.) It made less, so it is not in the app. It did fall less, but that was not the rule it was tested by, and on
+2020-2024 it fell about as far as this version. December's funding is worked out from the premium index (`fetch_days.py`).
+
 ## Reasons for doubt
 - **Not Bybit's own history**: prices and funding are Binance's, standing in for Bybit's. Bybit's turnover is assumed to be 35% of Binance's. Bybit's API could not be reached where this was built.
 - **Holdout not clean**: it was not used to tune this version, but it had been looked at for an earlier one.
+- **The settings were picked on 2020-2023**, so those years are flattered. Settings picked on past years only earned about the same the year after as the average of all 2,900 trials.
+- **It is in a deep fall now**: November 2026 lost 22%, and on 1 December it was 26% below its September peak. The worst 30 days of 2020-2024 were -15%. On 13 November one short (AKE, 3.8% of the account) rose 365% in a day: -13.6%.
+- **2026 rests on one month**: August made 61%.
 - **Decay**: Sharpe falls in each period (2.6, 2.5, 1.8), and 2026 made less than half of 2025.
 - **Missing coins**: with a random 15% of coins gone, holdout Sharpe is 1.7-2.1, but 2024 falls to 1.5 in two of three draws.
 - **Not modelled**: exchange failure, auto-deleveraging, outages, order-book depth in a squeeze.
