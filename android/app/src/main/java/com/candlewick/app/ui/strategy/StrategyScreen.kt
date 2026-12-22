@@ -368,8 +368,8 @@ private fun StatusPanel(e: JSONObject?, state: AppState, beforeTrading: (() -> U
             Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (b in BUDGETS) Chip(usd(b), budget != null && abs(budget - b) < 0.005, { budgetText = b.fixed(0); problem = "" })
             }
-            if (budgetOk && budget!! < 500) Text("Small budgets did worse: many coins' smallest order is too big. At Normal risk ${usd(200.0)} " +
-                "made about 3.6% a month in the backtest, ${usd(2000.0)} about 5.1%.", color = Palette.Dim, style = MaterialTheme.typography.bodySmall,
+            if (budgetOk && budget!! < 500) Text("Small budgets follow the strategy less closely: many coins' smallest order is too big. At Normal risk ${usd(200.0)} " +
+                "made about 4.5% a month in the backtest, ${usd(2000.0)} about 5.0%." + if (budget < 100) " Below ${usd(100.0)} it hardly works." else "", color = Palette.Dim, style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 6.dp))
             if (!budgetOk) Text("A budget of at least 10 USDT.", color = Palette.Warn, style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 6.dp))
@@ -661,7 +661,7 @@ private fun MeasuredPanel(m: JSONObject?, guard: Boolean) {
                 row("Fall from a high", "maxDrawdownPct", -26.0, -16.0)
                 MonthRow("Months won", "${n("monthsWon", 16.0)} of ${n("months", 23.0)}" to 0.0, "${n("guardMonthsWon", 16.0)} of ${n("months", 23.0)}" to 0.0)
                 Spacer(Modifier.height(8.dp))
-                KeyValue("On a \$200 account", "${n("monthPct200", 3.6, 1)}% a month · fall ${n("maxDrawdownPct200", -29.0)}%")
+                KeyValue("On a \$200 account", "${n("monthPct200", 4.5, 1)}% a month · fall ${n("maxDrawdownPct200", -27.0)}%")
                 KeyValue("On the years it was tuned on", "${n("tunedMonthPct", 7.7, 1)}% a month")
                 Spacer(Modifier.height(8.dp))
                 MonthHeader("Without guard", "With guard")

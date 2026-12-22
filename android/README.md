@@ -59,6 +59,8 @@ ones short, and adds a trend part. It decides on the 00:00 UTC close and trades 
 - **Risk**: Low, Medium, Normal, High or Max, which size it to 20%, 30%, 40%, 60% or 80% yearly volatility. Up to
   Normal: at most 3x its money in positions, 25% in one coin, 5% in one short (25% for BTC and ETH). High allows
   1.5 times that and Max twice, and the app asks before it uses them.
+- **Small budgets** (from $100): positions too small for Bybit's smallest order are pooled into the largest of them, never more
+  than double what the strategy wants in a coin. Under $100 it hardly works.
 - **Pause** keeps its positions open; **Stop and close its positions** closes them.
 - **Month by month**: what it made in each calendar month (UTC), in USDT and percent. A changed budget is not counted as
   profit.
@@ -81,7 +83,7 @@ What the backtest showed, after fees, slippage and funding:
 | Normal | 5.0% | 3.1% | 16 of 23 | -22% | -26% | -14% |
 | High | 7.5% | 4.4% | 16 of 23 | -33% | -38% | -21% |
 | Max | 9.6% | 5.5% | 16 of 23 | -43% | -49% | -28% |
-| Normal on a $200 account | 3.6% | | 17 of 23 | -25% | -29% | |
+| Normal on a $200 account | 4.5% | | 14 of 23 | -23% | -27% | |
 
 With the short guard:
 

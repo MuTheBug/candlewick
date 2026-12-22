@@ -449,6 +449,57 @@ echo::Targets computeTargets(const Panel& p, const std::map<std::string, std::st
     return out;
 }
 
+double smallestOrder(const Instrument& ins, double price) {
+    if (!(price > 0)) return 0;
+    double qty = std::max(ins.minOrderQty, std::max(ins.minNotional, 5.0) * 1.02 / price);
+    if (ins.qtyStep > 0) qty = std::ceil(qty / ins.qtyStep - 1e-9) * ins.qtyStep;
+    return qty * price;
+}
+
+void fitSmallOrders(echo::Targets& t, double money, const std::map<std::string, double>& prices,
+                    const std::map<std::string, Instrument>& instruments, const Params& prm) {
+    if (money < 100 || !t.error.empty()) return;
+    for (const double side : {1.0, -1.0}) {
+        struct Small {
+            std::string symbol;
+            double target, order;
+        };
+        std::vector<Small> small;
+        double left = 0;
+        for (const auto& [sym, w] : t.weights) {
+            const auto px = prices.find(sym);
+            const auto ins = instruments.find(sym);
+            if (w * side <= 0 || px == prices.end() || ins == instruments.end()) continue;
+            const double order = smallestOrder(ins->second, px->second), target = std::fabs(w) * money;
+            if (order <= 0 || target >= order) continue;
+            small.push_back({sym, target, order});
+            left += target;
+        }
+        std::stable_sort(small.begin(), small.end(), [](const Small& a, const Small& b) { return a.target > b.target; });
+        bool full = false;
+        for (const auto& s : small) {
+            const bool major = s.symbol == "BTCUSDT" || s.symbol == "ETHUSDT";
+            const double cap = (side > 0 || major ? prm.maxWeight : prm.maxShort) * money;
+            const bool fits = s.target >= 0.5 * s.order && s.order <= cap * 1.001;
+            if (fits && !full) full = left < 0.5 * s.order;
+            if (fits && !full) {
+                t.weights[s.symbol] = side * s.order * (1 + 1e-9) / money;  // so that rounding down keeps it whole
+                left -= s.order;
+            } else {
+                t.weights.erase(s.symbol);
+            }
+        }
+    }
+    t.gross = t.net = 0;
+    t.longs = t.shorts = 0;
+    for (const auto& [sym, w] : t.weights) {
+        t.gross += std::fabs(w);
+        t.net += w;
+        t.longs += w > 0;
+        t.shorts += w < 0;
+    }
+}
+
 void addCandles(Days& d, const std::vector<Candle>& bars, long today) {
     constexpr double kDay = 86400, kBar = 14400;
     double prevT = -1, prevC = kNaN;

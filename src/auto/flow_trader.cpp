@@ -266,7 +266,7 @@ BookStrategy book() {
     b.download = [](const bybit::Rest& rest, const EchoSettings& s, const std::atomic<bool>* cancel, const BookStrategy::Progress& progress) {
         return download(rest, paramsFrom(s), cancel, progress);
     };
-    b.targets = [](const EchoMarketData& d, const EchoSettings& s, std::set<std::string> skip, double) {
+    b.targets = [](const EchoMarketData& d, const EchoSettings& s, std::set<std::string> skip, double money) {
         echo::Targets t;
         const Panel* p = d.flow.get();
         const auto btc = p ? std::find(p->coins.begin(), p->coins.end(), "BTC") : std::vector<std::string>::const_iterator{};
@@ -274,7 +274,9 @@ BookStrategy book() {
             t.error = "yesterday's candles are not there yet";
             return t;
         }
-        return computeTargets(*p, d.symbols, paramsFrom(s), skip);
+        t = computeTargets(*p, d.symbols, paramsFrom(s), skip);
+        fitSmallOrders(t, money, d.prices, d.instruments, paramsFrom(s));
+        return t;
     };
     return b;
 }

@@ -22,7 +22,7 @@ This is the strategy in the Android app and its server. The C++ port is `src/aut
 
 2025: 120%, Sharpe 2.56. 2026 to November: 48% a year, Sharpe 1.19. Worst day -13.6%.
 
-| Holdout by account size | Sharpe | CAGR | Max DD |
+| Holdout by account size, before the rounding below | Sharpe | CAGR | Max DD |
 |---|---|---|---|
 | $100 | 1.28 | 40% | -21% |
 | $200 | 1.38 | 53% | -29% |
@@ -76,6 +76,9 @@ price hedged. The first two did not cover their costs. The third, added to this 
 A sixth search (`PROTOCOL6.md`) ran as a loop on all years with every variant counted: 93 of them, and none passed the test for luck. The best of them closes
 a short that jumps more than 2 daily volatilities. In 2025-26 the worst month was -9% to -16% instead of -21% to -24%, at whatever hour the day ends, but most of the
 extra profit appears at one hour only. It is insurance, not more profit. Not in the app.
+
+A seventh search (`PROTOCOL7.md`) tried coins with $2-10M a day, open interest, crowd positions, perp against spot turnover, and bigger positions with the short
+guard. All failed. What it did bring is better rounding for accounts of $100 to $1,000 (`small_orders.py`), which now follow the book more closely.
 
 By month, this version:
 

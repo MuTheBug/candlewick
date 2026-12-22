@@ -6057,6 +6057,53 @@ TEST(flow_trades_its_budget_on_paper) {
     std::remove(path.c_str());
 }
 
+TEST(flow_small_orders) {
+    std::map<std::string, double> prices{{"BTCUSDT", 90000}, {"BIGUSDT", 1}, {"AUSDT", 1}, {"BUSDT", 1}, {"CUSDT", 1}, {"DUSDT", 1}, {"EUSDT", 1}, {"FUSDT", 1.3}};
+    std::map<std::string, Instrument> ins;
+    for (const auto& [sym, px] : prices) {
+        ins[sym].qtyStep = ins[sym].minOrderQty = sym == "BTCUSDT" ? 0.001 : sym == "FUSDT" ? 1 : 0.1;
+        ins[sym].minNotional = 5;
+    }
+    CHECK(std::fabs(flow::smallestOrder(ins["AUSDT"], 1) - 5.1) < 1e-9 && std::fabs(flow::smallestOrder(ins["BTCUSDT"], 90000) - 90) < 1e-9);
+    CHECK(std::fabs(flow::smallestOrder(ins["FUSDT"], 1.3) - 5.2) < 1e-9);  // 4 whole steps: 3 would be worth 3.90
+    const flow::Params prm;
+    // 200 USDT. Longs: BIG 20 stays; A 4.8, B 4, C 3 and D 1 add up to 12.8, so A, B and C get 5.1 each. BTC would be 45% of its money.
+    echo::Targets t;
+    t.weights = {{"BIGUSDT", .1}, {"AUSDT", .024}, {"BUSDT", .02}, {"CUSDT", .015}, {"DUSDT", .005}, {"BTCUSDT", .24}, {"EUSDT", -.02}, {"FUSDT", -.011}};
+    echo::Targets s = t;
+    s.weights.erase("BTCUSDT");
+    flow::fitSmallOrders(s, 200, prices, ins, prm);
+    CHECK(s.weights.size() == 5 && s.weights.at("BIGUSDT") == .1);
+    for (const char* k : {"AUSDT", "BUSDT", "CUSDT"}) CHECK(std::fabs(s.weights.at(k) * 200 - 5.1) < 1e-6);
+    CHECK(std::fabs(s.weights.at("EUSDT") * 200 + 5.1) < 1e-6 && !s.weights.count("FUSDT"));  // F is under half of its smallest order
+    CHECK(s.longs == 4 && s.shorts == 1 && std::fabs(s.gross * 200 - (20 + 4 * 5.1)) < 1e-5 && std::fabs(s.net * 200 - (20 + 2 * 5.1)) < 1e-5);
+    // Each of them passes the exchange's checks as an order.
+    CHECK(echo::reconcile(s.weights, 200, {}, prices, ins, 5, .2).size() == 5);
+    s = t;
+    flow::fitSmallOrders(s, 200, prices, ins, prm);
+    CHECK(!s.weights.count("BTCUSDT"));
+    s = t;
+    flow::fitSmallOrders(s, 360, prices, ins, prm);  // now it is within 25%, and more than half of an order
+    CHECK(std::fabs(s.weights.at("BTCUSDT") * 360 - 90) < 1e-6);
+    // Too little money for it, or enough for every order: nothing changes.
+    for (double money : {99.0, 20000.0}) {
+        s = t;
+        flow::fitSmallOrders(s, money, prices, ins, prm);
+        CHECK(s.weights == t.weights);
+    }
+    // On a real book: nothing past the caps or double its target, and every target can be ordered.
+    const EchoMarketData d = flowMarket(flowSynthPanel());
+    const auto full = flow::computeTargets(*d.flow, d.symbols, prm, {});
+    const auto small = flow::book().targets(d, flowDefaults(), {}, 150);
+    CHECK(small.weights.size() > 5 && small.weights.size() < full.weights.size());
+    for (const auto& [sym, w] : small.weights) {
+        const double want = full.weights.at(sym), order = flow::smallestOrder(d.instruments.at(sym), d.prices.at(sym));
+        CHECK(w * want > 0 && std::fabs(w) * 150 >= order - 1e-6 && std::fabs(w) <= std::max(std::fabs(want), 2 * std::fabs(want)) + 1e-9);
+        CHECK(std::fabs(w) <= (w > 0 || sym == "BTCUSDT" || sym == "ETHUSDT" ? .25 : .05) * 1.002);
+    }
+    CHECK(echo::reconcile(small.weights, 150, {}, d.prices, d.instruments, 5, .2).size() == small.weights.size());
+}
+
 TEST(flow_short_guard) {
     auto paper = std::make_shared<PaperBroker>("", 10000);
     Config cfg;

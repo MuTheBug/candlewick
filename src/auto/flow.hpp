@@ -63,6 +63,14 @@ bool inUniverse(const Instrument& ins);
 echo::Targets computeTargets(const Panel& p, const std::map<std::string, std::string>& symbols, const Params& prm,
                              const std::set<std::string>& skip);
 
+// A small account cannot place its smallest positions. On each side, what those add up to goes to the
+// largest of them instead, one smallest order each: never more than double a coin's own target nor past
+// the caps, and only from 100 USDT on (strategy/small_orders.py). The rest of them are dropped.
+void fitSmallOrders(echo::Targets& t, double money, const std::map<std::string, double>& prices,
+                    const std::map<std::string, Instrument>& instruments, const Params& prm);
+// The smallest order Bybit takes, in USDT: whole steps, with a little room for the price to move.
+double smallestOrder(const Instrument& ins, double price);
+
 // One coin's closed days, from 4-hour candles and funding stamps.
 struct Days {
     std::map<long, std::vector<double>> rows;  // day number -> close, high, low, turnover, rv, 20:00 close, candles
@@ -84,7 +92,7 @@ struct Measured {
     int months = 23, monthsWon = 16;
     double maxDrawdownPct = -26, worstDayPct = -13.6;
     double tunedMonthPct = 7.7;                           // 2020-07..2024
-    double monthPct200 = 3.6, maxDrawdownPct200 = -29;    // a $200 account
+    double monthPct200 = 4.5, maxDrawdownPct200 = -27;    // a $200 account (strategy/small_orders.py)
     double guardMonthPct = 5.8, guardMonth2026Pct = 5.0, guardBestMonthPct = 63.0, guardWorstMonthPct = -8.4;  // with the short guard
     double guardMaxDrawdownPct = -16, guardWorstDayPct = -7.5;
     int guardMonthsWon = 16;
