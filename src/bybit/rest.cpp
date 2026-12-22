@@ -1,7 +1,9 @@
 #include "bybit/rest.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
+#include <thread>
 
 #include "core/util.hpp"
 #include "net/crypto.hpp"
@@ -95,7 +97,22 @@ std::vector<std::string> Rest::authHeaders(const std::string& payload) const {
     };
 }
 
+// Bybit shuts out an address that asks more than 600 times in 5 seconds: at most 100 a second, all threads together.
+static void pace() {
+    static std::mutex mu;
+    static double next = 0;
+    double wait = 0;
+    {
+        std::lock_guard lock(mu);
+        const double now = monoSeconds(), slot = std::max(next, now);
+        next = slot + 0.01;
+        wait = slot - now;
+    }
+    if (wait > 0) std::this_thread::sleep_for(std::chrono::duration<double>(wait));
+}
+
 Result Rest::publicGet(const std::string& path, const Query& q) const {
+    pace();
     std::string qs = buildQuery(q);
     std::string url = base_ + path + (qs.empty() ? "" : "?" + qs);
     return finish(httpRequest("GET", url));
@@ -171,11 +188,13 @@ std::vector<std::pair<double, double>> Rest::fundingHistory(const std::string& s
                                                             std::string* err) const {
     std::vector<std::pair<double, double>> out;
     int64_t end = endMs;
+    // There is at most one an hour.
+    const size_t limit = static_cast<size_t>(std::clamp<int64_t>((endMs - startMs) / 3600000 + 2, 1, 200));
     for (int page = 0; page < 40 && end > startMs; ++page) {
         Result r = publicGet("/v5/market/funding/history", {{"category", "linear"},
                                                             {"symbol", symbol},
                                                             {"endTime", std::to_string(end)},
-                                                            {"limit", "200"}});
+                                                            {"limit", std::to_string(limit)}});
         if (!r.ok) {
             if (err) *err = r.describe();
             break;
@@ -188,12 +207,26 @@ std::vector<std::pair<double, double>> Rest::fundingHistory(const std::string& s
             if (ts >= static_cast<double>(startMs)) out.push_back({ts / 1000.0, num(item, "fundingRate")});
             oldest = std::min(oldest, static_cast<int64_t>(ts));
         }
-        if (list.size() < 200) break;
+        if (list.size() < limit) break;
         end = oldest - 1;
     }
     std::sort(out.begin(), out.end());
     out.erase(std::unique(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.first == b.first; }), out.end());
     return out;
+}
+
+std::vector<std::pair<double, double>> Rest::premiumIndex(const std::string& symbol, const std::string& interval, int64_t endMs,
+                                                          int limit, std::string* err) const {
+    Result r = publicGet("/v5/market/premium-index-price-kline", {{"category", "linear"},
+                                                                  {"symbol", symbol},
+                                                                  {"interval", interval},
+                                                                  {"end", std::to_string(endMs)},
+                                                                  {"limit", std::to_string(limit)}});
+    if (!r.ok) {
+        if (err) *err = r.describe();
+        return {};
+    }
+    return parsePremiumList(r.result.value("list", json::array()));
 }
 
 std::vector<Ticker> Rest::tickers(Category cat, std::string* err) const {

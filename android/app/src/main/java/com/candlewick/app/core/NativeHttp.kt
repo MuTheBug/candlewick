@@ -24,6 +24,7 @@ object NativeHttp {
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.SECONDS)  // the per-call timeout below covers it
             .retryOnConnectionFailure(true)
+            .dispatcher(okhttp3.Dispatcher().apply { maxRequestsPerHost = 10 })  // charts load while the strategy downloads
             .build()
     }
 

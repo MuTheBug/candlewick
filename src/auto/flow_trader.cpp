@@ -7,6 +7,8 @@
 #include <mutex>
 #include <thread>
 
+#include "auto/hours.hpp"
+#include "auto/learned.hpp"
 #include "bybit/rest.hpp"
 #include "core/log.hpp"
 #include "core/util.hpp"
@@ -170,7 +172,7 @@ std::map<std::string, Days> unpackCache(const std::string& host, const std::stri
     return coins;
 }
 
-EchoMarketData download(const bybit::Rest& rest, const Params& prm, const std::atomic<bool>* cancel,
+EchoMarketData download(const bybit::Rest& rest, const Params& prm, bool learned, const std::atomic<bool>* cancel,
                         const std::function<void(int, int)>& progress) {
     EchoMarketData d;
     static std::timed_mutex one;
@@ -193,6 +195,12 @@ EchoMarketData download(const bybit::Rest& rest, const Params& prm, const std::a
         }
     const double now = nowSeconds();
     const long today = static_cast<long>(std::floor(now / kDay));
+    const double at = std::floor(now / kBar) * kBar;  // the learned engine decides on the last 4-hour candles
+    if (learned)
+        if (const std::string wait = learned::notClosedYet(rest, at); !wait.empty()) {
+            d.error = wait;
+            return d;
+        }
     std::map<std::string, Days> cache;
     if (auto bytes = readFile(cachePath())) cache = unpackCache(rest.baseUrl(), *bytes);
     std::vector<std::pair<std::string, Days>> todo;  // base, what is known
@@ -208,7 +216,7 @@ EchoMarketData download(const bybit::Rest& rest, const Params& prm, const std::a
             const size_t n = ++done;
             if (progress) {
                 std::lock_guard lock(pmu);
-                progress(static_cast<int>(n), static_cast<int>(todo.size()));
+                progress(static_cast<int>(n), static_cast<int>(todo.size() * (learned ? 2 : 1)));
             }
         }
     };
@@ -232,14 +240,84 @@ EchoMarketData download(const bybit::Rest& rest, const Params& prm, const std::a
         d.error = "cancelled";
         return d;
     }
+    const Panel panel = makePanel(good, today);
+    if (learned) {
+        auto h = learned::download(rest, learned::coinsFor(panel, at, prm), d.symbols, at, cancel, [&](int n, int of) {
+            if (progress) progress(static_cast<int>(todo.size() + todo.size() * static_cast<size_t>(n) / static_cast<size_t>(of)), static_cast<int>(todo.size() * 2));
+        });
+        if (!h.error.empty()) {
+            d.error = h.error;
+            return d;
+        }
+        for (const auto& base : h.failed)
+            if (d.stale.insert(d.symbols.at(base)).second) ++d.failed;
+        d.hours = h.market;
+    }
     for (const auto& t : rest.tickers(Category::Linear, &err))  // last: the prices it sizes and orders with
         if (t.last > 0) d.prices[t.symbol] = t.last;
     if (d.prices.empty()) {
         d.error = "could not load the prices" + (err.empty() ? std::string() : ": " + err);
         return d;
     }
-    d.flow = std::make_shared<const Panel>(makePanel(good, today));
+    d.flow = std::make_shared<const Panel>(panel);
     return d;
+}
+
+echo::Targets mixTargets(const EchoMarketData& d, const Params& prm, const std::set<std::string>& skip) {
+    echo::Targets out;
+    const Panel& p = *d.flow;
+    const learned::Market& m = *d.hours;
+    const auto model = learned::Model::builtin();
+    out.universe = static_cast<int>(p.coins.size());
+    const Book book = p.rows() < static_cast<size_t>(kMinDays) ? Book{} : targetWeights(p, prm);
+    const auto btc = std::find_if(m.coins.begin(), m.coins.end(), [](const learned::Coin& c) { return c.base == "BTC"; });
+    if (book.weights.empty() || btc == m.coins.end() || !model) {
+        out.error = !model ? "the learned engine's numbers are damaged" : "not enough history (" + std::to_string(p.rows()) + " days)";
+        return out;
+    }
+    if (std::isnan(btc->close.back())) {
+        out.error = "the last hour's candles are not there yet";
+        return out;
+    }
+    // The daily book held at each of the last decisions: of that day, decided at its 00:00 on the days before.
+    std::vector<std::vector<double>> held(learned::kReplay + 1, std::vector<double>(m.coins.size(), 0.0));
+    const long lastDay = static_cast<long>(std::floor(p.days.back() / kDay + 0.5));
+    for (size_t j = 0; j < m.coins.size(); ++j) {
+        const auto it = std::find(p.coins.begin(), p.coins.end(), m.coins[j].base);
+        if (it == p.coins.end()) continue;
+        const auto col = static_cast<size_t>(it - p.coins.begin());
+        for (int u = 0; u <= learned::kReplay; ++u) {
+            const long day = static_cast<long>(std::floor((m.at - (learned::kReplay - u) * kBar) / kDay + 1e-9));
+            const long row = static_cast<long>(book.path.size()) - 1 - (lastDay - (day - 1));
+            if (row >= 0 && row < static_cast<long>(book.path.size())) held[static_cast<size_t>(u)][j] = book.path[static_cast<size_t>(row)][col];
+        }
+    }
+    const learned::Decision x = learned::decide(m, held, *model, prm);
+    if (x.weights.empty()) {
+        out.error = "the learned engine's data does not fit";
+        return out;
+    }
+    for (size_t j = 0; j < m.coins.size(); ++j) {
+        const double w = x.weights[j];
+        const auto it = d.symbols.find(m.coins[j].base);
+        if (std::fabs(w) <= 1e-6 || it == d.symbols.end()) continue;
+        if (skip.count(m.coins[j].base)) {
+            out.skipped.push_back(m.coins[j].base);
+            continue;
+        }
+        out.weights[it->second] = w;
+        if (x.vol[j] > 0) out.vol[it->second] = x.vol[j];
+        out.gross += std::fabs(w);
+        out.net += w;
+        out.longs += w > 0;
+        out.shorts += w < 0;
+    }
+    out.eligible = x.forecasts;
+    out.scale = x.scale;
+    out.asofTime = m.at;
+    out.asof = fmtTime(m.at, false, false) + " UTC";
+    if (out.weights.empty()) out.error = "no positions came out of the data";
+    return out;
 }
 
 Params paramsFrom(const EchoSettings& s) {
@@ -260,11 +338,16 @@ BookStrategy book() {
     b.name = "Strategy";
     b.file = "flow";
     b.role = TraderRole::Flow;
-    b.data = "4-hour candles and funding";
-    b.about = [](const EchoSettings& s) { return "a daily long/short book (" + fmt(s.targetVol * 100, 0) + "% target volatility"; };
+    b.data = "candles and funding";
+    b.about = [](const EchoSettings& s) {
+        return (s.learned ? std::string("half a daily long/short book, half the learned engine (") : std::string("a daily long/short book (")) +
+               fmt(s.targetVol * 100, 0) + "% target volatility";
+    };
+    // The learned engine was tested an hour after its decisions and on minute candles: the sooner the better.
+    b.times = [](const EchoSettings& s) { return s.learned ? BookStrategy::Times{kBar, 60} : BookStrategy::Times{kDay, s.rebalanceMinute * 60.0}; };
     b.skipped = [](const EchoSettings&) { return std::string("another position is open there"); };
     b.download = [](const bybit::Rest& rest, const EchoSettings& s, const std::atomic<bool>* cancel, const BookStrategy::Progress& progress) {
-        return download(rest, paramsFrom(s), cancel, progress);
+        return download(rest, paramsFrom(s), s.learned, cancel, progress);
     };
     b.targets = [](const EchoMarketData& d, const EchoSettings& s, std::set<std::string> skip, double money) {
         echo::Targets t;
@@ -274,7 +357,11 @@ BookStrategy book() {
             t.error = "yesterday's candles are not there yet";
             return t;
         }
-        t = computeTargets(*p, d.symbols, paramsFrom(s), skip);
+        if (s.learned && !d.hours) {
+            t.error = "the hourly candles are not there yet";
+            return t;
+        }
+        t = s.learned ? mixTargets(d, paramsFrom(s), skip) : computeTargets(*p, d.symbols, paramsFrom(s), skip);
         fitSmallOrders(t, money, d.prices, d.instruments, paramsFrom(s));
         return t;
     };
@@ -304,7 +391,7 @@ BookStrategy comparisonBook(bool guard, std::shared_ptr<SharedDownload> shared) 
         }
         // Both rebalance at the same minute: the second takes what the first got, so they trade the same prices.
         if (monoSeconds() - shared->at < 300) return shared->data;
-        EchoMarketData d = download(rest, paramsFrom(s), cancel, progress);
+        EchoMarketData d = download(rest, paramsFrom(s), s.learned, cancel, progress);
         if (d.error.empty()) {
             shared->data = d;
             shared->at = monoSeconds();

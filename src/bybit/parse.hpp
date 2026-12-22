@@ -4,6 +4,7 @@
 
 #include <nlohmann/json.hpp>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/types.hpp"
@@ -19,6 +20,9 @@ std::string str(const json& obj, const char* key);
 
 // /v5/market/kline result.list (newest first) -> candles, oldest first.
 std::vector<Candle> parseKlineList(const json& list);
+
+// /v5/market/premium-index-price-kline result.list (newest first) -> (start, mean of open, high, low and close), oldest first.
+std::vector<std::pair<double, double>> parsePremiumList(const json& list);
 
 // One element of a WebSocket kline push. `confirm` is true when the bar closed.
 Candle parseWsKline(const json& item, bool* confirm);

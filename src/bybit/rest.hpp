@@ -68,6 +68,10 @@ public:
     // Funding rate history (unix seconds, rate), oldest first, for [startMs, endMs].
     std::vector<std::pair<double, double>> fundingHistory(const std::string& symbol, int64_t startMs, int64_t endMs,
                                                           std::string* err) const;
+    // Bars of the premium index (how far the perpetual trades from its index): start in unix seconds, and the
+    // mean of its open, high, low and close. Oldest first, up to endMs.
+    std::vector<std::pair<double, double>> premiumIndex(const std::string& symbol, const std::string& interval, int64_t endMs,
+                                                        int limit, std::string* err) const;
 
 private:
     static std::string buildQuery(const Query& q);

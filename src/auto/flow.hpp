@@ -1,5 +1,5 @@
-// Flow: the daily long/short book of strategy/ (see strategy/README.md), on Bybit's own
-// public data: 4-hour candles, turnover and funding. It is a line-by-line port of
+// Flow: the daily long/short book of strategy/ (see strategy/README.md), one half of the strategy (the other
+// is auto/learned.hpp), on Bybit's own public data: 4-hour candles, turnover and funding. It is a line-by-line port of
 // strategy/bybit_search.py and the pandas code it uses; tests check it against the Python.
 //
 // Each day, on closed days (the last 300), 50 fixed settings each build a book:
@@ -47,9 +47,12 @@ struct Panel {
     size_t rows() const { return days.size(); }
 };
 
+inline constexpr int kPath = 92;      // days of its past weights it hands to the learned engine
+
 // Today's target weights per coin (signed, x its money). Empty when BTC or ETH is missing.
 struct Book {
     std::vector<double> weights;
+    std::vector<std::vector<double>> path;  // [day][coin]: those of the last kPath days, today's last
     std::vector<double> vol;  // each coin's daily volatility, NaN when not known
     double scale = 0;
     int eligible = 0;  // coins in the widest universe today

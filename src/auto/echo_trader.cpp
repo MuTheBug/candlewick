@@ -6,6 +6,7 @@
 #include <ctime>
 #include <nlohmann/json.hpp>
 
+#include "auto/learned.hpp"
 #include "core/log.hpp"
 #include "core/util.hpp"
 #include "notify/feed.hpp"
@@ -92,6 +93,9 @@ std::string utcMinute(int m) {
     std::snprintf(b, sizeof b, "%02d:%02d", (m / 60) % 24, m % 60);
     return b;
 }
+
+// 42 of 120 -> "35%"
+std::string percent(int done, int total) { return std::to_string(total > 0 ? done * 100 / total : 0) + "%"; }
 
 // The last known close of a coin (close.ffill().iloc[-1]).
 double lastClose(const std::vector<Candle>& bars) { return bars.empty() ? 0.0 : bars.back().c; }
@@ -194,6 +198,13 @@ BookStrategy echoBook() {
         return echo::computeTargets(panel, symbols, echoParams(s), skip, 1.0);
     };
     return b;
+}
+
+double BookStrategy::Times::slot(double t) const { return std::floor((t - after) / every) * every; }
+
+double BookStrategy::Times::next(double now, double last) const {
+    const double s = slot(now);
+    return (s > last ? s : std::floor(last / every) * every + every) + after;
 }
 
 EchoTrader::EchoTrader(std::shared_ptr<Broker> broker, std::string marketRest, Config cfg, std::shared_ptr<SymbolClaims> claims)
@@ -367,19 +378,18 @@ void EchoTrader::moveLockedOut(const EchoSettings& set) {
     alert(0, book_.name + " moved " + usd(pending) + " of profit to the Funding wallet");
 }
 
-double EchoTrader::nextRebalanceAt() const {
-    const double offset = st_.settings.rebalanceMinute * 60.0;
-    const double now = nowSeconds();
-    double day = std::floor((now - offset) / kDay);
-    if (static_cast<long>(day) <= lastDay_) day = static_cast<double>(lastDay_) + 1;
-    return day * kDay + offset;
+BookStrategy::Times EchoTrader::times(const EchoSettings& s) const {
+    return book_.times ? book_.times(s) : BookStrategy::Times{kDay, s.rebalanceMinute * 60.0};
 }
 
-bool EchoTrader::due() const {
-    const double offset = st_.settings.rebalanceMinute * 60.0;
-    const long today = static_cast<long>(std::floor((nowSeconds() - offset) / kDay));
-    return today > lastDay_ && monoSeconds() >= retryAt_;
+std::string EchoTrader::timesText(const EchoSettings& s) const {
+    const auto t = times(s);
+    return t.every < kDay ? "every " + fmt(t.every / 3600, 0) + " hours" : "daily at " + utcMinute(static_cast<int>(t.after / 60)) + " UTC";
 }
+
+double EchoTrader::nextRebalanceAt() const { return times(st_.settings).next(nowSeconds(), lastSlot_); }
+
+bool EchoTrader::due() const { return times(st_.settings).slot(nowSeconds()) > lastSlot_ && monoSeconds() >= retryAt_; }
 
 void EchoTrader::applyRequests() {
     std::optional<EchoSettings> s;
@@ -412,7 +422,9 @@ void EchoTrader::applyRequests() {
         }
         if (s->shortGuard != st_.settings.shortGuard)
             note += std::string(note.empty() ? "" : "; ") + (s->shortGuard ? "short guard on: checked every hour, a short up more than " + fmt(kGuardJump, 0) +
-                        "x its daily volatility since the daily rebalance is closed until the next one" : std::string("short guard off"));
+                        "x its daily volatility since the daily rebalance is closed until the next daily one" : std::string("short guard off"));
+        if (s->learned != st_.settings.learned)
+            note += std::string(note.empty() ? "" : "; ") + "learned engine " + (s->learned ? "on" : "off") + ": it trades " + book_.about(*s) + "), rebalanced " + timesText(*s);
         st_.settings = *s;
         savedBudget_ = s->budget;
         dirty_ = true;
@@ -511,7 +523,7 @@ int EchoTrader::guardShorts() {
         }
         failed += left != 0;
         const std::string text = "short guard: " + h.symbol + " is up " + fmt(up, 1) + "% since the daily rebalance (it moves " + fmt(h.vol * 100, 1) +
-                                 "% on a normal day)" + (left == 0 ? "; its short is closed until the next one" : "; its short could not be closed, trying again in a minute");
+                                 "% on a normal day)" + (left == 0 ? "; its short is closed until the next daily one" : "; its short could not be closed, trying again in a minute");
         log(text);
         alert(left == 0 ? 0 : 1, book_.name + " " + text);
     }
@@ -595,7 +607,7 @@ bool EchoTrader::rebalance() {
     }();
     setPhase("downloading the markets' " + book_.data);
     EchoMarketData d = book_.download(rest_, set, &stop_, [this](int done, int total) {
-        setPhase("downloading " + book_.data + ": " + std::to_string(done) + " of " + std::to_string(total) + " markets");
+        setPhase("downloading the markets' " + book_.data + ": " + percent(done, total));
     });
     if (stop_) return false;
     if (!d.error.empty()) {
@@ -622,6 +634,7 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
         std::lock_guard lock(mu_);
         return st_.settings;
     }();
+    const double slot = d.hours ? d.hours->at : times(set).slot(nowSeconds());
     Account acct = broker_->account();
     double money = 0;
     std::string lockNote;
@@ -643,7 +656,7 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
         log("rebalance skipped: " + std::string(acct.valid ? "its money is " + usd(sized) : "no account balance yet") +
             " (it needs at least 10 USDT)");
         std::lock_guard lock(mu_);
-        lastDay_ = static_cast<long>(std::floor((nowSeconds() - set.rebalanceMinute * 60.0) / kDay));
+        lastSlot_ = std::max(lastSlot_, slot);
         return true;
     }
 
@@ -664,10 +677,9 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
         log("rebalance put off: " + t.error + "; trying again in 5 min");
         return false;
     }
-    // A new day's rebalance, or another one on the same day (asked for by hand)? The shorts the
-    // guard closed come back only with the new day.
-    const long today = static_cast<long>(std::floor((nowSeconds() - set.rebalanceMinute * 60.0) / kDay));
-    const bool newDay = today > lastDay_;
+    // The day's first rebalance (the daily one), or another one on the same day? The shorts the guard
+    // closed come back only with the new day.
+    const bool newDay = std::floor(slot / kDay) > std::floor(lastSlot_ / kDay);
     {
         std::lock_guard lock(mu_);
         if (newDay) st_.cut.clear();
@@ -764,8 +776,9 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
         }
         for (auto& [sym, h] : holdings_) {
             h.target = t.weights.count(sym) ? t.weights.at(sym) : 0.0;
-            if ((newDay || !(h.ref > 0)) && prices.count(sym)) h.ref = prices.at(sym);
-            if (t.vol.count(sym)) h.vol = t.vol.at(sym);
+            const bool fresh = newDay || !(h.ref > 0);
+            if (fresh && prices.count(sym)) h.ref = prices.at(sym);
+            if ((fresh || !(h.vol > 0)) && t.vol.count(sym)) h.vol = t.vol.at(sym);
         }
         st_.targets = t;
         st_.lastOrders = orders;
@@ -774,8 +787,8 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
         const double v = totalLocked();
         st_.highValue = std::max(st_.highValue, v);
         st_.history.push_back({nowSeconds(), v});
-        while (st_.history.size() > 800) st_.history.erase(st_.history.begin());
-        lastDay_ = today;
+        trimHistory(st_.history, nowSeconds());
+        lastSlot_ = std::max(lastSlot_, slot);
         dirty_ = true;
     }
     publishClaims();
@@ -786,7 +799,7 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
     const double v = done.value;
     const double budget = set.budget;
     std::string picks;
-    {
+    if (newDay || times(set).every >= kDay) {
         std::vector<std::pair<std::string, double>> w(t.weights.begin(), t.weights.end());
         std::sort(w.begin(), w.end(), [](const auto& a, const auto& b) { return std::fabs(a.second) > std::fabs(b.second); });
         const size_t shown = w.size() > 12 ? 10 : w.size();  // the biggest; the app lists them all
@@ -795,7 +808,7 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
         if (shown < w.size()) picks += " and " + std::to_string(w.size() - shown) + " more";
     }
     std::string text = "rebalanced on the " + t.asof + " close: " + std::to_string(t.longs) + " long, " + std::to_string(t.shorts) +
-                       " short (" + (picks.empty() ? std::string("no positions") : picks) + "), positions " + fmt(t.gross, 2) +
+                       " short" + (picks.empty() ? "" : " (" + picks + ")") + ", positions " + fmt(t.gross, 2) +
                        "x its " + (done.locked > 0 ? "trading " : "") + "money " + usd(sized) + cut + ", volatility scale " +
                        fmt(t.scale, 2) + ", " + std::to_string(orders.size()) + " orders" +
                        (failed ? ", " + std::to_string(failed) + " FAILED" : "") + ". Its money " + usd(v) + " (" +
@@ -808,8 +821,14 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
     if (!t.skipped.empty())
         text += "; left out " + std::to_string(t.skipped.size()) + " coins (" + book_.skipped(set) + ")";
     log(text);
-    for (const auto& l : lines) log("  " + l);
-    alert(failed ? 1 : 2, book_.name + " " + text);
+    // The daily rebalance lists its orders; those in between take one line and send no summary.
+    const bool listed = newDay || times(set).every >= kDay;
+    std::string brief;
+    for (const auto& l : lines)
+        if (listed || l.find("FAILED") != std::string::npos) log("  " + l);
+        else brief += (brief.empty() ? "" : ", ") + l.substr(0, l.find(" ("));
+    if (!brief.empty()) log("  " + brief);
+    if (failed || listed) alert(failed ? 1 : 2, book_.name + " " + text);
     return true;
 }
 
@@ -914,7 +933,8 @@ void EchoTrader::saveState() {
              {"feesPaid", st_.feesPaid},
              {"startedAt", st_.startedAt},
              {"lastRebalance", st_.lastRebalance},
-             {"lastDay", lastDay_},
+             {"lastSlot", lastSlot_},
+             {"lastDay", static_cast<long>(std::floor(lastSlot_ / kDay))},  // for versions before 0.23.0
              {"holdings", holds},
              {"targets", targetsJson(st_.targets)},
              {"lastFailed", st_.lastFailed},
@@ -931,8 +951,8 @@ void EchoTrader::saveState() {
 
 namespace {
 
-// The saved state into a status, its holdings and its last rebalance day.
-void parseState(const json& j, EchoStatus& st, std::map<std::string, EchoHolding>& holdings, long& lastDay) {
+// The saved state into a status, its holdings and the slot of its last rebalance.
+void parseState(const json& j, EchoStatus& st, std::map<std::string, EchoHolding>& holdings, double& lastSlot) {
     const double budget = st.settings.budget;
     st.cash = j.value("cash", budget);
     st.highValue = j.value("highValue", budget);
@@ -946,7 +966,7 @@ void parseState(const json& j, EchoStatus& st, std::map<std::string, EchoHolding
     st.startedAt = j.value("startedAt", nowSeconds());
     st.lastRebalance = j.value("lastRebalance", 0.0);
     st.lastFailed = j.value("lastFailed", 0);
-    lastDay = j.value("lastDay", -1L);
+    lastSlot = j.contains("lastSlot") ? j.value("lastSlot", -1.0) : static_cast<double>(j.value("lastDay", -1L)) * kDay;  // before 0.23.0: a day
     holdings.clear();
     if (j.contains("holdings") && j["holdings"].is_object())
         for (auto it = j["holdings"].begin(); it != j["holdings"].end(); ++it) {
@@ -1010,12 +1030,33 @@ std::string monthText(int year, int month) {
     return std::string(kNames[std::clamp(month, 1, 12) - 1]) + " " + std::to_string(year);
 }
 
+void trimHistory(std::vector<std::pair<double, double>>& h, double now) {
+    const double recent = (std::floor(now / kDay) - 30) * kDay;
+    std::vector<std::pair<double, double>> kept;
+    for (size_t i = 0; i < h.size();) {
+        if (h[i].first >= recent) {
+            kept.push_back(h[i++]);
+            continue;
+        }
+        size_t end = i, low = i, high = i;
+        for (; end < h.size() && std::floor(h[end].first / kDay) == std::floor(h[i].first / kDay); ++end) {
+            if (h[end].second < h[low].second) low = end;
+            if (h[end].second > h[high].second) high = end;
+        }
+        for (size_t k = i; k < end; ++k)
+            if (k == i || k == low || k == high) kept.push_back(h[k]);
+        i = end;
+    }
+    if (kept.size() > kMaxHistory) kept.erase(kept.begin(), kept.end() - static_cast<long>(kMaxHistory));
+    h = std::move(kept);
+}
+
 std::vector<MonthResult> monthlyResults(const EchoStatus& st, double now) {
     // Its money at the start, after each rebalance and now.
     std::vector<std::pair<double, double>> v;
     double start = st.settings.budget;
     for (const auto& m : st.moves) start -= m.second;
-    if (st.history.size() < 800 && st.startedAt > 0 && start > 0) v.push_back({st.startedAt, start});  // else the oldest are gone
+    if (st.history.size() < kMaxHistory && st.startedAt > 0 && start > 0) v.push_back({st.startedAt, start});  // else the oldest are gone
     for (const auto& h : st.history)
         if (v.empty() || h.first >= v.back().first) v.push_back(h);
     if (st.lastRebalance > 0 && !v.empty() && now - v.back().first > 1) v.push_back({now, st.value});
@@ -1050,7 +1091,7 @@ double maxDrawdownPct(const EchoStatus& st) {
     // On growth, so a changed budget is neither a gain nor a fall.
     double start = st.settings.budget, was = 0, at = st.startedAt, level = 1, high = 1, worst = 0;
     for (const auto& m : st.moves) start -= m.second;
-    was = st.history.size() < 800 ? start : st.history.front().second;
+    was = st.history.size() < kMaxHistory ? start : st.history.front().second;
     auto step = [&](double t, double v) {
         for (const auto& m : st.moves)
             if (m.first > at && m.first <= t) v -= m.second;
@@ -1075,9 +1116,9 @@ std::optional<EchoStatus> EchoTrader::savedStatus(TradeEnv env, const EchoSettin
     st.settings = settings;
     st.phase = "stopped";
     std::map<std::string, EchoHolding> holdings;
-    long lastDay = -1;
+    double lastSlot = -1;
     try {
-        parseState(json::parse(*text), st, holdings, lastDay);
+        parseState(json::parse(*text), st, holdings, lastSlot);
     } catch (...) {
         return std::nullopt;
     }
@@ -1106,7 +1147,7 @@ void EchoTrader::loadState() {
     }
     try {
         const json j = json::parse(*text);
-        parseState(j, st_, holdings_, lastDay_);
+        parseState(j, st_, holdings_, lastSlot_);
         const double was = j.value("budget", budget);
         if (was != budget)
             st_.log.push_back(fmtTime(nowSeconds(), true, true) + "  budget changed from " + usd(was) + " to " + usd(budget) +
@@ -1128,7 +1169,7 @@ void EchoTrader::loop() {
     {
         const auto s = status();
         log(std::string("started on ") + envLabel(st_.env) + ": budget " + usd(s.settings.budget) + ", its money " + usd(s.value) + ", " +
-            std::to_string(s.holdings.size()) + " positions; " + book_.about(s.settings) + ", rebalanced daily at " + utcMinute(s.settings.rebalanceMinute) + " UTC)" +
+            std::to_string(s.holdings.size()) + " positions; " + book_.about(s.settings) + "), rebalanced " + timesText(s.settings) +
             (s.settings.lockShare > 0 ? "; profit lock " + (s.settings.lockShare >= 1 ? std::string("all") : fmt(s.settings.lockShare * 100, 0) + "%") +
                                             " above " + usd(s.lockMark > 0 ? s.lockMark : s.settings.budget) + ", set aside so far " + usd(s.locked)
                                       : std::string()));
@@ -1147,13 +1188,15 @@ void EchoTrader::loop() {
             syncHoldings();
         }
         const bool now = rebalanceRequest_.exchange(false);
-        if (!now && !due()) checkShortGuard();
+        const double wait = nextRebalanceAt() - nowSeconds();
+        // As it was tested, the guard does not look at the hours of a rebalance.
+        if (!now && !due() && !(wait > 0 && wait < 90)) checkShortGuard();
         if (now || due()) {
             if (now) log("rebalance asked for now");
-            if (!rebalance()) retryAt_ = monoSeconds() + 300;
+            if (rebalance()) guardHour_ = static_cast<long>(std::floor(nowSeconds() / 3600.0));
+            else retryAt_ = monoSeconds() + 300;
             if (stop_) break;
         } else {
-            const double wait = nextRebalanceAt() - nowSeconds();
             setPhase(monoSeconds() < retryAt_ ? "rebalance put off; trying again in " + durationText(retryAt_ - monoSeconds())
                                               : "holding; next rebalance in " + durationText(std::max(0.0, wait)));
         }
@@ -1184,7 +1227,7 @@ void EchoPreview::start(std::string marketRest, EchoSettings settings, double mo
         EchoMarketData d = book.download(rest, settings, &cancel_, [this, &book](int done, int total) {
             progress_ = total > 0 ? static_cast<float>(done) / static_cast<float>(total) : 0.f;
             std::lock_guard lock(mu_);
-            status_ = "downloaded " + std::to_string(done) + " of " + std::to_string(total) + " markets' " + book.data;
+            status_ = "downloading the markets' " + book.data + ": " + percent(done, total);
         });
         Result r;
         r.money = money;

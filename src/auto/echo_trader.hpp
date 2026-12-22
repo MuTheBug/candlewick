@@ -18,6 +18,10 @@
 // It holds only coins no other trader holds and leaves positions it did not open alone.
 // Positions have no stops: the book is rebalanced daily, as in echobot's backtest.
 //
+// The Flow strategy (auto/flow_trader.hpp) trades through the same class with its own data, targets and
+// times: with its learned engine it rebalances every 4 hours. The first rebalance of a UTC day is then the
+// "daily" one: the short guard measures from it, and what the guard closed comes back with it.
+//
 // State (its money, positions, last rebalance, value history, log) is saved to
 // echo_state_<env>.json, so a restart carries on where it stopped.
 #pragma once
@@ -48,6 +52,9 @@ namespace cw {
 namespace flow {
 struct Panel;
 }
+namespace learned {
+struct Market;
+}
 
 // What a rebalance reads: the markets, their closed daily bars and their prices.
 struct EchoMarketData {
@@ -58,6 +65,7 @@ struct EchoMarketData {
     int failed = 0;                                     // markets whose bars could not be downloaded
     std::string error;
     std::shared_ptr<const flow::Panel> flow;            // the Flow strategy's daily history (no `bars` then)
+    std::shared_ptr<const learned::Market> hours;       // and its hours, for the learned engine: the decision they are for is hours->at
     std::set<std::string> stale;                        // symbols not downloaded this time: positions in them stay as they are
 };
 
@@ -67,10 +75,17 @@ struct EchoMarketData {
 // the other one.
 struct BookStrategy {
     using Progress = std::function<void(int, int)>;
+    // It rebalances `after` seconds past every multiple of `every` seconds (UTC).
+    struct Times {
+        double every = 86400, after = 300;
+        double slot(double t) const;                 // the rebalance that `t` belongs to: its multiple, unix seconds
+        double next(double now, double last) const;  // when the next one is due after the one of slot `last`
+    };
     std::string name = "Echo trader";
     std::string file = "echo";             // <file>_state_<env>.json, and the tag of its orders
     TraderRole role = TraderRole::Echo;
     std::string data = "daily bars";       // what it downloads, in words
+    std::function<Times(const EchoSettings&)> times;        // none: once a day, rebalanceMinute past 00:00
     std::function<std::string(const EchoSettings&)> about;  // for the line it logs when it starts
     std::function<std::string(const EchoSettings&)> skipped;  // why Targets::skipped coins are left out
     std::function<EchoMarketData(const bybit::Rest&, const EchoSettings&, const std::atomic<bool>*, const Progress&)> download;
@@ -92,8 +107,8 @@ struct EchoHolding {
     double qty = 0;       // signed, held now
     double target = 0;    // target weight (share of its money) at the last rebalance
     double mark = 0, entry = 0, upnl = 0;
-    double ref = 0;       // its price at the daily rebalance, and its daily volatility then (0: not known):
-    double vol = 0;       // what the short guard measures a jump by
+    double ref = 0;       // its price at the daily rebalance (or when it was opened since), and its daily volatility
+    double vol = 0;       // then (0: not known): what the short guard measures a jump by
     Instrument ins;
 };
 
@@ -120,7 +135,7 @@ struct EchoStatus {
     std::vector<echo::PlannedOrder> lastOrders;
     int lastFailed = 0;
     std::vector<EchoHolding> holdings;
-    std::vector<std::pair<double, double>> history;  // (time, its money) after each rebalance
+    std::vector<std::pair<double, double>> history;  // (time, its money) after each rebalance; see trimHistory
     std::vector<std::pair<double, double>> moves;    // (time, change) of its budget since it started: not profit
     std::map<std::string, double> cut;  // shorts the guard closed since the last daily rebalance, and when
     int cuts = 0;                       // and all it closed since it started
@@ -137,6 +152,10 @@ struct MonthResult {
     double pct = 0;           // compounded
 };
 std::vector<MonthResult> monthlyResults(const EchoStatus& st, double now);
+// Its money after each rebalance of the last 30 days; of older days the first, lowest and highest. At most
+// kMaxHistory entries, about two years: then the oldest go.
+inline constexpr size_t kMaxHistory = 2400;
+void trimHistory(std::vector<std::pair<double, double>>& history, double now);
 std::string monthText(int year, int month);  // "Dec 2026"
 // Its deepest fall from a high at a rebalance (or now), percent, positive.
 double maxDrawdownPct(const EchoStatus& st);
@@ -183,7 +202,9 @@ public:
     void testClose() { closeEverything(); }
     // The short guard at these prices now; the number of shorts it closed.
     int testGuard(const std::map<std::string, double>& prices);
-    void testNextDay() { --lastDay_; }
+    void testNextDay() { lastSlot_ -= 86400; }
+    void testLastSlot(double t) { lastSlot_ = t; }
+    double testLastSlot() const { return lastSlot_; }
     void testApplySettings(const EchoSettings& s) {
         setSettings(s);
         applyRequests();
@@ -207,6 +228,8 @@ private:
     double tradingLocked() const;      // what it trades with: valueLocked() less what it set aside and still holds
     std::string lockProfitLocked(const EchoSettings& set);  // sets aside new profit; a note for the log
     void moveLockedOut(const EchoSettings& set);            // to the Funding wallet, when asked
+    BookStrategy::Times times(const EchoSettings& s) const;
+    std::string timesText(const EchoSettings& s) const;  // "every 4 hours"
     bool due() const;
     double nextRebalanceAt() const;
     bool rebalance();                  // downloads, then rebalanceWith
@@ -233,7 +256,7 @@ private:
     std::optional<EchoSettings> settingsRequest_;  // guarded by mu_
     std::map<std::string, EchoHolding> holdings_;   // guarded by mu_
     double savedBudget_ = -1;                       // the budget its money was last set from
-    long lastDay_ = -1;                             // the UTC day (since 1970) of its last rebalance
+    double lastSlot_ = -1;                          // the slot of its last rebalance (BookStrategy::Times), unix seconds
     double retryAt_ = 0;                            // after a failed rebalance (monotonic seconds)
     long guardHour_ = -1;                           // the hour (since 1970) the short guard last looked in
     double guardRetryAt_ = 0;                       // look again then (monotonic seconds); 0: at the next full hour

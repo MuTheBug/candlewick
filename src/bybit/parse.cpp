@@ -54,6 +54,17 @@ std::vector<Candle> parseKlineList(const json& list) {
     return dedup;
 }
 
+std::vector<std::pair<double, double>> parsePremiumList(const json& list) {
+    std::vector<std::pair<double, double>> out;
+    if (!list.is_array()) return out;
+    for (const auto& row : list)
+        if (row.is_array() && row.size() >= 5)
+            out.push_back({elemNum(row[0]) / 1000.0, (elemNum(row[1]) + elemNum(row[2]) + elemNum(row[3]) + elemNum(row[4])) / 4});
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.first == b.first; }), out.end());
+    return out;
+}
+
 Candle parseWsKline(const json& item, bool* confirm) {
     Candle c;
     c.t = num(item, "start") / 1000.0;
@@ -78,6 +89,7 @@ Instrument parseInstrument(const json& item) {
     ins.status = str(item, "status");
     ins.symbolType = str(item, "symbolType");
     ins.contractType = str(item, "contractType");
+    ins.launch = num(item, "launchTime") / 1000.0;
     if (auto pf = item.find("priceFilter"); pf != item.end()) {
         std::string ts = str(*pf, "tickSize");
         if (!ts.empty()) {
