@@ -93,3 +93,21 @@ their one test, as the third candidate (so p <= 0.05 / 3):
   out (they explain little: rank correlation 0.09-0.17). As fixed (2%, 3 days): 1.53, half-years +0.6 +1.8 +1.8 +1.6, correlation with the book 0.21. The effect lasts for over a week. It goes to its test.
 - Still before looking: the two turned-around ideas have nothing to do with each other, so they are **two candidates, not one**: the book with a quarter of the risk in *resting sellers* (2%, 3 days), and
   the book with a quarter of the risk in *futures premium followed*. With B and C3 that makes four candidates: **p <= 0.0125 each**. Test: `rounds/t8.py`, once, 2025-01..2026-11.
+- **A1 on 2020-07..2026-11 without funding signals**: 5.3% a month, Sharpe 1.89 (2025-26: 4.0%, 1.53; with funding 5.0%, 1.80). With the old years: 2018 1.2, 2019 1.7, 2020 2.4 / 4.5, 2021 3.0, 2022 0.5, 2023
+  1.3, 2024 2.1, 2025 2.6, 2026 0.5. **The part made of candles alone earned in every year since 2018, with about the same Sharpe before and after 2020.**
+- **Test of the two turned-around ideas (2025-01..2026-11, once): both failed.** *Resting sellers* at a quarter of the risk: 6.0% a month against 5.0%, same worst fall (5.0% against 4.3% at 2x costs), Sharpe
+  +0.31 at equal volatility, but p 0.16 (0.0125 needed), and all of the gain is 2025: alone its half-years were +2.4, +1.1, -0.7, -1.8. *Futures premium followed*: 4.6% a month, worse.
+
+## Second batch of unused data (rules written before any return of it was computed)
+Coin Metrics' public daily files (to 2026-05-24): **circulating supply** (their market cap estimate divided by the price, 763 coins; the big unlocks of ARB, SUI, TIA and ENA are in it on their dates), active
+addresses, realised value (MVRV), exchange flows. Also Binance spot taker buying, the index price of other exchanges, coin-margined funding, stablecoin prices. On-chain data and supply are used one day late.
+1. *dilution* (long coins whose supply grew least in 90 days, short those it grew most; at least 30 days of data). The idea with the best reason behind it: stocks that issue shares do badly.
+2. *turnover for its size*: small perp turnover (30 days) for the market cap, against large.  3. *size*: large market cap against small.
+4. *users growing*: active addresses, 14 days against 90.  5. *cheap per user*: market cap per active address (30 days) low for its own last year, against high.  6. *MVRV*: high against low.
+7. *spot buyers*: share of spot turnover that is taker buying (5 days), high against low.  8. *other exchanges pay more*: index price above Binance spot (3 days, against its own 30-day mean), against below.
+9. *coin-margined funding* above USDT-margined funding (7 days), against below.
+10. Timing of BTC and ETH: *dollar premium* (USDT dear against USDC, against its 90-day mean: long); *exchange flows* (coins leaving exchanges over 7 days, ranked in a year: long).
+11. *The book's own run*: the book at 1.25 times its size when its last 60 days made money, 0.75 times when not.
+- Ideas 4, 5, 6, 7, 10 and 11 exist on the old years and are **chosen there** (Sharpe before costs 0.6 or more, both halves the same sign), then tested on 2020-07 on. The others are **chosen on data to 2024** (1.0 or
+  more, same sign in three quarters of the years) and tested on 2025-01 on. The first batch showed that a fixed sign can be plainly wrong, so here the choosing years also decide the sign.
+- Candidates: *dilution* alone if it passes, and everything else that passes as one. Quarter of the risk. With the four before that makes six: **p <= 0.0083 each**.
