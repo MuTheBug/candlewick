@@ -54,3 +54,23 @@ five of seven years (C3: all three; D: both), also at 2x costs, and if luck is u
 White's check over every variant of every search is shown as well. Mixes at an eighth and at half of the risk are shown as neighbours; they are not chosen from.
 
 ## Log
+- Old panel built (`old_panel.py`): 247 coins. The first month with 20 of them above $1M a day is December 2017, so **the old years are 2017-12-01..2020-06-30, halves split at
+  2019-04-01**. Fixed on coin counts, before any return.
+- **A1, the app's strategy on the old years, unchanged, funding off: it holds.** This is its first test on data nobody had looked at.
+
+| 2017-12..2020-06, average month / worst month / worst fall / Sharpe | At usual costs | At 2x costs |
+|---|---|---|
+| Days end 00:00 (the app) | **+5.8% / -9% / -25% / 1.80** | +4.7% / -10% / -29% / 1.51 |
+| 08:00 | +4.6% / -11% / -24% / 1.61 | +3.4% / -12% / -28% / 1.24 |
+| 16:00 | +5.8% / -14% / -22% / 1.78 | +4.7% / -15% / -24% / 1.48 |
+| Ranking alone / trend alone, 00:00 | +4.8%, 1.53 / +1.6%, 0.65 | +3.5%, 1.20 / +0.9%, 0.46 |
+
+- **A2, the short guard on the old years: failed.** 00:00: +5.8% a month with and without it, fall -24% against -25%. 08:00: +3.9% against +4.6%, fall -31% against -24%. 16:00: no
+  difference. At 2x costs worse at all three hours. Closing random shorts at the same hours did as well or better. There were no perps to squeeze then, so it may still help
+  against squeezes, but nothing outside 2025-26 shows it. **It stays off by default.**
+- **B, chosen on the old years** (Sharpe before costs; halves): passed *peers* 0.91 (1.15, 0.75), *us hours* 1.44 (1.38, 1.50), *gain* 0.82 (0.52, 1.07), *steady turnover* 1.16 (0.36,
+  1.81), *alts against BTC* 1.31 (2.02, 0.76). Failed: gap -1.05, jumps -0.74, unit price -0.13, trade size -0.34, trade count 0.37 (below 0.6), down beta 0.00, correlation -0.83,
+  long reversal -0.34. The five that passed are the candidate, equally weighted, at a quarter of the risk. Their results on 2020-2026 have not been looked at.
+- **C1, C2**: holding 1, 3, 5, 10 days: Sharpe 1.80, 1.71, 1.56, 1.29. Trend at 0.5, 1, 2: 1.79, 1.80, 1.59, and no value beats today's in both halves. **Both stay; no candidate.**
+- **C3**: of 2,900 trials, scores in the old years and in 2020-2023 agree (rank correlation 0.39). The app's 50 have a median Sharpe of 1.42 there against 0.99 for all trials, and 82% of them
+  are above the median, so picking them was not only luck. Picked again with both periods (`configs_repick.json`): 15 of the 50 are the same. Frozen here before its test.
