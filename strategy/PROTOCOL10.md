@@ -30,3 +30,16 @@ For information only: the engine alone, a third and two thirds of the risk in it
 - Before the test, while its models were being fitted (no result of 2024-2026 seen): the inputs of 2020-2023 are the same to 0.001 with and without the later data (`rounds/v9.py`). The engine's own trades on minute candles, 60 random days of 2022-2023
   (`rounds/x1.py`, 4,644 trades): the price moves against the trade by 3 bps in the first minute, 6 in five, 14 (+-4) in the hour that the backtest waits. So the hour's delay costs about 8 bps a trade more than trading at once would. Resting orders do not
   help: what they save in fees and spread they lose in worse prices. The test keeps the hour's delay.
+
+## The test (2024-01..2026-11), run once: **passed**
+First start stopped before printing any result (the loader was asked for a day past the last price); only that end date was corrected.
+
+| average month / worst fall | 2024 | 2025-01..2026-11 | 2024, 2x costs | 2025-26, 2x costs |
+|---|---|---|---|---|
+| the app's book | 7.2% / -25% | 5.0% / -26% | 6.5% / -28% | 4.3% / -27% |
+| **half book, half engine** | **9.4% / -18%** | **9.1% / -23%** | 6.4% / -26% | 7.2% / -26% |
+| the same, sized to the book's worst fall | 12.8% | 10.3% | 6.9% | 7.7% |
+| engine alone | 8.5% / -25% | 8.0% / -23% | 4.5% / -28% | 5.9% / -25% |
+| half and half, engine never fitted again after 2023 | 8.8% / -20% | 7.9% / -30% | 5.6% / -28% | 5.5% / -33% |
+
+Sharpe 2.89 and 2.67 against 2.54 and 1.80; gain over the book +0.69, luck p 0.037; months won 67% and 78% against 50% and 70%. Every point of the accept rule holds; at 2x costs in 2024 only just (6.9% against 6.5%).

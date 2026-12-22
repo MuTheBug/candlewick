@@ -13,7 +13,7 @@ def at(x, fall):
     for _ in range(40): c = (lo + hi) / 2; lo, hi = (c, hi) if -f(c)[0] < fall else (lo, c)
     return f(lo)[1] ** (30.4375 / len(x)) - 1
 def test():
-    Z = data(END); Z.pop("X"); G = V3.grid(END); eng = V4.run(mixed(MIX, "v8"), Z, 1.5, 0.); once = V4.run(mixed(MIX, "v8once"), Z, 1.5, 0.); bk = bookgrid(G); mix = lambda q, e=eng: V4.M.vt(G, (1 - q) * bk + q * e, .4, max_gross=3., max_w=.25, max_short=.05)
+    Z = data(END); Z.pop("X"); G = V3.grid("2026-12-01"); eng = V4.run(mixed(MIX, "v8"), Z, 1.5, 0.); once = V4.run(mixed(MIX, "v8once"), Z, 1.5, 0.); bk = bookgrid(G); mix = lambda q, e=eng: V4.M.vt(G, (1 - q) * bk + q * e, .4, max_gross=3., max_w=.25, max_short=.05)
     V = {"half book, half engine (candidate)": mix(.5), "engine alone": eng, "  a third in the engine": mix(1 / 3), "  two thirds in the engine": mix(2 / 3), "  engine never fitted again, alone": once, "  engine never fitted again, half": mix(.5, once), "app's book on this grid": bk}; real = pd.read_pickle(f"{E.D}/u8_book_new.pkl"); R = {}
     for m in (1., 2.):
         R["app's book", m] = real[m]
