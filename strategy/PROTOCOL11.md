@@ -21,3 +21,14 @@ Rules:
 - All variants counted. Everything it needs must be there on Bybit, live, for a phone.
 
 ## Log
+Numbers: average month (compounded) on 2021-07..2023-12, fills two minutes after the decision; "half" = half the risk in the daily book, as in the app.
+- **Data**: minute candles of 5699 coin-months of 2020-2023 (`fetch_minutes.py`), hourly open interest and share of accounts long of 2022-2023 (`fetch_oi.py`; hardly any before December 2021). `engine2.py` gives the tenth's numbers again (4.15 Sharpe, 12.2% a month, filled an hour late).
+- **The app as it is**: engine 13.4% (Sharpe 4.50, fall -20%, 8.6% at 2x costs); **half 13.9% (4.00, fall -16%, 10.0% at 2x costs)**. This is what to beat here.
+- **Step 1, faster**: every hour instead of every four: more before costs, less after them (12.5% against 13.5% with the same two models; with more patience at best the same). Learning from the price right after the decision: +0.1 Sharpe. Kept: every 4 hours, new labels. Weights of
+  the horizons chosen by search, 4-hourly and hourly (`w14.py`, 65 and 28 tried on the same data): 5.25 and 5.17 against 4.95 for the plain mean of 12, 24, 48 hours, so the plain mean stays.
+- **Step 2, what moves together**: the coin limits inside the optimiser instead of after it: 14.0% against 12.1% with the same forecasts. Kept. Correlations inside the optimiser as well: 4.25 against 4.22 Sharpe and 12.0% against 14.0%. Dropped.
+- **Step 3**: 38 inputs from minute candles: nothing (rank correlation with the next 12 hours 0.054 against 0.055). Dropped. Eleven inputs on **what a coin did beyond what all the others explain** (`w4.py peers`): 0.0615 against 0.0549; 16.8% a month against 14.4%. Kept.
+  Learning only that part of the future as well (labels "e", `w10.py`): 0.068 against 0.062, but it fades faster; the mix of both labels is a little better than either (17.4%).
+- **Step 4, open interest and the crowd** (25 inputs): 0.0630 against 0.0578 for the next 24 hours. Kept: the mix of eight models makes 18.3% (Sharpe 5.37, fall -12%, 11.5% at 2x costs), half 16.3% (4.58, -14%, 11.4%).
+- **What a forecast is worth before costs** (`w13.py`): yearly Sharpe 9-10 in the first 4 hours, 6 in the next, 2.5 a day later. Costs take the rest: 5.9% a month of 24%.
+- **One optimiser for the daily book and the engine** (`w15.py`), instead of trading each and adding them up: 18.2% a month, worst month +3%, fall -11%, 12.7% at 2x costs, against 16.3%, 0%, -14%, 11.4%. Kept.
