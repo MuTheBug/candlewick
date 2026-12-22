@@ -29,3 +29,19 @@ Families, all on hourly candles, each first as a plain table of what happens aft
 Buy side only, 60 most traded coins, all orders together never more than 3x equity (5% a coin), 4 hours, price must trade 0.3% beyond the order.
 A: 12 volatilities. B: 8, 12 and 18, a third each. C: 10, 14 and 20. D: A with the larger of the 20-day and the last day's volatility. E: B with that.
 Chosen by the average month in 2024 at a 25% fall, if B-like neighbours agree. The no-bounce version is shown beside it.
+
+## 2024
+| | Average month | Months won | Worst fall | At a 25% fall | Without the bounce |
+|---|---|---|---|---|---|
+| A | +12.0% | 83% | -3% | +95.1% | +2.5% |
+| **B** | **+9.5%** | **92%** | **-2%** | **+95.5%** | +0.9% |
+| C | +9.0% | 83% | -2% | +92.5% | +1.3% |
+| D | +8.4% | 83% | -1% | +83.1% | +1.4% |
+| E | +7.7% | 92% | -0% | +85.4% | +0.8% |
+| Daily book | +7.0% | | -25% | +7.0% | |
+
+"At a 25% fall" only ranks them (up to 12 times the size, 36x equity: not tradable). Minute candles of 260 of the 2024 fills: at each one $1M or more (half of them
+over $13M) traded in the minutes below the order; 5 minutes later the price was 3.3% above it on average.
+
+**Chosen: B, at 3x equity for all orders together.** Its one test: `python3 final_wick.py test B` (2025-01..2026-11). It must beat 5.1% a month with a worst fall
+no deeper than 30%, also at 2x costs and with 1% through.
