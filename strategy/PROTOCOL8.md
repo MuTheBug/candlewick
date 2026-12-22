@@ -1,0 +1,56 @@
+# Protocol for the eighth search: other years, data never used, ideas never tried (written before any return of it was computed)
+
+2020-07..2026-11 has been searched seven times and proves nothing on its own any more. **Spot prices from 2017-07 to 2020-06 have never been looked at.**
+So this search *chooses* on the old years and *tests* on the later ones, each candidate once.
+
+**Old years.** Binance spot, every USDT and BTC pair, delisted ones included, hourly candles. BTC pairs are turned into dollars (not used below 100 satoshi, where one price step is
+over 1%). No stablecoins, fiat or leveraged tokens. Coins with $1M a day or more, 30+ days old. The scored period starts with the first month that has 20 such coins and ends
+2020-06-30. Costs as always (5.5 bps + 1-50 bps by liquidity, filled one hour later). No funding: perps hardly existed. Shorts are assumed possible though they mostly were
+not, so this tests ideas, not money anyone could have made.
+
+## A. What is in the app, on the old years. Nothing is chosen
+1. **The 50 settings as they are**, funding weights at zero. Beside it, the same without funding on 2020-07..2026-11, and both halves (ranking, trend) alone.
+2. **The short guard** as in the app (2 daily volatilities, shorts only), days ending 00:00, 08:00 and 16:00 UTC. It has failed White's test and was found on the data it was
+   judged on; this is its first clean test. **It passes if at all three hours the average month is no lower and the worst fall smaller**, also at 2x costs.
+
+## B. New ideas from candles alone. Sign and setting fixed here (long what is named first)
+Each ranks the 60 most traded coins like the book does (outer 60%, 5 days smoothing, beta-neutral).
+1. *peers*: the 10 coins that move most like it (60 days, BTC's part removed) rose over the last 5 days, against fell.
+2. *gap*: it fell behind those peers over 3 days, against ran ahead.
+3. *us hours*: its 20-day return came from 12:00-20:00 UTC, against from the other hours.
+4. *jumps*: its hourly moves of the last 7 days were jumps down, against jumps up.
+5. *gain*: price above the average price paid in 60 days (weighted by turnover), against below.
+6. *unit price*: expensive per coin, against cheap (a lottery ticket).
+7. *trade size*: average trade grew (5 days against 60), against shrank.
+8. *trade count*: fewer trades than usual (5 days against 60), against more (attention).
+9. *down beta*: falls harder with BTC than it rises with it (90 days), against the reverse.
+10. *correlation*: moves little with BTC (60 days), against much.
+11. *long reversal*: fell between 360 and 60 days ago, against rose.
+12. *steady turnover*: turnover changes little from day to day (30 days), against much.
+13. *alts against BTC* (a timing sleeve, not a ranking): the 30 most traded alts against BTC in the direction their ratio has gone over 10, 20, 40 and 80 days.
+- **An idea passes if its Sharpe in the old years is 0.6 or more before costs and above 0 in each half of them.** All that pass, equally weighted, become one candidate: the
+  app's book with a quarter of the risk in them.
+
+## C. The app's own knobs, chosen on the old years
+1. **Holding longer**: the mean of the last 1 (now), 3, 5 or 10 daily books.
+2. **Ranking against trend**: trend at 0.5, 1 (now) or 2 times its weight.
+3. **The 50 settings picked again**: the 2,900 trials of the first search ranked by their score on the old years (no funding) and on 2020-07..2023-12, best 50 by the mean of the
+   two ranks. Tested on 2024-01..2026-11, which neither version was tuned on.
+- 1 and 2 become candidates only if another value than today's has the higher Sharpe after costs in both halves of the old years.
+
+## D. Data that only exists later. Signs fixed here. Chosen on data to 2024-12, tested on 2025-01..2026-11
+1. *book imbalance*: more money resting to buy than to sell within 2% of the price (3 days), against less. From 2023.
+2. *deep book*: much money resting within 2% for its turnover, against little.
+3. *book filling up*: more resting money than its own 30-day average, against less.
+4. *lira share*: small share of spot turnover in Turkish lira (30 days), against large (small savers' favourites).
+5. *new on spot*: short coins whose spot market opened in the last 30 days while the perp already existed, against the rest.
+6. *steady funding*: funding that changes little (30 days), against much.
+7. *dated futures premium* (a timing sleeve on BTC and ETH): long when the yearly premium of dated futures is low for the last 365 days, short when high.
+- Same pass rule (0.6 before costs, above 0 in at least two thirds of its years to 2024), same quarter of the risk, one candidate.
+
+## Accept
+A candidate replaces the current version only if it is better (Sharpe, and average month at the same worst fall) over its whole test, in 2025-01..2026-11 alone and in at least
+five of seven years (C3: all three; D: both), also at 2x costs, and if luck is unlikely: blocks of 20 days drawn at random, p <= 0.05 **divided by the number of candidates**.
+White's check over every variant of every search is shown as well. Mixes at an eighth and at half of the risk are shown as neighbours; they are not chosen from.
+
+## Log
