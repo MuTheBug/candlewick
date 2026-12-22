@@ -10,6 +10,7 @@
 
 #include "core/util.hpp"
 #include "engine/engine.hpp"
+#include "net/http.hpp"
 
 using cw::Engine;
 using nlohmann::json;
@@ -33,6 +34,13 @@ static bool holds(const json& list, const std::string& symbol) {
     for (const auto& p : list)
         if (p.value("symbol", "") == symbol) return true;
     return false;
+}
+
+// A short of its own in a coin the user does not trade.
+static std::string shortOf(const json& list) {
+    for (const auto& p : list)
+        if (p.value("qty", 0.0) < 0 && p.value("symbol", "") != "ETHUSDT") return p.value("symbol", "");
+    return "";
 }
 
 // Prices arrive a moment after the start: tried again until the position is there.
@@ -91,7 +99,8 @@ int main(int argc, char** argv) {
         s = op("strategyStatus");
         CHECK(s.value("running", false) && s["holdings"].size() >= 4 && s["status"].value("failed", -1) == 0);
         for (const char* own : {"BTCUSDT", "DOGEUSDT", "SOLUSDT"}) CHECK(!holds(s["holdings"], own));
-        CHECK(s["settings"].value("rebalanceMinute", 0) == 60 && s["measured"].value("yearlyPct", 0.0) == 82);
+        CHECK(s["settings"].value("rebalanceMinute", 0) == 60 && s["measured"].value("monthPct", 0.0) == 5.0);
+        CHECK(s["status"]["months"].size() == 1 && !s["settings"].value("shortGuard", true));
         std::printf("%zu positions, gross %.2f, next at %s\n", s["holdings"].size(), s["status"].value("gross", 0.0),
                     cw::fmtTime(s["status"].value("nextRebalance", 0.0), true, true).c_str());
         CHECK(op("openTradeChart", {{"symbol", s["holdings"][0]["symbol"]}}).value("role", "") == "Strategy");
@@ -104,7 +113,47 @@ int main(int argc, char** argv) {
         CHECK(trade("BTCUSDT", "buy"));
         CHECK(op("state")["oldPositions"].empty());
     }
+    if (step == "update") {
+        // The paper comparison runs beside it on accounts of its own.
+        CHECK(!op("state").value("comparing", true) && !op("strategyStatus")["compare"].contains("plain"));
+        const json before = op("strategyStatus")["holdings"];
+        const size_t positions = op("state")["positions"].size();
+        CHECK(op("compareStart").value("ok", false) && op("state").value("comparing", false));
+        CHECK(until(60, [] {
+            const json c = op("strategyStatus")["compare"];
+            return c["plain"].value("lastRebalance", 0.0) > 0 && c["guard"].value("lastRebalance", 0.0) > 0;
+        }));
+        const json c = op("strategyStatus")["compare"];
+        CHECK(c["plain"].value("open", 0) >= 4 && c["plain"].value("open", 0) == c["guard"].value("open", 1));
+        CHECK(std::fabs(c["plain"].value("value", 0.0) - 2000) < 40 && c["plain"]["months"].size() == 1);
+        CHECK(op("strategyStatus")["holdings"].size() == before.size() && op("state")["positions"].size() == positions);
+        // Its short guard on, and one of its shorts jumps 60% while the app is down.
+        CHECK(op("strategySettings", {{"shortGuard", true}}).value("ok", false) && op("strategyStatus")["settings"].value("shortGuard", false));
+        const std::string jumped = shortOf(before);
+        CHECK(!jumped.empty());
+        cw::writeFile(dir + "/jumped", jumped);
+        CHECK(cw::httpRequest("GET", std::string(std::getenv("CANDLEWICK_BYBIT_REST")) + "/test/move?by=1.6&symbol=" + jumped).status == 200);
+    }
     if (step == "resume") {
+        // Still comparing after the restart, with the same books; moved along with the setup; stopped, its results stay.
+        CHECK(op("state").value("comparing", false) && op("strategyStatus")["settings"].value("shortGuard", false));
+        CHECK(op("strategyStatus")["compare"]["guard"].value("open", 0) >= 4);
+        // The guard looks as soon as it is back: the short that jumped is closed, here and in the comparison's book with the guard.
+        const std::string jumped = cw::readFile(dir + "/jumped").value_or("?");
+        CHECK(until(30, [&] { return op("strategyStatus")["status"]["cut"].contains(jumped); }));
+        CHECK(!holds(op("strategyStatus")["holdings"], jumped) && op("strategyStatus")["status"].value("cuts", 0) == 1);
+        CHECK(op("alerts")["items"].dump().find("short guard: " + jumped) != std::string::npos);
+        CHECK(until(30, [] { return op("strategyStatus")["compare"]["guard"].value("cuts", 0) == 1; }));
+        const json both = op("strategyStatus")["compare"];
+        CHECK(both["plain"].value("cuts", 1) == 0 && both["plain"].value("open", 0) == both["guard"].value("open", 0) + 1);
+        const json moved = op("exportSetup");
+        CHECK(moved.value("compare", false) && moved["files"].contains("data/candlewick/compare_keep_running.json") &&
+              moved["files"].contains("data/candlewick/compare_guard_state_paper.json"));
+        CHECK(!op("state").value("comparing", true));
+        CHECK(op("resumeTrading", {{"env", 0}, {"strategy", true}, {"compare", true}}).value("ok", false) && op("state").value("comparing", false));
+        CHECK(op("compareStop").value("ok", false) && !op("state").value("comparing", true));
+        CHECK(!cw::readFile(data + "compare_keep_running.json") && op("strategyStatus")["compare"]["plain"].value("open", 0) >= 4);
+        CHECK(op("compareReset").value("ok", false) && !op("strategyStatus")["compare"].contains("plain"));
         CHECK(until(20, [] { return op("state")["strategy"].value("running", false); }));
         json s = op("strategyStatus");
         const size_t held = s["holdings"].size();

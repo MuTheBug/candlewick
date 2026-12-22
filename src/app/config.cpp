@@ -30,6 +30,7 @@ void readBook(const json& e, EchoSettings& E, const EchoSettings& d) {
     E.rebalanceMinute = std::clamp(e.value("rebalanceMinute", d.rebalanceMinute), 1, 600);
     E.lockShare = std::clamp(e.value("lockShare", d.lockShare), 0.0, 1.0);
     E.lockToFunding = e.value("lockToFunding", d.lockToFunding);
+    E.shortGuard = e.value("shortGuard", d.shortGuard);
 }
 
 json writeBook(const EchoSettings& E) {
@@ -45,7 +46,8 @@ json writeBook(const EchoSettings& E) {
             {"minDollarVolM", E.minDollarVolM},
             {"rebalanceMinute", E.rebalanceMinute},
             {"lockShare", E.lockShare},
-            {"lockToFunding", E.lockToFunding}};
+            {"lockToFunding", E.lockToFunding},
+            {"shortGuard", E.shortGuard}};
 }
 
 }  // namespace

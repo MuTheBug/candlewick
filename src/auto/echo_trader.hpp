@@ -76,6 +76,9 @@ struct BookStrategy {
     std::function<EchoMarketData(const bybit::Rest&, const EchoSettings&, const std::atomic<bool>*, const Progress&)> download;
     // `skip`: bases it must not hold; `money`: what it sizes on.
     std::function<echo::Targets(const EchoMarketData&, const EchoSettings&, std::set<std::string> skip, double money)> targets;
+    // A paper comparison (flow::comparisonBook): no alerts and no journal, and funding and slippage
+    // count although the paper simulator charges neither.
+    bool comparison = false;
 };
 BookStrategy echoBook();
 
@@ -89,6 +92,8 @@ struct EchoHolding {
     double qty = 0;       // signed, held now
     double target = 0;    // target weight (share of its money) at the last rebalance
     double mark = 0, entry = 0, upnl = 0;
+    double ref = 0;       // its price at the daily rebalance, and its daily volatility then (0: not known):
+    double vol = 0;       // what the short guard measures a jump by
     Instrument ins;
 };
 
@@ -116,13 +121,29 @@ struct EchoStatus {
     int lastFailed = 0;
     std::vector<EchoHolding> holdings;
     std::vector<std::pair<double, double>> history;  // (time, its money) after each rebalance
+    std::vector<std::pair<double, double>> moves;    // (time, change) of its budget since it started: not profit
+    std::map<std::string, double> cut;  // shorts the guard closed since the last daily rebalance, and when
+    int cuts = 0;                       // and all it closed since it started
     std::deque<std::string> log;
     Account account;
     bool closing = false;
 };
 
+// What it made in each calendar month (UTC), oldest first, the one in progress included. The return
+// from one rebalance to the next belongs to the month it began in; budget changes are left out.
+struct MonthResult {
+    int year = 0, month = 0;  // month 1 to 12
+    double profit = 0;        // USDT
+    double pct = 0;           // compounded
+};
+std::vector<MonthResult> monthlyResults(const EchoStatus& st, double now);
+std::string monthText(int year, int month);  // "Dec 2026"
+// Its deepest fall from a high at a rebalance (or now), percent, positive.
+double maxDrawdownPct(const EchoStatus& st);
+
 class EchoTrader {
 public:
+    static constexpr double kGuardJump = 2.0;  // daily volatilities a short may rise (strategy/PROTOCOL6.md)
     using LogSink = std::function<void(const std::string&)>;
 
     EchoTrader(std::shared_ptr<Broker> broker, std::string marketRest, Config cfg, std::shared_ptr<SymbolClaims> claims = {});
@@ -160,6 +181,9 @@ public:
     void testSave() { saveState(); }
     void testSync() { syncHoldings(); }
     void testClose() { closeEverything(); }
+    // The short guard at these prices now; the number of shorts it closed.
+    int testGuard(const std::map<std::string, double>& prices);
+    void testNextDay() { --lastDay_; }
     void testApplySettings(const EchoSettings& s) {
         setSettings(s);
         applyRequests();
@@ -172,7 +196,11 @@ private:
     void setPhase(const std::string& p);
     bool sleepFor(double seconds);
     void applyRequests();
-    void pollPrices(bool force = false);
+    bool pollPrices(bool force = false);  // false: no prices came
+    void checkShortGuard();               // at each full hour
+    int guardShorts();                    // closes the shorts that jumped; how many could not be closed
+    int closeHoldings(const std::vector<EchoHolding>& list, double slip);  // at market; how many failed
+    double paperSlip() const;             // slippage counted on a paper comparison's trades
     void syncHoldings();               // positions changed outside it, marks, its money
     double valueLocked() const;        // cash + positions at their marks
     double totalLocked() const;        // its money: valueLocked() + what it moved to Funding
@@ -207,6 +235,8 @@ private:
     double savedBudget_ = -1;                       // the budget its money was last set from
     long lastDay_ = -1;                             // the UTC day (since 1970) of its last rebalance
     double retryAt_ = 0;                            // after a failed rebalance (monotonic seconds)
+    long guardHour_ = -1;                           // the hour (since 1970) the short guard last looked in
+    double guardRetryAt_ = 0;                       // look again then (monotonic seconds); 0: at the next full hour
     double lastPrices_ = -1e9, lastSync_ = -1e9, lastSave_ = 0;
     bool dirty_ = false;
     struct Funding {

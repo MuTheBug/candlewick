@@ -173,6 +173,13 @@ std::map<std::string, Days> unpackCache(const std::string& host, const std::stri
 EchoMarketData download(const bybit::Rest& rest, const Params& prm, const std::atomic<bool>* cancel,
                         const std::function<void(int, int)>& progress) {
     EchoMarketData d;
+    static std::timed_mutex one;
+    std::unique_lock turn(one, std::defer_lock);
+    while (!turn.try_lock_for(std::chrono::milliseconds(200)))
+        if (cancel && cancel->load()) {
+            d.error = "cancelled";
+            return d;
+        }
     std::string err;
     const auto list = rest.instruments(Category::Linear, &err);
     if (list.empty() || !err.empty()) {
@@ -268,6 +275,39 @@ BookStrategy book() {
             return t;
         }
         return computeTargets(*p, d.symbols, paramsFrom(s), skip);
+    };
+    return b;
+}
+
+EchoSettings comparisonSettings(bool guard) {
+    EchoSettings s = flowDefaults();
+    s.budget = kCompareMoney;
+    s.shortGuard = guard;
+    return s;
+}
+
+BookStrategy comparisonBook(bool guard, std::shared_ptr<SharedDownload> shared) {
+    BookStrategy b = book();
+    b.name = guard ? "Comparison with the short guard" : "Comparison without the short guard";
+    b.file = guard ? "compare_guard" : "compare_plain";
+    b.comparison = true;
+    b.download = [shared](const bybit::Rest& rest, const EchoSettings& s, const std::atomic<bool>* cancel, const BookStrategy::Progress& progress) {
+        std::unique_lock lock(shared->mu, std::defer_lock);
+        while (!lock.try_lock()) {
+            if (!pause(cancel, 200)) {
+                EchoMarketData d;
+                d.error = "cancelled";
+                return d;
+            }
+        }
+        // Both rebalance at the same minute: the second takes what the first got, so they trade the same prices.
+        if (monoSeconds() - shared->at < 300) return shared->data;
+        EchoMarketData d = download(rest, paramsFrom(s), cancel, progress);
+        if (d.error.empty()) {
+            shared->data = d;
+            shared->at = monoSeconds();
+        }
+        return d;
     };
     return b;
 }

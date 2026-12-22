@@ -5896,6 +5896,10 @@ TEST(flow_matches_python) {
         gross += std::fabs(b.weights[j]);
     }
     CHECK(gross <= 3.0 + 1e-9);
+    // The daily volatility the short guard measures a jump by (the last line of test_vector.py).
+    const double vol[] = {0.033932762059, 0.0329250750489, 0.036048353948, 0.0305304987562, 0.0307751767314};
+    const size_t of[] = {0, 2, 13, 16, 39};
+    for (size_t i = 0; i < 5; ++i) CHECK(std::fabs(b.vol[of[i]] - vol[i]) < 1e-10);
     // Twice the target volatility: the same book, larger where no cap holds it.
     flow::Params wild;
     wild.targetVol = 0.8;
@@ -6051,6 +6055,187 @@ TEST(flow_trades_its_budget_on_paper) {
     const Config back = loadConfig();
     CHECK(back.flow == cfg.flow && back.echo == cfg.echo);
     std::remove(path.c_str());
+}
+
+TEST(flow_short_guard) {
+    auto paper = std::make_shared<PaperBroker>("", 10000);
+    Config cfg;
+    CHECK(!cfg.flow.shortGuard);
+    cfg.flow.budget = 1000;
+    cfg.flow.shortGuard = true;
+    const std::string path = EchoTrader::statePath(TradeEnv::Paper, "flow");
+    std::remove(path.c_str());
+    const EchoMarketData d = flowMarket(flowSynthPanel());
+    auto make = [&] { return std::make_unique<EchoTrader>(paper, "http://127.0.0.1:9", cfg, cfg.flow, flow::book()); };
+    auto tr = make();
+    tr->testLoad();
+    CHECK(tr->testRebalance(d));
+    auto find = [](const EchoStatus& st, const std::string& sym) {
+        for (const auto& h : st.holdings)
+            if (h.symbol == sym) return h;
+        return EchoHolding{};
+    };
+    EchoStatus st = tr->status();
+    const EchoHolding s = find(st, "C16USDT"), other = find(st, "C28USDT"), l = find(st, "C25USDT");
+    CHECK(s.qty < 0 && other.qty < 0 && l.qty > 0);
+    CHECK(s.ref == d.prices.at("C16USDT") && std::fabs(s.vol - st.targets.vol.at("C16USDT")) < 1e-12 && s.vol > 0.01);
+    // Up less than twice its daily volatility: kept. A long that jumps is never touched.
+    CHECK(tr->testGuard({{"C16USDT", s.ref * (1 + 1.95 * s.vol)}, {"C25USDT", l.ref * 2}}) == 0);
+    // A restart does not forget what the jump is measured from.
+    tr->testSave();
+    tr = make();
+    tr->testLoad();
+    CHECK(find(tr->status(), "C16USDT").ref == s.ref && find(tr->status(), "C16USDT").vol == s.vol);
+    const double before = tr->status().cash;
+    const double px = s.ref * (1 + 2.05 * s.vol);
+    CHECK(tr->testGuard({{"C16USDT", px}, {"C28USDT", other.ref * (1 + other.vol)}}) == 1);
+    st = tr->status();
+    CHECK(find(st, "C16USDT").qty == 0 && find(st, "C28USDT").qty == other.qty && find(st, "C25USDT").qty == l.qty);
+    CHECK(st.cut.count("C16USDT") == 1 && st.cuts == 1);
+    for (const auto& p : paper->positions()) CHECK(p.symbol != "C16USDT");
+    CHECK(std::fabs(st.cash - (before + s.qty * px * (1 + PaperBroker::kTakerFee))) < 1e-6);  // bought back at that price, and the fee
+    CHECK(tr->testGuard({{"C16USDT", px * 2}}) == 0);  // nothing left to close
+    // Rebalanced again by hand on the same day, also after a restart: it stays out.
+    tr->testSave();
+    tr = make();
+    tr->testLoad();
+    CHECK(tr->testRebalance(d));
+    CHECK(find(tr->status(), "C16USDT").qty == 0 && find(tr->status(), "C28USDT").qty < 0);
+    // The next day's rebalance sells it short again, and measures from the new price.
+    EchoMarketData d2 = d;
+    d2.prices["C28USDT"] = other.ref * 1.01;
+    tr->testNextDay();
+    CHECK(tr->testRebalance(d2));
+    st = tr->status();
+    CHECK(find(st, "C16USDT").qty < 0 && st.cut.empty() && st.cuts == 1);
+    CHECK(std::fabs(find(st, "C28USDT").ref - other.ref * 1.01) < 1e-9);
+    // Switched off, a rebalance on the same day brings it back too.
+    CHECK(tr->testGuard({{"C16USDT", px}}) == 1);
+    EchoSettings off = cfg.flow;
+    off.shortGuard = false;
+    tr->testApplySettings(off);
+    CHECK(tr->status().log.back().find("short guard off") != std::string::npos);
+    CHECK(tr->testRebalance(d2));
+    CHECK(find(tr->status(), "C16USDT").qty < 0);
+    saveConfig(cfg);
+    CHECK(loadConfig().flow.shortGuard && !loadConfig().echo.shortGuard);
+    std::remove(path.c_str());
+}
+
+// Bybit fills an accepted order a moment later: until then it still lists the position.
+struct LateBroker : PaperBroker {
+    using PaperBroker::PaperBroker;
+    mutable std::vector<Position> before;
+    int late = 0;       // refreshes that still show the position
+    bool stuck = false;  // or it is accepted and never fills
+    TradeEnv env() const override { return TradeEnv::Demo; }
+    ActionResult closePosition(const std::string& symbol, const Instrument& ins) override {
+        before = PaperBroker::positions();
+        late = 2;
+        return stuck ? ActionResult{true, "1", "close order sent"} : PaperBroker::closePosition(symbol, ins);
+    }
+    void refresh() override {
+        if (late > 0) --late;
+        PaperBroker::refresh();
+    }
+    std::vector<Position> positions() const override { return late > 0 ? before : PaperBroker::positions(); }
+};
+
+TEST(flow_short_guard_waits_for_the_fill) {
+    const std::string path = EchoTrader::statePath(TradeEnv::Demo, "flow");
+    std::remove(path.c_str());
+    auto broker = std::make_shared<LateBroker>("", 10000);
+    Config cfg;
+    cfg.flow.budget = 1000;
+    cfg.flow.shortGuard = true;
+    const EchoMarketData d = flowMarket(flowSynthPanel());
+    for (const auto& [sym, px] : d.prices) broker->onPrice(sym, px);
+    EchoTrader tr(broker, "http://127.0.0.1:9", cfg, cfg.flow, flow::book());
+    tr.testLoad();
+    CHECK(tr.testRebalance(d));
+    auto held = [&](const std::string& sym) {
+        for (const auto& h : tr.status().holdings)
+            if (h.symbol == sym) return h.qty;
+        return 0.0;
+    };
+    CHECK(held("C16USDT") < 0 && held("C28USDT") < 0);
+    CHECK(tr.testGuard({{"C16USDT", d.prices.at("C16USDT") * 1.3}}) == 1);
+    CHECK(held("C16USDT") == 0 && tr.status().cut.count("C16USDT") == 1);
+    // Accepted but not filled: it is still its short, and it is not counted as closed.
+    broker->stuck = true;
+    CHECK(tr.testGuard({{"C28USDT", d.prices.at("C28USDT") * 1.3}}) == 0);
+    CHECK(held("C28USDT") < 0 && tr.status().cut.count("C28USDT") == 0);
+    CHECK(tr.status().log.back().find("could not be closed") != std::string::npos);
+    std::remove(path.c_str());
+}
+
+TEST(flow_monthly_results) {
+    const double day = 86400, dec1 = 1796083200;  // 2026-12-01 00:00 UTC
+    EchoStatus st;
+    st.settings.budget = 1500;
+    st.startedAt = dec1 - 2 * day + 3600;  // 29 November 01:00, with 1000; 500 more on 3 December
+    st.moves = {{dec1 + 2 * day + 7200, 500}};
+    st.history = {{st.startedAt + 60, 999}, {dec1 - day + 3600, 1100}, {dec1 + 3600, 1045}, {dec1 + day + 3600, 1149.5}, {dec1 + 3 * day + 3600, 1649.5}};
+    st.lastRebalance = st.history.back().first;
+    st.value = 1814.45;
+    const auto m = monthlyResults(st, dec1 + 3 * day + 40000);
+    CHECK(m.size() == 2);
+    // The night into 1 December is still November's.
+    CHECK(monthText(m[0].year, m[0].month) == "Nov 2026" && std::fabs(m[0].profit - 45) < 1e-9 && std::fabs(m[0].pct - 4.5) < 1e-9);
+    // December: +10%, nothing, +10%. The added 500 are not profit.
+    CHECK(monthText(m[1].year, m[1].month) == "Dec 2026" && std::fabs(m[1].profit - (104.5 + 164.95)) < 1e-9 && std::fabs(m[1].pct - 21) < 1e-9);
+    CHECK(std::fabs(m[0].profit + m[1].profit - (st.value - st.settings.budget)) < 1e-9);  // together: all it made
+    CHECK(std::fabs(maxDrawdownPct(st) - 5) < 1e-9);  // 1100 -> 1045
+    CHECK(monthlyResults(EchoStatus{}, dec1).empty() && maxDrawdownPct(EchoStatus{}) == 0);
+}
+
+// A state saved before 0.22.0 has no list of budget changes: they are not taken for profit.
+TEST(flow_months_of_an_older_state) {
+    const std::string path = EchoTrader::statePath(TradeEnv::Paper, "flow");
+    const double t0 = 1796083200 + 7200, day = 86400;
+    auto months = [&](const std::string& history, double cash, double budget) {
+        writeFile(path, R"({"budget":)" + fmt(budget, 0) + R"(,"cash":)" + fmt(cash, 2) + R"(,"startedAt":1796090000,"lastRebalance":1796263200,"holdings":{},"history":)" + history + "}");
+        EchoSettings s = flowDefaults();
+        s.budget = budget;
+        const auto st = EchoTrader::savedStatus(TradeEnv::Paper, s, "flow");
+        CHECK(st.has_value());
+        return st ? monthlyResults(*st, t0 + 3 * day) : std::vector<MonthResult>{};
+    };
+    auto pct = [](const std::vector<MonthResult>& m) { return m.size() == 1 ? m[0].pct : -99.0; };
+    CHECK(std::fabs(pct(months("[[1796090400,999],[1796176800,1010],[1796263200,1020]]", 1020, 1000)) - 2) < 0.01);        // never changed
+    CHECK(std::fabs(pct(months("[[1796090400,999],[1796176800,2010],[1796263200,2030]]", 2030, 2000)) - 2.1) < 0.2);       // 1000 -> 2000 on the way
+    CHECK(std::fabs(pct(months("[[1796090400,999],[1796176800,1010],[1796263200,1020]]", 2020, 2000)) - 2) < 0.2);         // after the last rebalance
+    std::remove(path.c_str());
+}
+
+TEST(flow_comparison_counts_costs_and_stays_quiet) {
+    auto shared = std::make_shared<flow::SharedDownload>();
+    CHECK(flow::comparisonSettings(true).shortGuard && !flow::comparisonSettings(false).shortGuard);
+    CHECK(flow::comparisonSettings(true).targetVol == 0.40 && flow::comparisonSettings(true).budget == flow::kCompareMoney);
+    const EchoMarketData d = flowMarket(flowSynthPanel());
+    const int64_t alerts = feed::lastSeq();
+    std::vector<EchoStatus> got;
+    for (bool guard : {false, true}) {
+        const BookStrategy book = flow::comparisonBook(guard, shared);
+        const std::string path = EchoTrader::statePath(TradeEnv::Paper, book.file);
+        std::remove(path.c_str());
+        EchoTrader tr(std::make_shared<PaperBroker>("", flow::kCompareMoney * 10), "http://127.0.0.1:9", Config{}, flow::comparisonSettings(guard), book);
+        tr.testLoad();
+        CHECK(tr.testRebalance(d));
+        got.push_back(tr.status());
+        std::remove(path.c_str());
+    }
+    CHECK(feed::lastSeq() == alerts);
+    // The same book at the same prices; each trade costs the fee and 0.05%.
+    CHECK(got[0].holdings.size() == got[1].holdings.size() && got[0].value == got[1].value);
+    double traded = 0;
+    for (const auto& h : got[0].holdings) traded += std::fabs(h.qty) * d.prices.at(h.symbol);
+    CHECK(std::fabs(flow::kCompareMoney - got[0].value - traded * (PaperBroker::kTakerFee + 0.0005)) < 1e-6);
+    // The second one takes the first one's download.
+    shared->data = d;
+    shared->at = monoSeconds();
+    const auto again = flow::comparisonBook(true, shared).download(bybit::Rest("http://127.0.0.1:9"), flow::comparisonSettings(true), nullptr, {});
+    CHECK(again.error.empty() && again.prices == d.prices);
 }
 
 // ---------------------------------------------------------------------------

@@ -60,25 +60,47 @@ ones short, and adds a trend part. It decides on the 00:00 UTC close and trades 
   Normal: at most 3x its money in positions, 25% in one coin, 5% in one short (25% for BTC and ETH). High allows
   1.5 times that and Max twice, and the app asks before it uses them.
 - **Pause** keeps its positions open; **Stop and close its positions** closes them.
+- **Month by month**: what it made in each calendar month (UTC), in USDT and percent. A changed budget is not counted as
+  profit.
+- **Short guard** (off until you switch it on): once an hour it closes a short that rose more than twice the coin's
+  normal daily move since the daily rebalance. That coin stays out until the next daily rebalance.
+- **Compare on paper**: runs the strategy with and without the short guard, side by side, on two paper accounts of
+  $2,000 at Normal risk, and shows both month by month. It counts fees, 0.05% slippage a trade (0.1% when the guard
+  closes) and funding, and never touches your account. It runs in the background like the strategy; its results stay
+  when you stop it.
 - **Lock profit** sets new profit aside each day (Off, Half or All), and can move it to the Funding wallet.
-- **No stops.** Its positions have no stop-loss on Bybit, and nothing rebalances them while the app or
+- **No stops.** Its positions have no stop-loss on Bybit, the short guard only looks once an hour, and nothing rebalances them while the app or
   the server is off.
 
 What the backtest showed, after fees, slippage and funding:
 
-| January 2025 to November 2026 | A year | Sharpe | Worst fall | Worst day |
-|---|---|---|---|---|
-| Low | 46% | 1.97 | -13% | -7% |
-| Medium | 70% | 1.99 | -19% | -10% |
-| Normal | 82% | 1.83 | -26% | -14% |
-| High | 142% | 1.90 | -38% | -21% |
-| Max | 208% | 1.91 | -49% | -28% |
-| Normal on a $200 account | 53% | 1.38 | -29% | |
+| January 2025 to November 2026 | Average month | Average month in 2026 | Months with a gain | Worst month | Worst fall | Worst day |
+|---|---|---|---|---|---|---|
+| Low | 3.1% | 2.4% | 16 of 23 | -10% | -13% | -7% |
+| Medium | 4.4% | 3.1% | 16 of 23 | -16% | -19% | -10% |
+| Normal | 5.0% | 3.1% | 16 of 23 | -22% | -26% | -14% |
+| High | 7.5% | 4.4% | 16 of 23 | -33% | -38% | -21% |
+| Max | 9.6% | 5.5% | 16 of 23 | -43% | -49% | -28% |
+| Normal on a $200 account | 3.6% | | 17 of 23 | -25% | -29% | |
 
-High and Max are not a better strategy, only bigger positions: a year like 2026 made 73% and 98%.
+With the short guard:
+
+| January 2025 to November 2026 | Average month | Average month in 2026 | Months with a gain | Worst month | Worst fall | Worst day |
+|---|---|---|---|---|---|---|
+| Low | 3.5% | 3.4% | 17 of 23 | -3% | -8% | -4% |
+| Medium | 5.0% | 4.5% | 16 of 23 | -7% | -12% | -5% |
+| Normal | 5.8% | 5.0% | 16 of 23 | -8% | -16% | -8% |
+| High | 8.7% | 7.5% | 16 of 23 | -13% | -23% | -11% |
+| Max | 11.2% | 9.7% | 15 of 23 | -16% | -29% | -14% |
+
+The guard's smaller losses are its point. Its extra profit came from a few days, mostly vanished when the book was
+traded at other hours, and the rule was picked after looking at this same period, so do not count on it. That is what
+the paper comparison is for.
+
+High and Max are not a better strategy, only bigger positions.
 
 Do not take that as a promise. The prices are Binance's history standing in for Bybit's, earlier versions
-had been looked at on the same period, and 2026 (48% a year) made less than half of 2025 (120%). The
+had been looked at on the same period, and one month (August 2026, 61% at Normal risk) made most of 2026's profit. The
 research, with its doubts, is in [strategy/](../strategy/README.md).
 
 **Updating from 0.20.0 or older**: the Auto, Odds, Gainers and Echo traders, the Lab, the risk setup and the
@@ -541,8 +563,8 @@ Isolated-margin accounts are read from the USDT balance, the only margin there.
 **When the VPS server is older than the app**, the bar at the top says so, and Settings > Run on my VPS
 shows the command that updates it (`cd candlewick && git pull && sudo sh server/install.sh`), with a
 copy button. Until then, charts the server does not have yet (Compass needs 0.6.0, Odds 0.7.0) say "update VPS" in
-the chart menu instead of switching to another chart. The strategy needs server 0.21.0. An older server still runs the
-old strategies: the Strategy tab can stop them there, and your setup moves only once the server is updated.
+the chart menu instead of switching to another chart. The strategy needs server 0.21.0; its short guard, paper
+comparison and results by month need 0.22.0. A server older than 0.21.0 still runs the old strategies: the Strategy tab can stop them there, and your setup moves only once the server is updated.
 
 ## Install
 

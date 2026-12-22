@@ -16,3 +16,4 @@ nx = np.full_like(c, np.nan); nx[:-1] = c[1:]; L["r"] = np.nan_to_num(nx / c - 1
 W0 = sum(B.build(x) for x in json.load(open(os.path.dirname(os.path.abspath(__file__)) + "/bybit_configs.json"))["frozen"]) / 50
 w = S.vol_target(L, W0, V.net(L, W0), f["vt"], max_gross=f["max_gross"], max_w=f["max_w"], max_short=f["max_short"])[-1]
 print(",\n".join("    " + ", ".join(f"{x:.12g}" for x in w[i:i + 5]) for i in range(0, N, 5)))
+print("daily volatility of coins 0, 2, 13, 16, 39 (the short guard's yardstick):", ", ".join(f"{L['vol'].values[-1, i]:.12g}" for i in (0, 2, 13, 16, 39)))

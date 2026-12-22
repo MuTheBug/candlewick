@@ -110,6 +110,7 @@ data class AppState(
     val strategyKeepRunning: Boolean = false,
     val strategyOpen: Int = 0,
     val strategyValue: Double = 0.0,
+    val comparing: Boolean = false,        // the strategy's paper comparison is on
     val oldTrading: Boolean = false,       // a VPS server older than 0.21.0 still trades the removed strategies
     val oldPositions: List<OldPosition> = emptyList(),
     val aiEnabled: Boolean = true,         // off: no AI anywhere
@@ -132,6 +133,9 @@ data class AppState(
     val keysLive: Boolean = false,
 ) {
     val trading get() = strategyRunning || strategyKeepRunning || oldTrading
+
+    /** Something runs that must not stop when the app is closed: trading, or the paper comparison. */
+    val busy get() = trading || comparing
     val positionHere get() = positions.firstOrNull { it.symbol == symbol }
     fun hasKeys(e: TradeEnv) = when (e) {
         TradeEnv.Paper -> true
@@ -193,6 +197,7 @@ data class AppState(
                 strategyKeepRunning = strategy.optBoolean("keepRunning"),
                 strategyOpen = strategy.optInt("open"),
                 strategyValue = strategy.optDouble("value", 0.0),
+                comparing = j.optBoolean("comparing"),
                 oldTrading = oldTrading(j),
                 oldPositions = j.optJSONArray("oldPositions").objects().map {
                     OldPosition(it.optString("symbol"), it.optDouble("usdt", 0.0), it.optDouble("upnl", 0.0), it.optBoolean("stop"))

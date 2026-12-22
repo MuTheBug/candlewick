@@ -349,6 +349,7 @@ std::string Server::summaryJson() {
         json st = json::parse(s);
         o["env"] = st.value("env", 0);
         o["strategy"] = st.value("strategy", json::object());
+        o["comparing"] = st.value("comparing", false);
         o["oldPositions"] = st.value("oldPositions", json::array()).size();
         o["aiEnabled"] = st.value("aiEnabled", true);
         o["equity"] = st.value("account", json::object()).value("equity", 0.0);
@@ -412,7 +413,8 @@ Response Server::importSetup(const Request& r) {
     }
     // What was not running on the phone does not run here either. The strategy's saved positions
     // stay: started again, it manages what it opened.
-    if (!files.contains("data/candlewick/flow_keep_running.json")) std::remove((root_ + "/data/candlewick/flow_keep_running.json").c_str());
+    for (const char* keep : {"data/candlewick/flow_keep_running.json", "data/candlewick/compare_keep_running.json"})
+        if (!files.contains(keep)) std::remove((root_ + "/" + keep).c_str());
     Response res = jsonResponse(200, {{"ok", true}, {"restarting", true}});
     res.close = true;
     std::vector<std::string> args = argv_;

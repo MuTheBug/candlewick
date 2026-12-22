@@ -426,6 +426,7 @@ data class ServerSummary(
     val equity: Double = 0.0,
     val positions: Int = 0,
     val marketError: String = "",
+    val comparing: Boolean = false,  // the paper comparison is on
 ) {
     val trading get() = running || keepRunning || oldTrading
 
@@ -435,6 +436,7 @@ data class ServerSummary(
                 if (value > 0) " · its money ${value.price(2)}" else ""
             keepRunning -> "Strategy on ${env.short} (starting)"
             oldTrading -> "Old strategies on ${env.short}: update the server"
+            comparing -> "Comparing on paper"
             else -> "Not trading"
         }
         return what + (if (trading && equity > 0) " · equity ${equity.price(2)}" else "") +
@@ -455,6 +457,7 @@ data class ServerSummary(
                 equity = s.optDouble("equity", 0.0),
                 positions = s.optInt("positions"),
                 marketError = s.optString("marketError"),
+                comparing = s.optBoolean("comparing"),
             )
         }
     }

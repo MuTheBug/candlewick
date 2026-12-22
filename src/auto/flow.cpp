@@ -402,7 +402,10 @@ Book targetWeights(const Panel& p, const Params& prm) {
         add(total, w, 1.0 / static_cast<double>(kConfigs.size()));
     }
     book.scale = k.volTarget(total, prm.targetVol, prm.maxGross, prm.maxWeight, prm.maxShort);
-    for (size_t j = 0; j < k.N; ++j) book.weights.push_back(total[j][k.T - 1]);
+    for (size_t j = 0; j < k.N; ++j) {
+        book.weights.push_back(total[j][k.T - 1]);
+        book.vol.push_back(k.vol[j][k.T - 1]);
+    }
     for (const auto& u : k.universe(100, 30)) book.eligible += u[k.T - 1];
     return book;
 }
@@ -432,6 +435,7 @@ echo::Targets computeTargets(const Panel& p, const std::map<std::string, std::st
             continue;
         }
         out.weights[it->second] = w;
+        if (book.vol[j] > 0) out.vol[it->second] = book.vol[j];
         out.gross += std::fabs(w);
         out.net += w;
         out.longs += w > 0;

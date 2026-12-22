@@ -192,6 +192,9 @@ struct EchoSettings {
     // 0 is off, 0.5 sets aside half of each new profit, 1 all of it (it then trades the budget).
     double lockShare = 0;
     bool lockToFunding = false;  // on a real Bybit account, also move what it sets aside to the Funding wallet
+    // Short guard (the Flow strategy): at each full hour a short that is up more than twice its daily
+    // volatility since the daily rebalance is closed, and stays out until the next one.
+    bool shortGuard = false;
     bool operator==(const EchoSettings&) const = default;
 };
 

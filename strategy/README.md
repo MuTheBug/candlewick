@@ -86,6 +86,21 @@ By month, this version:
 | Months won | 70% | **70%** | 70% | 70% |
 | Worst month | -10% | **-22%** | -33% | -43% |
 
+### The short guard in the app
+The sixth search's short cut failed the test for luck, so it is in the app as a switch, off by default, with a paper comparison of the
+book with and without it. At each full hour a short that is up more than 2 of its daily volatilities since the daily rebalance is closed at
+market, until the next rebalance. `guard_months.py`, closed at once at twice the usual cost:
+
+| 2025-01..2026-11, without / with | Low | **Normal** | High | Max |
+|---|---|---|---|---|
+| Average month (compounded) | 3.1% / 3.5% | **5.0% / 5.8%** | 7.5% / 8.7% | 9.6% / 11.2% |
+| 2026 only | 2.4% / 3.4% | **3.1% / 5.0%** | 4.4% / 7.5% | 5.5% / 9.7% |
+| Worst month | -10% / -3% | **-22% / -8%** | -33% / -13% | -43% / -16% |
+| Worst fall | -13% / -8% | **-26% / -16%** | -38% / -23% | -49% / -29% |
+
+The extra profit is five days' work and shrinks to 0.1-0.2 points a month when the book is traded at 08:00 or 16:00 UTC. Count on the
+smaller losses at most.
+
 ## Reasons for doubt
 - **Not Bybit's own history**: prices and funding are Binance's, standing in for Bybit's. Bybit's turnover is assumed to be 35% of Binance's. Bybit's API could not be reached where this was built.
 - **Holdout not clean**: it was not used to tune this version, but it had been looked at for an earlier one.

@@ -120,7 +120,8 @@ Update the server when you update the app: the app says so at the top when the s
 is older, and Settings > Run on my VPS shows this command with a copy button. 0.21.0 brings the
 strategy and removes the older ones (the Auto, Odds, Gainers and Echo traders and the Lab). They
 stop when the server is updated; the app's Strategy tab lists the positions they left open and
-closes them when you say so. A server older than 0.21.0 cannot take your setup over from the app.
+closes them when you say so. 0.22.0 adds the strategy's short guard, its paper comparison and results by
+month. A server older than 0.22.0 cannot take your setup over from the app.
 On older servers, newer charts and indicators offer the update command instead.
 
 `git pull` updates the branch your copy was cloned from. If the server's code came from

@@ -251,6 +251,12 @@ class H(BaseHTTPRequestHandler):
                 ts = t - k * 28800000; rate = 0.0002 * math.sin(ts / 28800000 / 9 + len(q.get("symbol", "")) + ord(q.get("symbol", "B")[0]))
                 lst.append({"symbol": q.get("symbol"), "fundingRate": f"{rate:.8f}", "fundingRateTimestamp": str(ts)})
             return self.send({"category": "linear", "list": lst})
+        if u.path == "/test/move":  # not Bybit's: a coin's price jumps, for tests (?symbol=XRPUSDT&by=1.6)
+            start_live()
+            time.sleep(1)
+            with live_lock: live_px[q["symbol"]] = live_px.get(q["symbol"], SYMBOLS[q["symbol"]][0]) * float(q["by"])
+            time.sleep(1)
+            return self.send({})
         if u.path.startswith("/v5/announcements"):
             return self.send({"list": [], "total": 0})
         self.send({}, 10001, "unknown path")

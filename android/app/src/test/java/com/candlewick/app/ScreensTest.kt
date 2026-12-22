@@ -585,7 +585,7 @@ class ScreensTest {
     @Test
     fun a41_strategy() {
         var held = emptyList<String>()
-        call("strategySettings", "budget" to 2000.0, "targetVol" to 0.4, "lockShare" to 0.0)
+        call("strategySettings", "budget" to 2000.0, "targetVol" to 0.4, "lockShare" to 0.0, "shortGuard" to false)
         try {
             // Four tabs, one strategy.
             assertEquals(listOf("Markets", "Chart", "Trade", "Strategy"), Tab.entries.map { it.label })
@@ -614,18 +614,46 @@ class ScreensTest {
             compose.onNodeWithTag("riskLow").performClick()
             assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").optDouble("targetVol") == 0.2 })
             settle(2500)
-            compose.onAllNodesWithText("46% a year, worst fall 13%", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("3.1% a month on average, worst month -10%", substring = true).onFirst().assertExists()
             // More than its normal risk is asked first, with what it can cost.
             compose.onNodeWithTag("riskMax").performClick()
             settle(1000)
             assertEquals(0.2, call("strategyStatus").getJSONObject("settings").optDouble("targetVol"), 0.0)
-            compose.onAllNodesWithText("once lost 49% of its money", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("lost 43% in its worst month", substring = true).onFirst().assertExists()
             compose.onNodeWithText("Use Max").performClick()
             assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").let { it.optDouble("targetVol") == 0.8 && it.optInt("leverage") == 10 } })
             settle(2500)
             compose.onRoot().captureRoboImage("screens/56_strategy_risk.png")
             compose.onNodeWithTag("riskNormal").performClick()
             assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").let { it.optDouble("targetVol") == 0.4 && it.optInt("leverage") == 5 } })
+
+            // The short guard: off until it is switched on, and the backtest shown is then the one with it.
+            compose.onNode(hasScrollAction()).performScrollToKey("guard")
+            settle(1000)
+            assertEquals(false, call("strategyStatus").getJSONObject("settings").optBoolean("shortGuard"))
+            compose.onNodeWithTag("guardSwitch").performClick()
+            assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").optBoolean("shortGuard") })
+            compose.onAllNodesWithText("worst month -8% instead of -22%", substring = true).onFirst().assertExists()
+            compose.onNode(hasScrollAction()).performScrollToKey("risk")
+            settle(2500)
+            compose.onAllNodesWithText("5.8% a month on average, worst month -8%", substring = true).onFirst().assertExists()
+            compose.onRoot().captureRoboImage("screens/62_strategy_risk_guard.png")
+
+            // The paper comparison: both books on paper money of their own, the account untouched.
+            compose.onNode(hasScrollAction()).performScrollToKey("compare")
+            settle(1000)
+            compose.onNodeWithTag("compareStart").performClick()
+            assertTrue(waitUi(120_000) {
+                val c = call("strategyStatus").getJSONObject("compare")
+                listOf("plain", "guard").all { (c.optJSONObject(it)?.optDouble("lastRebalance", 0.0) ?: 0.0) > 0 }
+            })
+            assertTrue(waitUi(20_000) { runBlocking { Repo.refreshState() }; Repo.state.value.comparing })
+            assertTrue(Repo.state.value.busy && !Repo.state.value.trading)
+            assertEquals(false, call("strategyStatus").optBoolean("running"))
+            settle(3000)
+            compose.onAllNodesWithText("With guard").onFirst().assertExists()
+            compose.onAllNodesWithText("Stop comparing").onFirst().assertExists()
+            compose.onRoot().captureRoboImage("screens/59_strategy_guard.png")
 
             // Started from the screen: asked once, then it rebalances with market orders on paper.
             compose.onNode(hasScrollAction()).performScrollToKey("status")
@@ -656,6 +684,8 @@ class ScreensTest {
             settle(3000)
             compose.onAllNodesWithText("RUNNING").onFirst().assertExists()
             compose.onAllNodesWithText("Stop and close its positions").onFirst().assertExists()
+            compose.onAllNodesWithText("This month").onFirst().assertExists()
+            compose.onAllNodesWithText("Month by month").onFirst().assertExists()
             compose.onRoot().captureRoboImage("screens/52_strategy_running.png")
             // Profit lock.
             compose.onNode(hasScrollAction()).performScrollToKey("lock")
@@ -675,6 +705,7 @@ class ScreensTest {
             settle(1500)
             compose.onAllNodesWithText("Not a promise", substring = true).onFirst().assertExists()
             compose.onRoot().captureRoboImage("screens/54_strategy_backtest.png")
+            compose.onAllNodesWithText("a year", substring = true).assertCountEquals(0)
 
             // One of its positions opens on daily candles, with what it aims for.
             assertEquals(true, call("openTradeChart", "symbol" to held.first()).optBoolean("ok"))
@@ -689,14 +720,21 @@ class ScreensTest {
             val ex = call("exportSetup")
             val names = ex.getJSONObject("files").keys().asSequence().toList()
             assertTrue(names.toString(), "data/candlewick/flow_keep_running.json" in names && "data/candlewick/flow_state_paper.json" in names)
+            assertTrue(names.toString(), "data/candlewick/compare_keep_running.json" in names && "data/candlewick/compare_guard_state_paper.json" in names)
+            assertEquals(false, call("state").optBoolean("comparing"))
             assertEquals(false, call("strategyStatus").optBoolean("running"))
-            call("resumeTrading", "env" to ex.optInt("env"), "strategy" to true)
+            call("resumeTrading", "env" to ex.optInt("env"), "strategy" to true, "compare" to ex.optBoolean("compare"))
+            assertEquals(true, call("state").optBoolean("comparing"))
             assertEquals(true, call("strategyStatus").optBoolean("running"))
 
             // The notification's Stop: it stops, and its positions stay open.
             runBlocking { Repo.pauseTrading() }
             assertEquals(false, call("strategyStatus").optBoolean("running"))
+            call("compareStop")
             assertTrue(call("exportSetup").getJSONObject("files").keys().asSequence().none { it.endsWith("keep_running.json") })
+            assertTrue(call("strategyStatus").getJSONObject("compare").has("plain"))  // its results stay
+            call("compareReset")
+            assertTrue(!call("strategyStatus").getJSONObject("compare").has("plain"))
             assertEquals(held.size, call("strategyStatus").optJSONArray("holdings").objects().count { it.optDouble("qty") != 0.0 })
 
             // Stop and close: nothing is left.
@@ -709,7 +747,9 @@ class ScreensTest {
         } finally {
             call("strategyStop")
             waitFor(60_000) { !call("strategyStatus").optBoolean("running") }
-            call("strategySettings", "lockShare" to 0.0)
+            call("compareStop")
+            call("compareReset")
+            call("strategySettings", "lockShare" to 0.0, "shortGuard" to false)
             call("closeTradeChart")
             call("setChart", "type" to 0)
             call("setSeries", "cat" to 1, "symbol" to "BTCUSDT", "tf" to 5)
@@ -727,6 +767,11 @@ class ScreensTest {
         val on = java.io.File(dir, "flow_keep_running.json").apply { writeText("{}") }
         assertTrue(background.wanted(context))
         on.delete()
+        assertTrue(!background.wanted(context))
+        // So does the paper comparison's.
+        val compare = java.io.File(dir, "compare_keep_running.json").apply { writeText("{}") }
+        assertTrue(background.wanted(context))
+        compare.delete()
         assertTrue(!background.wanted(context))
     }
 
@@ -755,7 +800,9 @@ class ScreensTest {
         assertTrue(!com.candlewick.app.core.AppState.parse(org.json.JSONObject("""{"strategy":{"running":false}}""")).trading)
         // The setup does not move to a server that cannot run it.
         val cfg = VpsConfig.parse("candlewick://pair?host=127.0.0.1&port=9&token=${"A".repeat(42)}w&pin=${"b".repeat(42)}Q")!!
-        assertTrue(runBlocking { VpsSetup.moveToServer(cfg, false, "0.20.0") }.contains("Update it to 0.21.0"))
+        assertTrue(runBlocking { VpsSetup.moveToServer(cfg, false, "0.20.0") }.contains("Update it to 0.22.0"))
+        assertTrue(runBlocking { VpsSetup.moveToServer(cfg, false, "0.21.0") }.contains("Update it to 0.22.0"))
+        assertEquals("Comparing on paper", ServerSummary.parse(org.json.JSONObject("""{"env":0,"comparing":true}""")).line())
     }
 
     @Test
