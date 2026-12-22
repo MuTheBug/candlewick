@@ -19,7 +19,8 @@ namespace cw::learned {
 // book can have held in the 90 days worked out again. Who was one of the kTop and the turnover are filled in, not the hours.
 std::vector<Coin> coinsFor(const flow::Panel& p, double at, const flow::Params& prm);
 
-// The hour before `at` has closed on Bybit, whatever this device's clock says. Empty, or why not.
+// The hour before `at` has closed on Bybit, whatever this device's clock says, and the funding paid at `at` is published
+// (waited for ten minutes at most). Empty, or why not.
 std::string notClosedYet(const bybit::Rest& rest, double at);
 
 struct Hours {

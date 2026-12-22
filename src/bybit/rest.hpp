@@ -3,6 +3,7 @@
 #pragma once
 
 #include <atomic>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -43,6 +44,13 @@ struct Result {
 };
 
 using Query = std::vector<std::pair<std::string, std::string>>;
+
+// Bybit refuses this address: too many requests (for some minutes), or a region it does not serve.
+bool refused(const std::string& err);
+
+// Makes a request (which sets err when it fails) up to three times, waiting longer each time. Not again when Bybit
+// refuses the address: asking on only makes that last.
+bool ask(const std::atomic<bool>* cancel, std::string& err, const std::function<void()>& request);
 
 class Rest {
 public:

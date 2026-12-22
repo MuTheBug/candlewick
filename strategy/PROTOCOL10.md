@@ -43,3 +43,36 @@ First start stopped before printing any result (the loader was asked for a day p
 | half and half, engine never fitted again after 2023 | 8.8% / -20% | 7.9% / -30% | 5.6% / -28% | 5.5% / -33% |
 
 Sharpe 2.89 and 2.67 against 2.54 and 1.80; gain over the book +0.69, luck p 0.037; months won 67% and 78% against 50% and 70%. Every point of the accept rule holds; at 2x costs in 2024 only just (6.9% against 6.5%).
+
+## After the test
+Nothing below changed the candidate.
+- **A second simulation, written apart from the first** (`rounds/x5.py`): 9.2% a month in both over the 35 months (engine alone 8.2% in both), daily results correlate 0.955.
+- **Where it comes from**: 547 coins, 58% of them made money, the best one 7% of the profit. Without its ten best days 6.6% a month. Filled at once, or 1, 2 or 4 hours late: 10.4%, 9.2%, 9.0%, 8.7% a month.
+- **By month at Normal** (percent). 2024: -3 +25 +29 +17 -10 +12 +1 -3 -4 +3 +46 +15. 2025: +27 +3 +6 -8 +10 +21 +28 +15 +12 +20 +13 +10. 2026 to November: +12 -2 +2 -6 +21 -7 +7 +61 +3 +1 -19.
+- **Small accounts** (`rounds/x3.py`, 35 months, against the app's book): $200 7.5% (5.0%), worst month -21%; $500 8.6% (5.8%); $1,000 9.1% (6.0%); $2,000 9.0%; $5,000 9.2%.
+- **Hour by hour with the short guard and every risk level** (`rounds/x6.py`, `x10.py`): the numbers of the app's screens, below.
+
+| 2025-01..2026-11, without / with the short guard | Low | **Normal** | High | Max |
+|---|---|---|---|---|
+| Average month (compounded) | 4.7% / 4.9% | **9.1% / 9.5%** | 13.5% / 13.9% | 17.2% / 18.2% |
+| 2026 only | 2.8% / 3.6% | **5.2% / 6.9%** | 7.3% / 9.9% | 9.0% / 12.6% |
+| Worst month | -10% / -4% | **-18% / -9%** | -26% / -13% | -34% / -18% |
+| Worst fall | -12% / -10% | **-24% / -19%** | -33% / -27% | -43% / -35% |
+
+## In the app
+- **From 200 days of hourly candles**, since that is what a phone can load: the engine replays its last 90 days (45 to settle, 45 to size from) and needs no saved state (`appengine.py`). Its forecasts correlate 1.000 with the tested ones; traded that way
+  over the 35 months it made 9.4% a month, fall -24% (tested version 9.2%), and 7.2% at 2x costs (6.9%).
+- **The model is fixed**, fitted on prices to 2026-12-01 (`learn.py`), 320 KB in the app. The test's row "never fitted again after 2023" is what an old model does: it keeps most of its profit for years, with deeper falls. It should still be fitted anew
+  now and then: `learn.py write`, then `learn.py embed`.
+- **C++ against Python** (`rounds/x9.py`): on a made-up market and on five real dates (220-289 coins) positions differ by at most 0.0005 in total, of 1.7-2.4 held.
+- **The whole live path** (`rounds/x11.py`): a stand-in for Bybit serves the real history in Bybit's format, as it was at past moments; the app downloads from it and decides, first from nothing, then 4 hours at a time from what it keeps. 25 decisions
+  in five months (2024-10, 2025-05, 2026-02, 2026-08, 2026-11). Every hour it read equals the research's, and with the same coins to choose from its positions are the reference's to 0.0008 in total, of 0.8-2.7 held (0.003 once). Against the backtest itself
+  they are 1-2% off, because the app cannot see coins that were delisted since; on 28 and 29 November 2026 16-25%, because the research takes a new contract with a dead coin's ticker (ANT) for the old coin, and the app waits its 14 days.
+- **What this found, now mended:** funding was booked an hour late; hours without a trade counted as prices; a coin's first day did not count when it began in the afternoon; and an exclude list left from the old bot kept out six coins the strategy was
+  tested with (BILL, BTW, CHIP, GENIUS, SLX, ZEST), in the daily book too, since its first version: 0.22 of 2.75 held on 2026-08-20.
+
+## Reasons for doubt
+- It is about the tenth idea tested on years that overlap. Luck p 0.037 is for this test alone.
+- At 2x costs its lead in 2024 is almost nothing.
+- 2026 made 5.2% a month against 12.7% in 2025, August 2026 most of it, and November lost 18%.
+- Binance's prices, funding and premium stand in for Bybit's. Bybit's own could not be reached from here.

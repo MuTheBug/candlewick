@@ -36,7 +36,7 @@ def series(sym, iv):
     out, drift, regime = [], 0.0, 0
     hot = HOT.get(sym)
     base_turn = hot * (iv / 3600) if hot else p0 * 40 * (iv / 3600) * (1 if sym == "BTCUSDT" else 0.3)
-    if iv >= 14400:  # 4-hour bars and longer: every coin trades the strategy's 10M a day
+    if iv >= 14400 or (iv == 3600 and not hot):  # every coin trades the strategy's 10M a day
         base_turn = max(base_turn, 50e6 * iv / 86400)
     for k in range(NBARS):
         t = start + k * iv
@@ -105,6 +105,7 @@ def fmt(x, tick):
     d = max(0, -int(math.floor(math.log10(tick))))
     return f"{x:.{d}f}"
 
+failing = {}  # symbol -> the candles that fail and with what, see /test/fail
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def send(self, result, code=0, msg="OK"):
@@ -221,17 +222,23 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/v5/market/kline":
             sym = q.get("symbol", "BTCUSDT")
             if sym not in SYMBOLS: return self.send({"list": []})
+            if sym in failing and q.get("interval") == failing[sym][0]: return self.send_error(failing[sym][1])
             iv = IV.get(q.get("interval", "60"), 3600); lim = min(1000, int(q.get("limit", 200)))
             s = series(sym, iv); end = int(q.get("end", "0")) // 1000
             rows = [b for b in s if not end or b[0] <= end][-lim:]
             tick = SYMBOLS[sym][1]
             return self.send({"symbol": sym, "category": cat, "list": [[str(b[0] * 1000), fmt(b[1], tick), fmt(b[2], tick), fmt(b[3], tick),
                 fmt(b[4], tick), f"{b[5]:.4f}", f"{b[6]:.2f}"] for b in reversed(rows)]})
+        if u.path == "/v5/market/premium-index-price-kline":
+            iv = IV.get(q.get("interval", "240"), 14400); end = int(q.get("end", str(int(time.time() * 1000)))) // 1000 // iv * iv; sym = q.get("symbol", "B")
+            x = lambda t: 0.0003 * math.sin(t / iv / 11 + len(sym) + ord(sym[0]))
+            return self.send({"symbol": sym, "category": cat, "list": [[str(t * 1000)] + [f"{x(t) + d:.8f}" for d in (0, 1e-4, -1e-4, 1e-5)]
+                              for t in range(end, end - iv * min(1000, int(q.get("limit", 200))), -iv)]})
         if u.path == "/v5/market/instruments-info":
             lst = []
             for s, (p, tick, step) in SYMBOLS.items():
                 lst.append({"symbol": s, "status": "Trading", "baseCoin": s[:-4], "quoteCoin": "USDT", "symbolType": "",
-                            "priceFilter": {"tickSize": str(tick)}, "lotSizeFilter": {"qtyStep": step, "minOrderQty": step,
+                            "launchTime": str(1584230400000 + 86400000 * (sum(map(ord, s)) % 700)), "priceFilter": {"tickSize": str(tick)}, "lotSizeFilter": {"qtyStep": step, "minOrderQty": step,
                             "maxOrderQty": "1000000", "minNotionalValue": "5"}, "leverageFilter": {"maxLeverage": "50"}})
             return self.send({"category": cat, "list": lst, "nextPageCursor": ""})
         if u.path == "/v5/market/tickers":
@@ -251,6 +258,9 @@ class H(BaseHTTPRequestHandler):
                 ts = t - k * 28800000; rate = 0.0002 * math.sin(ts / 28800000 / 9 + len(q.get("symbol", "")) + ord(q.get("symbol", "B")[0]))
                 lst.append({"symbol": q.get("symbol"), "fundingRate": f"{rate:.8f}", "fundingRateTimestamp": str(ts)})
             return self.send({"category": "linear", "list": lst})
+        if u.path == "/test/fail":  # not Bybit's: these candles fail, for tests (?symbols=XRPUSDT,SUIUSDT&interval=60&status=500)
+            failing.clear(); failing.update({s: (q.get("interval", "60"), int(q.get("status", "500"))) for s in q.get("symbols", "").split(",")})
+            return self.send({})
         if u.path == "/test/move":  # not Bybit's: a coin's price jumps, for tests (?symbol=XRPUSDT&by=1.6)
             start_live()
             time.sleep(1)

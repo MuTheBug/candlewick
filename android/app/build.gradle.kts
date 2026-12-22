@@ -13,8 +13,8 @@ android {
         applicationId = "com.candlewick.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 25
-        versionName = "0.22.1"
+        versionCode = 26
+        versionName = "0.23.0"
         externalNativeBuild {
             cmake {
                 cppFlags += listOf("-std=c++20", "-fexceptions", "-frtti")

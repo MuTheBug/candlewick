@@ -5943,6 +5943,24 @@ TEST(flow_universe) {
         ins.base = no;
         CHECK(!flow::inUniverse(ins));
     }
+    // Coins with the ticker of a stock or a short name; the strategy was tested with them.
+    for (const char* yes : {"BILL", "BTW", "CHIP", "GENIUS", "SLX", "ZEST"}) {
+        ins.base = yes;
+        CHECK(flow::inUniverse(ins));
+    }
+    // What Bybit itself calls a stock, a dated future, another currency or a halted market stays out.
+    ins.symbolType = "stock";
+    CHECK(!flow::inUniverse(ins));
+    ins.symbolType = "innovation";
+    CHECK(flow::inUniverse(ins));
+    ins.contractType = "LinearFutures";
+    CHECK(!flow::inUniverse(ins));
+    ins.contractType = "LinearPerpetual";
+    ins.quote = "USDC";
+    CHECK(!flow::inUniverse(ins));
+    ins.quote = "USDT";
+    ins.status = "Closed";
+    CHECK(!flow::inUniverse(ins));
 }
 
 TEST(flow_days_from_candles_and_cache) {
@@ -6664,6 +6682,17 @@ TEST(learned_trades_every_4_hours) {
     std::remove(path.c_str());
 }
 
+TEST(bybit_is_asked_again_unless_it_refuses) {
+    std::string err;
+    int asked = 0;
+    CHECK(bybit::ask(nullptr, err, [&] { err = ++asked < 2 ? "network: timeout" : ""; }) && asked == 2 && err.empty());
+    asked = 0;
+    CHECK(!bybit::ask(nullptr, err, [&] { ++asked, err = "HTTP 403: unexpected response"; }) && asked == 1 && bybit::refused(err));
+    std::atomic<bool> cancel{false};
+    asked = 0;
+    CHECK(!bybit::ask(&cancel, err, [&] { ++asked, err = "HTTP 500", cancel = true; }) && asked == 1 && !bybit::refused(err));
+}
+
 TEST(learned_premium_index) {
     const auto x = bybit::parsePremiumList(json::parse(R"([["1796083200000","0.0004","0.0006","0.0002","0.0004"],["1796068800000","-0.0001","0.0001","-0.0002","0.0002"],["bad"]])"));
     CHECK(x.size() == 2 && x[0].first == 1796068800 && std::fabs(x[0].second) < 1e-12 && std::fabs(x[1].second - 0.0004) < 1e-12);
@@ -7081,7 +7110,7 @@ TEST(echo_trader_locks_profit) {
         EchoSettings s2 = cfg.echo;
         s2.lockToFunding = true;
         et.testApplySettings(s2);
-        CHECK(logHas(et.status(), "profit lock on: at each rebalance all of its trading money above"));
+        CHECK(logHas(et.status(), "profit lock on: at each daily rebalance all of its trading money above"));
         CHECK(et.testRebalance(d3));
         st = et.status();
         CHECK(st.lockedOut == 0);

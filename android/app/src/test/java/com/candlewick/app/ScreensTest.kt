@@ -585,7 +585,7 @@ class ScreensTest {
     @Test
     fun a41_strategy() {
         var held = emptyList<String>()
-        call("strategySettings", "budget" to 2000.0, "targetVol" to 0.4, "lockShare" to 0.0, "shortGuard" to false)
+        call("strategySettings", "budget" to 2000.0, "targetVol" to 0.4, "lockShare" to 0.0, "shortGuard" to false, "learned" to true)
         try {
             // Four tabs, one strategy.
             assertEquals(listOf("Markets", "Chart", "Trade", "Strategy"), Tab.entries.map { it.label })
@@ -614,12 +614,12 @@ class ScreensTest {
             compose.onNodeWithTag("riskLow").performClick()
             assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").optDouble("targetVol") == 0.2 })
             settle(2500)
-            compose.onAllNodesWithText("3.1% a month on average, worst month -10%", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("4.7% a month on average, worst month -10%", substring = true).onFirst().assertExists()
             // More than its normal risk is asked first, with what it can cost.
             compose.onNodeWithTag("riskMax").performClick()
             settle(1000)
             assertEquals(0.2, call("strategyStatus").getJSONObject("settings").optDouble("targetVol"), 0.0)
-            compose.onAllNodesWithText("lost 43% in its worst month", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("lost 34% in its worst month", substring = true).onFirst().assertExists()
             compose.onNodeWithText("Use Max").performClick()
             assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").let { it.optDouble("targetVol") == 0.8 && it.optInt("leverage") == 10 } })
             settle(2500)
@@ -627,16 +627,38 @@ class ScreensTest {
             compose.onNodeWithTag("riskNormal").performClick()
             assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").let { it.optDouble("targetVol") == 0.4 && it.optInt("leverage") == 5 } })
 
+            // The learned engine: on from the start. Without it the backtest shown is the daily book's.
+            compose.onNode(hasScrollAction()).performScrollToKey("learned")
+            settle(1000)
+            compose.onAllNodesWithText("9.1% a month on average with it, 5.0% without", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("It learned from prices up to 1 Dec 2026", substring = true).onFirst().assertExists()
+            compose.onRoot().captureRoboImage("screens/63_strategy_learned.png")
+            compose.onNodeWithTag("learnedSwitch").performClick()
+            assertTrue(waitFor(20_000) { !call("strategyStatus").getJSONObject("settings").optBoolean("learned", true) })
+            compose.onNode(hasScrollAction()).performScrollToKey("risk")
+            settle(2500)
+            compose.onAllNodesWithText("5.0% a month on average, worst month -22%", substring = true).onFirst().assertExists()
+            compose.onNode(hasScrollAction()).performScrollToKey("header")
+            settle(1000)
+            compose.onAllNodesWithText("Rebalanced once a day at 01:00 UTC", substring = true).onFirst().assertExists()
+            compose.onNode(hasScrollAction()).performScrollToKey("learned")
+            settle(1000)
+            compose.onNodeWithTag("learnedSwitch").performClick()
+            assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").optBoolean("learned") })
+            compose.onNode(hasScrollAction()).performScrollToKey("header")
+            settle(2500)
+            compose.onAllNodesWithText("Rebalanced every 4 hours", substring = true).onFirst().assertExists()
+
             // The short guard: off until it is switched on, and the backtest shown is then the one with it.
             compose.onNode(hasScrollAction()).performScrollToKey("guard")
             settle(1000)
             assertEquals(false, call("strategyStatus").getJSONObject("settings").optBoolean("shortGuard"))
             compose.onNodeWithTag("guardSwitch").performClick()
             assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").optBoolean("shortGuard") })
-            compose.onAllNodesWithText("worst month -8% instead of -22%", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("worst month -9% instead of -18%", substring = true).onFirst().assertExists()
             compose.onNode(hasScrollAction()).performScrollToKey("risk")
             settle(2500)
-            compose.onAllNodesWithText("5.8% a month on average, worst month -8%", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("9.5% a month on average, worst month -9%", substring = true).onFirst().assertExists()
             compose.onRoot().captureRoboImage("screens/62_strategy_risk_guard.png")
 
             // The paper comparison: both books on paper money of their own, the account untouched.
@@ -662,6 +684,7 @@ class ScreensTest {
             settle(1000)
             compose.onAllNodesWithText("Start the strategy?").onFirst().assertExists()
             compose.onAllNodesWithText("There are no stops", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("now, then every 4 hours", substring = true).onFirst().assertExists()
             captureScreenRoboImage("screens/57_strategy_start.png")
             compose.onAllNodesWithText("Start").onFirst().performClick()
             assertTrue(waitUi(120_000) {
@@ -677,7 +700,7 @@ class ScreensTest {
             held = hs.map { it.optString("symbol") }
             assertEquals(2000.0, st.optDouble("value"), 20.0)  // its money, less fees and the spread
             assertTrue(st.optDouble("feesPaid") > 0)
-            assertTrue(st.optDouble("nextRebalance") > System.currentTimeMillis() / 1000.0)
+            assertTrue(st.optDouble("nextRebalance").let { it > System.currentTimeMillis() / 1000.0 && it < System.currentTimeMillis() / 1000.0 + 14_465 })
             assertTrue(waitUi(20_000) { runBlocking { Repo.refreshState() }; Repo.state.value.strategyRunning && Repo.state.value.strategyOpen == held.size })
             assertTrue(Repo.state.value.trading)
             compose.onNode(hasScrollAction()).performScrollToKey("header")
@@ -704,6 +727,7 @@ class ScreensTest {
             compose.onAllNodesWithText("What the backtest showed").onFirst().performClick()
             settle(1500)
             compose.onAllNodesWithText("Not a promise", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("this was the tenth idea tried", substring = true).onFirst().assertExists()
             compose.onRoot().captureRoboImage("screens/54_strategy_backtest.png")
             compose.onAllNodesWithText("a year", substring = true).assertCountEquals(0)
 
@@ -749,7 +773,7 @@ class ScreensTest {
             waitFor(60_000) { !call("strategyStatus").optBoolean("running") }
             call("compareStop")
             call("compareReset")
-            call("strategySettings", "lockShare" to 0.0, "shortGuard" to false)
+            call("strategySettings", "lockShare" to 0.0, "shortGuard" to false, "learned" to true)
             call("closeTradeChart")
             call("setChart", "type" to 0)
             call("setSeries", "cat" to 1, "symbol" to "BTCUSDT", "tf" to 5)
@@ -800,8 +824,8 @@ class ScreensTest {
         assertTrue(!com.candlewick.app.core.AppState.parse(org.json.JSONObject("""{"strategy":{"running":false}}""")).trading)
         // The setup does not move to a server that cannot run it.
         val cfg = VpsConfig.parse("candlewick://pair?host=127.0.0.1&port=9&token=${"A".repeat(42)}w&pin=${"b".repeat(42)}Q")!!
-        assertTrue(runBlocking { VpsSetup.moveToServer(cfg, false, "0.20.0") }.contains("Update it to 0.22.0"))
-        assertTrue(runBlocking { VpsSetup.moveToServer(cfg, false, "0.21.0") }.contains("Update it to 0.22.0"))
+        for (version in listOf("0.20.0", "0.21.0", "0.22.1"))
+            assertTrue(runBlocking { VpsSetup.moveToServer(cfg, false, version) }.contains("Update it to 0.23.0"))
         assertEquals("Comparing on paper", ServerSummary.parse(org.json.JSONObject("""{"env":0,"comparing":true}""")).line())
     }
 

@@ -3,7 +3,7 @@
 **Thesis**: coins whose funding is high and whose price is weak in its range underperform coins with the opposite, because
 leveraged longs overpay to hold them; a slower trend sleeve covers the regimes where that spread is quiet.
 
-This is the strategy in the Android app and its server. The C++ port is `src/auto/flow.*`.
+This is one half of what the Android app and its server trade (`src/auto/flow.*`). The other half is the [learned engine](#the-learned-engine) (`src/auto/learned.*`).
 
 ## Rules
 - **Universe**: Bybit's most traded USDT perps (30-day median turnover >= $10M, 30+ days old). No stocks, metals or stablecoins.
@@ -109,7 +109,20 @@ By month, this version:
 | Months won | 70% | **70%** | 70% | 70% |
 | Worst month | -10% | **-22%** | -33% | -43% |
 
+### The learned engine
+The tenth search (`PROTOCOL10.md`) passed its one test and is in the app since 0.23.0, on unless you switch it off. Six small sets of boosted trees forecast what each of the 100 most traded coins makes beyond the market over the next 12, 24 and 48 hours,
+from 51 readings of hourly candles, funding and the premium. A position moves only when the forecast pays for the trade. Half of the risk is in it, half in the daily book, together sized to 40% volatility with the same limits, and traded every 4 hours.
+
+| Average month / worst fall | 2024 | 2025-01..2026-11 | 2025-26 at 2x costs | $200 account, 2025-26 |
+|---|---|---|---|---|
+| Daily book alone | 7.2% / -25% | 5.0% / -26% | 4.3% / -27% | 4.5% / -27% |
+| **With the engine** | **9.4% / -18%** | **9.1% / -23%** | 7.2% / -26% | 7.0% / -25% |
+
+Worst month -18%, 18 of 23 months won. Every month was forecast by models fitted on the months before it. Reasons for doubt: it is about the tenth idea tried on years that overlap, at 2x costs it is hardly better in 2024, and 2026 made less than half of 2025.
+
 ### The short guard in the app
+With the learned engine on, the guard's numbers are 9.5% instead of 9.1% a month and a worst month of -9% instead of -18% (`rounds/x10.py`). What follows is the daily book alone.
+
 The sixth search's short cut failed the test for luck, so it is in the app as a switch, off by default, with a paper comparison of the
 book with and without it. At each full hour a short that is up more than 2 of its daily volatilities since the daily rebalance is closed at
 market, until the next rebalance. `guard_months.py`, closed at once at twice the usual cost:
@@ -156,4 +169,5 @@ python3 bybit_final.py valid; python3 bybit_final.py holdout
 python3 bybit_checks.py causal; python3 bybit_checks.py window; python3 bybit_checks.py accounts 200 2000
 python3 export_cpp.py && python3 parity.py 3
 ```
-The arguments of each step are at the top of its file.
+The learned engine: `relearn.py` (its readings), `learn.py` (fit, write, embed in the app), `rounds/v8.py` (the test), `appengine.py` and `rounds/x7.py` (from 200 days of candles, as the app does it), `rounds/x9.py` (the C++ port against it),
+`rounds/x10.py` (the app's numbers), `rounds/x11.py` with `x11.cpp` (the app's own download and decision on the real past, against the backtest). The arguments of each step are at the top of its file.

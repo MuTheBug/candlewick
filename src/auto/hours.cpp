@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -44,39 +43,18 @@ bool whole(const Coin& c) {
     return true;
 }
 
-bool pause(const std::atomic<bool>* cancel, int ms) {
-    for (int t = 0; t < ms; t += 50) {
-        if (cancel && cancel->load()) return false;
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    return true;
-}
-
-// Asks up to three times.
-template <class F>
-bool ask(const std::atomic<bool>* cancel, std::string& err, F request) {
-    for (int attempt = 0; attempt < 3; ++attempt) {
-        err.clear();
-        request();
-        if (err.empty()) return true;
-        if (!pause(cancel, 500 * (attempt + 1))) return false;
-    }
-    return false;
-}
-
 // Reads what is missing of the window that ends at `end`. False when Bybit did not answer.
-bool refresh(const bybit::Rest& rest, const std::string& symbol, Coin& c, long end, const std::atomic<bool>* cancel) {
+bool refresh(const bybit::Rest& rest, const std::string& symbol, Coin& c, long end, const std::atomic<bool>* cancel, std::string& err) {
     const long first = end - kHours;
     // The last two known hours again, should they have been read before they were final.
     const long from = std::max(first, c.known - 2);
-    std::string err;
     for (long last = end; last > from;) {
         const int want = static_cast<int>(std::min(last - from, 1000L));
         std::vector<Candle> bars;
-        if (!ask(cancel, err, [&] { bars = rest.klines(Category::Linear, symbol, "60", static_cast<int64_t>(last) * 3600000 - 1, want, &err); })) return false;
+        if (!bybit::ask(cancel, err, [&] { bars = rest.klines(Category::Linear, symbol, "60", static_cast<int64_t>(last) * 3600000 - 1, want, &err); })) return false;
         for (const Candle& b : bars) {
             const long k = hourOf(b.t) - first;
-            if (k < 0 || k >= kHours || !(b.c > 0)) continue;
+            if (k < 0 || k >= kHours || !(b.c > 0) || !(b.turnover > 0)) continue;  // no trade in it: no price
             const auto i = static_cast<size_t>(k);
             c.close[i] = static_cast<float>(b.c);
             c.high[i] = static_cast<float>(b.h);
@@ -86,18 +64,19 @@ bool refresh(const bybit::Rest& rest, const std::string& symbol, Coin& c, long e
         if (static_cast<int>(bars.size()) < want) break;  // it was listed here
         last = std::min(last - 1, hourOf(bars.front().t));
     }
+    // Funding paid at 08:00 belongs to the hour that ends there, as in the data the model learned from.
     const long paidFrom = std::max(from, end - kFundingHours);
     std::vector<std::pair<double, double>> rates;
-    if (!ask(cancel, err, [&] { rates = rest.fundingHistory(symbol, static_cast<int64_t>(paidFrom) * 3600000, static_cast<int64_t>(end) * 3600000 - 1, &err); }))
+    if (!bybit::ask(cancel, err, [&] { rates = rest.fundingHistory(symbol, static_cast<int64_t>(paidFrom) * 3600000 + 1, static_cast<int64_t>(end) * 3600000 + 59999, &err); }))
         return false;
     std::fill(c.funding.begin() + (paidFrom - first), c.funding.end(), 0.f);
     for (const auto& [t, rate] : rates) {
-        const long k = hourOf(t) - first;
+        const long k = hourOf(t) - 1 - first;
         if (k >= paidFrom - first && k < kHours) c.funding[static_cast<size_t>(k)] += static_cast<float>(rate);
     }
     const int bars = static_cast<int>(std::min<long>((end - from + kBar - 1) / kBar, kPremiumBars));
     std::vector<std::pair<double, double>> premium;
-    if (!ask(cancel, err, [&] { premium = rest.premiumIndex(symbol, "240", static_cast<int64_t>(end) * 3600000 - 1, bars, &err); }) &&
+    if (!bybit::ask(cancel, err, [&] { premium = rest.premiumIndex(symbol, "240", static_cast<int64_t>(end) * 3600000 - 1, bars, &err); }) &&
         err.rfind("retCode 10001", 0) != 0)  // that one means it has none
         return false;
     for (const auto& [t, x] : premium) {
@@ -120,7 +99,7 @@ std::vector<Coin> coinsFor(const flow::Panel& p, double at, const flow::Params& 
         double days = std::isnan(p.close[j][0]) ? 0 : 1000;  // listed before the history starts: old enough for all
         for (size_t t = 0; t < T; ++t) {
             q[t] = p.turnover[j][t] > 0 ? p.turnover[j][t] : kNaN;
-            days += !std::isnan(p.close[j][t]);
+            days += !std::isnan(p.close[j][t]) || p.turnover[j][t] > 0;  // the day it was listed counts, however late
             age[j].push_back(days);
         }
         adv[j] = series::rolling(q, 30, 5, series::median);
@@ -169,6 +148,12 @@ std::string notClosedYet(const bybit::Rest& rest, double at) {
     const auto bars = rest.klines(Category::Linear, "BTCUSDT", "60", 0, 2, &err);
     if (!err.empty()) return "Bybit did not answer: " + err;
     if (bars.empty() || bars.back().t < at - 1) return "the last hour has not closed on Bybit yet (is this device's clock right?)";
+    // Funding is paid at 00:00, 08:00 and 16:00 (by some coins more often) and published a little later.
+    if (hourOf(at) % 8 == 0 && nowSeconds() < at + 600) {
+        const auto ms = static_cast<int64_t>(at) * 1000;
+        const auto paid = rest.fundingHistory("BTCUSDT", ms - 3600000, ms + 59999, &err);
+        if (err.empty() && (paid.empty() || paid.back().first < at - 1)) return "the funding just paid is not published yet";
+    }
     return "";
 }
 
@@ -271,15 +256,17 @@ Hours download(const bybit::Rest& rest, std::vector<Coin> coins, const std::map<
     }
     std::vector<char> ok(coins.size(), 0);
     std::atomic<size_t> next{0}, done{0};
-    std::atomic<bool> read{false};
+    std::atomic<bool> read{false}, refused{false};
     std::mutex pmu;
     auto work = [&] {
         for (size_t k; (k = next++) < coins.size();) {
-            if (cancel && cancel->load()) return;
+            if (refused || (cancel && cancel->load())) return;
             if (coins[k].known == end) {
                 ok[k] = 1;
             } else {
-                ok[k] = refresh(rest, symbols.at(coins[k].base), coins[k], end, cancel);
+                std::string err;
+                ok[k] = refresh(rest, symbols.at(coins[k].base), coins[k], end, cancel, err);
+                if (!ok[k] && bybit::refused(err)) refused = true;
                 read = true;
             }
             const size_t n = ++done;
@@ -300,6 +287,10 @@ Hours download(const bybit::Rest& rest, std::vector<Coin> coins, const std::map<
     }
     if (cancel && cancel->load()) {
         d.error = "cancelled";
+        return d;
+    }
+    if (refused) {
+        d.error = "Bybit refuses this address for now (HTTP 403)";
         return d;
     }
     for (size_t k = 0; k < coins.size(); ++k)

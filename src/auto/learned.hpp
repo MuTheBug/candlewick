@@ -29,7 +29,7 @@ inline constexpr size_t kInputs = 51;  // what the models see of a coin
 struct Coin {
     std::string base;
     std::vector<float> close, high, low, turnover;  // kHours
-    std::vector<float> funding;                     // kHours: the rate stamped as the hour began, else 0
+    std::vector<float> funding;                     // kHours: the rate paid as the hour ended, else 0
     std::vector<float> premium;                     // kHours / kBar: the premium index, mean of open, high, low and close
     long known = 0;                                 // the hours before this one (since 1970) are complete
     // For each day (UTC) from that of the first hour on, from what was known when the day began:

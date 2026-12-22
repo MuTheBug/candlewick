@@ -97,7 +97,23 @@ std::vector<std::string> Rest::authHeaders(const std::string& payload) const {
     };
 }
 
-// Bybit shuts out an address that asks more than 600 times in 5 seconds: at most 100 a second, all threads together.
+bool refused(const std::string& err) { return err.rfind("HTTP 403", 0) == 0; }
+
+bool ask(const std::atomic<bool>* cancel, std::string& err, const std::function<void()>& request) {
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        err.clear();
+        request();
+        if (err.empty()) return true;
+        if (refused(err)) return false;
+        for (int ms = 0; ms < 500 * (attempt + 1); ms += 50) {
+            if (cancel && cancel->load()) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+    }
+    return false;
+}
+
+// Bybit shuts out an address that asks more than 600 times in 5 seconds: at most 60 a second, all threads together.
 static void pace() {
     static std::mutex mu;
     static double next = 0;
@@ -105,7 +121,7 @@ static void pace() {
     {
         std::lock_guard lock(mu);
         const double now = monoSeconds(), slot = std::max(next, now);
-        next = slot + 0.01;
+        next = slot + 1.0 / 60;
         wait = slot - now;
     }
     if (wait > 0) std::this_thread::sleep_for(std::chrono::duration<double>(wait));

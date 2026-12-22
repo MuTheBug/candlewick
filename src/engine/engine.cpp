@@ -10,6 +10,7 @@
 
 #include "ai/prompt.hpp"
 #include "auto/flow_trader.hpp"
+#include "auto/learned.hpp"
 #include "bybit/rest.hpp"
 #include "core/log.hpp"
 #include "core/util.hpp"
@@ -475,11 +476,12 @@ void Engine::setStrategySettings(const json& a) {
     auto& e = cfg_.flow;
     const EchoSettings was = e;
     if (a.contains("budget") && a["budget"].is_number()) e.budget = std::clamp(a["budget"].get<double>(), 10.0, 1e9);
-    // Profit lock: the share of each new profit set aside at the daily rebalance (0 off, 0.5 half, 1 all).
+    // Profit lock: the share of each day's new profit set aside at the daily rebalance (0 off, 0.5 half, 1 all).
     if (a.contains("lockShare") && a["lockShare"].is_number())
         e.lockShare = std::clamp(a["lockShare"].get<double>(), 0.0, 1.0);
     if (a.contains("lockToFunding") && a["lockToFunding"].is_boolean()) e.lockToFunding = a["lockToFunding"].get<bool>();
     if (a.contains("shortGuard") && a["shortGuard"].is_boolean()) e.shortGuard = a["shortGuard"].get<bool>();
+    if (a.contains("learned") && a["learned"].is_boolean()) e.learned = a["learned"].get<bool>();
     // How much it risks: the yearly volatility it aims at.
     if (a.contains("targetVol") && a["targetVol"].is_number()) {
         e.targetVol = std::clamp(a["targetVol"].get<double>(), 0.1, 0.8);
@@ -502,8 +504,8 @@ json Engine::strategyStart(const json& j) {
     savedConfig_ = serializeConfig(cfg_);
     if (wasRunning) return {{"ok", true}};
     startStrategy();
-    notice("The strategy trades a budget of " + fmt(e.budget, 2) + " USDT on " + envLabel(cfg_.env) + ": it rebalances now, then every day at " +
-           timeOfDay(e.rebalanceMinute) + " UTC.");
+    notice("The strategy trades a budget of " + fmt(e.budget, 2) + " USDT on " + envLabel(cfg_.env) + ": it rebalances now, then " +
+           (e.learned ? std::string("every 4 hours.") : "every day at " + timeOfDay(e.rebalanceMinute) + " UTC."));
     return {{"ok", true}};
 }
 
@@ -601,7 +603,6 @@ json Engine::strategyJson() const {
     else st = EchoTrader::savedStatus(cfg_.env, cfg_.flow, "flow");
     const auto& e = cfg_.flow;
     const bool running = strategy_ && strategy_->running();
-    const auto& m = flow::kMeasured;
     json o = {{"running", running},
               {"env", static_cast<int>(cfg_.env)},
               {"keepRunning", strategyOn_},
@@ -619,27 +620,10 @@ json Engine::strategyJson() const {
                 {"rebalanceMinute", e.rebalanceMinute},
                 {"lockShare", e.lockShare},
                 {"lockToFunding", e.lockToFunding},
-                {"shortGuard", e.shortGuard}}},
-              // What its backtest measured, for the screens to show beside the settings.
-              {"measured",
-               {{"monthPct", m.monthPct},
-                {"month2026Pct", m.month2026Pct},
-                {"bestMonthPct", m.bestMonthPct},
-                {"worstMonthPct", m.worstMonthPct},
-                {"months", m.months},
-                {"monthsWon", m.monthsWon},
-                {"maxDrawdownPct", m.maxDrawdownPct},
-                {"worstDayPct", m.worstDayPct},
-                {"tunedMonthPct", m.tunedMonthPct},
-                {"monthPct200", m.monthPct200},
-                {"maxDrawdownPct200", m.maxDrawdownPct200},
-                {"guardMonthPct", m.guardMonthPct},
-                {"guardWorstMonthPct", m.guardWorstMonthPct},
-                {"guardMonth2026Pct", m.guardMonth2026Pct},
-                {"guardBestMonthPct", m.guardBestMonthPct},
-                {"guardWorstDayPct", m.guardWorstDayPct},
-                {"guardMonthsWon", m.guardMonthsWon},
-                {"guardMaxDrawdownPct", m.guardMaxDrawdownPct}}}};
+                {"shortGuard", e.shortGuard},
+                {"learned", e.learned}}}};
+    // The end of the data the learned engine was fitted on.
+    if (const auto model = learned::Model::builtin()) o["learnedTo"] = model->learnedTo();
     o["compare"] = compareJson();
     json holdings = json::array();
     if (st) {
@@ -1516,7 +1500,7 @@ const std::vector<std::string>& Engine::setupFiles() {
 json Engine::exportSetup() {
     // Hands trading over (to the VPS, or from it back to a phone): stop here first (without
     // forgetting that it was on, which travels in flow_keep_running.json), save everything,
-    // then return the files. The positions stay open meanwhile (it rebalances once a day).
+    // then return the files. The positions stay open meanwhile (it rebalances every few hours at most).
     const char* where = platform_ == "server" ? "moved to the phone" : "moved to the VPS";
     const std::optional<std::string> keep = readFile(strategyKeepPath());
     const bool trading = strategyOn_ || (strategy_ && strategy_->running());

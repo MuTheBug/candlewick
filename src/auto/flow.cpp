@@ -318,7 +318,11 @@ Book targetWeights(const Panel& p, const Params& prm) {
     return book;
 }
 
-bool inUniverse(const Instrument& ins) { return echo::inUniverse(ins) && !kNotCrypto.count(ins.base); }
+// Not echo::inUniverse: its list of names also holds coins that this strategy was tested with (BTW, CHIP, ...).
+bool inUniverse(const Instrument& ins) {
+    return ins.quote == "USDT" && ins.status == "Trading" && !ins.base.empty() && ins.isCrypto() &&
+           (ins.contractType.empty() || ins.contractType == "LinearPerpetual") && !kNotCrypto.count(ins.base);
+}
 
 echo::Targets computeTargets(const Panel& p, const std::map<std::string, std::string>& symbols, const Params& prm,
                              const std::set<std::string>& skip) {

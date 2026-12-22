@@ -86,20 +86,4 @@ Panel makePanel(const std::map<std::string, Days>& coins, long today);
 // Its turnover ever reached the floor, so its funding matters.
 bool everLiquid(const Days& d, double minTurnover, long today);
 
-// What strategy/bybit_final.py and bybit_checks.py measured, for the screens: prices and
-// funding of Binance's perpetuals (Bybit's history was not available), Bybit's fee,
-// slippage, real funding. Chosen on 2020-07..2024; 2025-01..2026-11 was held out.
-// Months are averaged with compounding (strategy/guard_months.py).
-struct Measured {
-    double monthPct = 5.0, month2026Pct = 3.1, bestMonthPct = 60.8, worstMonthPct = -22.4;
-    int months = 23, monthsWon = 16;
-    double maxDrawdownPct = -26, worstDayPct = -13.6;
-    double tunedMonthPct = 7.7;                           // 2020-07..2024
-    double monthPct200 = 4.5, maxDrawdownPct200 = -27;    // a $200 account (strategy/small_orders.py)
-    double guardMonthPct = 5.8, guardMonth2026Pct = 5.0, guardBestMonthPct = 63.0, guardWorstMonthPct = -8.4;  // with the short guard
-    double guardMaxDrawdownPct = -16, guardWorstDayPct = -7.5;
-    int guardMonthsWon = 16;
-};
-inline constexpr Measured kMeasured{};
-
 }  // namespace cw::flow

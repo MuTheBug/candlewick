@@ -101,6 +101,10 @@ $(BUILD)/candlewick_test_engine: $(filter-out $(BUILD)/obj/src/server/main.o,$(S
 test-engine: $(BUILD)/candlewick_test_engine
 	sh tests/test_engine.sh $(BUILD)/candlewick_test_engine
 
+# The Flow strategy's own download and decision with its clock set to the past, for strategy/rounds/x11.py.
+$(BUILD)/x11: strategy/rounds/x11.cpp $(filter-out $(BUILD)/obj/src/server/main.o,$(SERVER_OBJ))
+	$(CXX) $(CXXSTD) $(OPT) $(WARN) $(INCLUDES) $^ -Wl,--wrap=_ZN2cw10nowSecondsEv -Wl,--wrap=_ZN2cw11monoSecondsEv -o $@ $(SERVER_LIBS) -lpthread
+
 test: $(BUILD)/candlewick_tests
 	./$(BUILD)/candlewick_tests
 

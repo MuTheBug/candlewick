@@ -68,14 +68,13 @@ bool pause(const std::atomic<bool>* cancel, int ms) {
 
 // Brings one market up to yesterday's close. False when Bybit did not answer.
 bool update(const bybit::Rest& rest, const std::string& symbol, Days& d, const Params& prm, long today, double now,
-            const std::atomic<bool>* cancel) {
+            const std::atomic<bool>* cancel, std::string& err) {
     const long oldest = today - kDays;
     d.rows.erase(d.rows.begin(), d.rows.lower_bound(oldest));
     d.rows.erase(d.rows.lower_bound(today), d.rows.end());
     // From the day after the last complete one (a day without its 20:00 candle is read again).
     while (!d.rows.empty() && std::isnan(d.rows.rbegin()->second[5])) d.rows.erase(std::prev(d.rows.end()));
     const long from = d.rows.empty() ? oldest : d.rows.rbegin()->first + 1;
-    std::string err;
     if (from < today) {
         std::vector<Candle> all;
         const double start = static_cast<double>(from) * kDay;
@@ -84,13 +83,7 @@ bool update(const bybit::Rest& rest, const std::string& symbol, Days& d, const P
             const double newest = end > 0 ? static_cast<double>(end) / 1000.0 : now;
             const int want = std::clamp(static_cast<int>((newest - start) / kBar) + 2, 2, 1000);
             std::vector<Candle> bars;
-            for (int attempt = 0; attempt < 3; ++attempt) {
-                err.clear();
-                bars = rest.klines(Category::Linear, symbol, "240", end, want, &err);
-                if (err.empty()) break;
-                if (!pause(cancel, 500 * (attempt + 1))) return false;
-            }
-            if (!err.empty()) return false;
+            if (!bybit::ask(cancel, err, [&] { bars = rest.klines(Category::Linear, symbol, "240", end, want, &err); })) return false;
             if (bars.empty()) break;
             const double first = bars.front().t;
             const bool full = static_cast<int>(bars.size()) >= want;
@@ -107,13 +100,10 @@ bool update(const bybit::Rest& rest, const std::string& symbol, Days& d, const P
     const long since = d.fundFrom >= 0 && d.fundFrom <= std::max(oldest, d.rows.begin()->first) && d.fundTo >= oldest ? d.fundTo + 1 : oldest;
     if (since >= today) return true;
     std::vector<std::pair<double, double>> got;
-    for (int attempt = 0; attempt < 3; ++attempt) {
-        err.clear();
+    const auto funding = [&] {
         got = rest.fundingHistory(symbol, static_cast<int64_t>(since) * 86400000, static_cast<int64_t>(today) * 86400000 - 1, &err);
-        if (err.empty()) break;
-        if (!pause(cancel, 500 * (attempt + 1))) return false;
-    }
-    if (!err.empty()) return false;
+    };
+    if (!bybit::ask(cancel, err, funding)) return false;
     d.fund.erase(d.fund.lower_bound(since), d.fund.end());
     for (const auto& [t, r] : got) d.fund[static_cast<long>(std::floor(t / kDay))] += r;
     if (since == oldest) d.fundFrom = oldest;
@@ -208,11 +198,14 @@ EchoMarketData download(const bybit::Rest& rest, const Params& prm, bool learned
     cache.clear();
     std::vector<char> ok(todo.size(), 0);
     std::atomic<size_t> next{0}, done{0};
+    std::atomic<bool> refused{false};
     std::mutex pmu;
     auto work = [&] {
         for (size_t k; (k = next++) < todo.size();) {
-            if (cancel && cancel->load()) return;
-            ok[k] = update(rest, d.symbols.at(todo[k].first), todo[k].second, prm, today, now, cancel);
+            if (refused || (cancel && cancel->load())) return;
+            std::string why;
+            ok[k] = update(rest, d.symbols.at(todo[k].first), todo[k].second, prm, today, now, cancel, why);
+            if (!ok[k] && bybit::refused(why)) refused = true;
             const size_t n = ++done;
             if (progress) {
                 std::lock_guard lock(pmu);
@@ -240,9 +233,15 @@ EchoMarketData download(const bybit::Rest& rest, const Params& prm, bool learned
         d.error = "cancelled";
         return d;
     }
+    if (refused) {
+        d.error = "Bybit refuses this address for now (HTTP 403)";
+        return d;
+    }
     const Panel panel = makePanel(good, today);
     if (learned) {
-        auto h = learned::download(rest, learned::coinsFor(panel, at, prm), d.symbols, at, cancel, [&](int n, int of) {
+        auto coins = learned::coinsFor(panel, at, prm);
+        for (auto& c : coins) c.listed = d.instruments.at(d.symbols.at(c.base)).launch;
+        auto h = learned::download(rest, std::move(coins), d.symbols, at, cancel, [&](int n, int of) {
             if (progress) progress(static_cast<int>(todo.size() + todo.size() * static_cast<size_t>(n) / static_cast<size_t>(of)), static_cast<int>(todo.size() * 2));
         });
         if (!h.error.empty()) {

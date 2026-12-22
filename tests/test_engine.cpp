@@ -2,12 +2,16 @@
 // the paper account: an update from a version with the old strategies, then the new one's life.
 // Run by tests/test_engine.sh, one process per app start: test_engine DIR before|update|resume
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <functional>
 #include <thread>
 
 #include <nlohmann/json.hpp>
 
+#include "auto/flow_trader.hpp"
+#include "auto/learned.hpp"
+#include "bybit/rest.hpp"
 #include "core/util.hpp"
 #include "engine/engine.hpp"
 #include "net/http.hpp"
@@ -99,7 +103,54 @@ int main(int argc, char** argv) {
         s = op("strategyStatus");
         CHECK(s.value("running", false) && s["holdings"].size() >= 4 && s["status"].value("failed", -1) == 0);
         for (const char* own : {"BTCUSDT", "DOGEUSDT", "SOLUSDT"}) CHECK(!holds(s["holdings"], own));
-        CHECK(s["settings"].value("rebalanceMinute", 0) == 60 && s["measured"].value("monthPct", 0.0) == 5.0);
+        // The learned engine trades its half every 4 hours, on hours it keeps.
+        const double next = s["status"].value("nextRebalance", 0.0), wait = next - cw::nowSeconds();
+        CHECK(s["settings"].value("learned", false) && s.value("learnedTo", 0.0) > 1.79e9 && std::fmod(next, 14400) == 60 && wait > -5 && wait < 14465);
+        CHECK(s["status"].value("asof", "").find(" UTC") != std::string::npos && s["status"].value("eligible", 0) >= 8);
+        CHECK(cw::readFile(data + "hours_cache.bin").value_or("").size() > 1000000);
+        // Each coin comes with the day Bybit listed it: the engine asks how old it is.
+        const std::string exchange = std::getenv("CANDLEWICK_BYBIT_REST");
+        const auto load = [&] { return cw::flow::download(cw::bybit::Rest(exchange), {}, true, nullptr, nullptr); };
+        auto d = load();
+        CHECK(d.error.empty() && d.failed == 0 && d.stale.empty() && d.hours && d.hours->coins.size() >= 8);
+        const double at = d.hours ? d.hours->at : 0;
+        const size_t size = cw::learned::kHours;
+        if (d.hours)
+            for (const auto& c : d.hours->coins) {
+                int n = 0;
+                for (char x : d.symbols.at(c.base)) n += x;
+                CHECK(c.listed == 1584230400.0 + 86400.0 * (n % 700));
+                // Every number stands in its hour: the last row is the hour that closed at the decision.
+                const auto bars = cw::bybit::Rest(exchange).klines(cw::Category::Linear, d.symbols.at(c.base), "60", static_cast<int64_t>(at) * 1000 - 1, 3, nullptr);
+                CHECK(bars.size() == 3 && bars[2].t == at - 3600);
+                for (size_t i = 0; i < bars.size(); ++i) CHECK(c.close[size - 3 + i] == static_cast<float>(bars[i].c) && c.high[size - 3 + i] == static_cast<float>(bars[i].h));
+                const std::string& s = d.symbols.at(c.base);
+                for (size_t back = 0; back < 40; ++back) {  // paid at 00:00, 08:00 and 16:00, in the hour that ends then
+                    const double paid = at - 3600.0 * static_cast<double>(back), rate = 0.0002 * std::sin(paid / 28800 / 9 + static_cast<double>(s.size()) + s[0]);
+                    CHECK(std::fabs(c.funding[size - 1 - back] - (std::fmod(paid, 28800) == 0 ? rate : 0)) < 1e-8);
+                }
+                const double start = at - 14400, mid = 0.0003 * std::sin(start / 14400 / 11 + static_cast<double>(s.size()) + s[0]);
+                CHECK(std::fabs(c.premium.back() - (mid + 0.25e-5)) < 1e-7);
+            }
+        // The hours of one coin cannot be read: its position is left as it is. Of too many: it waits.
+        const auto fail = [&](const char* symbols) {
+            for (const char* f : {"hours_cache.bin", "flow_cache.bin"}) std::remove((data + f).c_str());
+            CHECK(cw::httpRequest("GET", exchange + "/test/fail?symbols=" + symbols).status == 200);
+            const double from = cw::monoSeconds();
+            d = load();
+            return cw::monoSeconds() - from;
+        };
+        fail("SUIUSDT");
+        CHECK(d.error.empty() && d.failed == 1 && d.stale == std::set<std::string>{"SUIUSDT"} && d.hours);
+        fail("SUIUSDT,WIFUSDT,XRPUSDT");
+        CHECK(d.error.find("the hourly candles of 3 of ") == 0 && !d.hours);
+        // Refused altogether: it stops at once instead of asking on for every coin.
+        for (const char* interval : {"60", "240"}) {
+            const double took = fail((std::string("SUIUSDT,WIFUSDT,XRPUSDT,ADAUSDT&status=403&interval=") + interval).c_str());
+            CHECK(d.error == "Bybit refuses this address for now (HTTP 403)" && !d.hours && !d.flow && took < 6);
+        }
+        fail("");
+        CHECK(d.error.empty() && d.failed == 0 && d.stale.empty() && d.hours);
         CHECK(s["status"]["months"].size() == 1 && !s["settings"].value("shortGuard", true));
         std::printf("%zu positions, gross %.2f, next at %s\n", s["holdings"].size(), s["status"].value("gross", 0.0),
                     cw::fmtTime(s["status"].value("nextRebalance", 0.0), true, true).c_str());

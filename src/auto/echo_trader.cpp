@@ -414,7 +414,7 @@ void EchoTrader::applyRequests() {
         if (s->lockShare != st_.settings.lockShare || s->lockToFunding != st_.settings.lockToFunding) {
             if (!(st_.lockMark > 0)) st_.lockMark = s->budget;
             std::string l = s->lockShare <= 0 ? std::string("profit lock off: it trades all its money")
-                            : "profit lock on: at each rebalance " +
+                            : "profit lock on: at each daily rebalance " +
                                   (s->lockShare >= 1 ? std::string("all") : fmt(s->lockShare * 100, 0) + "%") +
                                   " of its trading money above " + usd(st_.lockMark) + " is set aside and never traded again" +
                                   (s->lockToFunding ? ", and moved to the Funding wallet on a real Bybit account" : "");
@@ -635,6 +635,10 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
         return st_.settings;
     }();
     const double slot = d.hours ? d.hours->at : times(set).slot(nowSeconds());
+    // The day's first rebalance (the daily one), or another one on the same day? The shorts the guard closed come
+    // back only with the new day, and only then is profit set aside when it rebalances more than once a day.
+    const bool newDay = std::floor(slot / kDay) > std::floor(lastSlot_ / kDay);
+    const bool daily = newDay || times(set).every >= kDay;
     Account acct = broker_->account();
     double money = 0;
     std::string lockNote;
@@ -642,7 +646,7 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
         std::lock_guard lock(mu_);
         for (auto& [sym, h] : holdings_)
             if (d.prices.count(sym)) h.mark = d.prices.at(sym);
-        lockNote = lockProfitLocked(set);  // new profit set aside first: it is never sized on
+        if (daily) lockNote = lockProfitLocked(set);  // new profit set aside first: it is never sized on
         money = tradingLocked();
     }
     if (!lockNote.empty()) log(lockNote);
@@ -677,9 +681,6 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
         log("rebalance put off: " + t.error + "; trying again in 5 min");
         return false;
     }
-    // The day's first rebalance (the daily one), or another one on the same day? The shorts the guard
-    // closed come back only with the new day.
-    const bool newDay = std::floor(slot / kDay) > std::floor(lastSlot_ / kDay);
     {
         std::lock_guard lock(mu_);
         if (newDay) st_.cut.clear();
@@ -799,7 +800,7 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
     const double v = done.value;
     const double budget = set.budget;
     std::string picks;
-    if (newDay || times(set).every >= kDay) {
+    if (daily) {
         std::vector<std::pair<std::string, double>> w(t.weights.begin(), t.weights.end());
         std::sort(w.begin(), w.end(), [](const auto& a, const auto& b) { return std::fabs(a.second) > std::fabs(b.second); });
         const size_t shown = w.size() > 12 ? 10 : w.size();  // the biggest; the app lists them all
@@ -822,13 +823,12 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
         text += "; left out " + std::to_string(t.skipped.size()) + " coins (" + book_.skipped(set) + ")";
     log(text);
     // The daily rebalance lists its orders; those in between take one line and send no summary.
-    const bool listed = newDay || times(set).every >= kDay;
     std::string brief;
     for (const auto& l : lines)
-        if (listed || l.find("FAILED") != std::string::npos) log("  " + l);
+        if (daily || l.find("FAILED") != std::string::npos) log("  " + l);
         else brief += (brief.empty() ? "" : ", ") + l.substr(0, l.find(" ("));
     if (!brief.empty()) log("  " + brief);
-    if (failed || listed) alert(failed ? 1 : 2, book_.name + " " + text);
+    if (failed || daily) alert(failed ? 1 : 2, book_.name + " " + text);
     return true;
 }
 
