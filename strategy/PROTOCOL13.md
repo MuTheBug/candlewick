@@ -19,4 +19,9 @@ Average month on 2021-07..2023-12 with limit orders a tick through (with the pri
 - **The split with the daily book** (`y1.py split`, 6 ways): 0%, 25%, 35%, 50%, 65%, 80% of the risk in it: Sharpe 7.75, 7.71, 7.69, 7.46, 6.71, 5.12, worst fall -16%, -14%, -13%, -11%, -11%, -12%. Half stays.
 - **Ordering sooner or later** (`y1.py sooner`, 5 ways): the first order 1, 2, 3, 5, 10 minutes after the decision: 28.0%, 27.7%, 27.1%, 26.7%, 26.4%. A phone that is late loses about a point. Two minutes stay.
 - **Without open interest and accounts long**: the tests read them from Binance's files, and whether Bybit's own numbers behave the same cannot be checked from here. The second engine is fitted again on candles and funding alone (62 inputs). Decided before seeing it: unless that costs more than 1.5 points a month or 0.3 of Sharpe in the final mix, the version without them is the candidate.
+  Result (`y1.py plain`): 26.0% (24.7%), 7.05, -12% against 27.7% (26.4%), 7.46, -11%. It costs 1.7 points and 0.41 of Sharpe, more than allowed, so **the version with open interest is the candidate**. If it goes into the app, the version without it is the one to fall back on.
+
+## Frozen before the test (`rounds/y2.py`, VERSION empty)
+- **The mean of the first engine's forecasts and the second's as frozen in `PROTOCOL11.md`; one optimiser for the daily book and the engines, half the risk each; the engine moves when the forecast pays 0.7 times the cost; limit orders as in `PROTOCOL12.md`; every 4 hours.** 27.7% a month on 2021-2023.
+- Judged against the app with limit orders on 2024-01..2026-11 by the rules above: p <= 0.025. About 46 variants in this search.
 

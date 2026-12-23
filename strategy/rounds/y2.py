@@ -1,7 +1,7 @@
-# thirteenth search: THE ONE TEST, 2024-01..2026-11, December to the 21st beside it. Run once, with DATA=data/new, after the candidate is frozen in PROTOCOL13.md. usage: y2.py test | small | hundred      VERSION=p: the second engine without open interest
+# thirteenth search: THE ONE TEST, 2024-01..2026-11, December to the 21st beside it. Run once, with DATA=data/new, after the candidate is frozen in PROTOCOL13.md. usage: y2.py test | small | hundred      VERSION=p: the second engine without open interest (not the candidate)
 import os, sys; os.environ.setdefault("DATA", "data/new")
 import numpy as np, pandas as pd, limits as L, engine2 as E2, second_trade as ST, rounds.w21 as T
-A, B, END = "2024-01-01", "2026-12-01", "2026-12-22"; RULES = [(0., 1, 15, 0.), (0., 1, 15, 2e-4)]; V = os.environ.get("VERSION", "p"); KAP, SHARE = .7, .5
+A, B, END = "2024-01-01", "2026-12-01", "2026-12-22"; RULES = [(0., 1, 15, 0.), (0., 1, 15, 2e-4)]; V = os.environ.get("VERSION", ""); KAP, SHARE = .7, .5
 G = ST.grid(END); bk = ST.book(G); o = np.load(f"{L.HOME}/v11_old.npz", allow_pickle=True); p1 = E2.onto(G, {k: o[k] for k in ("ti", "ci", "syms")}, o["p"]); z = np.load(f"{L.HOME}/s2_{END}_rows.npz", allow_pickle=True); Z = {k: z[k] for k in ("ti", "ci", "syms")}; g = lambda N: np.mean([np.load(f"{L.HOME}/s2_{END}{V}_{n}.npy") for n in N], 0); p2 = np.where(G["U"], E2.onto(G, Z, .5 * g(T.TREES) + .5 * g(T.NETS)), np.nan); p = np.where(np.isfinite(p1) & np.isfinite(p2), .5 * p1 + .5 * p2, np.where(np.isfinite(p2), p2, p1))
 W = {"app": ST.app(G, bk, p1, KAP)[0], "new": ST.second(G, bk, p, SHARE, KAP, False), "one": ST.second(G, bk, p1, SHARE, KAP, False)}; f = f"{L.HOME}/y2_costs.npz"
 if not os.path.exists(f): M = L.matrix(G, A, END, RULES); np.savez(f, **{f"{s}{i}": m[j].astype(np.float32) for i, m in enumerate(M) for j, s in enumerate("bs")})

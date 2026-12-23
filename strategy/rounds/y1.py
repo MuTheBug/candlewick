@@ -37,3 +37,10 @@ if __name__ == "__main__":
         else:
             W = ST.second(G, bk, p, .5, .7, False); PS = {1: costs(G, (0,), 1), 2: P, 3: costs(G, (0,), 3), 5: costs(G, (0,), 5), 10: costs(G, (0,), 10)}
             for f_, P_ in PS.items(): show(f"the first order {f_} min after the decision", G, W, P_, 4)
+    if sys.argv[1] == "plain":      # the second engine without open interest and accounts, in the final mix; and how alike the two versions are
+        from rounds.v7 import mixed
+        P = costs(G); e = np.load(f"{D}/relearn_{B}.npz", allow_pickle=True); p1 = E2.onto(G, {k: e[k] for k in ("ti", "ci", "syms")}, mixed()); z = np.load(f"{D}/s2_{B}_rows.npz", allow_pickle=True); Z = {k: z[k] for k in ("ti", "ci", "syms")}; T_, N_ = ("y12", "y24", "y48", "e12", "e24", "e48"), ("net0", "net1", "net2", "net3"); q = {}
+        for v_ in ("", "p"): g = lambda L_: np.mean([np.load(f"{D}/s2_{B}{v_}_{n}.npy") for n in L_], 0); q[v_] = np.where(G["U"], E2.onto(G, Z, .5 * g(T_) + .5 * g(N_)), np.nan)
+        k = np.isfinite(q[""]) & np.isfinite(q["p"]); print("likeness of the two versions' forecasts", round(float(np.corrcoef(q[""][k], q["p"][k])[0, 1]), 3))
+        for v_, n in (("", "with open interest"), ("p", "candles and funding only")):
+            p2 = q[v_]; p = np.where(np.isfinite(p1) & np.isfinite(p2), .5 * p1 + .5 * p2, np.where(np.isfinite(p2), p2, p1)); show(f"second engine alone, {n}", G, ST.second(G, bk, p2, .5, .7, False), P, 4); show(f"both engines, {n}", G, ST.second(G, bk, p, .5, .7, False), P, 4)
