@@ -30,20 +30,22 @@ int main(int argc, char** argv) {
     const bybit::Rest rest(url);
     for (int a = 3; a < argc; ++a) {
         gNow = std::atof(argv[a]) + 60;
+        const double began = __real__ZN2cw11monoSecondsEv();
         if (httpRequest("GET", url + "/test/now?t=" + std::to_string(static_cast<long>(gNow))).status != 200) return 1;
         const auto d = flow::download(rest, {}, true, nullptr, nullptr);
         echo::Targets t;
         if (d.error.empty()) t = flow::mixTargets(d, {}, {});
         const flow::Book book = d.flow ? flow::targetWeights(*d.flow, {}) : flow::Book{};
-        std::ofstream(out + "/" + argv[a] + ".json") << nlohmann::json{{"error", d.error + t.error}, {"failed", d.failed}, {"eligible", t.eligible}, {"scale", t.scale}, {"weights", t.weights}, {"coins", d.flow ? d.flow->coins : std::vector<std::string>{}}, {"book", book.path}};
+        std::ofstream(out + "/" + argv[a] + ".json") << nlohmann::json{{"error", d.error + t.error}, {"failed", d.failed}, {"eligible", t.eligible}, {"scale", t.scale}, {"note", t.note}, {"weights", t.weights}, {"coins", d.flow ? d.flow->coins : std::vector<std::string>{}}, {"book", book.path}};
         std::ofstream o(out + "/" + argv[a] + ".bin", std::ios::binary);
         if (d.hours)
             for (const auto& c : d.hours->coins) {
                 put(o, std::vector<double>{static_cast<double>(c.base.size()), c.listed, static_cast<double>(c.member.size())});
                 o << c.base;
-                for (const auto* x : {&c.close, &c.high, &c.low, &c.turnover, &c.funding, &c.premium}) put(o, *x);
-                put(o, c.member), put(o, c.adv);
+                for (const auto* x : {&c.close, &c.high, &c.low, &c.turnover, &c.funding, &c.interest, &c.accounts, &c.premium}) put(o, *x);
+                put(o, c.member), put(o, c.wide), put(o, c.adv);
             }
-        std::printf("%s: %zu targets, %d eligible, %d failed %s\n", argv[a], t.weights.size(), t.eligible, d.failed, (d.error + t.error).c_str());
+        std::printf("%s: %zu targets, %d eligible, %d failed %s, %s, %.0f s\n", argv[a], t.weights.size(), t.eligible, d.failed, (d.error + t.error).c_str(), t.note.c_str(), (__real__ZN2cw11monoSecondsEv() - began));
+        std::fflush(stdout);
     }
 }

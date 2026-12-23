@@ -80,7 +80,7 @@ std::string PaperBroker::validateStopsLocked(double ref, bool isLong, double sl,
 }
 
 double PaperBroker::fillLocked(const std::string& symbol, Side side, double qty, double price, double feeRate,
-                               const std::string& note) {
+                               const std::string& note, const std::string& order) {
     double signedQty = side == Side::Buy ? qty : -qty;
     double fee = qty * price * feeRate;
     wallet_ -= fee;
@@ -121,6 +121,7 @@ double PaperBroker::fillLocked(const std::string& symbol, Side side, double qty,
 
     Fill f;
     f.time = nowSeconds();
+    f.order = order;
     f.symbol = symbol;
     f.side = side;
     f.price = price;
@@ -272,9 +273,13 @@ ActionResult PaperBroker::placeOrder(const OrderRequest& req, const Instrument& 
 
     bool marketable = req.type == OrderType::Market ||
                       (req.side == Side::Buy ? req.price >= last : req.price <= last);
+    if (marketable && req.type == OrderType::Limit && req.postOnly) {
+        res.message = "the price is there already, and a post-only order may not fill at once";
+        return res;
+    }
     std::string id = "P" + std::to_string(nextId_++);
     if (marketable) {
-        fillLocked(req.symbol, req.side, qty, last, kTakerFee, req.tag.empty() ? "market" : req.tag);
+        fillLocked(req.symbol, req.side, qty, last, kTakerFee, req.tag.empty() ? "market" : req.tag, id);
         if (auto it = pos_.find(req.symbol); it != pos_.end() && !req.reduceOnly) {
             if (req.stopLoss > 0) it->second.sl = req.stopLoss;
             if (req.takeProfit > 0) it->second.tp = req.takeProfit;
@@ -285,6 +290,7 @@ ActionResult PaperBroker::placeOrder(const OrderRequest& req, const Instrument& 
     } else {
         Order o;
         o.id = id;
+        o.tag = req.tag;
         o.symbol = req.symbol;
         o.side = req.side;
         o.type = OrderType::Limit;
@@ -310,10 +316,20 @@ ActionResult PaperBroker::cancelOrder(const std::string& symbol, const std::stri
     std::lock_guard lock(mu_);
     auto it = std::find_if(orders_.begin(), orders_.end(),
                            [&](const Order& o) { return o.id == orderId && o.symbol == symbol; });
-    if (it == orders_.end()) return {false, orderId, "order not found"};
+    if (it == orders_.end()) return {false, orderId, "order not found", true};
     orders_.erase(it);
     saveLocked();
     return {true, orderId, "cancelled"};
+}
+
+ActionResult PaperBroker::amendOrder(const std::string& symbol, const std::string& orderId, double price, const Instrument& ins) {
+    std::lock_guard lock(mu_);
+    auto it = std::find_if(orders_.begin(), orders_.end(), [&](const Order& o) { return o.id == orderId && o.symbol == symbol; });
+    if (it == orders_.end()) return {false, orderId, "order not found", true};
+    if (!(price > 0)) return {false, orderId, "limit orders need a price"};
+    it->price = roundToStep(price, ins.tickSize);
+    saveLocked();
+    return {true, orderId, "moved"};  // at or past the last price it fills with the next one
 }
 
 ActionResult PaperBroker::closePosition(const std::string& symbol, const Instrument& ins) {
@@ -373,7 +389,7 @@ void PaperBroker::onPrice(const std::string& symbol, double price) {
             if (!reduces) continue;  // nothing left to reduce: drop it
             qty = std::min(qty, std::fabs(it->second.size));
         }
-        fillLocked(symbol, o.side, qty, o.price, kMakerFee, "limit fill");
+        fillLocked(symbol, o.side, qty, o.price, kMakerFee, "limit fill", o.id);
         if (auto it = pos_.find(symbol); it != pos_.end() && !o.reduceOnly) {
             if (o.stopLoss > 0) it->second.sl = o.stopLoss;
             if (o.takeProfit > 0) it->second.tp = o.takeProfit;
@@ -449,12 +465,12 @@ void PaperBroker::saveLocked() const {
         if (pos_.count(s)) j["lastPrices"][s] = px;
     j["orders"] = json::array();
     for (const auto& o : orders_)
-        j["orders"].push_back({{"id", o.id}, {"symbol", o.symbol}, {"side", sideApi(o.side)}, {"price", o.price},
+        j["orders"].push_back({{"id", o.id}, {"tag", o.tag}, {"symbol", o.symbol}, {"side", sideApi(o.side)}, {"price", o.price},
                                {"qty", o.qty}, {"reduceOnly", o.reduceOnly}, {"sl", o.stopLoss},
                                {"tp", o.takeProfit}, {"created", o.created}});
     j["fills"] = json::array();
     for (const auto& f : fills_)
-        j["fills"].push_back({{"time", f.time}, {"symbol", f.symbol}, {"side", sideApi(f.side)}, {"price", f.price},
+        j["fills"].push_back({{"time", f.time}, {"order", f.order}, {"symbol", f.symbol}, {"side", sideApi(f.side)}, {"price", f.price},
                               {"qty", f.qty}, {"fee", f.fee}, {"pnl", f.realizedPnl}, {"note", f.note}});
     writeFile(path_, j.dump(1));
 }
@@ -490,6 +506,7 @@ void PaperBroker::load() {
         for (const auto& o : j.value("orders", json::array())) {
             Order x;
             x.id = o.value("id", std::string());
+            x.tag = o.value("tag", std::string());
             x.symbol = o.value("symbol", std::string());
             x.side = o.value("side", std::string("Buy")) == "Buy" ? Side::Buy : Side::Sell;
             x.type = OrderType::Limit;
@@ -505,6 +522,7 @@ void PaperBroker::load() {
         for (const auto& f : j.value("fills", json::array())) {
             Fill x;
             x.time = f.value("time", 0.0);
+            x.order = f.value("order", std::string());
             x.symbol = f.value("symbol", std::string());
             x.side = f.value("side", std::string("Buy")) == "Buy" ? Side::Buy : Side::Sell;
             x.price = f.value("price", 0.0);

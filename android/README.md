@@ -49,27 +49,35 @@ Four tabs at the bottom (Markets, Chart, Trade and Strategy), settings behind th
 
 ## The strategy
 
-It holds Bybit's strong USDT perpetuals long and the weak ones short, in two halves of equal risk:
+It holds Bybit's strong USDT perpetuals long and the weak ones short. Two things decide which, and how much:
 
 - **The daily book** ranks the most traded coins once a day by funding, momentum, distance from their highs and lows,
   volatility and where they close in their range, and adds a trend part.
-- **The learned engine** (since 0.23.0) is a model that learned from years of hourly prices, funding and premium which
-  coins do better than the market over the next 12 to 48 hours. Every 4 hours it looks at the 100 most traded coins, and it
-  moves a position only when what it expects pays for the trade.
+- **The learned engines** forecast, every 4 hours, how each of the 100 most traded coins will do against the market over
+  the next 12 to 48 hours; the mean of the two counts. The first (since 0.23.0) learned from years of hourly prices,
+  funding and premium. The second (since 0.24.0) learned from twice as many coins, and also sees what a coin did beyond
+  what its peers explain, its open interest and how many accounts are long.
 
-Both are traded together a minute after 00:00, 04:00, 08:00 and so on, UTC. How to use it:
+One optimiser puts them together, the engines with about two thirds of the risk: a position moves only when what is
+expected of it pays for the trade. It trades a minute after 00:00, 04:00, 08:00 and so on, UTC, **with limit orders**: one
+tick better than the last price, moved every minute, and what has not filled after 15 minutes goes at market. That costs
+about half of what market orders cost.
 
-- **Start**: set a budget, look at **Today's picks (no trading)**, then **Start**. It trades with
-  market orders on the account you are on (Paper, Demo, Testnet or Live) and only touches its own
-  positions. A coin you already hold is left alone.
+The second engine learned open interest from Binance's numbers. At each decision the app holds Bybit's against them; when
+they do not look alike, a second engine that was fitted without them takes its place. The Strategy tab says which.
+
+How to use it:
+
+- **Start**: set a budget, look at **Today's picks (no trading)**, then **Start**. It trades on the account you are on
+  (Paper, Demo, Testnet or Live) and only touches its own positions and orders. A coin you already hold is left alone.
 - **Risk**: Low, Medium, Normal, High or Max, which size it to 20%, 30%, 40%, 60% or 80% yearly volatility. Up to
   Normal: at most 3x its money in positions, 25% in one coin, 5% in one short (25% for BTC and ETH). High allows
   1.5 times that and Max twice, and the app asks before it uses them.
-- **Learned engine** (on until you switch it off): off, only the daily book trades, once a day at 01:00 UTC. The first time it
-  loads 200 days of hourly candles, which can take a few minutes; after that only the new hours.
-- **Small budgets** (from $100): positions too small for Bybit's smallest order are pooled into the largest of them, never more
-  than double what the strategy wants in a coin. Under $100 it hardly works.
-- **Pause** keeps its positions open; **Stop and close its positions** closes them.
+- **Learned engines** (on until you switch them off): off, only the daily book trades, once a day at 01:00 UTC. The first
+  time they load 200 days of hourly data for some 400 coins, which takes 3 to 5 minutes; after that only the new hours.
+- **Small budgets**: positions too small for Bybit's smallest order are pooled into the largest of them, never more than
+  four times what the strategy wants in a coin. Under $55 it cannot sell any coin short: use more.
+- **Pause** keeps its positions open; its waiting orders are cancelled; **Stop and close its positions** closes them.
 - **Month by month**: what it made in each calendar month (UTC), in USDT and percent. A changed budget is not counted as
   profit.
 - **Short guard** (off until you switch it on): once an hour it closes a short that rose more than twice the coin's
@@ -86,24 +94,24 @@ What the backtest showed, after fees, slippage and funding:
 
 | January 2025 to November 2026 | Average month | Average month in 2026 | Months with a gain | Worst month | Worst fall | Worst day |
 |---|---|---|---|---|---|---|
-| Low | 4.7% | 2.8% | 18 of 23 | -10% | -12% | -4% |
-| Medium | 6.9% | 4.0% | 18 of 23 | -14% | -18% | -7% |
-| Normal | 9.1% | 5.2% | 18 of 23 | -18% | -24% | -9% |
-| High | 13.5% | 7.3% | 18 of 23 | -26% | -33% | -14% |
-| Max | 17.2% | 9.0% | 18 of 23 | -34% | -43% | -19% |
-| Normal on a $200 account | 7.0% | 2.8% | 18 of 23 | -21% | -25% | -10% |
-| Normal without the learned engine | 5.0% | 3.1% | 16 of 23 | -22% | -26% | -14% |
+| Low | 7.4% | 4.8% | 20 of 23 | -4% | -11% | -5% |
+| Medium | 11.2% | 7.0% | 20 of 23 | -7% | -16% | -7% |
+| Normal | 15.0% | 9.3% | 20 of 23 | -9% | -21% | -10% |
+| High | 22.4% | 13.3% | 20 of 23 | -13% | -30% | -15% |
+| Max | 30.0% | 17.5% | 20 of 23 | -18% | -39% | -19% |
+| Normal on a $200 account | 13.1% | 6.3% | 20 of 23 | -17% | -24% | -10% |
+| Normal without the learned engines | 5.4% | 3.7% | 16 of 23 | -22% | -26% | -14% |
 
 With the short guard:
 
 | January 2025 to November 2026 | Average month | Average month in 2026 | Months with a gain | Worst month | Worst fall | Worst day |
 |---|---|---|---|---|---|---|
-| Low | 4.9% | 3.6% | 18 of 23 | -4% | -10% | -4% |
-| Medium | 7.2% | 5.2% | 18 of 23 | -7% | -14% | -7% |
-| Normal | 9.5% | 6.9% | 18 of 23 | -9% | -19% | -9% |
-| High | 13.9% | 9.9% | 18 of 23 | -13% | -27% | -14% |
-| Max | 18.2% | 12.6% | 17 of 23 | -18% | -35% | -18% |
-| Normal without the learned engine | 5.8% | 5.0% | 16 of 23 | -8% | -16% | -8% |
+| Low | 7.9% | 5.6% | 20 of 23 | -3% | -8% | -5% |
+| Medium | 11.9% | 8.3% | 20 of 23 | -5% | -11% | -7% |
+| Normal | 16.0% | 11.0% | 20 of 23 | -7% | -15% | -9% |
+| High | 24.3% | 16.5% | 20 of 23 | -11% | -22% | -14% |
+| Max | 32.7% | 21.7% | 20 of 23 | -14% | -29% | -19% |
+| Normal without the learned engines | 6.4% | 5.5% | 17 of 23 | -8% | -16% | -7% |
 
 The guard's smaller losses are its point. Its extra profit came from a few days, mostly vanished when the book was
 traded at other hours, and the rule was picked after looking at this same period, so do not count on it. That is what
@@ -112,13 +120,14 @@ better left off.
 
 High and Max are not a better strategy, only bigger positions.
 
-Do not take that as a promise. The prices are Binance's history standing in for Bybit's, the learned engine was about
-the tenth idea tried on these years, so part of its lead may be luck, and one month (August 2026, 60% at Normal risk) made
-most of 2026's profit. The research, with its doubts, is in [strategy/](../strategy/README.md).
+Do not take that as a promise. The prices are Binance's history standing in for Bybit's; how limit orders fill on Bybit is
+not known (here one counts as filled only when the price went past it); the two engines together were about the thirteenth
+idea tried on these years, so part of their lead may be luck; and one month (August 2026, 52% at Normal risk) made much of
+2026's profit. The research, with its doubts, is in [strategy/](../strategy/README.md).
 
-**Updating from 0.22**: a strategy that is running takes up the learned engine at its next rebalance. Switch it off in the
-Strategy tab if you do not want it. A VPS needs its server updated too. Six coins the strategy was tested with but the app
-left out by mistake (BILL, BTW, CHIP, GENIUS, SLX, ZEST) are traded now.
+**Updating from 0.23 or 0.22**: a strategy that is running takes up the new engines and limit orders at its next rebalance,
+which trades much of the book once. Switch the engines off in the Strategy tab if you do not want them. A VPS needs its
+server updated too.
 
 **Updating from 0.20.0 or older**: the Auto, Odds, Gainers and Echo traders, the Lab, the risk setup and the
 AI's strategies are gone. They do not start again after the update. The Strategy tab lists the positions they left
@@ -581,7 +590,7 @@ Isolated-margin accounts are read from the USDT balance, the only margin there.
 shows the command that updates it (`cd candlewick && git pull && sudo sh server/install.sh`), with a
 copy button. Until then, charts the server does not have yet (Compass needs 0.6.0, Odds 0.7.0) say "update VPS" in
 the chart menu instead of switching to another chart. The strategy needs server 0.21.0; its short guard, paper
-comparison and results by month need 0.22.0, its learned engine 0.23.0. A server older than 0.21.0 still runs the old strategies: the Strategy tab can stop them there, and your setup moves only once the server is updated.
+comparison and results by month need 0.22.0, its first learned engine 0.23.0, the second one, limit orders and the orders of small accounts 0.24.0. A server older than 0.21.0 still runs the old strategies: the Strategy tab can stop them there, and your setup moves only once the server is updated.
 
 ## Install
 

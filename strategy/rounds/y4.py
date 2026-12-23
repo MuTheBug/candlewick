@@ -1,0 +1,19 @@
+# thirteenth search, for the app: the C++ engine against the Python reference on real dates (and on the made-up market). First: make build/y4. usage: y4.py PROGRAM DIR SEED N
+import sys, os, struct, subprocess, numpy as np, pandas as pd, appengine2 as A2, learn as LE, learn2 as L2, test_vector_learned as TV
+def dump(f, W, book):
+    H = A2.HOURS; at = (W["t"][-1] - pd.Timestamp("1970-01-01")).total_seconds(); first = int(at) // 3600 - H; day = (first + np.arange(H)) // 24 - first // 24; D = day.max() + 1; at0 = np.arange(H); one = np.array([np.where(day == k)[0][0] for k in range(D)]); N = len(W["syms"]); fl = lambda x: np.asarray(x, np.float32).tobytes(); held = lambda k: W[k + "day"][one] if k + "day" in W else np.stack([W[k][day == d].any(0) for d in range(D)])
+    a, b = held("U1"), held("U")
+    with open(f, "wb") as o:
+        o.write(struct.pack("<dii", at, N, D))
+        for j in range(N): s = W["syms"][j].removesuffix("USDT").encode(); o.write(struct.pack("<i", len(s)) + s + struct.pack("<d", at - W["age"][-1, j] * 3600)); [o.write(fl(x[:, j])) for x in (W["raw"], W["h"], W["l"], W["qv"], W["fund"], W["interest"], W["accounts"], W["prem"])]; o.write(a[:, j].astype(np.uint8).tobytes()); o.write(b[:, j].astype(np.uint8).tobytes()); o.write(np.asarray(W["adv"][one, j], float).tobytes())
+        o.write(np.asarray(book[-A2.ROWS:], float).tobytes())
+def compare(f, W, d):
+    v = np.fromfile(f + ".out", float); N = len(W["syms"]); es, k, sec, n, used, known, like, odd = v[:8]; w, fc, vol, p1, p2, p3 = v[8:8 + 6 * N].reshape(6, N); X = v[8 + 6 * N:].reshape(N, -1); last = d["hi2"] == A2.HOURS - 1; Y = d["X2"][last]; c = d["ci2"][last]; e = np.abs(X[c] - Y) / (np.nanstd(Y, 0) + 1e-6); nan = (np.isnan(X[c]) != np.isnan(Y)).sum(); worst = np.nanmax(e, 0); q = worst.argsort()[::-1][:4]; off = lambda a, b: np.nanmax(np.abs(a - b)) / np.nanstd(b); s = d["looks"]
+    print(f"{W['t'][-1]}: {N} coins, {n:.0f} forecast, {sec:.1f} s | inputs: NaN differ {nan}, worst off {', '.join(f'{NAMES[i]} {worst[i]:.1e}' for i in q)} | forecasts off {off(p1, d['first'][-1]):.1e} {off(p2, d['second'][-1]):.1e} {off(p3, d['plain'][-1]):.1e} | NaN {(np.isnan(p1) != np.isnan(d['first'][-1])).sum() + (np.isnan(p2) != np.isnan(d['second'][-1])).sum()} | scales {es / d['engine_scale'] - 1:+.1e} {k / d['scale'] - 1:+.1e} | weights off {np.abs(w - d['weights']).sum():.1e} of {np.abs(d['weights']).sum():.2f} | open interest: used {used:.0f} {s['used']:d}, known {known:.4f} {s['known']:.4f}, alike {like:.5f} {s['like']:.5f}, odd {odd:.0f} {len(s['odd'])}", flush=True)
+if __name__ == "__main__":
+    prog, dr = sys.argv[1:3]; h = os.path.dirname(os.path.abspath(L2.__file__)) + "/data/"; F = LE.read(h + "engine_model.bin"), L2.read(h + "second_model.bin"), L2.read(h + "plain_model.bin"); NAMES = F[1]["names"]; J = []; W, B = TV.market(), TV.book(); f = f"{dr}/m0"; dump(f, W, B); J.append((f, W, A2.decide(W, *F, B)))
+    if int(sys.argv[4]):
+        import rounds.y3 as R, relearn as RL, rounds.w4 as W4, tails as TL
+        H = TL.load(R.END, 200, 14, 3e6); U1 = A2.narrow(H); pr = RL.premium(H); crowd = W4.crowd_data(H); full = {s: i for i, s in enumerate(R.G["syms"])}; col = np.array([full.get(s, -1) for s in H["syms"]]); T4 = R.G["n"] // 4; ts = np.sort(np.random.default_rng(int(sys.argv[3])).choice(np.arange(A2.HOURS // 4 + 365 * 6 * 4, T4), int(sys.argv[4]), replace=False))
+        for t in ts: i = 4 * t + 3; B = np.where(col >= 0, R.Y.bk[3::4][t + 1 - A2.HOURS // 4:t + 1][:, col], 0.); keep = (H["U"] | U1)[i + 1 - A2.HOURS:i + 1].any(0) | (np.abs(B[-A2.ROWS:]) > 0).any(0); W = A2.window(H, U1, pr, i, keep, crowd); f = f"{dr}/m{t}"; dump(f, W, B[:, keep]); J.append((f, W, A2.decide(W, *F, B[:, keep])))
+    subprocess.run([prog] + [j[0] for j in J], check=True); [compare(*j) for j in J]

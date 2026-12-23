@@ -69,6 +69,9 @@ enable_testing()
 add_executable(candlewick_tests tests/test_main.cpp src/server/frame_delta.cpp src/server/identity.cpp)
 target_link_libraries(candlewick_tests PRIVATE candlewick_core)
 add_test(NAME unit COMMAND candlewick_tests)
+add_executable(candlewick_test_orders tests/test_orders.cpp)
+target_link_libraries(candlewick_test_orders PRIVATE candlewick_core)
+add_test(NAME orders COMMAND candlewick_test_orders)
 
 # ---- VPS server: the Android app's engine behind HTTPS ----------------------------
 find_package(ZLIB REQUIRED)

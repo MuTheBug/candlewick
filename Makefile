@@ -105,8 +105,17 @@ test-engine: $(BUILD)/candlewick_test_engine
 $(BUILD)/x11: strategy/rounds/x11.cpp $(filter-out $(BUILD)/obj/src/server/main.o,$(SERVER_OBJ))
 	$(CXX) $(CXXSTD) $(OPT) $(WARN) $(INCLUDES) $^ -Wl,--wrap=_ZN2cw10nowSecondsEv -Wl,--wrap=_ZN2cw11monoSecondsEv -o $@ $(SERVER_LIBS) -lpthread
 
-test: $(BUILD)/candlewick_tests
+# The learned engine on markets from Python, for strategy/rounds/y4.py.
+$(BUILD)/y4: strategy/rounds/y4.cpp $(BUILD)/obj/src/auto/learned.o $(BUILD)/obj/src/core/util.o
+	$(CXX) $(CXXSTD) $(OPT) $(WARN) $(INCLUDES) $^ -o $@ $(NET_LIBS) -lpthread
+
+# The orders of a rebalance against a stand-in for Bybit.
+$(BUILD)/candlewick_test_orders: $(CORE_OBJ) $(BUILD)/obj/tests/test_orders.o
+	$(CXX) $^ -o $@ $(NET_LIBS) -lpthread
+
+test: $(BUILD)/candlewick_tests $(BUILD)/candlewick_test_orders
 	./$(BUILD)/candlewick_tests
+	./$(BUILD)/candlewick_test_orders
 
 run: $(BUILD)/candlewick
 	./$(BUILD)/candlewick
@@ -114,4 +123,4 @@ run: $(BUILD)/candlewick
 clean:
 	rm -rf $(BUILD)
 
--include $(CORE_OBJ:.o=.d) $(APP_OBJ:.o=.d) $(THIRD_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(SERVER_OBJ:.o=.d)
+-include $(CORE_OBJ:.o=.d) $(APP_OBJ:.o=.d) $(THIRD_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(SERVER_OBJ:.o=.d) $(BUILD)/obj/tests/test_orders.d $(BUILD)/obj/tests/test_engine.d

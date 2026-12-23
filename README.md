@@ -703,8 +703,9 @@ execution result is written to `journal.jsonl`.
 
 The `android/` folder holds Candlewick for Android: charts (all sixteen chart types, including
 the Forecast, Odds, Compass and Tide charts, pulse candles, the Proof chart and equal-volume candles, in full
-screen and landscape if you like), Paper / Demo / Testnet / Live trading, and one automatic strategy: a daily
-long/short book over Bybit's USDT perpetuals on a budget you set (the research is in [strategy/](strategy/README.md)).
+screen and landscape if you like), Paper / Demo / Testnet / Live trading, and one automatic strategy: a
+long/short book over Bybit's USDT perpetuals on a budget you set, steered by two learned engines and traded with limit
+orders every 4 hours (the research is in [strategy/](strategy/README.md)).
 The desktop app's own strategies, Lab and Auto Trader are not in it. It keeps trading in the background, also after
 a restart, until you stop it, and opens where you left off. Claude answers questions about the chart through the
 Anthropic API with your key. Or everything runs on your own VPS, with the phone as its screen (below). Build and

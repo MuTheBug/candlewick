@@ -58,3 +58,36 @@ Sharpe, average month, worst fall; in brackets the average month at the worst fa
 ## A second question, written before its answer: without open interest (`VERSION=p`)
 What goes into the app must read Bybit's own numbers. Candles and funding are checked there; open interest and accounts long cannot be from here. So the version on candles and funding alone (62 inputs, 26.0% on 2021-2023) faces **the same test and the same bar**: more a month at the same worst fall in both periods, a tick through and 2 bps through, p <= 0.025. If it passes, it is the one for the app. If not, the app needs open interest, and a check of Bybit's numbers on the phone first.
 
+**It failed** (`VERSION=p y2.py test`, 23 December 2026): more a month in both periods, but not surely enough.
+
+| | 2024 | 2025-01..2026-11 | luck |
+|---|---|---|---|
+| Without open interest | 5.20, 17.1%, -11% (26.4%) | 3.93, 14.1%, -18% (17.5%) | +0.45, p 0.031 |
+| 2 bps through | 4.92, 16.1%, -11% (26.0%) | 3.84, 13.7%, -18% (17.1%) | p 0.032 |
+
+- By month: 2024 +3 +35 +45 +25 -6 +18 +7 +2 +11 +8 +56 +17; 2025 +42 +6 +22 +14 +20 +19 +36 +23 +23 +20 +11 +14; 2026 +8 +5 +6 -3 +19 -5 +11 +50 -1 +13 -10, December to the 21st +14.
+- So the app gets the candidate that passed, reads open interest and accounts long from Bybit, and **holds them at every decision against the numbers the engine learned from**. When they do not look alike, the version without them takes its place.
+
+## In the app (0.24.0)
+Not another search: is what the app does the version that was tested?
+- **No memory.** At each decision the app reads 200 days of candles and works the last 90 days out again (`appengine2.py`, `src/auto/learned.*`). Over the whole test that makes 18.8% a month, -12% (2024) and 15.5%, -21% (2025-26), p 0.007, 0.997 alike day by day with the tested version (`y3.py replay`).
+- **The daily book counts for about a third of the risk, not half.** The size of the engine's own bets, which translates the book into its units, is measured by what they make in the first hour after each decision only. That is how it was chosen and tested, so it is kept.
+- **Models** fitted once more on everything: the first engine to 1 December 2026, the second to 22 December (`learn.py`, `learn2.py`). Checked against LightGBM and the networks as fitted.
+- **200 days against all of history** on three dates (`y3.py sample`): forecasts 0.999 alike, positions off by 0.03 of 2.30.
+- **C++ against Python** on three dates with 378 to 410 coins (`y4.py`): positions off by less than 0.001 of 2 to 3. A decision takes 5 to 8 seconds on this computer.
+- **The check on Bybit's numbers** (`learn2.looks`): both known for 80% of the coins and hours, forecasts with and without them at least 0.7 alike, and at most one of the 25 inputs outside what it was in any quarter since 2022. At 45 moments of 2024-2026 none was; the forecasts were 0.87 to 0.93 alike in every quarter. Numbers made wrong on purpose, two dates (`y3.py wrong`):
+
+| | forecasts against the right ones | inputs that look odd | used |
+|---|---|---|---|
+| Open interest counted on both sides (as Bybit's documents say it is), an hour late, or ratios of two digits | 0.99 to 1.00 | 0 | yes |
+| A day late | 0.93 | 0 | yes |
+| Open interest twice as jumpy | 0.91 | 1 | yes |
+| Open interest in dollars | 0.93 | 2 to 4 | no |
+| Accounts short for long | 0.78 | 2 | no |
+| Share for ratio; half as jumpy; one value a day | 0.93; 0.98; 0.96 | 8; 6; 6 | no |
+| Another coin's; a third of the coins missing | 0.84; 0.98 | known for 56%; 66% | no |
+
+- **The app's own download and decisions on the real past** (`x11.py`): a stand-in for Bybit served the history as it stood on 17 June 2025 and 21 April 2026, to an app that knew nothing and then went on 4 hours at a time. Every hour it read was right in all columns (accounts to Bybit's four digits), and its targets were 0.004 to 0.037 off the reference's 1.6 to 2.5 in five decisions; what is left comes from coins delisted since, which the app cannot see. It showed one fault, now mended: the app stopped at the first gap in a coin's open interest.
+- **The numbers on its screens** (`y5.py`), January 2025 to November 2026, a limit order filled only when the price went 2 bps past it: Normal risk 15.0% a month, worst month -9%, worst fall -21%, 20 of 23 months won, 2026 alone 9.3%; with the short guard 16.0%, -7%, -15%, 11.1%. By month +36 +5 +29 +12 +28 +21 +31 +18 +18 +23 +12 +17; +14 +8 +8 -8 +20 -6 +15 +52 +6 +14 -9.
+- Accounts that stay at one size, the rule of 0.23.0 and the mended one: $100 2.1% and 17.7% a month, $200 13.4% and 13.1%, $500 14.3% and 14.4%, $1,000 14.8% and 15.1%, $2,000 15.1% and 15.1%. The mended rule is for the smallest accounts; from $200 on it changes nothing that counts.
+- **Not known from here**: how limit orders fill on Bybit itself, and whether its open interest and accounts long look like Binance's.

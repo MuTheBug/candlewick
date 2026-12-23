@@ -91,30 +91,32 @@ private class Guarded(val plain: Tested, val guard: Tested) {
     fun of(shortGuard: Boolean) = if (shortGuard) guard else plain
 }
 
-/** A risk level: the yearly volatility it sizes to, and its backtest with the learned engine (strategy/rounds/x10.py) and without (strategy/guard_months.py). */
+/** A risk level: the yearly volatility it sizes to, and its backtest with the learned engines and without (strategy/rounds/y5.py). */
 private class Risk(val label: String, val vol: Double, val gross: String, val learned: Guarded, val daily: Guarded) {
     val high get() = vol > 0.401
     fun tested(e: JSONObject?) = if (learned(e)) learned else daily
 }
 
 private val RISKS = listOf(
-    Risk("Low", 0.20, "3x", Guarded(Tested(4.7, 10, 12, 4), Tested(4.9, 4, 10, 4)), Guarded(Tested(3.1, 10, 13, 7), Tested(3.5, 3, 8, 4))),
-    Risk("Medium", 0.30, "3x", Guarded(Tested(6.9, 14, 18, 7), Tested(7.2, 7, 14, 7)), Guarded(Tested(4.4, 16, 19, 10), Tested(5.0, 7, 12, 5))),
-    Risk("Normal", 0.40, "3x", Guarded(Tested(9.1, 18, 24, 9), Tested(9.5, 9, 19, 9)), Guarded(Tested(5.0, 22, 26, 14), Tested(5.8, 8, 16, 8))),
-    Risk("High", 0.60, "4.5x", Guarded(Tested(13.5, 26, 33, 14), Tested(13.9, 13, 27, 14)), Guarded(Tested(7.5, 33, 38, 21), Tested(8.7, 13, 23, 11))),
-    Risk("Max", 0.80, "6x", Guarded(Tested(17.2, 34, 43, 19), Tested(18.2, 18, 35, 18)), Guarded(Tested(9.6, 43, 49, 28), Tested(11.2, 16, 29, 14))))
+    Risk("Low", 0.20, "3x", Guarded(Tested(7.4, 4, 11, 5), Tested(7.9, 3, 8, 5)), Guarded(Tested(2.9, 11, 14, 7), Tested(3.3, 4, 8, 3))),
+    Risk("Medium", 0.30, "3x", Guarded(Tested(11.2, 7, 16, 7), Tested(11.9, 5, 11, 7)), Guarded(Tested(4.2, 17, 20, 10), Tested(4.9, 5, 12, 5))),
+    Risk("Normal", 0.40, "3x", Guarded(Tested(15.0, 9, 21, 10), Tested(16.0, 7, 15, 9)), Guarded(Tested(5.4, 22, 26, 14), Tested(6.4, 8, 16, 7))),
+    Risk("High", 0.60, "4.5x", Guarded(Tested(22.4, 13, 30, 15), Tested(24.3, 11, 22, 14)), Guarded(Tested(8.1, 32, 37, 20), Tested(9.5, 10, 22, 10))),
+    Risk("Max", 0.80, "6x", Guarded(Tested(30.0, 18, 39, 19), Tested(32.7, 14, 29, 19)), Guarded(Tested(10.2, 42, 48, 27), Tested(12.2, 14, 29, 14))))
 
 /** The backtest at Normal risk month by month, January 2025 to November 2026, percent, and what else is told of it. */
 private class Backtest(val plain: List<Double>, val guard: List<Double>, val on200: String, val built: String)
 
-private val WITH_ENGINE = Backtest(
-    listOf(26.7, 2.9, 6.5, -8.6, 10.7, 19.7, 29.0, 15.5, 12.5, 19.2, 11.7, 12.2, 12.2, -2.5, 2.7, -6.4, 20.8, -6.5, 7.6, 59.8, 2.8, 1.3, -18.2),
-    listOf(18.3, 2.3, 6.0, -9.0, 13.0, 19.7, 26.3, 13.3, 16.1, 13.5, 13.8, 13.4, 13.7, -3.0, 2.2, -5.7, 20.3, -5.3, 6.8, 60.5, 2.8, 0.8, -3.2),
-    "7.0% a month · fall -25%", "12.7% a month")
+private val WITH_ENGINES = Backtest(
+    listOf(36.1, 5.0, 29.4, 11.9, 28.1, 21.1, 31.2, 17.6, 17.8, 22.8, 11.9, 17.3, 14.3, 7.8, 8.2, -8.4, 19.6, -5.6, 15.1, 52.2, 5.5, 13.9, -8.6),
+    listOf(27.4, 6.2, 26.5, 14.4, 33.2, 19.4, 33.1, 16.2, 20.4, 21.1, 15.3, 18.8, 18.6, 12.3, 8.2, -1.7, 16.4, -6.9, 17.8, 51.9, 3.8, 11.8, -0.8),
+    "13.1% a month · fall -24%", "about 27% a month")
 private val DAILY_ONLY = Backtest(
-    listOf(18.7, 2.8, -3.2, 1.7, 7.3, 6.9, 22.8, 2.5, -8.2, 14.4, 11.7, 8.2, 0.3, -3.0, 5.7, -2.6, 16.1, -6.4, 4.3, 60.8, 2.0, -2.8, -22.4),
-    listOf(13.4, 1.0, -3.4, 1.0, 9.5, 7.4, 19.1, 2.5, -0.2, 9.3, 11.3, 10.5, 1.1, -2.9, 4.9, -3.6, 15.5, -8.4, 3.9, 63.0, 3.5, -2.6, -4.0),
-    "4.5% a month · fall -27%", "7.7% a month")
+    listOf(19.5, 1.9, -2.5, 1.3, 8.5, 6.5, 23.6, 2.4, -8.0, 14.4, 10.4, 10.5, 0.1, -2.0, 6.4, -1.6, 16.2, -5.1, 4.9, 59.7, 2.3, -2.0, -21.9),
+    listOf(14.7, 1.6, -2.4, 2.1, 10.0, 6.7, 19.4, 2.9, 0.7, 10.7, 9.6, 13.0, 1.3, -2.0, 5.5, -0.9, 14.6, -7.6, 3.9, 62.0, 3.9, -2.3, -3.9),
+    "5.4% a month · fall -25%", "about 8% a month")
+private const val SMALL_WITH = "13% a month in the backtest, \$2,000 about 15%."
+private const val SMALL_WITHOUT = "5% a month in the backtest, no less than \$2,000."
 
 /** The average month of these, compounded. */
 private fun average(months: List<Double>) = (Math.pow(months.fold(1.0) { a, m -> a * (1 + m / 100) }, 1.0 / months.size) - 1) * 100
@@ -122,7 +124,7 @@ private val MONTHS = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Au
 
 private fun shortGuard(e: JSONObject?) = e?.optJSONObject("settings")?.optBoolean("shortGuard") == true
 
-/** The learned engine trades half of it (a server from before it has no such setting: it does not). */
+/** The learned engines trade with it (a server from before them has no such setting: they do not). */
 private fun learned(e: JSONObject?) = e?.optJSONObject("settings")?.optBoolean("learned") == true
 
 private fun riskOf(e: JSONObject?): Risk? {
@@ -140,9 +142,9 @@ private fun monthPct(v: Double) = v.pct(if (abs(v) < 0.1) 2 else 1)
 private fun signedUsd(v: Double): String = (if (v < 0) "-$" else "+$") + abs(v).price(2)
 
 /**
- * The Strategy tab: the app's one strategy on a budget of its own. Half of it ranks Bybit's USDT perpetuals once a
- * day, holds the strong ones long and the weak ones short, and adds a trend part; the other half is a learned engine
- * that looks every 4 hours. Its money, results by month, risk level, switches, paper comparison, positions, a preview
+ * The Strategy tab: the app's one strategy on a budget of its own. A daily book ranks Bybit's USDT perpetuals once a
+ * day, holds the strong ones long and the weak ones short, and adds a trend part; two learned engines look every
+ * 4 hours. Its money, results by month, risk level, switches, paper comparison, positions, a preview
  * of today's picks, what the backtest showed and its log.
  */
 @Composable
@@ -178,8 +180,9 @@ fun StrategyScreen(state: AppState, beforeTrading: (() -> Unit) -> Unit = { it()
             if (months.isNotEmpty()) item(key = "months") { MonthsPanel(cur.getJSONObject("status"), months) }
             item(key = "risk") { RiskPanel(cur) }
             item(key = "learned") {
-                if (Repo.remote && ServerVersion.older(serverVersion, ServerVersion.LEARNED)) Panel {
-                    Text("The learned engine needs ${ServerVersion.LEARNED} on your VPS.", color = Palette.Warn, style = MaterialTheme.typography.bodySmall)
+                if (Repo.remote && ServerVersion.older(serverVersion, ServerVersion.ENGINES)) Panel {
+                    Text("Your VPS still trades the version before this one: the second engine, limit orders and small accounts need " +
+                        "${ServerVersion.ENGINES} there. The figures here are the new version's.", color = Palette.Warn, style = MaterialTheme.typography.bodySmall)
                     com.candlewick.app.ui.settings.UpdateServer(serverVersion)
                 } else LearnedPanel(cur)
             }
@@ -393,8 +396,9 @@ private fun StatusPanel(e: JSONObject?, state: AppState, beforeTrading: (() -> U
             Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (b in BUDGETS) Chip(usd(b), budget != null && abs(budget - b) < 0.005, { budgetText = b.fixed(0); problem = "" })
             }
-            if (budgetOk && budget!! < 500) Text("Small budgets follow the strategy less closely: many coins' smallest order is too big. At Normal risk ${usd(200.0)} " +
-                (if (learned(e)) "made about 7.0% a month in the backtest, ${usd(2000.0)} about 9.0%." else "made about 4.5% a month in the backtest, ${usd(2000.0)} about 5.0%.") + if (budget < 100) " Below ${usd(100.0)} it hardly works." else "", color = Palette.Dim, style = MaterialTheme.typography.bodySmall,
+            if (budgetOk && budget!! < 500) Text((if (budget < 55) "Under ${usd(55.0)} it cannot sell any coin short: use more. " else "") +
+                "Small budgets follow the strategy less closely: many coins' smallest order is too big. At Normal risk ${usd(200.0)} made about " +
+                (if (learned(e)) SMALL_WITH else SMALL_WITHOUT), color = if (budget < 55) Palette.Warn else Palette.Dim, style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 6.dp))
             if (!budgetOk) Text("A budget of at least 10 USDT.", color = Palette.Warn, style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 6.dp))
@@ -446,9 +450,9 @@ private fun StatusPanel(e: JSONObject?, state: AppState, beforeTrading: (() -> U
         val guard = shortGuard(e)
         val tested = risk.tested(e).of(guard)
         ConfirmDialog("Start the strategy?",
-            "It trades ${usd(budget!!)} of your ${state.env.label} account with market orders: now, then every " +
-                (if (learned(e)) "4 hours" else "day at 01:00 UTC") + ", long and " +
-                "short, with at most ${risk.gross} its money in positions. There are no stops" +
+            "It trades ${usd(budget!!)} of your ${state.env.label} account: now, then every " +
+                (if (learned(e)) "4 hours" else "day at 01:00 UTC") + ", long and short, with limit orders; what they have not " +
+                "filled after 15 minutes goes at market. At most ${risk.gross} its money is in positions. There are no stops" +
                 (if (guard) "; the short guard looks once an hour. " else ". ") + "At ${risk.label} risk its worst month in the backtest lost " +
                 "${tested.worstMonth}% and its worst day ${tested.day}%; it can lose more than that. It runs " +
                 (if (Repo.remote) "on your VPS, whatever this phone does," else "in the background, also after the app closes,") +
@@ -500,7 +504,7 @@ private fun RiskPanel(e: JSONObject) {
     }
 }
 
-/** The learned engine: half of the risk, or the daily book alone. */
+/** The learned engines beside the daily book, or the daily book alone. */
 @Composable
 private fun LearnedPanel(e: JSONObject) {
     val on = learned(e)
@@ -509,14 +513,18 @@ private fun LearnedPanel(e: JSONObject) {
     val to = e.optDouble("learnedTo", 0.0)
     val old = to > 0 && System.currentTimeMillis() / 1000.0 - to > 400 * 86400.0
     Panel(Modifier.testTag("strategyLearned")) {
-        SwitchRow("Learned engine", on, { Repo.send("strategySettings", "learned" to it) },
-            "Half of the risk follows a model that learned from the past of every coin. Every 4 hours it forecasts the 100 most traded ones.",
+        SwitchRow("Learned engines", on, { Repo.send("strategySettings", "learned" to it) },
+            "Two models that learned from the past of every coin forecast the 100 most traded ones every 4 hours. They steer most of the risk.",
             Modifier.testTag("learnedSwitch"))
-        Text("Backtest at ${risk.label} risk: ${risk.learned.of(guard).month.fixed(1)}% a month on average with it, ${risk.daily.of(guard).month.fixed(1)}% " +
-            "without. Off, it rebalances once a day at 01:00 UTC." + (if (to > 0) " It learned from prices up to ${to.time("d MMM yyyy")}." else ""),
+        Text("Backtest at ${risk.label} risk: ${risk.learned.of(guard).month.fixed(1)}% a month on average with them, ${risk.daily.of(guard).month.fixed(1)}% " +
+            "without. Off, it rebalances once a day at 01:00 UTC." + (if (to > 0) " They learned from prices up to ${to.time("d MMM yyyy")}." else ""),
             color = Palette.Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
-        if (old) Text("That is over a year ago, and it slowly loses its touch: look for a newer version of the app.", color = Palette.Warn,
+        if (old) Text("That is over a year ago, and they slowly lose their touch: look for a newer version of the app.", color = Palette.Warn,
             style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+        val note = e.optJSONObject("status")?.optString("note").orEmpty()
+        if (on && note.isNotEmpty()) Text(if (note.startsWith("open interest used")) "Bybit's open interest looks like what they learned from: used."
+            else "Bybit's open interest does not look like what they learned from: they do without it.", color = Palette.Dim,
+            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp).testTag("openInterest"))
     }
 }
 
@@ -674,7 +682,7 @@ private fun MeasuredPanel(e: JSONObject?) {
     var open by rememberSaved("strategy.measured", false)
     val engine = e == null || learned(e)
     val guard = shortGuard(e)
-    val b = if (engine) WITH_ENGINE else DAILY_ONLY
+    val b = if (engine) WITH_ENGINES else DAILY_ONLY
     val t = RISKS[2].let { if (engine) it.learned else it.daily }
     val shown = if (guard) b.guard else b.plain
     Panel(Modifier.testTag("strategyMeasured")) {
@@ -718,8 +726,9 @@ private fun MeasuredPanel(e: JSONObject?) {
                 MonthHeader("Without guard", "With guard")
                 for (i in b.plain.indices.reversed()) MonthRow("${MONTHS[i % 12]} ${2025 + i / 12}", b.plain[i].pct(1) to b.plain[i],
                     b.guard[i].pct(1) to b.guard[i])
-                Text("Not a promise. The prices are Binance's history standing in for Bybit's, with Bybit's fees, slippage and funding. " +
-                    (if (engine) "Every forecast used only what was known before it, but this was the tenth idea tried, so part of its lead may be luck: expect less. "
+                Text("Not a promise. The prices are Binance's history standing in for Bybit's, with Bybit's fees, slippage and funding. A limit order " +
+                    "counts as filled only when the price went past it. " +
+                    (if (engine) "Every forecast used only what was known before it, but this was the thirteenth idea tried, so part of its lead may be luck: expect less. "
                     else "2025-2026 was not used to tune it, but earlier versions had been looked at on it, so expect less. ") +
                     "August 2026 made most of 2026's profit, and some months lose. Start on Paper or Bybit Demo.", color = Palette.Faint,
                     style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))

@@ -1,11 +1,14 @@
 #include "trading/bybit_broker.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <random>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -20,10 +23,9 @@ using bybit::str;
 
 namespace {
 
-std::string linkId() {
-    static std::mt19937_64 rng{std::random_device{}()};
-    return "cw-" + std::to_string(nowMillis()) + "-" + std::to_string(rng() % 100000);
-}
+constexpr int kNoSuchOrder = 110001;   // "order not exists or too late to cancel"
+constexpr int kTooManyVisits = 10006;  // over the rate limit: nothing was done
+constexpr size_t kFillsKept = 500;
 
 std::string priceStr(double v, const Instrument& ins) {
     return formatStepRound(v, ins.tickSize, decimalsOf(ins.tickSizeStr));
@@ -163,11 +165,44 @@ double parseFundingUsdt(const json& result, std::string* amount) {
     return -1;
 }
 
-BybitBroker::BybitBroker(TradeEnv env, bybit::ApiKeys keys) : env_(env), rest_(bybit::endpointsFor(env).tradeRest) {
+BybitBroker::BybitBroker(TradeEnv env, bybit::ApiKeys keys, const std::string& tradeRest)
+    : env_(env), rest_(tradeRest.empty() ? bybit::endpointsFor(env).tradeRest : tradeRest) {
     rest_.setKeys(std::move(keys));
 }
 
+std::string BybitBroker::linkId(const std::string& tag) {
+    static std::mutex mu;
+    static std::mt19937_64 rng{std::random_device{}()};
+    std::lock_guard lock(mu);
+    // "cw-flow-1766476800000-12345"; Bybit takes up to 36 letters, digits, - and _.
+    return "cw-" + (tag.empty() ? std::string() : tag.substr(0, 13) + "-") + std::to_string(nowMillis()) + "-" + std::to_string(rng() % 100000);
+}
+
+std::string BybitBroker::tagOf(const std::string& link) {
+    if (link.rfind("cw-", 0) != 0) return "";
+    const std::string tag = link.substr(3, link.find('-', 3) - 3);
+    return tag.empty() || std::isdigit(static_cast<unsigned char>(tag[0])) ? "" : tag;
+}
+
+bybit::Result BybitBroker::post(const std::string& path, const json& body) {
+    bybit::Result r;
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        double wait = 0;
+        {
+            std::lock_guard lock(paceMu_);
+            const double now = monoSeconds(), slot = std::max(nextPost_, now + (attempt > 0 ? 0.5 : 0.0));
+            nextPost_ = slot + postEvery_;
+            wait = slot - now;
+        }
+        if (wait > 0) std::this_thread::sleep_for(std::chrono::duration<double>(wait));
+        r = rest_.privatePost(path, body);
+        if (r.ok || r.retCode != kTooManyVisits) break;
+    }
+    return r;
+}
+
 void BybitBroker::refresh() {
+    std::lock_guard one(refreshMu_);
     if (!timeSynced_) {
         rest_.syncTime();
         timeSynced_ = true;
@@ -176,6 +211,7 @@ void BybitBroker::refresh() {
     std::vector<Position> pos;
     std::vector<Order> orders;
     std::vector<Fill> fills;
+    std::vector<std::string> fillIds;
     std::string error;
 
     // The margin mode decides which coins are margin (isolated: USDT only). Checked every few minutes.
@@ -207,6 +243,44 @@ void BybitBroker::refresh() {
     }
     acct.funding = fundingNow;
 
+    // Open orders, 50 a page. Before the positions: what an order that is gone has filled, they show.
+    bool ordersOk = true;
+    std::string cursor;
+    for (int page = 0; page < 10; ++page) {
+        bybit::Query q = {{"category", "linear"}, {"settleCoin", "USDT"}, {"limit", "50"}};
+        if (!cursor.empty()) q.push_back({"cursor", cursor});
+        auto o = rest_.privateGet("/v5/order/realtime", q);
+        if (!o.ok) {
+            ordersOk = false;
+            if (error.empty()) error = "orders: " + o.describe();
+            break;
+        }
+        const json list = o.result.value("list", json::array());
+        for (const auto& item : list) {
+            Order x;
+            x.id = str(item, "orderId");
+            x.tag = tagOf(str(item, "orderLinkId"));
+            x.symbol = str(item, "symbol");
+            x.side = str(item, "side") == "Sell" ? Side::Sell : Side::Buy;
+            x.type = str(item, "orderType") == "Market" ? OrderType::Market : OrderType::Limit;
+            x.price = num(item, "price");
+            if (x.price == 0) x.price = num(item, "triggerPrice");
+            x.qty = num(item, "qty");
+            x.filled = num(item, "cumExecQty");
+            auto ro = item.find("reduceOnly");
+            x.reduceOnly = ro != item.end() && ro->is_boolean() && ro->get<bool>();
+            x.stopLoss = num(item, "stopLoss");
+            x.takeProfit = num(item, "takeProfit");
+            x.created = num(item, "createdTime") / 1000.0;
+            x.status = str(item, "orderStatus");
+            std::string stopType = str(item, "stopOrderType");
+            if (!stopType.empty()) x.status += " (" + stopType + ")";
+            if (std::none_of(orders.begin(), orders.end(), [&](const Order& y) { return y.id == x.id; })) orders.push_back(x);
+        }
+        cursor = str(o.result, "nextPageCursor");
+        if (list.size() < 50 || cursor.empty()) break;
+    }
+
     auto p = rest_.privateGet("/v5/position/list", {{"category", "linear"}, {"settleCoin", "USDT"}, {"limit", "200"}});
     if (p.ok) {
         for (const auto& item : p.result.value("list", json::array())) {
@@ -229,37 +303,30 @@ void BybitBroker::refresh() {
         error = "positions: " + p.describe();
     }
 
-    auto o = rest_.privateGet("/v5/order/realtime", {{"category", "linear"}, {"settleCoin", "USDT"}, {"limit", "50"}});
-    if (o.ok) {
-        for (const auto& item : o.result.value("list", json::array())) {
-            Order x;
-            x.id = str(item, "orderId");
-            x.symbol = str(item, "symbol");
-            x.side = str(item, "side") == "Sell" ? Side::Sell : Side::Buy;
-            x.type = str(item, "orderType") == "Market" ? OrderType::Market : OrderType::Limit;
-            x.price = num(item, "price");
-            if (x.price == 0) x.price = num(item, "triggerPrice");
-            x.qty = num(item, "qty");
-            x.filled = num(item, "cumExecQty");
-            auto ro = item.find("reduceOnly");
-            x.reduceOnly = ro != item.end() && ro->is_boolean() && ro->get<bool>();
-            x.stopLoss = num(item, "stopLoss");
-            x.takeProfit = num(item, "takeProfit");
-            x.created = num(item, "createdTime") / 1000.0;
-            x.status = str(item, "orderStatus");
-            std::string stopType = str(item, "stopOrderType");
-            if (!stopType.empty()) x.status += " (" + stopType + ")";
-            orders.push_back(x);
+    // Fills, newest first, back to the last ones seen: none is missed when many come at once.
+    bool fillsOk = true;
+    cursor.clear();
+    const bool first = !fillsRead_;
+    for (int page = 0; page < 5; ++page) {
+        bybit::Query q = {{"category", "linear"}, {"limit", first ? "50" : "100"}};
+        if (!cursor.empty()) q.push_back({"cursor", cursor});
+        auto e = rest_.privateGet("/v5/execution/list", q);
+        if (!e.ok) {
+            fillsOk = false;  // all of them again next time
+            break;
         }
-    } else if (error.empty()) {
-        error = "orders: " + o.describe();
-    }
-
-    auto e = rest_.privateGet("/v5/execution/list", {{"category", "linear"}, {"limit", "50"}});
-    if (e.ok) {
-        for (const auto& item : e.result.value("list", json::array())) {
+        const json list = e.result.value("list", json::array());
+        bool known = false;
+        for (const auto& item : list) {
+            const std::string id = str(item, "execId");
+            if (std::find(seen_.begin(), seen_.end(), id) != seen_.end()) {
+                known = true;
+                continue;
+            }
+            if (std::find(fillIds.begin(), fillIds.end(), id) != fillIds.end()) continue;
             Fill f;
             f.time = num(item, "execTime") / 1000.0;
+            f.order = str(item, "orderId");
             f.symbol = str(item, "symbol");
             f.side = str(item, "side") == "Sell" ? Side::Sell : Side::Buy;
             f.price = num(item, "execPrice");
@@ -268,15 +335,24 @@ void BybitBroker::refresh() {
             f.note = str(item, "execType");
             if (num(item, "closedSize") > 0) f.note += " (close)";
             fills.push_back(f);
+            fillIds.push_back(id);
         }
+        cursor = str(e.result, "nextPageCursor");
+        if (first || known || list.empty() || cursor.empty()) break;
     }
 
     acct.error = error;
     std::lock_guard lock(mu_);
     acct_ = acct;
     if (p.ok) pos_ = std::move(pos);
-    if (o.ok) orders_ = std::move(orders);
-    if (e.ok) fills_ = std::move(fills);
+    if (ordersOk) orders_ = std::move(orders);
+    if (fillsOk) {
+        fillsRead_ = true;
+        fills_.insert(fills_.begin(), fills.begin(), fills.end());
+        seen_.insert(seen_.begin(), fillIds.begin(), fillIds.end());
+        if (fills_.size() > kFillsKept) fills_.resize(kFillsKept);
+        if (seen_.size() > kFillsKept) seen_.resize(kFillsKept);
+    }
 }
 
 Account BybitBroker::account() const {
@@ -306,7 +382,7 @@ bool BybitBroker::ensureLeverage(const std::string& symbol, int leverage, std::s
                  {"symbol", symbol},
                  {"buyLeverage", std::to_string(leverage)},
                  {"sellLeverage", std::to_string(leverage)}};
-    auto r = rest_.privatePost("/v5/position/set-leverage", body);
+    auto r = post("/v5/position/set-leverage", body);
     // 110043 = "leverage not modified", which is fine.
     if (!r.ok && r.retCode != 110043) {
         if (err) *err = "set leverage: " + r.describe();
@@ -337,10 +413,10 @@ ActionResult BybitBroker::placeOrder(const OrderRequest& req, const Instrument& 
                  {"orderType", req.type == OrderType::Market ? "Market" : "Limit"},
                  {"qty", qty},
                  {"positionIdx", 0},
-                 {"orderLinkId", linkId()}};
+                 {"orderLinkId", linkId(req.tag)}};
     if (req.type == OrderType::Limit) {
         body["price"] = priceStr(req.price, ins);
-        body["timeInForce"] = "GTC";
+        body["timeInForce"] = req.postOnly ? "PostOnly" : "GTC";
     } else {
         body["timeInForce"] = "IOC";
     }
@@ -350,7 +426,7 @@ ActionResult BybitBroker::placeOrder(const OrderRequest& req, const Instrument& 
         if (req.stopLoss > 0) body["stopLoss"] = priceStr(req.stopLoss, ins);
         if (req.takeProfit > 0) body["takeProfit"] = priceStr(req.takeProfit, ins);
     }
-    auto r = rest_.privatePost("/v5/order/create", body);
+    auto r = post("/v5/order/create", body);
     if (!r.ok) {
         res.message = r.describe();
         logError("[" + std::string(envLabel(env_)) + "] order rejected: " + res.message);
@@ -365,10 +441,18 @@ ActionResult BybitBroker::placeOrder(const OrderRequest& req, const Instrument& 
 }
 
 ActionResult BybitBroker::cancelOrder(const std::string& symbol, const std::string& orderId) {
-    auto r = rest_.privatePost("/v5/order/cancel", {{"category", "linear"}, {"symbol", symbol}, {"orderId", orderId}});
-    if (!r.ok) return {false, orderId, r.describe()};
+    auto r = post("/v5/order/cancel", {{"category", "linear"}, {"symbol", symbol}, {"orderId", orderId}});
+    if (!r.ok) return {false, orderId, r.describe(), r.retCode == kNoSuchOrder};
     logTrade("[" + std::string(envLabel(env_)) + "] cancelled order " + orderId);
     return {true, orderId, "cancelled"};
+}
+
+ActionResult BybitBroker::amendOrder(const std::string& symbol, const std::string& orderId, double price, const Instrument& ins) {
+    auto r = post("/v5/order/amend", {{"category", "linear"}, {"symbol", symbol}, {"orderId", orderId}, {"price", priceStr(price, ins)}});
+    // It rests at that price already: Bybit calls it an error ("order not modified", "the order remains unchanged ...").
+    const bool same = r.retMsg.find("not modified") != std::string::npos || r.retMsg.find("unchanged") != std::string::npos;
+    if (!r.ok && !same) return {false, orderId, r.describe(), r.retCode == kNoSuchOrder};
+    return {true, orderId, "moved to " + priceStr(price, ins)};
 }
 
 ActionResult BybitBroker::closePosition(const std::string& symbol, const Instrument& ins) {
@@ -388,8 +472,8 @@ ActionResult BybitBroker::closePosition(const std::string& symbol, const Instrum
                      {"reduceOnly", true},
                      {"timeInForce", "IOC"},
                      {"positionIdx", 0},
-                     {"orderLinkId", linkId()}};
-        auto r = rest_.privatePost("/v5/order/create", body);
+                     {"orderLinkId", linkId("")}};
+        auto r = post("/v5/order/create", body);
         if (!r.ok) return {false, "", "close: " + r.describe()};
         logTrade("[" + std::string(envLabel(env_)) + "] closing " + symbol + " position (" + size + ")");
         return {true, str(r.result, "orderId"), "close order sent"};
@@ -406,7 +490,7 @@ ActionResult BybitBroker::setStops(const std::string& symbol, double stopLoss, d
                  // "0" removes a stop on Bybit.
                  {"stopLoss", stopLoss > 0 ? priceStr(stopLoss, ins) : "0"},
                  {"takeProfit", takeProfit > 0 ? priceStr(takeProfit, ins) : "0"}};
-    auto r = rest_.privatePost("/v5/position/trading-stop", body);
+    auto r = post("/v5/position/trading-stop", body);
     if (!r.ok) return {false, "", r.describe()};
     logTrade("[" + std::string(envLabel(env_)) + "] " + symbol + " stops set: SL " +
              (stopLoss > 0 ? priceStr(stopLoss, ins) : "none") + ", TP " +

@@ -622,8 +622,8 @@ json Engine::strategyJson() const {
                 {"lockToFunding", e.lockToFunding},
                 {"shortGuard", e.shortGuard},
                 {"learned", e.learned}}}};
-    // The end of the data the learned engine was fitted on.
-    if (const auto model = learned::Model::builtin()) o["learnedTo"] = model->learnedTo();
+    // The end of the data the learned engines were fitted on: that of the newest of them.
+    if (const auto engines = learned::Engines::builtin()) o["learnedTo"] = std::max(engines.first->learnedTo(), engines.second->learnedTo());
     o["compare"] = compareJson();
     json holdings = json::array();
     if (st) {
@@ -681,6 +681,7 @@ json Engine::strategyJson() const {
                        {"net", t.net},
                        {"scale", t.scale},
                        {"skipped", t.skipped},
+                       {"note", t.note},
                        {"targets", targets},
                        {"orders", st->lastOrders.size()},
                        {"failed", st->lastFailed},
@@ -1231,8 +1232,8 @@ json Engine::state() {
     }
     const HeldReason held = heldReason(a, open);  // why less is available than the account holds
     json fills = json::array();
-    auto fl = broker_->fills();
-    for (size_t i = fl.size(); i-- > 0 && fills.size() < 40;) {
+    const auto fl = broker_->fills();  // newest first
+    for (size_t i = 0; i < fl.size() && fills.size() < 40; ++i) {
         const auto& f = fl[i];
         fills.push_back({{"time", f.time}, {"symbol", f.symbol}, {"buy", f.side == Side::Buy}, {"price", f.price},
                          {"qty", f.qty}, {"fee", f.fee}, {"pnl", f.realizedPnl}, {"note", f.note}});
@@ -2006,7 +2007,7 @@ void Engine::rebuildChart() {
     if (s.showFills) {
         size_t k = 0;
         auto fl = broker_->fills();
-        for (size_t i = fl.size(); i-- > 0 && k < 60;)
+        for (size_t i = 0; i < fl.size() && k < 60; ++i)  // newest first
             if (fl[i].symbol == md_->symbol()) {
                 markers.push_back({{"t", fl[i].time}, {"price", fl[i].price}, {"buy", fl[i].side == Side::Buy}});
                 ++k;

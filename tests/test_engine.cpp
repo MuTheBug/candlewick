@@ -103,10 +103,21 @@ int main(int argc, char** argv) {
         s = op("strategyStatus");
         CHECK(s.value("running", false) && s["holdings"].size() >= 4 && s["status"].value("failed", -1) == 0);
         for (const char* own : {"BTCUSDT", "DOGEUSDT", "SOLUSDT"}) CHECK(!holds(s["holdings"], own));
-        // The learned engine trades its half every 4 hours, on hours it keeps.
+        // It buys and sells with limit orders, and leaves none behind; the fills are its own, at the lower fee.
+        double maker = 0, all = 0;
+        const json now = op("state");
+        for (const auto& f : now["fills"])
+            if (f.value("note", "") != "close" && holds(s["holdings"], f.value("symbol", ""))) {
+                const double worth = f.value("qty", 0.0) * f.value("price", 0.0);
+                all += worth;
+                if (f.value("fee", 1.0) < worth * 0.0003) maker += worth;
+            }
+        CHECK(all > 0 && maker > 0.3 * all && now["orders"].empty());
+        // The learned engines trade every 4 hours, on hours they keep.
         const double next = s["status"].value("nextRebalance", 0.0), wait = next - cw::nowSeconds();
         CHECK(s["settings"].value("learned", false) && s.value("learnedTo", 0.0) > 1.79e9 && std::fmod(next, 14400) == 60 && wait > -5 && wait < 14465);
         CHECK(s["status"].value("asof", "").find(" UTC") != std::string::npos && s["status"].value("eligible", 0) >= 8);
+        CHECK(s["status"].value("note", "").find("open interest ") == 0);
         CHECK(cw::readFile(data + "hours_cache.bin").value_or("").size() > 1000000);
         // Each coin comes with the day Bybit listed it: the engine asks how old it is.
         const std::string exchange = std::getenv("CANDLEWICK_BYBIT_REST");
@@ -129,6 +140,14 @@ int main(int argc, char** argv) {
                     const double paid = at - 3600.0 * static_cast<double>(back), rate = 0.0002 * std::sin(paid / 28800 / 9 + static_cast<double>(s.size()) + s[0]);
                     CHECK(std::fabs(c.funding[size - 1 - back] - (std::fmod(paid, 28800) == 0 ? rate : 0)) < 1e-8);
                 }
+                // Open interest and accounts: stamped as their hour ends, and asked for up to the hour before the last.
+                CHECK(std::isnan(c.interest.back()) && std::isnan(c.accounts.back()) && std::isnan(c.interest[size - 1 - cw::learned::kCrowdHours]) && !std::isnan(c.interest[size - cw::learned::kCrowdHours]));
+                for (size_t back : {1, 2, 199, 200, 201, 499, 500, 501, 3000, cw::learned::kCrowdHours - 1}) {
+                    const double hour = at / 3600 - static_cast<double>(back), k = static_cast<double>(s.size()) + s[0], r = 0.6 + 0.1 * std::sin(hour / 30 + k);
+                    CHECK(std::fabs(c.interest[size - 1 - back] / (1e6 * k * std::exp(0.2 * std::sin(hour / 40 + k) + 0.05 * std::sin(hour / 3))) - 1) < 1e-6);
+                    CHECK(std::fabs(c.accounts[size - 1 - back] - r / (1 - r)) < 1e-3);
+                }
+                for (const auto* x : {&c.interest, &c.accounts}) CHECK(std::isnan((*x)[size - 1 - 1600]) == (s == "LINKUSDT"));  // a month without any: what came before it is read all the same
                 const double start = at - 14400, mid = 0.0003 * std::sin(start / 14400 / 11 + static_cast<double>(s.size()) + s[0]);
                 CHECK(std::fabs(c.premium.back() - (mid + 0.25e-5)) < 1e-7);
             }
@@ -148,9 +167,22 @@ int main(int argc, char** argv) {
         for (const char* interval : {"60", "240"}) {
             const double took = fail((std::string("SUIUSDT,WIFUSDT,XRPUSDT,ADAUSDT&status=403&interval=") + interval).c_str());
             CHECK(d.error == "Bybit refuses this address for now (HTTP 403)" && !d.hours && !d.flow && took < 6);
+            if (took >= 6) std::printf("    it took %.1f s\n", took);
         }
+        // Without an answer about open interest: it goes on without, and asks again next time.
+        cw::httpRequest("GET", exchange + "/test/nocrowd?symbols=SUIUSDT,WIFUSDT,XRPUSDT");
         fail("");
         CHECK(d.error.empty() && d.failed == 0 && d.stale.empty() && d.hours);
+        const auto without = [&] {
+            int n = 0;
+            if (d.hours)
+                for (const auto& c : d.hours->coins) n += std::isnan(c.interest[size - 2]) || std::isnan(c.accounts[size - 2]);
+            return n;
+        };
+        CHECK(without() == 3);
+        cw::httpRequest("GET", exchange + "/test/nocrowd?symbols=");
+        d = load();
+        CHECK(d.error.empty() && d.hours && without() == 0);
         CHECK(s["status"]["months"].size() == 1 && !s["settings"].value("shortGuard", true));
         std::printf("%zu positions, gross %.2f, next at %s\n", s["holdings"].size(), s["status"].value("gross", 0.0),
                     cw::fmtTime(s["status"].value("nextRebalance", 0.0), true, true).c_str());

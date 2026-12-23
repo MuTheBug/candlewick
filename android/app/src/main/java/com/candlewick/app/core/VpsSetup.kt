@@ -42,9 +42,9 @@ object VpsSetup {
      * trading as it hands over; if the server cannot take it, trading carries on here.
      */
     suspend fun moveToServer(cfg: VpsConfig, replace: Boolean, serverVersion: String = ""): String = withContext(Dispatchers.IO) {
-        // An older server does not have the strategy, refuses the files of its paper comparison, or would trade it without the learned engine.
-        if (ServerVersion.older(serverVersion, ServerVersion.LEARNED))
-            return@withContext "The server runs $serverVersion. Update it to ${ServerVersion.LEARNED} or later, then move your setup."
+        // An older server does not have the strategy, refuses the files of its paper comparison, or would trade an earlier version of it.
+        if (ServerVersion.older(serverVersion, ServerVersion.ENGINES))
+            return@withContext "The server runs $serverVersion. Update it to ${ServerVersion.ENGINES} or later, then move your setup."
         val export = Repo.call("exportSetup")
         if (export.has("error")) return@withContext "This phone could not pack its setup: ${export.optString("error")}"
         val body = JSONObject().put("files", export.getJSONObject("files")).put("replace", replace)

@@ -4,6 +4,7 @@
 
 #include <map>
 #include <mutex>
+#include <set>
 
 #include "bybit/rest.hpp"
 #include "trading/broker.hpp"
@@ -12,7 +13,9 @@ namespace cw {
 
 class BybitBroker : public Broker {
 public:
-    BybitBroker(TradeEnv env, bybit::ApiKeys keys);
+    // `tradeRest`: another address than Bybit's own for that account, for the tests.
+    BybitBroker(TradeEnv env, bybit::ApiKeys keys, const std::string& tradeRest = "");
+    void setPace(double seconds) { postEvery_ = seconds; }  // between requests that trade, for the tests
 
     TradeEnv env() const override { return env_; }
     void refresh() override;
@@ -24,6 +27,7 @@ public:
 
     ActionResult placeOrder(const OrderRequest& req, const Instrument& ins) override;
     ActionResult cancelOrder(const std::string& symbol, const std::string& orderId) override;
+    ActionResult amendOrder(const std::string& symbol, const std::string& orderId, double price, const Instrument& ins) override;
     ActionResult closePosition(const std::string& symbol, const Instrument& ins) override;
     ActionResult setStops(const std::string& symbol, double stopLoss, double takeProfit,
                           const Instrument& ins) override;
@@ -38,20 +42,34 @@ public:
     // cannot use it. Needs the key's Account Transfer permission; not on Bybit Demo.
     ActionResult moveToFunding(double usdt) override;
 
+    // The name Bybit keeps with an order this app places, and whose it is by that name ("" when not the app's
+    // or placed before 0.24.0).
+    static std::string linkId(const std::string& tag);
+    static std::string tagOf(const std::string& link);
+
 private:
     bool ensureLeverage(const std::string& symbol, int leverage, std::string* err);
+    // A request that trades. Bybit takes 10 a second of each kind: they go out a little slower than that, and one
+    // it turned away for coming too soon is sent again.
+    bybit::Result post(const std::string& path, const bybit::json& body);
     // USDT that can move out of the Funding wallet (-1 if Bybit did not say).
     double queryFunding(std::string* amount, std::string* err);
 
     TradeEnv env_;
     bybit::Rest rest_;
+    std::mutex refreshMu_;  // one refresh at a time, so that an older answer never replaces a newer one
     bool timeSynced_ = false;
+    std::mutex paceMu_;
+    double nextPost_ = 0;      // monotonic seconds
+    double postEvery_ = 0.11;  // seconds between requests that trade
 
     mutable std::mutex mu_;
     Account acct_;
     std::vector<Position> pos_;
     std::vector<Order> orders_;
-    std::vector<Fill> fills_;
+    std::vector<Fill> fills_;        // newest first
+    std::vector<std::string> seen_;  // Bybit's ids of them
+    bool fillsRead_ = false;
     std::map<std::string, int> leverageSet_;
     double funding_ = -1;            // last Funding wallet check (USDT), -1 not checked
     std::string fundingAmount_;      // the same, as Bybit wrote it

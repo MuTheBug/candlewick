@@ -1,5 +1,6 @@
-// What the learned engine (auto/learned.hpp) reads, from Bybit's public API: 200 days of hourly candles, funding
-// and premium index of the coins it looks at. The first download takes a few minutes; then only new hours are read.
+// What the learned engines (auto/learned.hpp) read, from Bybit's public API: 200 days of hourly candles, funding and
+// premium index of the coins they look at, and 150 days of open interest and of the share of accounts that are long. The
+// first download takes some minutes; then only new hours are read.
 #pragma once
 
 #include <atomic>
@@ -15,8 +16,9 @@
 
 namespace cw::learned {
 
-// The coins to read for a decision, from the daily history: the kTop of each day of the window, and those the daily
-// book can have held in the 90 days worked out again. Who was one of the kTop and the turnover are filled in, not the hours.
+// The coins to read for a decision, from the daily history: the kWide of each day of the window, and those the daily
+// book can have held in the 90 days worked out again. Who was one of the kTop and of the kWide and the turnover are filled
+// in, not the hours.
 std::vector<Coin> coinsFor(const flow::Panel& p, double at, const flow::Params& prm);
 
 // The hour before `at` has closed on Bybit, whatever this device's clock says, and the funding paid at `at` is published
@@ -26,6 +28,7 @@ std::string notClosedYet(const bybit::Rest& rest, double at);
 struct Hours {
     std::shared_ptr<const Market> market;  // null with an error
     std::set<std::string> failed;          // bases whose new hours did not come: they end earlier
+    int noCrowd = 0;                       // coins whose open interest or accounts did not come: the engine does without
     std::string error;
 };
 // Known hours are kept in dataDir()/hours_cache.bin.

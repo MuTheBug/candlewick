@@ -18,6 +18,7 @@
 #include <mutex>
 #include <functional>
 #include <filesystem>
+#include <iterator>
 #include <random>
 #include <string>
 #include <thread>
@@ -6096,7 +6097,7 @@ TEST(flow_small_orders) {
     flow::fitSmallOrders(s, 200, prices, ins, prm);
     CHECK(s.weights.size() == 5 && s.weights.at("BIGUSDT") == .1);
     for (const char* k : {"AUSDT", "BUSDT", "CUSDT"}) CHECK(std::fabs(s.weights.at(k) * 200 - 5.1) < 1e-6);
-    CHECK(std::fabs(s.weights.at("EUSDT") * 200 + 5.1) < 1e-6 && !s.weights.count("FUSDT"));  // F is under half of its smallest order
+    CHECK(std::fabs(s.weights.at("EUSDT") * 200 + 5.1) < 1e-6 && !s.weights.count("FUSDT"));  // 1.1 is left for F: under half of its smallest order
     CHECK(s.longs == 4 && s.shorts == 1 && std::fabs(s.gross * 200 - (20 + 4 * 5.1)) < 1e-5 && std::fabs(s.net * 200 - (20 + 2 * 5.1)) < 1e-5);
     // Each of them passes the exchange's checks as an order.
     CHECK(echo::reconcile(s.weights, 200, {}, prices, ins, 5, .2).size() == 5);
@@ -6104,15 +6105,28 @@ TEST(flow_small_orders) {
     flow::fitSmallOrders(s, 200, prices, ins, prm);
     CHECK(!s.weights.count("BTCUSDT"));
     s = t;
-    flow::fitSmallOrders(s, 360, prices, ins, prm);  // now it is within 25%, and more than half of an order
+    flow::fitSmallOrders(s, 360, prices, ins, prm);  // now it is within 25%
     CHECK(std::fabs(s.weights.at("BTCUSDT") * 360 - 90) < 1e-6);
-    // Too little money for it, or enough for every order: nothing changes.
-    for (double money : {99.0, 20000.0}) {
-        s = t;
-        flow::fitSmallOrders(s, money, prices, ins, prm);
-        CHECK(s.weights == t.weights);
-    }
-    // On a real book: nothing past the caps or double its target, and every target can be ordered.
+    // Under 100 USDT too, and its shorts: one of them may be a tenth of the money, when that is what an order takes.
+    s = t;
+    flow::fitSmallOrders(s, 99, prices, ins, prm);
+    CHECK(s.weights.size() == 5 && s.weights.at("BIGUSDT") == .1 && !s.weights.count("DUSDT") && !s.weights.count("FUSDT"));
+    for (const char* k : {"AUSDT", "BUSDT", "CUSDT"}) CHECK(std::fabs(s.weights.at(k) * 99 - 5.1) < 1e-6);  // C from 1.49: over a quarter of it
+    CHECK(std::fabs(s.weights.at("EUSDT") * 99 + 5.1) < 1e-6);
+    CHECK(echo::reconcile(s.weights, 99, {}, prices, ins, 5, .2).size() == 5);
+    s = t;
+    s.weights["EUSDT"] = -.045;
+    flow::fitSmallOrders(s, 50, prices, ins, prm);
+    CHECK(s.shorts == 0 && s.longs > 0);  // an order would be over a tenth of it
+    s = t;
+    s.weights["EUSDT"] = -.045;
+    flow::fitSmallOrders(s, 52, prices, ins, prm);
+    CHECK(s.shorts == 1);
+    // Enough for every order: nothing changes.
+    s = t;
+    flow::fitSmallOrders(s, 20000, prices, ins, prm);
+    CHECK(s.weights == t.weights);
+    // On a real book: nothing past the caps or four times its target, and every target can be ordered.
     const EchoMarketData d = flowMarket(flowSynthPanel());
     const auto full = flow::computeTargets(*d.flow, d.symbols, prm, {});
     EchoSettings daily = flowDefaults();
@@ -6121,8 +6135,8 @@ TEST(flow_small_orders) {
     CHECK(small.weights.size() > 5 && small.weights.size() < full.weights.size());
     for (const auto& [sym, w] : small.weights) {
         const double want = full.weights.at(sym), order = flow::smallestOrder(d.instruments.at(sym), d.prices.at(sym));
-        CHECK(w * want > 0 && std::fabs(w) * 150 >= order - 1e-6 && std::fabs(w) <= std::max(std::fabs(want), 2 * std::fabs(want)) + 1e-9);
-        CHECK(std::fabs(w) <= (w > 0 || sym == "BTCUSDT" || sym == "ETHUSDT" ? .25 : .05) * 1.002);
+        CHECK(w * want > 0 && std::fabs(w) * 150 >= order - 1e-6 && std::fabs(w) <= 4 * std::fabs(want) + 1e-9);
+        CHECK(std::fabs(w) <= (w > 0 || sym == "BTCUSDT" || sym == "ETHUSDT" ? .25 : .10) * 1.002);
     }
     CHECK(echo::reconcile(small.weights, 150, {}, d.prices, d.instruments, 5, .2).size() == small.weights.size());
 }
@@ -6314,7 +6328,7 @@ TEST(flow_comparison_counts_costs_and_stays_quiet) {
 }
 
 // ---------------------------------------------------------------------------
-// The learned engine (strategy/appengine.py in Python, src/auto/learned.cpp in the app)
+// The learned engines (strategy/appengine2.py in Python, src/auto/learned.cpp in the app)
 // ---------------------------------------------------------------------------
 
 namespace {
@@ -6343,10 +6357,16 @@ learned::Market learnedSynthMarket(double at = kLearnedAt) {
             c.low.push_back(off ? none : static_cast<float>(px * (0.998 - 0.002 * std::cos(2 * i + j))));
             c.turnover.push_back(off ? none : static_cast<float>(1e6 * (1 + 0.5 * std::sin(0.13 * i + j)) * (1 + j / 10.0)));
             c.funding.push_back((first + i) % 8 == 0 && !early ? static_cast<float>(1e-4 * (1 + std::sin(0.01 * i + j))) : 0.f);
+            const bool gone = (j == 5 && i % 97 < 2) || (j == 8 && i >= 4200 && i < 4300) || j == 19;
+            c.interest.push_back(gone ? none : static_cast<float>(1e4 * (1 + j) * std::exp(0.2 * std::sin(0.0047 * i * (1 + 0.03 * j) + j) + 0.05 * std::sin(0.05 * i * (1 + 0.02 * j) + 3 * j) +
+                                                                                            0.02 * std::sin(1.1 * i * (1 + 0.05 * j) + 2 * j))));
+            c.accounts.push_back(gone ? none : static_cast<float>(std::exp(0.6 + 0.3 * std::sin(5 * j) + 0.12 * std::sin(0.0021 * i * (1 + 0.05 * j) + j) + 0.15 * std::sin(0.02 * i * (1 + 0.03 * j) + j) +
+                                                                         0.03 * std::sin(0.7 * i * (1 + 0.02 * j) + j) + 0.2 * std::sin(0.003 * i))));
         }
         for (int g = 0; g < learned::kHours / learned::kBar; ++g) c.premium.push_back(static_cast<float>(2e-4 * std::sin(0.02 * g + j)));
         for (long k = 0; k < days; ++k) {
             c.member.push_back((j % 5 != 4 || k % 50 < 35) && !(j == 23 && k < 140));
+            c.wide.push_back(!(j == 23 && k < 140) && !(j == 17 && k % 40 < 5));
             c.adv.push_back(2e7 * (1 + j / 10.0) * (1 + 0.2 * std::sin(0.1 * static_cast<double>(k) + j)));
         }
         c.listed = (static_cast<double>(first) + (j == 23 ? 3000 : -700.0 * j - 5000)) * 3600;
@@ -6404,73 +6424,139 @@ std::string learnedFile(const std::vector<std::array<double, 5>>& nodes /*input,
 TEST(learned_matches_python) {
     // python3 strategy/test_vector_learned.py
     const double scales[] = {
-        2.27309486, 1.5840264,
+        5.38963597, 7.45583425,
     };
     const double weights[] = {
-        -0.215829172, -0.0611391355, -0.05, 0.0330729758, 0.178926553, 0.169335767, 0.092027374, -0.05,
-        -0.0226102179, 0.0706004754, 0.0472296616, 0.0887496586, 0.0123633436, 0.00725028779, -0.0366562218, 0.0172915287,
-        0.0796525917, 0.0789314046, 0.036039752, 0.040804628, 0.0295484468, 0.0274922076, 0.0519051287, 0.0431041701,
+        -0.118412939, -0.0634585797, -0.05, -0.03356114, 0.120960179, 0.138025853, 0.151054496, -0.05,
+        -0.0335634631, 0.0128152905, -0.0478911764, 0.0556420538, 0.0644272933, -0.0076170927, -0.0489064651, -0.0483571198,
+        -0.0359567312, 0.0697462518, 0.0148130714, 0.0601909794, 0.0222226904, -0.0380622334, -0.0212398672, -0.05,
     };
     const double ahead[] = {
-        -0.00514168074, -0.00191558003, -0.00117975784, 0.00140556035, 0.00511693505, 0.00478220297, 0.00186500118, -0.00293226998,
-        -0.000125506036, 0.00333634863, 0.00133690651, 0.00306736119, 0.00053845221, 3.56992546e-05, 0.000757958343, 0.00143544316,
-        0.000868638412, 0.000833555818, 0.00151413003, 0.00361130893, 0.00101394789, 0.00142481644, 0.00123393661, -0.00120390093,
+        -0.00127818143, -0.0010836316, -0.00134082352, -0.000700641196, 0.00187864506, 0.00185020514, 0.00122772095, -0.00132080159,
+        -0.000675997009, 0.000875877691, -0.000351385348, 0.00109040339, 0.00116708101, -0.000357488001, -0.000312980034, -5.03048674e-05,
+        -0.000869740754, 0.00120542954, 0.000420401366, 0.00199091019, 0.000302229421, 2.60816485e-05, -0.000990737237, -0.000980759846,
     };
     const double vol[] = {
         0.043909174, 0.0428088906, 0.0521745604, 0.0445127623, 0.0475501657, 0.047168727, 0.047864616, 0.0490125033,
         0.0493217158, 0.0499407543, 0.0511990907, 0.0515253812, 0.0520855952, 0.0528593834, 0.0530765827, 0.0536556271,
         0.0544573225, 0.0547539036, 0.0551547971, 0.0555270807, 0.0556343891, 0.0561361462, 0.0564471842, 0.0566540688,
     };
-    const double inputs[4][learned::kInputs] = {
-        {1.01507711, -0.169866353, -0.423784405, 1.2225126, 0.503617108, 0.184319556, -0.42765373, 2.94521856,
-         0.232410714, -0.361253351, 0.31551519, -0.0517912805, 1.76718223, 0.0559568107, -0.0681321993, -0.21900852,
-         0.726351678, -0.0897663385, 1.00212753, 1.01834106, -1.57006192, 1.7957027, 0.37604332, 0.38334465,
-         0.104226112, 0.0196256638, 9.46111977e-05, 0.000290396478, 0.000285036105, -0.000195785295, -0.000182776057, -0.000186496938,
-         0.685265481, 0.803355694, 0.610653996, 0.329883218, 0.00847694278, 0.00167848787, -4.24382591, 16.9789486,
-         9.19013786, 0.837481081, 0.983654737, 0.00346487085, -0.00287615717, 0.10852439, 0.0372355431, 0.00827119127,
-         0.75, 4, 3},
-        {0.664240003, -0.00738443388, -0.252057999, 1.2225126, -0.152209222, -0.0923256353, -0.682580292, 2.94521856,
-         0.485116661, -0.0872840062, 0.217955977, -0.134906068, 1.76718223, 0.208065227, -0.0755044892, -0.22114034,
-         0.726351678, -0.115552276, 0.584582448, 0.718674541, -1.5842948, 1.79340553, 0.215323448, 0.269753456,
-         0.255639076, 0.039686203, 2.07126141e-06, 0.000118107135, 0.000266569608, -0.000116035873, -8.44500901e-05, -9.33510892e-05,
-         0.542232752, 0.734636545, 0.65471828, 0.329807341, 0.00480235973, -0.00739272404, -4.20792866, 17.5168953,
-         9.59560299, 0.991822839, 0.975942612, 0.0129911713, -0.00319733121, 0.0456188843, 0.0372355431, 0.00827119127,
-         0.75, 4, 3},
-        {-0.915269434, 0.0856956393, -0.155421838, 1.2225126, 0.171095625, 0.728236854, 0.147722602, 2.94521856,
-         0.672543705, 0.109092891, 0.0389112979, -0.309556097, 1.76718223, 0.296367466, 0.0312422663, -0.113147452,
-         0.726351678, -0.118381821, -1.18024492, -0.654161811, -1.59355056, 1.55912745, -0.681238174, -0.624040604,
-         0.0235929489, 0.0083065033, 0.000397380441, 0.000199191272, 0.000299739826, 0.000198189169, 0.000199995484, 0.00019956188,
-         0.758894801, 0.844755232, 0.883524597, 0.5281865, -0.000111645728, 0.00194110686, -4.19164371, 17.3106956,
-         9.68657494, 0.488011181, 0.996784151, 0.0181378741, 0.0013022807, -0.0423732921, 0.0372355431, 0.00827119127,
-         0.75, 4, 3},
-        {1.28319442, 1.39587462, 1.17056596, 1.2225126, 1.31088889, 1.19990587, 0.657182455, 2.94521856,
-         0.781092942, 0.255373359, 0.770247281, 0.444391489, 1.76718223, 0.575227916, 0.257469147, 0.123560846,
-         0.726351678, 0.0293624271, 1.14375496, 1.44830298, -1.37045538, 1.83189666, -0.112642288, -0.220636368,
-         -0.374862671, -0.0448722839, 0.000593734905, 0.000530077436, 0.000336503348, 6.36574914e-05, 2.86787599e-05, 3.85129752e-05,
-         0.975621402, 0.983421385, 0.98700726, 0.66574192, 0.021769613, 0.0052381414, -4.12274265, 17.8232174,
-         7.49554205, 1.02081513, 0.976115465, 0.0352360085, 0.0108313542, -0.0301392581, 0.0372355431, 0.00827119127,
-         0.75, 4, 3},
+    // Of the first engine, the second, and the second without open interest.
+    const double engines[3][24] = {
+        {
+            0.0283209349, 0.00557874474, 0.00347220455, 0.039534477, 0.0907448721, 0.085722817, 0.0872197773, 0.00824444879,
+            0.017669114, 0.064295148, 0.0370481937, 0.0599933744, 0.0605205484, 0.0569188424, 0.0287429287, 0.0374192376,
+            0.0298533009, 0.0292735545, 0.0610870339, 0.106674056, 0.0384267077, 0.0362567881, 0.0336755092, 0.00280608634,
+        },
+        {
+            0.00396743282, -0.0261358052, -0.0396358701, -0.0531588552, 0.00498799722, 0.00957833397, 0.0164201079, -0.0219782509,
+            -0.0289657675, -0.0133031455, -0.0352502518, -0.00224260391, 0.0273298248, -0.0253903029, -0.0255614199, -0.0244809124,
+            -0.0472000558, kNaN, -0.0132322514, 0.0122050152, -0.00762048764, -0.0211687025, -0.0546978295, -0.0233994176,
+        },
+        {
+            -0.00986653864, -0.0436438109, -0.0413194896, -0.0258259955, 0.00903580436, 0.0521359046, 0.0518287993, -0.0241122255,
+            -0.0270847472, -0.0132816072, -0.0103216234, 0.00855122866, 0.0398560775, 0.0181257358, -0.0214056523, -0.00951990443,
+            -0.0320682005, kNaN, 0.0361739643, 0.0175545973, 0.00557292823, -0.0177414247, -0.0326260247, -0.000937143804,
+        },
+    };
+    const size_t which[] = {0, 7, 8, 19, 23};
+    const double inputs[5][learned::kInputs2] = {
+        {
+            1.01507711, -0.169866353, -0.38267231, 1.11873531, 0.503617108, 0.184319556, -0.428136349, 3.21842694,
+            0.232410714, -0.36983338, 0.31551519, -0.0443622693, 1.89056313, 0.0559568107, -0.0681321993, -0.219815582,
+            0.797347546, -0.0897663385, 1.00212753, 1.01834106, -1.57006192, 1.7957027, 0.37604332, 0.38334465,
+            0.104226112, 0.0196256638, 9.46111977e-05, 0.000290396478, 0.000285036105, -0.000195785295, -0.000182776057, -0.000186496938,
+            0.685265481, 0.803355694, 0.610653996, 0.329883218, 0.00847694278, 0.00167848787, -4.24382591, 16.9789486,
+            9.19013786, 0.850677133, 0.984276354, 0.00346487085, -0.00287615717, 0.10852439, 0.0307630245, -0.340929449,
+            0.739130437, 4, 3, 0.482327878, 0.067873925, 0.459713608, 0.39887318, 0.31529209,
+            0.264157683, -0.157215074, 0.618774891, -0.225634605, -0.14341253, 0.821644783, 0.0172519684, -0.0190963745,
+            -0.0183720589, 0.0215377808, 0.0466766357, 0.0539102554, -0.000358581543, -0.0572004318, -0.034070015, -0.131858826,
+            0.0190963745, 0.0466766357, -0.0572004318, -3.52490163, -0.103527442, 0.86216557, 0.114162803, 0.139562517,
+            -0.0211889148, -0.0260882974, 0.0145355463, 0.0825966001, 0.280108094, 0.748002768, -0.00723361969,
+        },
+        {
+            0.664240003, -0.00738443388, -0.212442681, 1.11873531, -0.152209222, -0.0923256353, -0.683045805, 3.21842694,
+            0.485116661, -0.0955567062, 0.217955977, -0.127769202, 1.89056313, 0.208065227, -0.0755044892, -0.221919373,
+            0.797347546, -0.115552276, 0.584582448, 0.718674541, -1.5842948, 1.79340553, 0.215323448, 0.269753456,
+            0.255639076, 0.039686203, 2.07126141e-06, 0.000118107135, 0.000266569608, -0.000116035873, -8.44500901e-05, -9.33510892e-05,
+            0.542232752, 0.734636545, 0.65471828, 0.329807341, 0.00480235973, -0.00739272404, -4.20792866, 17.5168953,
+            9.59560299, 0.97176975, 0.980942845, 0.0129911713, -0.00319733121, 0.0456188843, 0.0307630245, -0.340929449,
+            0.739130437, 4, 3, 0.582118273, 0.401761204, 0.0165643319, 0.0525623299, 0.512455285,
+            0.12958622, -0.0649130419, 0.166213512, -0.351107925, -0.137294918, 0.855541766, 0.0232696533, 0.00189876556,
+            0.00262308121, 0.00555896759, 0.00262355804, 0.00985717773, -0.15719986, -0.19257164, -0.169441223, 0.176382065,
+            -0.00189876556, -0.00262355804, -0.19257164, -1.89345872, -0.0243052114, 0.702029705, -0.0459730625, 0.0274475608,
+            -0.0239338279, -0.00693923235, -0.0952410698, -0.251459062, -0.0533251762, 0.748002768, -0.00723361969,
+        },
+        {
+            -0.380024403, -0.0904806703, -0.293283522, 1.11873531, -0.215132073, 0.162805751, -0.420888186, 3.21842694,
+            0.3875283, -0.186770603, 0.0954315811, -0.247601748, 1.89056313, 0.195529953, -0.034866605, -0.179260284,
+            0.797347546, -0.0807096735, -0.586111128, -0.200164124, -1.59797919, 1.5912931, -0.260404587, -0.149681091,
+            0.247258186, 0.0352983475, 0.000114414841, 3.83853912e-05, 0.000268820673, 7.60294497e-05, 0.000106926607, 9.82882993e-05,
+            0.466020346, 0.660337567, 0.723753393, 0.367806256, -0.0179749224, -0.00138790312, -4.19763803, 17.4517937,
+            9.64212322, 1.04909825, 0.978931904, 0.0120567922, -0.00146805751, -0.0225378554, 0.0307630245, -0.340929449,
+            0.739130437, 4, 3, 0.0750091597, 0.133348361, 0.209760666, 0.156391725, 0.180359617,
+            -0.0234153382, 0.0257896166, -0.443146169, -0.2026961, 0.031198848, 0.841520905, -0.0211400986, 0.0112771988,
+            0.0120015144, 0.0361785889, 0.0698671341, 0.0771007538, -0.00574588776, -0.0842103958, -0.0610799789, -0.256310463,
+            -0.0112771988, 0.0698671341, -0.0842103958, -1.95512867, -0.137408376, 1.17438149, 0.426378727, 0.183496296,
+            -0.00289142132, 0.0550614595, 0.0295094252, 0.199836254, 0.178449929, 0.748002768, -0.00723361969,
+        },
+        {
+            0.136507049, -0.390912414, -0.582738876, 1.11873531, 0.577705324, 0.273396671, -0.278871208, 3.21842694,
+            0.443945169, -0.0990886241, 0.534893751, 0.209890947, 1.89056313, 0.446396261, 0.290500015, 0.153346047,
+            0.797347546, 0.115265727, 0.11562109, 0.14489843, -1.42304695, 1.5372771, 0.35307312, 0.370203972,
+            0.142968178, 0.0251712799, 6.42873347e-05, 0.000250662531, 0.000280153123, -0.000186375211, -0.000168541985, -0.000173611465,
+            0.636566281, 0.793258786, 0.869657159, 0.799821436, -0.00102262315, 0.00359294284, -4.14105654, 18.0522232,
+            10.0475883, 1.09117782, 0.978474259, 0.0275874976, 0.0121975988, 0.0861983746, 0.0307630245, -0.340929449,
+            0.739130437, 4, 3, -0.470075697, -0.315332621, 0.502951801, 0.270841688, 0.358846158,
+            0.429039061, 0.283683479, 0.555201709, -0.110046804, 0.032158982, 0.890696287, kNaN, kNaN,
+            kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, kNaN,
+            kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, kNaN,
+            kNaN, kNaN, kNaN, kNaN, kNaN, 0.748002768, -0.00723361969,
+        },
+        {
+            1.28319442, 1.39587462, 1.20704591, 1.11873531, 1.31088889, 1.19990587, 0.656754494, 3.21842694,
+            0.781092942, 0.247775316, 0.770247281, 0.450982124, 1.89056313, 0.575227916, 0.257469147, 0.122844547,
+            0.797347546, 0.0293624271, 1.14375496, 1.44830298, -1.37045538, 1.83189666, -0.112642288, -0.220636368,
+            -0.374862671, -0.0448722839, 0.000593734905, 0.000530077436, 0.000336503348, 6.36574914e-05, 2.86787599e-05, 3.85129752e-05,
+            0.975621402, 0.983421385, 0.98700726, 0.66574192, 0.021769613, 0.0052381414, -4.12274265, 17.8232174,
+            7.49554205, 1.03684986, 0.977053702, 0.0352360085, 0.0108313542, -0.0301392581, 0.0307630245, -0.340929449,
+            0.739130437, 4, 3, 1.50013638, 1.17328417, 0.927066684, 0.74083811, 0.49091658,
+            0.68324697, 0.0975120589, -0.0643389896, 0.341943949, 0.534430325, 0.898273945, 0.0280447006, 0.0333032608,
+            0.0340275764, 0.0116500854, -0.0756568909, -0.0684232712, -0.0648260117, -0.168772697, -0.145642281, -0.102636337,
+            0.0333032608, -0.0756568909, -0.168772697, -1.38295484, -0.116255872, 1.19506502, 0.447062254, 0.200475872,
+            0.0246316195, -0.0150415897, -0.103081584, -0.026825428, 0.218396246, 0.748002768, -0.00723361969,
+        },
     };
     const learned::Market m = learnedSynthMarket();
-    const auto model = learned::Model::builtin();
-    CHECK(model && model->learnedTo() == 1796083200);  // 2026-12-01 00:00 UTC
-    const learned::Decision d = learned::decide(m, learnedSynthBook(1), *model, {});
+    const auto e = learned::Engines::builtin();
+    CHECK(e && e.first->learnedTo() == 1796083200 && e.second->learnedTo() == 1797897600 && e.plain->learnedTo() == 1797897600);  // 1 and 22 December 2026
+    if (!e) return;
+    CHECK(e.second->inputs() == learned::kInputs2 && e.plain->inputs() == learned::kPlain);
+    const learned::Decision d = learned::decide(m, learnedSynthBook(1), e, {});
     CHECK(d.weights.size() == 24 && d.forecasts == 24);
     if (d.weights.size() != 24) return;
-    CHECK(std::fabs(d.engineScale / scales[0] - 1) < 2e-4 && std::fabs(d.scale / scales[1] - 1) < 2e-4);
+    CHECK(d.crowd.used && std::fabs(d.crowd.known - 0.955658452) < 1e-4 && std::fabs(d.crowd.alike - 0.768562117) < 1e-3 && d.crowd.odd == 0);
+    CHECK(std::fabs(d.engineScale / scales[0] - 1) < 5e-4 && std::fabs(d.scale / scales[1] - 1) < 5e-4);
     for (size_t j = 0; j < 24; ++j) {
-        CHECK(std::fabs(d.weights[j] - weights[j]) < 3e-5);
-        CHECK(std::fabs(d.forecast[j] - ahead[j]) < 1e-7);
+        CHECK(std::fabs(d.weights[j] - weights[j]) < 1e-4);
+        CHECK(std::fabs(d.forecast[j] - ahead[j]) < 1e-5);
         CHECK(std::fabs(d.vol[j] / vol[j] - 1) < 1e-5);
     }
-    const size_t which[] = {0, 7, 9, 23};
-    for (size_t k = 0; k < 4; ++k) {
-        const auto x = learned::inputsNow(m, which[k]);
-        CHECK(x.size() == learned::kInputs);
-        for (size_t i = 0; i < x.size(); ++i) {
-            const double off = std::fabs(static_cast<double>(x[i]) - inputs[k][i]);
-            CHECK(off < 1e-4 * std::max(0.1, std::fabs(inputs[k][i])));
-            if (off >= 1e-4 * std::max(0.1, std::fabs(inputs[k][i]))) printf("    %s: %g, not %g\n", learned::inputName(i), static_cast<double>(x[i]), inputs[k][i]);
+    const auto now = learned::forecastsNow(m, e);
+    const double tolerance[] = {1e-6, 3e-4, 3e-4};  // a number on the edge of a tree's branch can fall to the other side
+    for (size_t k = 0; k < 3; ++k)
+        for (size_t j = 0; j < 24; ++j)
+            CHECK(std::isnan(engines[k][j]) ? std::isnan(now[k][j]) : std::fabs(now[k][j] - engines[k][j]) < tolerance[k]);
+    const auto x = learned::inputsNow(m, true), x1 = learned::inputsNow(m, false);
+    CHECK(x.size() == 24 && x1.size() == 24 && x[17].empty() && x1[17].size() == learned::kInputs);  // C17 is not one of the 200 today
+    for (size_t k = 0; k < std::size(which); ++k) {
+        const auto& got = x.at(which[k]);
+        CHECK(got.size() == learned::kInputs2);
+        for (size_t i = 0; i < got.size(); ++i) {
+            const double want = inputs[k][i], off = std::fabs(static_cast<double>(got[i]) - want);
+            const bool same = std::isnan(want) ? std::isnan(got[i]) : off < 2e-4 * std::max(0.1, std::fabs(want));
+            CHECK(same);
+            if (!same) printf("    %s of %s: %g, not %g\n", learned::inputName(i), m.coins[which[k]].base.c_str(), static_cast<double>(got[i]), want);
         }
     }
     // Twice the risk with twice the caps: twice the positions.
@@ -6479,15 +6565,43 @@ TEST(learned_matches_python) {
     max.maxWeight *= 2;
     max.maxShort *= 2;
     max.maxGross *= 2;
-    const learned::Decision twice = learned::decide(m, learnedSynthBook(2), *model, max);
+    const learned::Decision twice = learned::decide(m, learnedSynthBook(2), e, max);
     for (size_t j = 0; j < 24; ++j) CHECK(std::fabs(twice.weights[j] - 2 * d.weights[j]) < 1e-9);
     // Nothing without Bitcoin, or with data of another length.
     learned::Market bad = m;
     bad.coins[0].base = "C00";
-    CHECK(learned::decide(bad, learnedSynthBook(1), *model, {}).weights.empty());
-    bad = m;
-    bad.coins[3].high.pop_back();
-    CHECK(learned::decide(bad, learnedSynthBook(1), *model, {}).weights.empty());
+    CHECK(learned::decide(bad, learnedSynthBook(1), e, {}).weights.empty());
+    for (auto column : {&learned::Coin::high, &learned::Coin::interest, &learned::Coin::accounts}) {
+        bad = m;
+        (bad.coins[3].*column).pop_back();
+        CHECK(learned::decide(bad, learnedSynthBook(1), e, {}).weights.empty());
+    }
+}
+
+// Open interest that is missing, or means something else than what the engine learned from: it decides without it.
+TEST(learned_leaves_odd_open_interest_out) {
+    const learned::Market m = learnedSynthMarket();
+    const auto e = learned::Engines::builtin();
+    const auto book = learnedSynthBook(1);
+    const learned::Decision right = learned::decide(m, book, e, {});
+    CHECK(right.crowd.used);
+    const auto with = [&](const std::function<void(learned::Coin&, size_t)>& change) {
+        learned::Market x = m;
+        for (size_t j = 0; j < x.coins.size(); ++j) change(x.coins[j], j);
+        return learned::decide(x, book, e, {});
+    };
+    const float none = static_cast<float>(kNaN);
+    const auto gone = with([&](learned::Coin& c, size_t) { std::fill(c.interest.begin(), c.interest.end(), none), std::fill(c.accounts.begin(), c.accounts.end(), none); });
+    const auto third = with([&](learned::Coin& c, size_t j) { if (j % 3 == 0) std::fill(c.interest.begin(), c.interest.end(), none); });
+    const auto turned = with([&](learned::Coin& c, size_t) { for (float& v : c.accounts) v = 1 / v; });
+    CHECK(!gone.crowd.used && gone.crowd.known == 0 && !third.crowd.used && third.crowd.known < 0.8 && !turned.crowd.used && turned.crowd.odd == 2);
+    // All of these are the same decision: that of the engine without it.
+    double off = 0;
+    for (size_t j = 0; j < m.coins.size(); ++j) {
+        CHECK(gone.weights[j] == third.weights[j] && gone.weights[j] == turned.weights[j]);
+        off += std::fabs(gone.weights[j] - right.weights[j]);
+    }
+    CHECK(off > 0.01);
 }
 
 TEST(learned_model_file) {
@@ -6515,16 +6629,108 @@ TEST(learned_model_file) {
     CHECK(learned::Model::parse(learnedFile({}, {1})) != nullptr);
 }
 
+namespace {
+
+// A second engine's file: one tree on input 3, one network with one middle node a layer.
+std::string secondFile(size_t inputs, const std::string& lastName = "", float knot = 1.f, uint8_t own = 2, float share = 0) {
+    std::string b = "CWSECND1";
+    auto put = [&](auto v) { b.append(reinterpret_cast<const char*>(&v), sizeof v); };
+    put(int64_t{1700000000});
+    put(static_cast<uint32_t>(inputs));
+    put(uint32_t{61});  // the share of a coin's moves that its peers do not explain
+    for (size_t i = 0; i < inputs; ++i) {
+        const std::string name = i + 1 == inputs && !lastName.empty() ? lastName : learned::inputName(i);
+        put(static_cast<uint8_t>(name.size()));
+        b += name;
+    }
+    put(uint32_t{1});  // models: beyond the peers, times 2
+    put(uint32_t{1});
+    put(2.0);
+    put(uint32_t{1});
+    put(uint8_t{2});  // input 3 <= 0.5 ? 10 : 20
+    for (int v : {3, 0, -1, -2}) put(static_cast<int8_t>(v));
+    put(0.5f);
+    put(10.f);
+    put(20.f);
+    put(uint32_t{1});  // networks, inputs also seen by rank, twice the first layer, the second
+    put(uint32_t{1});
+    put(uint32_t{2});
+    put(uint32_t{1});
+    for (size_t i = 0; i < inputs; ++i) {
+        put(uint32_t{2});
+        put(0.f);
+        put(knot);
+        put(-1.f);
+        put(1.f);
+    }
+    put(own);
+    for (size_t i = 0; i <= inputs; ++i) put(i == inputs ? 1.f : i == 0 ? 0.5f : 0.f);  // half of input 0, and the rank of input 2
+    put(0.f);
+    put(1.f);  // itself
+    put(3.f);  // and three times the mean of the field
+    put(0.f);
+    put(4.f);
+    put(share);
+    put(0.25f);
+    put(0.f);
+    const size_t crowd = inputs > learned::kPlain ? inputs - learned::kPlain : 0;
+    put(static_cast<uint32_t>(crowd));
+    for (size_t i = 0; i < 4 * crowd; ++i) put(i < crowd ? -1.f : 1.f);
+    uint32_t crc = 0xFFFFFFFFu;
+    for (const char ch : b) {
+        crc ^= static_cast<uint8_t>(ch);
+        for (int k = 0; k < 8; ++k) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    }
+    put(~crc);
+    return b;
+}
+
+}  // namespace
+
+TEST(learned_second_file) {
+    const auto m = learned::Second::parse(secondFile(learned::kInputs2)), plain = learned::Second::parse(secondFile(learned::kPlain));
+    CHECK(m && plain && m->inputs() == learned::kInputs2 && plain->inputs() == learned::kPlain && m->learnedTo() == 1700000000);
+    if (!m || !plain) return;
+    // Two coins of one hour, by hand.
+    std::vector<std::vector<float>> x(2, std::vector<float>(learned::kInputs2, 0.5f));  // in the middle of its knots: 0 for the network
+    x[0][0] = 1;    // the top of its normal shape: 1
+    x[0][3] = 0.6f;
+    x[1][2] = 0.7f;  // rank 2 of 2: 1; the other one 0
+    x[0][61] = x[1][61] = 0.25f;
+    const auto wake = [](double v) { return v / (1 + std::exp(-v)); };
+    const double h0 = wake(0.5 * 1 + 0), h1 = wake(1), mean = (h0 + h1) / 2;  // ranks of input 2: (0.5 - 0.5) * 2 and (1 - 0.5) * 2
+    const double n0 = 4 * wake(h0 + 3 * mean) + 0.25, n1 = 4 * wake(h1 + 3 * mean) + 0.25;
+    const std::vector<double> got = plain->forecast({x[0].data(), x[1].data()});
+    CHECK(got.size() == 2 && std::fabs(got[0] - (0.5 * 20 * 2 * 0.25 + 0.5 * n0)) < 1e-5 && std::fabs(got[1] - (0.5 * 10 * 2 * 0.25 + 0.5 * n1)) < 1e-5);
+    std::vector<std::vector<float>> shapes(learned::kCrowd);
+    x[1][learned::kPlain] = static_cast<float>(kNaN);
+    CHECK(m->forecast({x[0].data(), x[1].data()}, &shapes).size() == 2 && shapes[0].size() == 1 && shapes[1].size() == 2 && shapes[1][0] == 0);
+    CHECK(m->odd(shapes) == static_cast<int>(learned::kCrowd));  // all of them the same: no spread at all
+    // Damaged, cut short, or made for something else.
+    const std::string good = secondFile(learned::kPlain);
+    for (size_t at : {size_t{9}, size_t{60}, good.size() / 2, good.size() - 6}) {
+        std::string bad = good;
+        bad[at] ^= 1;
+        CHECK(!learned::Second::parse(bad));
+    }
+    CHECK(!learned::Second::parse(good.substr(0, good.size() - 4)) && !learned::Second::parse(good.substr(0, 300)) && !learned::Second::parse(""));
+    CHECK(!learned::Second::parse(secondFile(learned::kInputs)) && !learned::Second::parse(secondFile(learned::kPlain, "other")));
+    CHECK(!learned::Second::parse(secondFile(learned::kPlain, "", 0.f)) && !learned::Second::parse(secondFile(learned::kPlain, "", 1.f, 62)));
+    CHECK(!learned::Second::parse(learnedFile({}, {1})) && !learned::Model::parse(good));  // one for the other
+}
+
 TEST(learned_hours_are_kept) {
     learned::Market m = learnedSynthMarket();
     const long end = static_cast<long>(kLearnedAt / 3600);
     m.coins[0].known = end;
     m.coins[7].known = end - 9;
+    m.coins[7].crowdKnown = end - 11;
     const std::string path = dataDir() + "/hours_test.bin";
     CHECK(learned::saveHours(path, "https://a", end, {{"BTCUSDT", &m.coins[0]}, {"C07USDT", &m.coins[7]}}));
     long at = 0;
     auto got = learned::loadHours(path, "https://a", &at);
     CHECK(at == end && got.size() == 2 && got["BTCUSDT"].known == end && got["C07USDT"].known == end - 9);
+    CHECK(got["BTCUSDT"].crowdKnown == 0 && got["C07USDT"].crowdKnown == end - 11 && got["C07USDT"].interest == m.coins[7].interest && got["C07USDT"].accounts == m.coins[7].accounts);
     CHECK(got["BTCUSDT"].close == m.coins[0].close && got["BTCUSDT"].premium == m.coins[0].premium && got["C07USDT"].funding == m.coins[7].funding);
     CHECK(std::isnan(got["C07USDT"].high[312]) && got["C07USDT"].high[400] == m.coins[7].high[400]);
     CHECK(learned::loadHours(path, "https://b", &at).empty());
@@ -6540,10 +6746,11 @@ TEST(learned_hours_are_kept) {
     learned::slideHours(c, 8);
     CHECK(c.close.size() == 4800 && c.close[0] == m.coins[0].close[8] && c.close[4791] == m.coins[0].close[4799] && std::isnan(c.close[4792]));
     CHECK(c.premium.size() == 1200 && c.premium[1197] == m.coins[0].premium[1199] && std::isnan(c.premium[1198]) && c.known == end);
+    CHECK(c.interest.size() == 4800 && c.interest[4791] == m.coins[0].interest[4799] && std::isnan(c.interest[4792]) && std::isnan(c.accounts[4799]));
     for (long by : {-1L, 4800L}) {  // the clock was turned back, or it was off for too long: all again
         c = m.coins[0];
         learned::slideHours(c, by);
-        CHECK(c.known == 0 && c.close.size() == 4800 && std::isnan(c.close[0]) && std::isnan(c.close[4799]) && c.premium.size() == 1200);
+        CHECK(c.known == 0 && c.crowdKnown == 0 && c.close.size() == 4800 && std::isnan(c.close[0]) && std::isnan(c.close[4799]) && c.premium.size() == 1200);
     }
 }
 
@@ -6560,7 +6767,12 @@ TEST(learned_reads_the_coins_it_needs) {
     CHECK(btc.member.size() == 201 && btc.adv.size() == 201 && btc.member.front() && btc.member.back());
     // C39's first day is 170 (20 June): from 13 days later on it is old enough, known the day after. 2 March is day 60.
     CHECK(late.member.size() == 201 && !late.member[170 + 13 - 60] && late.member[170 + 14 - 60]);
-    CHECK(small.base.empty() || std::all_of(small.member.begin(), small.member.end(), [](char x) { return x == 0 || x == 1; }));
+    // C04 trades 5 to 15 million a day: compared with on every day, forecast on some.
+    CHECK(small.wide.size() == 201 && std::all_of(small.wide.begin(), small.wide.end(), [](char x) { return x == 1; }));
+    const auto often = std::count(small.member.begin(), small.member.end(), 1);
+    CHECK(often > 0 && often < 201);
+    for (const auto& c : coins)
+        for (size_t d = 0; d < 201; ++d) CHECK(c.wide[d] >= c.member[d]);
     std::vector<double> q(p.turnover[0].begin() + 229, p.turnover[0].begin() + 259);  // the 30 days to 16 September
     std::sort(q.begin(), q.end());
     CHECK(std::fabs(find("BTC").adv[199] - (q[14] + q[15]) / 2) < 1e-6);
@@ -6598,7 +6810,8 @@ TEST(learned_trades_every_4_hours) {
             held.back().push_back(book.path[static_cast<size_t>(day0 - (260 - flow::kPath))][j]);
         }
     }
-    const auto x = learned::decide(*d.hours, held, *learned::Model::builtin(), prm);
+    CHECK(t.note.find("open interest used (known for 96%, alike 0.77, 0 odd)") == 0);
+    const auto x = learned::decide(*d.hours, held, learned::Engines::builtin(), prm);
     for (size_t j = 0; j < x.weights.size(); ++j) {
         const auto w = t.weights.find(d.hours->coins[j].base + "USDT");
         CHECK(std::fabs((w == t.weights.end() ? 0.0 : w->second) - x.weights[j]) < 1.1e-6);
@@ -6678,7 +6891,7 @@ TEST(learned_trades_every_4_hours) {
     EchoSettings off = cfg.flow;
     off.learned = false;
     old.testApplySettings(off);
-    CHECK(old.status().log.back().find("learned engine off") != std::string::npos && old.status().log.back().find("daily at 01:00 UTC") != std::string::npos);
+    CHECK(old.status().log.back().find("learned engines off") != std::string::npos && old.status().log.back().find("daily at 01:00 UTC") != std::string::npos);
     std::remove(path.c_str());
 }
 
@@ -7268,14 +7481,23 @@ TEST(trend_rules_scan_settings) {
     else setenv("XDG_CONFIG_HOME", keep.c_str(), 1);
 }
 
-int main() {
+// All tests; or those whose name contains one of the arguments; or, with "2/4", the second of four parts.
+int main(int argc, char** argv) {
+    // The orders at market at once; those that wait in the book are tested in test_orders.cpp.
+    CHECK(flow::book().limits.lasts == 900 && flow::book().limits.moves == 60 && flow::comparisonBook(true, nullptr).limits.lasts == 900);
+    setenv("CANDLEWICK_LIMIT_SECONDS", "0", 1);
+    CHECK(flow::book().limits.lasts == 0);
     // Never touch the user's real data or config (state files, journal, keys).
     char tmpl[] = "/tmp/cw_tests_XXXXXX";
     std::string home = mkdtemp(tmpl);
     setenv("XDG_DATA_HOME", (home + "/data").c_str(), 1);
     setenv("XDG_CONFIG_HOME", (home + "/config").c_str(), 1);
     unsetenv("CANDLEWICK_TELEGRAM_TOKEN");
+    size_t part = 0, parts = 1, at = 0;
+    if (argc == 2 && std::sscanf(argv[1], "%zu/%zu", &part, &parts) == 2 && part >= 1 && part <= parts) --part, argc = 1;
     for (auto& [name, fn] : tests()) {
+        if (at++ % parts != part) continue;
+        if (argc > 1 && std::none_of(argv + 1, argv + argc, [&](const char* a) { return name.find(a) != std::string::npos; })) continue;
         g_current = name;
         int before = g_failed;
         fn();

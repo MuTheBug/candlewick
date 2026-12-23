@@ -28,8 +28,11 @@ object ServerVersion {
     /** The first server with the strategy's short guard, its paper comparison and results by month. */
     const val GUARD = "0.22.0"
 
-    /** The first server whose strategy has the learned engine and rebalances every 4 hours. */
+    /** The first server whose strategy has a learned engine and rebalances every 4 hours. */
     const val LEARNED = "0.23.0"
+
+    /** The first server with both learned engines, limit orders and the orders of small accounts. */
+    const val ENGINES = "0.24.0"
 
     val app: String get() = BuildConfig.VERSION_NAME
 

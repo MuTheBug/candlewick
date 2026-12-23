@@ -31,6 +31,7 @@ struct Position {
 
 struct Order {
     std::string id;
+    std::string tag;      // whose it is (OrderRequest::tag), where the account keeps it
     std::string symbol;
     Side side = Side::Buy;
     OrderType type = OrderType::Limit;
@@ -49,7 +50,8 @@ struct Fill {
     Side side = Side::Buy;
     double price = 0, qty = 0, fee = 0;
     double realizedPnl = 0;
-    std::string note;  // "open", "close", "stop loss", "take profit", ...
+    std::string note;     // "open", "close", "stop loss", "take profit", ...
+    std::string order{};  // the id of the order it filled ("" where the account does not say)
 };
 
 struct Account {
@@ -77,14 +79,16 @@ struct OrderRequest {
     double stopLoss = 0;    // 0 = none
     double takeProfit = 0;  // 0 = none
     bool reduceOnly = false;
+    bool postOnly = false;  // a limit order that never fills at once: the exchange cancels it instead
     int leverage = 0;       // 0 = leave unchanged
-    std::string tag;        // e.g. "manual", "autopilot"
+    std::string tag;        // e.g. "manual", "autopilot"; at most 13 letters, digits and _
 };
 
 struct ActionResult {
     bool ok = false;
     std::string id;
     std::string message;
+    bool gone = false;  // cancelling or moving an order that is not open any more (filled, or cancelled before)
 };
 
 class Broker {
@@ -105,6 +109,8 @@ public:
 
     virtual ActionResult placeOrder(const OrderRequest& req, const Instrument& ins) = 0;
     virtual ActionResult cancelOrder(const std::string& symbol, const std::string& orderId) = 0;
+    // Moves an open limit order to another price; what it has filled stays filled.
+    virtual ActionResult amendOrder(const std::string& symbol, const std::string& orderId, double price, const Instrument& ins) = 0;
     virtual ActionResult closePosition(const std::string& symbol, const Instrument& ins) = 0;
     virtual ActionResult setStops(const std::string& symbol, double stopLoss, double takeProfit,
                                   const Instrument& ins) = 0;

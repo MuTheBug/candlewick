@@ -54,12 +54,12 @@ def matrix(G, a, b, rules, slip=1., hours=(0,), first=2):      # cost of buying 
                     for s_, c_ in ((1., cb), (-1., cs)): c, lim, _ = fill(x, p0, tk, np.full(len(t), s_), off, every, last, th, 60 * h + first); c_[t, i] = c + s_ * ref + np.where(lim, MAKER, TAKER + sl)
     return O
 RULE = {"now": dict(least=5.1, x0=.5, up=0., whole=100.), "mended": dict(least=5.1, x0=.25, up=.1, whole=0.)}      # how the app (0.23.0) rounds what is too small, and the mended way: a coin sold short may be one smallest order up to 10% of the account, from a quarter of an order on, at any size
-def small(G, W, cb, cs, money, a, b, band=.2, least=5., x0=.5, up=0., whole=0.):      # an account that stays at `money`: Bybit's smallest order (5 USDT; BTC .001, ETH .01), what is too small rounded as the app does it (small_orders.py, "pool"); returns daily profit and the coins held
+def small(G, W, cb, cs, money, a, b, band=.2, least=5., x0=.5, up=0., whole=0., step=4, first=0):      # an account that stays at `money`: Bybit's smallest order (5 USDT; BTC .001, ETH .01), what is too small rounded as the app does it (small_orders.py, "pool"); decided `first` hours after each full `step`; returns daily profit and the coins held
     import small_orders as SO
-    t4 = np.where((G["t"] >= a) & (G["t"] < b) & ((np.arange(G["n"]) + 1) % 4 == 0))[0]; N = W.shape[1]; lot = np.zeros(N); lot[G["btc"]], lot[G["eth"]] = .001, .01; q = np.zeros(N); out = []; held = 0; turn = 0.; num = 0
+    t4 = np.where((G["t"] >= a) & (G["t"] < b) & ((np.arange(G["n"]) + 1) % step == first))[0]; N = W.shape[1]; lot = np.zeros(N); lot[G["btc"]], lot[G["eth"]] = .001, .01; q = np.zeros(N); out = []; held = 0; turn = 0.; num = 0
     for t in t4:
         p = np.nan_to_num(G["pf"][t]); w = np.where(np.isfinite(G["pf"][t]), np.nan_to_num(W[t]), 0.); mn = np.maximum(least, lot * p); g = SO.pick(w, money, mn, "pool" if money >= whole else "skip", x0, lot > 0, up); d = g - q; go = np.where(g == 0, q != 0, np.where((q == 0) | (np.sign(q) != np.sign(g)), True, (np.abs(d) >= mn) & (np.abs(d) > band * np.abs(g)))); new = np.where(go, np.where(lot > 0, np.sign(g) * np.floor(np.abs(g) / np.maximum(lot * p, 1e-9) + 1e-6) * lot * p, g), q); e = new - q; c = np.where(e > 0, e * cb[t], -e * cs[t]).sum(); num += (e != 0).sum(); turn += np.abs(e).sum() / money
-        x = np.prod(1 + G["r"][t:t + 4], 0) - 1; pnl = (new * (x - G["pay"][t:t + 4].sum(0))).sum() - c; out.append(pnl / money); held += (new != 0).sum(); q = new * (1 + x) * money / max(money + pnl, 1.)
+        x = np.prod(1 + G["r"][t:t + step], 0) - 1; pnl = (new * (x - G["pay"][t:t + step].sum(0))).sum() - c; out.append(pnl / money); held += (new != 0).sum(); q = new * (1 + x) * money / max(money + pnl, 1.)
     d = (1 + pd.Series(out, G["t"][t4])).resample("D").prod() - 1; return d, held / len(t4), turn / len(d), num / len(t4)
 def grow(G, W, cb, cs, money, a, b, band=.2, least=5., x0=.5, up=0., whole=0.):      # as small(), but the profits stay in: what the account is worth after each decision
     import small_orders as SO

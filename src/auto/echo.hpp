@@ -87,6 +87,7 @@ struct Targets {
     std::vector<std::string> skipped;       // coins left out (too coarse, or held by someone else)
     std::string error;                      // why there are no targets
     std::map<std::string, double> vol;      // symbol -> daily volatility (the Flow strategy; its short guard needs it)
+    std::string note;                       // on the data they were worked out from, for the log and the screen
 };
 
 // `symbols`: base -> exchange symbol. `skip`: coins left out on every day.

@@ -370,7 +370,7 @@ double smallestOrder(const Instrument& ins, double price) {
 
 void fitSmallOrders(echo::Targets& t, double money, const std::map<std::string, double>& prices,
                     const std::map<std::string, Instrument>& instruments, const Params& prm) {
-    if (money < 100 || !t.error.empty()) return;
+    if (!(money > 0) || !t.error.empty()) return;
     for (const double side : {1.0, -1.0}) {
         struct Small {
             std::string symbol;
@@ -391,8 +391,8 @@ void fitSmallOrders(echo::Targets& t, double money, const std::map<std::string, 
         bool full = false;
         for (const auto& s : small) {
             const bool major = s.symbol == "BTCUSDT" || s.symbol == "ETHUSDT";
-            const double cap = (side > 0 || major ? prm.maxWeight : prm.maxShort) * money;
-            const bool fits = s.target >= 0.5 * s.order && s.order <= cap * 1.001;
+            const double cap = (side > 0 || major ? prm.maxWeight : std::max(prm.maxShort, kSmallShort)) * money;
+            const bool fits = s.target >= kSmallFrom * s.order && s.order <= cap * 1.001;
             if (fits && !full) full = left < 0.5 * s.order;
             if (fits && !full) {
                 t.weights[s.symbol] = side * s.order * (1 + 1e-9) / money;  // so that rounding down keeps it whole

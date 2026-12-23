@@ -80,8 +80,15 @@ public:
     // mean of its open, high, low and close. Oldest first, up to endMs.
     std::vector<std::pair<double, double>> premiumIndex(const std::string& symbol, const std::string& interval, int64_t endMs,
                                                         int limit, std::string* err) const;
+    // Open interest in coins, and accounts that are long for each one that is short, both once an hour: stamp in unix
+    // seconds and value, oldest first, for [startMs, endMs].
+    std::vector<std::pair<double, double>> openInterest(const std::string& symbol, int64_t startMs, int64_t endMs, std::string* err) const;
+    std::vector<std::pair<double, double>> accountRatio(const std::string& symbol, int64_t startMs, int64_t endMs, std::string* err) const;
 
 private:
+    // Such a series, in stretches of `limit` hours from the newest back; it ends where there is nothing older.
+    std::vector<std::pair<double, double>> hourly(const std::string& path, Query q, int limit, int64_t startMs, int64_t endMs, std::string* err,
+                                                  const std::function<double(const json&)>& value) const;
     static std::string buildQuery(const Query& q);
     Result finish(const cw::HttpResponse& r) const;
     std::vector<std::string> authHeaders(const std::string& payload) const;

@@ -245,6 +245,45 @@ std::vector<std::pair<double, double>> Rest::premiumIndex(const std::string& sym
     return parsePremiumList(r.result.value("list", json::array()));
 }
 
+std::vector<std::pair<double, double>> Rest::hourly(const std::string& path, Query q, int limit, int64_t startMs, int64_t endMs, std::string* err,
+                                                    const std::function<double(const json&)>& value) const {
+    std::vector<std::pair<double, double>> out;
+    q.push_back({"limit", std::to_string(limit)});
+    for (int64_t end = endMs; end >= startMs;) {
+        const int64_t start = std::max(startMs, end - (limit - 1) * int64_t{3600000});
+        Query page = q;
+        page.push_back({"startTime", std::to_string(start)});
+        page.push_back({"endTime", std::to_string(end)});
+        const Result r = publicGet(path, page);
+        if (!r.ok) {
+            if (err) *err = r.describe();
+            break;
+        }
+        // A page without any is a gap, not the beginning.
+        for (const auto& item : r.result.value("list", json::array())) {
+            const double ts = num(item, "timestamp");
+            if (ts >= static_cast<double>(start) && ts <= static_cast<double>(end)) out.push_back({ts / 1000.0, value(item)});
+        }
+        end = start - 3600000;
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.first == b.first; }), out.end());
+    return out;
+}
+
+std::vector<std::pair<double, double>> Rest::openInterest(const std::string& symbol, int64_t startMs, int64_t endMs, std::string* err) const {
+    return hourly("/v5/market/open-interest", {{"category", "linear"}, {"symbol", symbol}, {"intervalTime", "1h"}}, 200, startMs, endMs, err,
+                  [](const json& x) { return num(x, "openInterest"); });
+}
+
+std::vector<std::pair<double, double>> Rest::accountRatio(const std::string& symbol, int64_t startMs, int64_t endMs, std::string* err) const {
+    return hourly("/v5/market/account-ratio", {{"category", "linear"}, {"symbol", symbol}, {"period", "1h"}}, 500, startMs, endMs, err,
+                  [](const json& x) {
+                      const double buy = num(x, "buyRatio"), sell = num(x, "sellRatio");
+                      return buy > 0 && sell > 0 ? buy / sell : kNaN;
+                  });
+}
+
 std::vector<Ticker> Rest::tickers(Category cat, std::string* err) const {
     std::vector<Ticker> out;
     Result r = publicGet("/v5/market/tickers", {{"category", categoryApi(cat)}});

@@ -27,7 +27,7 @@ def peers(G, hi, ci, hl=180, s=.4):      # what is left of a coin's movement onc
     for k in hs: F[f"beyond peers {k}h"] = f(out[k])
     for k in lead: F[f"peers say {k}h"] = f(lead[k])
     F["share beyond peers"] = f(rest); return F
-def crowd(G, hi, ci):      # open interest and the share of accounts that are long, both as published an hour before at the latest
+def crowd_data(G):      # open interest (coins) and accounts long / accounts short as published near the end of each hour
     import glob
     ix = {x: i for i, x in enumerate(G["syms"])}; n, N = G["c"].shape; oi, ls = (np.full((n, N), np.nan, np.float32) for _ in range(2))
     for f in sorted(glob.glob(f"{D}/oi/*.npz")):
@@ -35,6 +35,9 @@ def crowd(G, hi, ci):      # open interest and the share of accounts that are lo
         for k, (a, s) in enumerate(zip(d * 24, z["sym"])):
             j = ix.get(s, -1)
             if j >= 0 and a + 24 <= n: oi[a:a + 24, j], ls[a:a + 24, j] = z["v"][k, :, 0], z["v"][k, :, 1]
+    return oi, ls
+def crowd(G, hi, ci, data=None):      # open interest and the share of accounts that are long, both as published an hour before at the latest
+    n, N = G["c"].shape; oi, ls = crowd_data(G) if data is None else data
     late = lambda x: np.vstack([np.full((1, N), np.nan, np.float32), x[:-1]]); oi, ls = late(np.where(oi > 0, oi, np.nan)), late(np.where(ls > 0, ls, np.nan)); ff = lambda x: pd.DataFrame(x).ffill(limit=3).values; oi, ls = np.log(ff(oi)), np.log(ff(ls)); U, v = G["U"], G["vol"]; F = {}; lc = np.log(G["c"]); f = lambda x: np.asarray(x, np.float32)[hi, ci]
     back = lambda x, k: np.vstack([np.full((k, N), np.nan), x[:-k]]); own = lambda x: x - np.nanmedian(np.where(U, x, np.nan), 1)[:, None]
     for k in (1, 4, 12, 24, 72, 168, 720): x = oi - back(oi, k); F[f"open interest {k}h"] = f(x); (F.__setitem__(f"own open interest {k}h", f(own(x))) if k in (4, 24, 168) else None)

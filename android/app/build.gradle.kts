@@ -13,8 +13,8 @@ android {
         applicationId = "com.candlewick.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 26
-        versionName = "0.23.0"
+        versionCode = 27
+        versionName = "0.24.0"
         externalNativeBuild {
             cmake {
                 cppFlags += listOf("-std=c++20", "-fexceptions", "-frtti")
@@ -62,6 +62,7 @@ android {
                     test.systemProperty("java.library.path", it)
                     test.environment("CANDLEWICK_BYBIT_REST", providers.gradleProperty("market").getOrElse("http://127.0.0.1:8099"))
                     test.environment("CANDLEWICK_BYBIT_WS", "ws://127.0.0.1:1/")
+                    test.environment("CANDLEWICK_LIMIT_SECONDS", "6")  // limit orders wait 6 seconds instead of 15 minutes
                 }
                 // The VPS test: -PcwServer=<path to candlewick-server> (make server).
                 providers.gradleProperty("cwServer").orNull?.let { test.systemProperty("cwServer", it) }

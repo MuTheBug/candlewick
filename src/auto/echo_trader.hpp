@@ -4,8 +4,9 @@
 // Once a day, at 00:05 UTC, it downloads the last 300 closed daily bars of every USDT
 // perpetual, works out echobot's targets for its money, and moves its positions there
 // with market orders (a position is resized only when it is 10% or more off its target,
-// and never by less than 5 USDT). Coins whose smallest order is more than 10% of its
-// money are left out (on 200 USDT: BTC, ETH and a few others), as echobot does.
+// and never by less than 5 USDT). A book may trade with limit orders first (LimitRule). Coins
+// whose smallest order is more than 10% of its money are left out (on 200 USDT: BTC, ETH and a
+// few others), as echobot does.
 //
 // Its money is the budget plus what it has made or lost since it started (positions at
 // their mark price, its fees, and on Bybit the funding its positions paid), so the book
@@ -19,7 +20,7 @@
 // Positions have no stops: the book is rebalanced daily, as in echobot's backtest.
 //
 // The Flow strategy (auto/flow_trader.hpp) trades through the same class with its own data, targets and
-// times: with its learned engine it rebalances every 4 hours. The first rebalance of a UTC day is then the
+// times: with its learned engines it rebalances every 4 hours. The first rebalance of a UTC day is then the
 // "daily" one: the short guard measures from it, and what the guard closed comes back with it.
 //
 // State (its money, positions, last rebalance, value history, log) is saved to
@@ -65,8 +66,16 @@ struct EchoMarketData {
     int failed = 0;                                     // markets whose bars could not be downloaded
     std::string error;
     std::shared_ptr<const flow::Panel> flow;            // the Flow strategy's daily history (no `bars` then)
-    std::shared_ptr<const learned::Market> hours;       // and its hours, for the learned engine: the decision they are for is hours->at
+    std::shared_ptr<const learned::Market> hours;       // and its hours, for the learned engines: the decision they are for is hours->at
     std::set<std::string> stale;                        // symbols not downloaded this time: positions in them stay as they are
+};
+
+// How a rebalance trades. With `lasts` it waits in the order book: post-only orders one tick better than the
+// last price, moved along with it every `moves` seconds, and what has not filled after `lasts` goes at market
+// (as tested in strategy/PROTOCOL12.md). Without, everything goes at market at once.
+struct LimitRule {
+    double lasts = 0, moves = 60;  // seconds
+    double looks = 5;              // how often it looks what has filled
 };
 
 // What makes one daily book trader different from another: its name, its files, what it
@@ -91,6 +100,7 @@ struct BookStrategy {
     std::function<EchoMarketData(const bybit::Rest&, const EchoSettings&, const std::atomic<bool>*, const Progress&)> download;
     // `skip`: bases it must not hold; `money`: what it sizes on.
     std::function<echo::Targets(const EchoMarketData&, const EchoSettings&, std::set<std::string> skip, double money)> targets;
+    LimitRule limits;
     // A paper comparison (flow::comparisonBook): no alerts and no journal, and funding and slippage
     // count although the paper simulator charges neither.
     bool comparison = false;
@@ -202,6 +212,8 @@ public:
     void testClose() { closeEverything(); }
     // The short guard at these prices now; the number of shorts it closed.
     int testGuard(const std::map<std::string, double>& prices);
+    // Where its prices come from, instead of the exchange's public address.
+    void testPrices(std::function<std::vector<Ticker>()> f) { tickers_ = std::move(f); }
     void testNextDay() { lastSlot_ -= 86400; }
     void testLastSlot(double t) { lastSlot_ = t; }
     double testLastSlot() const { return lastSlot_; }
@@ -234,6 +246,30 @@ private:
     double nextRebalanceAt() const;
     bool rebalance();                  // downloads, then rebalanceWith
     bool rebalanceWith(const EchoMarketData& d);
+    bool halted() const { return stop_ || closeRequest_; }
+    // An order of the rebalance under way: what is left of it, and what of it is in its money already.
+    struct Working {
+        Instrument ins;
+        bool buy = true, reduceOnly = false;
+        double qty = 0, left = 0;    // coins: ordered, and still to trade
+        double price = 0;            // its limit, or the last price once it went at market
+        bool market = false;
+        std::set<std::string> ids;   // its orders on the exchange
+        double done = 0, value = 0, fees = 0, waited = 0;  // counted: coins, USDT, fees, and the USDT its limits brought
+        double target = 0, ref = 0, vol = 0;               // of the position it opens (EchoHolding)
+        std::string reason, error;
+        bool placed = false;         // a limit order of it went out, and was not seen gone
+        int missing = 0;             // looks at which that was neither open nor filled
+        double tryAt = 0;            // after one that was refused: when to try again (monotonic seconds)
+    };
+    bool trade(const EchoSettings& set, const std::vector<std::string>& turn);  // working_, in this order; false: halted before it was done
+    bool waitInBook(const EchoSettings& set, const std::vector<std::string>& turn, bool move);  // a look at its limits; false: nothing is left
+    bool releaseOrders(int tries);                           // cancels them and counts what they filled; false: some may still be there
+    std::vector<Order> ownOrders() const;                    // its limits that are open
+    ActionResult send(const EchoSettings& set, const std::string& symbol, Working& w, double qty);
+    double tradable(const Working& w, double price) const;   // what is left of it, as an order the exchange takes (0: too little)
+    double restingPrice(const std::string& symbol, const Working& w) const;
+    void countFillsLocked(const std::string& symbol, Working& w, const std::vector<Position>& positions, const std::vector<Fill>& fills);
     void closeEverything();
     void publishClaims();
     void saveState();
@@ -267,6 +303,15 @@ private:
     };
     std::map<std::string, Funding> funding_;
     std::map<std::string, double> marks_;           // symbol -> last price
+    std::function<std::vector<Ticker>()> tickers_;
+    // Only its own thread uses these.
+    std::map<std::string, Working> working_;        // by symbol; saved, so that a restart knows its orders and what they opened
+    struct Quote {
+        double last = 0, bid = 0, ask = 0;
+    };
+    std::map<std::string, Quote> quotes_;
+    double lastSent_ = -1e9;                        // when its last order went out (monotonic seconds)
+    double slot_ = -1;                              // the slot of the rebalance under way, guarded by mu_
 };
 
 // Today's picks without trading, for the screens before the trader is started.

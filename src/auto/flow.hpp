@@ -47,7 +47,7 @@ struct Panel {
     size_t rows() const { return days.size(); }
 };
 
-inline constexpr int kPath = 92;      // days of its past weights it hands to the learned engine
+inline constexpr int kPath = 92;      // days of its past weights it hands to the learned engines
 
 // Today's target weights per coin (signed, x its money). Empty when BTC or ETH is missing.
 struct Book {
@@ -66,9 +66,11 @@ bool inUniverse(const Instrument& ins);
 echo::Targets computeTargets(const Panel& p, const std::map<std::string, std::string>& symbols, const Params& prm,
                              const std::set<std::string>& skip);
 
-// A small account cannot place its smallest positions. On each side, what those add up to goes to the
-// largest of them instead, one smallest order each: never more than double a coin's own target nor past
-// the caps, and only from 100 USDT on (strategy/small_orders.py). The rest of them are dropped.
+// A small account cannot place its smallest positions. On each side, what those add up to goes to the largest of
+// them instead, one smallest order each: from a quarter of that order on, and within the caps, but for a short,
+// which may be a tenth of the account when that is what one order takes: otherwise an account under 100 USDT
+// could sell no coin short, and would be left with the longs alone (strategy/PROTOCOL13.md). The rest are dropped.
+inline constexpr double kSmallFrom = 0.25, kSmallShort = 0.10;
 void fitSmallOrders(echo::Targets& t, double money, const std::map<std::string, double>& prices,
                     const std::map<std::string, Instrument>& instruments, const Params& prm);
 // The smallest order Bybit takes, in USDT: whole steps, with a little room for the price to move.

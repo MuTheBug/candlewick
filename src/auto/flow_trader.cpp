@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -266,12 +267,12 @@ echo::Targets mixTargets(const EchoMarketData& d, const Params& prm, const std::
     echo::Targets out;
     const Panel& p = *d.flow;
     const learned::Market& m = *d.hours;
-    const auto model = learned::Model::builtin();
+    const auto engines = learned::Engines::builtin();
     out.universe = static_cast<int>(p.coins.size());
     const Book book = p.rows() < static_cast<size_t>(kMinDays) ? Book{} : targetWeights(p, prm);
     const auto btc = std::find_if(m.coins.begin(), m.coins.end(), [](const learned::Coin& c) { return c.base == "BTC"; });
-    if (book.weights.empty() || btc == m.coins.end() || !model) {
-        out.error = !model ? "the learned engine's numbers are damaged" : "not enough history (" + std::to_string(p.rows()) + " days)";
+    if (book.weights.empty() || btc == m.coins.end() || !engines) {
+        out.error = !engines ? "the learned engines' numbers are damaged" : "not enough history (" + std::to_string(p.rows()) + " days)";
         return out;
     }
     if (std::isnan(btc->close.back())) {
@@ -291,9 +292,9 @@ echo::Targets mixTargets(const EchoMarketData& d, const Params& prm, const std::
             if (row >= 0 && row < static_cast<long>(book.path.size())) held[static_cast<size_t>(u)][j] = book.path[static_cast<size_t>(row)][col];
         }
     }
-    const learned::Decision x = learned::decide(m, held, *model, prm);
+    const learned::Decision x = learned::decide(m, held, engines, prm);
     if (x.weights.empty()) {
-        out.error = "the learned engine's data does not fit";
+        out.error = "the learned engines' data does not fit";
         return out;
     }
     for (size_t j = 0; j < m.coins.size(); ++j) {
@@ -313,6 +314,8 @@ echo::Targets mixTargets(const EchoMarketData& d, const Params& prm, const std::
     }
     out.eligible = x.forecasts;
     out.scale = x.scale;
+    out.note = std::string(x.crowd.used ? "open interest used" : "open interest left out, Bybit's does not look like what the engine learned from") + " (known for " +
+               fmt(x.crowd.known * 100, 0) + "%, alike " + fmt(x.crowd.alike, 2) + ", " + std::to_string(x.crowd.odd) + " odd)";
     out.asofTime = m.at;
     out.asof = fmtTime(m.at, false, false) + " UTC";
     if (out.weights.empty()) out.error = "no positions came out of the data";
@@ -337,13 +340,20 @@ BookStrategy book() {
     b.name = "Strategy";
     b.file = "flow";
     b.role = TraderRole::Flow;
-    b.data = "candles and funding";
+    b.data = "candles, funding and open interest";
     b.about = [](const EchoSettings& s) {
-        return (s.learned ? std::string("half a daily long/short book, half the learned engine (") : std::string("a daily long/short book (")) +
+        return (s.learned ? std::string("a daily long/short book and two learned engines (") : std::string("a daily long/short book (")) +
                fmt(s.targetVol * 100, 0) + "% target volatility";
     };
-    // The learned engine was tested an hour after its decisions and on minute candles: the sooner the better.
+    // The learned engines were tested two minutes after their decisions: a minute, and what the download takes.
     b.times = [](const EchoSettings& s) { return s.learned ? BookStrategy::Times{kBar, 60} : BookStrategy::Times{kDay, s.rebalanceMinute * 60.0}; };
+    // Limit orders one tick better than the last price, moved every minute; after 15 minutes the rest goes at market.
+    b.limits = {900, 60, 5};
+    if (const char* t = std::getenv("CANDLEWICK_LIMIT_SECONDS"); t && *t) {  // for the tests; 0: at market at once
+        b.limits.lasts = std::atof(t);
+        b.limits.moves = b.limits.lasts / 15;
+        b.limits.looks = std::min(b.limits.looks, b.limits.lasts / 30);
+    }
     b.skipped = [](const EchoSettings&) { return std::string("another position is open there"); };
     b.download = [](const bybit::Rest& rest, const EchoSettings& s, const std::atomic<bool>* cancel, const BookStrategy::Progress& progress) {
         return download(rest, paramsFrom(s), s.learned, cancel, progress);

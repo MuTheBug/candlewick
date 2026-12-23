@@ -16,8 +16,8 @@ namespace cw::flow {
 EchoMarketData download(const bybit::Rest& rest, const Params& prm, bool learned, const std::atomic<bool>* cancel,
                         const std::function<void(int, int)>& progress);
 
-// Targets of the whole strategy at the decision d.hours was read for: half the risk in the daily book, half in the
-// learned engine, together at the target volatility. `skip` as in computeTargets.
+// Targets of the whole strategy at the decision d.hours was read for: the daily book and the learned engines through one
+// optimiser, together at the target volatility. `skip` as in computeTargets.
 echo::Targets mixTargets(const EchoMarketData& d, const Params& prm, const std::set<std::string>& skip);
 
 // Exposed for the tests.

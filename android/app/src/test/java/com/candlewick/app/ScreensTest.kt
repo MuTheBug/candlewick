@@ -614,12 +614,12 @@ class ScreensTest {
             compose.onNodeWithTag("riskLow").performClick()
             assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").optDouble("targetVol") == 0.2 })
             settle(2500)
-            compose.onAllNodesWithText("4.7% a month on average, worst month -10%", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("7.4% a month on average, worst month -4%", substring = true).onFirst().assertExists()
             // More than its normal risk is asked first, with what it can cost.
             compose.onNodeWithTag("riskMax").performClick()
             settle(1000)
             assertEquals(0.2, call("strategyStatus").getJSONObject("settings").optDouble("targetVol"), 0.0)
-            compose.onAllNodesWithText("lost 34% in its worst month", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("lost 18% in its worst month", substring = true).onFirst().assertExists()
             compose.onNodeWithText("Use Max").performClick()
             assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").let { it.optDouble("targetVol") == 0.8 && it.optInt("leverage") == 10 } })
             settle(2500)
@@ -627,17 +627,17 @@ class ScreensTest {
             compose.onNodeWithTag("riskNormal").performClick()
             assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").let { it.optDouble("targetVol") == 0.4 && it.optInt("leverage") == 5 } })
 
-            // The learned engine: on from the start. Without it the backtest shown is the daily book's.
+            // The learned engines: on from the start. Without it the backtest shown is the daily book's.
             compose.onNode(hasScrollAction()).performScrollToKey("learned")
             settle(1000)
-            compose.onAllNodesWithText("9.1% a month on average with it, 5.0% without", substring = true).onFirst().assertExists()
-            compose.onAllNodesWithText("It learned from prices up to 1 Dec 2026", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("15.0% a month on average with them, 5.4% without", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("They learned from prices up to 22 Dec 2026", substring = true).onFirst().assertExists()
             compose.onRoot().captureRoboImage("screens/63_strategy_learned.png")
             compose.onNodeWithTag("learnedSwitch").performClick()
             assertTrue(waitFor(20_000) { !call("strategyStatus").getJSONObject("settings").optBoolean("learned", true) })
             compose.onNode(hasScrollAction()).performScrollToKey("risk")
             settle(2500)
-            compose.onAllNodesWithText("5.0% a month on average, worst month -22%", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("5.4% a month on average, worst month -22%", substring = true).onFirst().assertExists()
             compose.onNode(hasScrollAction()).performScrollToKey("header")
             settle(1000)
             compose.onAllNodesWithText("Rebalanced once a day at 01:00 UTC", substring = true).onFirst().assertExists()
@@ -655,10 +655,10 @@ class ScreensTest {
             assertEquals(false, call("strategyStatus").getJSONObject("settings").optBoolean("shortGuard"))
             compose.onNodeWithTag("guardSwitch").performClick()
             assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").optBoolean("shortGuard") })
-            compose.onAllNodesWithText("worst month -9% instead of -18%", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("worst month -7% instead of -9%", substring = true).onFirst().assertExists()
             compose.onNode(hasScrollAction()).performScrollToKey("risk")
             settle(2500)
-            compose.onAllNodesWithText("9.5% a month on average, worst month -9%", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("16.0% a month on average, worst month -7%", substring = true).onFirst().assertExists()
             compose.onRoot().captureRoboImage("screens/62_strategy_risk_guard.png")
 
             // The paper comparison: both books on paper money of their own, the account untouched.
@@ -677,7 +677,7 @@ class ScreensTest {
             compose.onAllNodesWithText("Stop comparing").onFirst().assertExists()
             compose.onRoot().captureRoboImage("screens/59_strategy_guard.png")
 
-            // Started from the screen: asked once, then it rebalances with market orders on paper.
+            // Started from the screen: asked once, then it rebalances on paper, with limit orders first.
             compose.onNode(hasScrollAction()).performScrollToKey("status")
             settle(1000)
             compose.onNodeWithTag("strategyStart").performClick()
@@ -727,7 +727,7 @@ class ScreensTest {
             compose.onAllNodesWithText("What the backtest showed").onFirst().performClick()
             settle(1500)
             compose.onAllNodesWithText("Not a promise", substring = true).onFirst().assertExists()
-            compose.onAllNodesWithText("this was the tenth idea tried", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("this was the thirteenth idea tried", substring = true).onFirst().assertExists()
             compose.onRoot().captureRoboImage("screens/54_strategy_backtest.png")
             compose.onAllNodesWithText("a year", substring = true).assertCountEquals(0)
 
@@ -825,7 +825,7 @@ class ScreensTest {
         // The setup does not move to a server that cannot run it.
         val cfg = VpsConfig.parse("candlewick://pair?host=127.0.0.1&port=9&token=${"A".repeat(42)}w&pin=${"b".repeat(42)}Q")!!
         for (version in listOf("0.20.0", "0.21.0", "0.22.1"))
-            assertTrue(runBlocking { VpsSetup.moveToServer(cfg, false, version) }.contains("Update it to 0.23.0"))
+            assertTrue(runBlocking { VpsSetup.moveToServer(cfg, false, version) }.contains("Update it to 0.24.0"))
         assertEquals("Comparing on paper", ServerSummary.parse(org.json.JSONObject("""{"env":0,"comparing":true}""")).line())
     }
 

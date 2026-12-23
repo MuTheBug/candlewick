@@ -121,8 +121,10 @@ is older, and Settings > Run on my VPS shows this command with a copy button. 0.
 strategy and removes the older ones (the Auto, Odds, Gainers and Echo traders and the Lab). They
 stop when the server is updated; the app's Strategy tab lists the positions they left open and
 closes them when you say so. 0.22.0 adds the strategy's short guard, its paper comparison and results by
-month, 0.23.0 its learned engine, which trades every 4 hours: a strategy that is running takes it up after the
-update. A server older than 0.23.0 cannot take your setup over from the app.
+month, 0.23.0 its learned engine, which trades every 4 hours. 0.24.0 adds a second learned engine, trades with limit
+orders and lets small accounts sell short. A strategy that is running takes all of that up after the update: after the
+first start it downloads for 3 to 5 minutes (about 50 MB on disk). A server older than 0.24.0 cannot take your setup
+over from the app.
 On older servers, newer charts and indicators offer the update command instead.
 
 `git pull` updates the branch your copy was cloned from. If the server's code came from

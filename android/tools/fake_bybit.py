@@ -106,6 +106,7 @@ def fmt(x, tick):
     return f"{x:.{d}f}"
 
 failing = {}  # symbol -> the candles that fail and with what, see /test/fail
+no_crowd = set()  # see /test/nocrowd
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def send(self, result, code=0, msg="OK"):
@@ -258,6 +259,18 @@ class H(BaseHTTPRequestHandler):
                 ts = t - k * 28800000; rate = 0.0002 * math.sin(ts / 28800000 / 9 + len(q.get("symbol", "")) + ord(q.get("symbol", "B")[0]))
                 lst.append({"symbol": q.get("symbol"), "fundingRate": f"{rate:.8f}", "fundingRateTimestamp": str(ts)})
             return self.send({"category": "linear", "list": lst})
+        if u.path in ("/v5/market/open-interest", "/v5/market/account-ratio"):  # by the hour, newest first
+            oi = u.path.endswith("open-interest"); sym = q.get("symbol", "B"); k = len(sym) + ord(sym[0])
+            now = int(time.time()) // 3600; a = max(now - 9600, -(-int(q.get("startTime", "0")) // 3600000)); b = min(now, int(q.get("endTime", str(now * 3600000))) // 3600000)
+            hours = range(b, a - 1, -1)[:min(200 if oi else 500, int(q.get("limit", "50")))]
+            if sym in no_crowd: return self.send({}, 10016, "Internal error")
+            if sym == "LINKUSDT": hours = [h for h in hours if not now - 2000 <= h <= now - 1200]  # a gap longer than a page
+            if oi: lst = [{"openInterest": f"{1e6 * k * math.exp(0.2 * math.sin(h / 40 + k) + 0.05 * math.sin(h / 3)):.4f}", "timestamp": str(h * 3600000)} for h in hours]
+            else: lst = [{"symbol": sym, "buyRatio": f"{r:.4f}", "sellRatio": f"{1 - r:.4f}", "timestamp": str(h * 3600000)} for h in hours for r in [0.6 + 0.1 * math.sin(h / 30 + k)]]
+            return self.send({"symbol": sym, "category": cat, "list": lst, "nextPageCursor": ""})
+        if u.path == "/test/nocrowd":  # not Bybit's: these coins have no answer about open interest and accounts (?symbols=XRPUSDT)
+            no_crowd.clear(); no_crowd.update(q.get("symbols", "").split(","))
+            return self.send({})
         if u.path == "/test/fail":  # not Bybit's: these candles fail, for tests (?symbols=XRPUSDT,SUIUSDT&interval=60&status=500)
             failing.clear(); failing.update({s: (q.get("interval", "60"), int(q.get("status", "500"))) for s in q.get("symbols", "").split(",")})
             return self.send({})

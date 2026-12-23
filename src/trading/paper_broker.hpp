@@ -2,8 +2,9 @@
 //
 // Model (USDT linear perpetuals, one-way mode, cross margin):
 //  * Market orders fill at the latest trade price and pay the taker fee.
-//  * Limit orders fill at their limit price once the market trades through
-//    it and pay the maker fee. Marketable limits fill immediately.
+//  * Limit orders fill at their limit price once the market trades there
+//    and pay the maker fee. Marketable limits fill immediately, or are
+//    turned away when they are post-only.
 //  * Stop-loss / take-profit close the whole position at the first price
 //    that reaches them.
 //  * If equity falls to the maintenance margin (0.5% of open notional) every
@@ -47,6 +48,7 @@ public:
 
     ActionResult placeOrder(const OrderRequest& req, const Instrument& ins) override;
     ActionResult cancelOrder(const std::string& symbol, const std::string& orderId) override;
+    ActionResult amendOrder(const std::string& symbol, const std::string& orderId, double price, const Instrument& ins) override;
     ActionResult closePosition(const std::string& symbol, const Instrument& ins) override;
     ActionResult setStops(const std::string& symbol, double stopLoss, double takeProfit,
                           const Instrument& ins) override;
@@ -62,7 +64,7 @@ private:
     };
 
     double fillLocked(const std::string& symbol, Side side, double qty, double price, double feeRate,
-                      const std::string& note);
+                      const std::string& note, const std::string& order = "");
     double equityLocked() const;
     double usedMarginLocked() const;
     double availableLocked() const;
