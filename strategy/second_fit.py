@@ -16,17 +16,21 @@ def trees(Z, X, l, h, first, last):
     ti, y = Z["ti"], label(Z, l, h); out = np.full(len(ti), np.nan, np.float32)
     for a, b in quarters(first, last): s, e = row(a), row(b) if b is not None else 10 ** 9; tr = np.where((ti < s - h - 2) & np.isfinite(y))[0]; te = np.where((ti >= s) & (ti < e))[0]; m = lgb.train(TREES, lgb.Dataset(np.asarray(X[tr]), y[tr], free_raw_data=True), 200); out[te] = m.predict(np.asarray(X[te]), num_threads=1)
     return daily(out, h)
-def knots(X, k=33): return np.nanquantile(X[:: max(1, len(X) // 60000)], np.linspace(.002, .998, k), 0).astype(np.float32)
+def knots(X, k=33): return np.nanquantile(X, np.linspace(.002, .998, k), 0).astype(np.float32)
 def bell(X, K):      # each input to a normal shape by its place among the knots of the training rows; missing = middle
     from scipy.special import ndtri
     g = ndtri(np.linspace(.002, .998, len(K))).astype(np.float32); o = np.empty(X.shape, np.float32)
     for j in range(X.shape[1]): kj, ix = np.unique(K[:, j], return_index=True); o[:, j] = np.interp(X[:, j], kj, g[ix]) if len(kj) > 1 else 0.
     return np.where(np.isfinite(X), o, 0.).astype(np.float32)
 def place(ti, X): r = pd.DataFrame(X).groupby(ti).rank(pct=True).values; return np.nan_to_num((r - .5) * 2).astype(np.float32)      # among the coins of the hour, -1..1; missing = middle
-def dense(ti, x, dtype=np.float32): u, c = np.unique(ti, return_counts=True); p = np.arange(len(ti)) - np.repeat(np.r_[0, np.cumsum(c)[:-1]], c); t = np.repeat(np.arange(len(u)), c); o = np.full((len(u), c.max()) + x.shape[1:], np.nan, dtype); o[t, p] = x; return t, p, o
+def seat(ti): u, c = np.unique(ti, return_counts=True); return np.repeat(np.arange(len(u)), c), np.arange(len(ti)) - np.repeat(np.r_[0, np.cumsum(c)[:-1]], c), (len(u), c.max())      # rows of an hour stand together: which hour, which place in it
+def dense(X, R, i, K, dtype):      # rows i -> [hour, place, inputs], zero where there is no coin; piece by piece, to stay small
+    def put(o, t, p, k): o[t[k], p[k]] = np.hstack([bell(np.asarray(X[i[k]]), K), R[i[k]]])
+    t, p, n = seat(TI[0][i]); o = np.zeros(n + (X.shape[1] + R.shape[1],), dtype); m = np.zeros(n, np.float32); m[t, p] = 1; [put(o, t, p, slice(k, k + 200000)) for k in range(0, len(i), 200000)]; return t, p, o, m
+TI = [None]
 def fit_net(X, Y, M, seed, h1, h2, lr, wd, drop, epochs, bs, most):
     import jax, jax.numpy as jnp
-    key = jax.random.PRNGKey(seed); k = jax.random.split(key, 3); he = lambda k, a, b, s=1.: jax.random.normal(k, (a, b)) * (2 / a) ** .5 * s; P = dict(a=he(k[0], X.shape[2], h1), ab=jnp.zeros(h1), b=he(k[1], 2 * h1, h2), bb=jnp.zeros(h2), c=he(k[2], h2, Y.shape[2], .1), cb=jnp.zeros(Y.shape[2])); W = (jnp.isfinite(Y) & (M[..., None] > 0)).astype(jnp.float32); Y = jnp.nan_to_num(Y); X = jnp.asarray(X); M = jnp.asarray(M); n = len(X); per = n // bs; steps = min(epochs * per, most)
+    key = jax.random.PRNGKey(seed); k = jax.random.split(key, 3); he = lambda k, a, b, s=1.: jax.random.normal(k, (a, b)) * (2 / a) ** .5 * s; P = dict(a=he(k[0], X.shape[2], h1), ab=jnp.zeros(h1), b=he(k[1], 2 * h1, h2), bb=jnp.zeros(h2), c=he(k[2], h2, Y.shape[2], .1), cb=jnp.zeros(Y.shape[2])); W = (jnp.isfinite(Y) & (M[..., None] > 0)).astype(jnp.float32); Y = jnp.nan_to_num(Y); n = len(X); X = jnp.asarray(X); M = jnp.asarray(M); per = n // bs; steps = min(epochs * per, most)
     def loss(P, i, k): e = net(P, X[i].astype(jnp.float32), M[i], k, drop) - Y[i]; return (e * e * W[i]).sum() / W[i].sum()
     def one(s, a): P, m1, m2, t = s; i, kk = a; g = jax.grad(loss)(P, i, kk); t = t + 1; m1 = jax.tree.map(lambda a, b: .9 * a + .1 * b, m1, g); m2 = jax.tree.map(lambda a, b: .999 * a + .001 * b * b, m2, g); c = lr * jnp.minimum(t / 200, 1.) * .5 * (1 + jnp.cos(jnp.pi * t / steps)); P = jax.tree.map(lambda p, a, b: p - c * (a / (1 - .9 ** t) / (jnp.sqrt(b / (1 - .999 ** t)) + 1e-8) + (wd * p if p.ndim == 2 else 0.)), P, m1, m2); return (P, m1, m2, t), 0.
     run = jax.jit(lambda s, ix, ks: jax.lax.scan(one, s, (ix, ks))[0]); z = jax.tree.map(jnp.zeros_like, P); s = (P, z, z, 0.); done = 0
@@ -37,9 +41,9 @@ def net(P, x, m, key=None, drop=0.):      # x [hour, coin, input], m [hour, coin
     f = lambda h, k: h if key is None else h * jax.random.bernoulli(k, 1 - drop, h.shape) / (1 - drop); k1, k2 = (None, None) if key is None else jax.random.split(key); h = f(jax.nn.silu(x @ P["a"] + P["ab"]), k1); c = (h * m[..., None]).sum(1, keepdims=True) / jnp.maximum(m.sum(1), 1.)[:, None, None]; h = jnp.concatenate([h, jnp.broadcast_to(c, h.shape)], -1); return f(jax.nn.silu(h @ P["b"] + P["bb"]), k2) @ P["c"] + P["cb"]
 def nets(Z, X, seed, first, last, say=True):
     import jax
-    t0 = time.time(); X = np.asarray(X); ti = Z["ti"]; Y = np.stack([label(Z, "y", h) for h in HS] + [label(Z, "e", h) for h in HS], 1).astype(np.float32); own = [j for j in range(X.shape[1]) if j not in MARKET]; R = place(ti, X[:, own]); out = np.full((len(ti), 2 * len(HS)), np.nan, np.float32); f = jax.jit(net)
+    t0 = time.time(); ti = TI[0] = Z["ti"]; Y = np.stack([label(Z, "y", h) for h in HS] + [label(Z, "e", h) for h in HS], 1).astype(np.float32); own = [j for j in range(X.shape[1]) if j not in MARKET]; R = np.hstack([place(ti, np.asarray(X[:, own[k:k + 10]])) for k in range(0, len(own), 10)]); out = np.full((len(ti), 2 * len(HS)), np.nan, np.float32); f = jax.jit(net)
     for a, b in quarters(first, last):
-        s, e = row(a), row(b) if b is not None else 10 ** 9; tr = np.where(ti < s - 50)[0]; te = np.where((ti >= s) & (ti < e))[0]; K = knots(X[tr]); mk = lambda i: np.hstack([bell(X[i], K), R[i]]); sd = np.nanstd(Y[tr], 0); _, _, x1 = dense(ti[tr], mk(tr), np.float16); _, _, y1 = dense(ti[tr], Y[tr] / sd); m1 = np.isfinite(x1[..., 0]).astype(np.float32); P = fit_net(np.nan_to_num(x1), y1, m1, seed, **NET); t2, p2, x2 = dense(ti[te], mk(te)); m2 = np.isfinite(x2[..., 0]).astype(np.float32); x2 = np.nan_to_num(x2)
+        s, e = row(a), row(b) if b is not None else 10 ** 9; tr = np.where(ti < s - 50)[0]; te = np.where((ti >= s) & (ti < e))[0]; K = knots(np.asarray(X[tr[:: max(1, len(tr) // 60000)]])); sd = np.nanstd(Y[tr], 0); t1, p1, x1, m1 = dense(X, R, tr, K, np.float16); y1 = np.full(m1.shape + (Y.shape[1],), np.nan, np.float32); y1[t1, p1] = Y[tr] / sd; P = fit_net(x1, y1, m1, seed, **NET); del x1, y1; t2, p2, x2, m2 = dense(X, R, te, K, np.float32)
         out[te] = np.concatenate([np.asarray(f(P, x2[q:q + 128], m2[q:q + 128])) for q in range(0, len(x2), 128)])[t2, p2] * sd; say and print("  net", seed, a.date(), round(time.time() - t0), "s", flush=True)
     return out
 MARKET = [3, 7, 12, 16, 46, 47, 48, 49, 50, 85, 86]      # inputs that are the same for all coins of an hour
