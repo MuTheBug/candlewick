@@ -140,6 +140,20 @@ Chosen on 2021-2023, **it passed its one test**, by small accounts too. Not in t
 
 About a third of the gain is the orders, two thirds the extra trading. Single trades show that small market orders slip about 1 bp on Binance, not the 5 assumed in every test above, so those tests were too strict on costs. How limit orders fill on Bybit itself is not known.
 
+### Both engines together, with limit orders
+A thirteenth search (`PROTOCOL13.md`) looked again, at the lower costs, at ideas earlier searches had dropped as too expensive. Deciding every hour adds next to nothing. The mean of both engines' forecasts, traded through one optimiser together with the daily book, adds a lot: 27.7% a month on 2021-2023 against 17.8%.
+**It passed its one test** (p 0.002; 0.025 was asked, because the second engine had been tried on these years before). Not in the app yet.
+
+| Average month / worst fall / worst month | 2024 | 2025-01..2026-11 | $200 account, 2025-26 |
+|---|---|---|---|
+| The app with limit orders | 15.1% / -16% / -7% | 12.8% / -22% / -18% | 12.1% / -24% / -19% |
+| **Both engines, limit orders** | **19.3% / -11% / -3%** | **15.1% / -20% / -8%** | 13.5% / -22% / -16% |
+
+It stays ahead with every order at market, at twice the cost, 4 or 12 hours late, and without its ten best coins or days. Reasons for doubt: the third test on the same years; 2026 is weaker, with one month (August) making most of it; it reads open interest and accounts long, which were tested on Binance's numbers and cannot be compared with Bybit's from here.
+
+**Accounts of about 100 dollars**: Bybit's smallest order is 5 dollars and a coin sold short may be 5% of the account, so under 102 dollars the app (0.23.0) holds no shorts at all and bets on rising prices. On 2021-2023 an account kept at 100 dollars fell by 61% that way, against 17% with the mended rule
+(one smallest order of a coin may be sold short up to 10% of the account; orders are rounded up from a quarter of the smallest). Not in the app yet.
+
 ### The short guard in the app
 With the learned engine on, the guard's numbers are 9.5% instead of 9.1% a month and a worst month of -9% instead of -18% (`rounds/x10.py`). What follows is the daily book alone.
 
