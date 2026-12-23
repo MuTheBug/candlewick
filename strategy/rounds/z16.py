@@ -4,7 +4,7 @@ import numpy as np, pandas as pd, limits as L, engine2 as E2, second_trade as ST
 from rounds.z1 import A, B, D
 RULES = [(0., 1, 15, 0.), (0., 1, 15, 2e-4)]; F = f"{D}/z16_costs.npz"
 def _one(a): lo, hi = a; G = _G; return [(b[k].astype(np.float32), s[k].astype(np.float32)) for k in [(G["t"] >= lo) & (G["t"] < hi)] for b, s in L.matrix(G, lo, hi, RULES, hours=(0, 1, 2, 3))]
-def part(G, a, b, rules, hours=(0, 1, 2, 3)):      # as limits.matrix, but only the rows from a to b: [(buying, selling), ...], one pair for each rule
+def part(G, a, b, rules, hours=(0, 1, 2, 3), first=2):      # as limits.matrix, but only the rows from a to b: [(buying, selling), ...], one pair for each rule; first: minutes from the decision to the order
     lo, hi = np.searchsorted(G["t"], pd.Timestamp(a)), np.searchsorted(G["t"], pd.Timestamp(b)); mk = (L.TAKER + G["slip"][lo:hi].astype(float)).astype(np.float32); O = [(mk.copy(), mk.copy()) for _ in rules]
     for m in [str(p) for p in pd.period_range(a, pd.Timestamp(b) - pd.Timedelta(days=1), freq="M")]:
         h0 = int((pd.Timestamp(m + "-01") - E2.T0).total_seconds() // 3600) - 1
@@ -15,11 +15,12 @@ def part(G, a, b, rules, hours=(0, 1, 2, 3)):      # as limits.matrix, but only 
             for h in hours:
                 t = h0 + 4 * np.arange(len(X)) + h; k = (t >= lo) & (t < min(hi, G["n"])) & any_; k[k] = np.isfinite(G["pf"][t[k], i]); t = t[k]
                 if not len(t): continue
-                x = X[k]; p0 = G["pf"][t, i]; tk = np.full(len(t), tick); sl = G["slip"][t, i]
+                x = X[k]; p2 = G["pf"][t, i]; p0 = p2 if first == 2 else np.where(np.isfinite(x[:, 60 * h + first - 1, 2]), x[:, 60 * h + first - 1, 2], p2).astype(float); ref = p0 / p2 - 1; tk = np.full(len(t), tick); sl = G["slip"][t, i]
                 for (off, every, last, th), (cb, cs) in zip(rules, O):
-                    for s_, c_ in ((1., cb), (-1., cs)): c, lim, _ = L.fill(x, p0, tk, np.full(len(t), s_), off, every, last, th, 60 * h + 2); c_[t - lo, i] = c + np.where(lim, L.MAKER, L.TAKER + sl)
+                    for s_, c_ in ((1., cb), (-1., cs)): c, lim, _ = L.fill(x, p0, tk, np.full(len(t), s_), off, every, last, th, 60 * h + first); c_[t - lo, i] = c + s_ * ref + np.where(lim, L.MAKER, L.TAKER + sl)
     return O
 def _some(a): return part(_G, *a, _R)
+def _late(a): return part(_G, *a[:2], RULES, first=a[2])
 def _go(a): return _one(a)
 def costs(G):      # what buying and selling costs at every hour
     global _G; _G = G
@@ -61,7 +62,7 @@ if __name__ == "__main__":
         kinds = [tuple(float(y) for y in x.split(",")) for x in sys.argv[3:]] or [(4, .7, 1), (2, 1., 1), (1, 1., 1), (1, 1.4, 1), (1, 2., 1), (1, .7, 3), (1, 1., 3), (1, 1.4, 3)]      # step, hurdle, hours averaged
         for s in dict.fromkeys(k[0] for k in kinds): Z1.go(G, P, [(f"every {s:g} h, hurdle {k:g}, mean of {m:g} hours", lambda s=s, k=k, m=m: trade(G, bk, calm(p, int(m)), U, *M, .7, step=int(s), kap=k)) for s_, k, m in kinds if s_ == s], step=int(s))
     if sys.argv[1] == "sets":      # z16.py sets SET SET ...: every hour, hurdle 1.4
-        bk = ST.book(G); U = Z1.universe(G, 400, 3e6); M = Z14.matrices(G, "2021-01-01", low=.05); Z1.go(G, P, [(f"every hour: {a[:60]}", lambda a=a: trade(G, bk, forecasts(G, a.split("+")), U, *M, .7, step=1, kap=1.4)) for a in sys.argv[2:]], step=1)
+        bk = ST.book(G); U = Z1.universe(G, 400, 3e6); M = hourly(G, 5.); Z1.go(G, P, [(f"every hour: {a[:60]}", lambda a=a: trade(G, bk, forecasts(G, a.split("+")), U, *M, .7, step=1, kap=1.4)) for a in sys.argv[2:]], step=1)
     if sys.argv[1] == "keep":      # z16.py keep SET NAME: the positions of one set, for the checks below
         bk = ST.book(G); U = Z1.universe(G, 400, 3e6); M = Z14.matrices(G, "2021-01-01", low=.05); W = trade(G, bk, forecasts(G, sys.argv[2].split("+")), U, *M, .7, step=1, kap=1.4); np.save(f"{D}/z16_{sys.argv[3]}.npy", W.astype(np.float32))
     if sys.argv[1] == "fills":      # z16.py fills NAME: other ways to place the orders, all with decisions every hour. off, minutes between moves, minutes until the rest goes at market, how far through
@@ -95,4 +96,16 @@ if __name__ == "__main__":
         global_ = globals(); global_["_one"] = one
         from multiprocessing import get_context
         with get_context("fork").Pool(3) as Q_: [print(x, flush=True) for x in Q_.imap(_go, sys.argv[3:])]
+    if sys.argv[1] == "late":      # z16.py late SET: the orders placed 5, 10, 20, 30 minutes after the hour instead of 2; the forecasts of an hour before
+        from multiprocessing import get_context
+        bk = ST.book(G); U = Z1.universe(G, 400, 3e6); M = hourly(G, 5.); p = forecasts(G, sys.argv[2].split("+")); W = np.nan_to_num(trade(G, bk, p, U, *M, .7, step=1, kap=1.4)); p1 = np.vstack([np.full((1, p.shape[1]), np.nan), p[:-1]]); W1 = np.nan_to_num(trade(G, bk, p1, U, *M, .7, step=1, kap=1.4)); globals()["_G"] = G; d = [str(x.date()) for x in pd.date_range(A, B, freq="3MS")]; J = list(zip(d, d[1:])); n = lambda tag, w, C: print(f"{tag:44s} " + " | ".join(f"{r} {Z1.f1(E2.day(G, L.run(G, w, cb, cs, .2, 1)[0], A, B))}" for r, (cb, cs) in zip(P, C)), flush=True)
+        n("orders 2 minutes after the hour", W, list(P.values())); n("forecasts an hour old", W1, list(P.values()))
+        for m in (5, 10, 20, 30):
+            with get_context("fork").Pool(2) as Q: O = Q.map(_late, [(*j, m) for j in J], chunksize=1)
+            C = []
+            for r in range(2):
+                cb = G["cost"].copy(); cs = G["cost"].copy()
+                for (lo, hi), o in zip(J, O): q = (G["t"] >= lo) & (G["t"] < hi); cb[q], cs[q] = o[r]
+                C.append((cb, cs))
+            n(f"orders {m} minutes after the hour", W, C)
     print(round(time.time() - t), "s")

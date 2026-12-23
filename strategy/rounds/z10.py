@@ -12,7 +12,13 @@ def inputs(groups, Z):
     for g in groups:
         g, *no = g.split("-"); X = np.load(FILES[g], mmap_mode="r"); n = names(g, Z); k = [i for i, x in enumerate(n) if not any(all(w in x for w in q.split("+")) for q in no)]; P.append(X if len(k) == len(n) else np.asarray(X[:, k])); N += [n[i] for i in k]
     return P, N
-def take(P, i): return np.hstack([np.asarray(p[i]) for p in P])
+def take(P, i):      # rows i of all tables side by side, piece by piece to stay small
+    if len(i) < 300000: return np.hstack([np.asarray(p[i]) for p in P])
+    o = np.empty((len(i), sum(p.shape[1] for p in P)), np.float32); a = 0
+    for p in P:
+        for k in range(0, len(i), 250000): o[k:k + 250000, a:a + p.shape[1]] = p[i[k:k + 250000]]
+        a += p.shape[1]
+    return o
 def worth(ti, p, y, k): k = k & np.isfinite(p) & np.isfinite(y); g = pd.Series(ti[k]); a, b = pd.Series(p[k]), pd.Series(y[k]); a = a.values - a.groupby(g.values).transform("mean").values; b = b.values - b.groupby(g.values).transform("mean").values; return (a * b).sum() / np.sqrt((a * a).sum() * (b * b).sum())
 def say(tag, Z, p, adv=None):
     ti = Z["ti"]; k = np.isfinite(p); slip = Z["cost"] - 5.5e-4; big = slip < 3e-4 * 10 ** .5; tiny = slip > 3e-4 * (1e8 / 3e6) ** .5 * 1.0001; Y = {h: SF.label(Z, "y", h) for h in (12, 24, 48)}
@@ -69,5 +75,5 @@ elif __name__ == "__main__" and sys.argv[1] == "apply_net":      # [PHASE=1|2|3]
 elif __name__ == "__main__" and sys.argv[1] == "say":      # z10.py say NAME[+NAME ...] ...: means of stored forecasts
     Z, X = SF.table(END); [say(a[:44], Z, np.mean([np.load(f"{D}/z10{A_}_{END}_{n}.npy") for n in a.split("+")], 0)) for a in sys.argv[2:]]
 elif __name__ == "__main__":
-    t0 = time.time(); nm, l, h, gr = sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5].split(","); kv = {a.split("=")[0]: (float(a.split("=")[1]) if "." in a else int(a.split("=")[1])) for a in sys.argv[6:]}; Z, X = SF.table(END); P, N = inputs(gr, Z); p, m = fit(Z, P, l, h, to=KEEP(f"{nm}_{l}{h}"), **kv); p = p * np.asarray(X[:, SF.SHARE]) if l == "e" else p; np.save(f"{D}/z10{A_}_{END}_{nm}_{l}{h}.npy", p.astype(np.float32)); say(f"{nm} {l}{h} ({len(N)} inputs) {' '.join(sys.argv[6:])}", Z, p)
+    t0 = time.time(); nm, l, h, gr = sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5].split(","); num = lambda x: x if x.count("-") == 2 else float(x) if "." in x else int(x); kv = {a.split("=")[0]: num(a.split("=")[1]) for a in sys.argv[6:]}; Z, X = SF.table(END); P, N = inputs(gr, Z); p, m = fit(Z, P, l, h, to=KEEP(f"{nm}_{l}{h}"), **kv); p = p * np.asarray(X[:, SF.SHARE]) if l == "e" else p; np.save(f"{D}/z10{A_}_{END}_{nm}_{l}{h}.npy", p.astype(np.float32)); say(f"{nm} {l}{h} ({len(N)} inputs) {' '.join(sys.argv[6:])}", Z, p)
     g = pd.Series(m.feature_importance("gain"), N); g = g / g.sum(); at = np.cumsum([0] + [len(inputs([x], Z)[1]) for x in gr]); print("   by group:", ", ".join(f"{x} {g.iloc[a:b].sum():.0%}" for x, a, b in zip(gr, at, at[1:])), "| looks at:", ", ".join(f"{i} {v:.1%}" for i, v in g.sort_values(ascending=False).head(30).items()), "|", round(time.time() - t0), "s", flush=True)
