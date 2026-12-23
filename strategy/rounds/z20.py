@@ -3,7 +3,7 @@ import os, sys, time; os.environ.setdefault("UNI", "all"); DRY = len(sys.argv) >
 import numpy as np, pandas as pd, limits as L, engine2 as E2, second_trade as ST, rounds.w21 as T, rounds.z14 as Z14, rounds.z15 as Z15, rounds.z16 as Z16
 from rounds.z1 import universe
 A, B, END = ("2021-07-01", "2024-01-01", "2024-01-01") if DRY else ("2024-01-01", "2026-12-01", "2026-12-22"); RULES = [(0., 1, 15, 0.), (0., 1, 15, 2e-4)]; H = L.HOME; TAG = "dry" if DRY else "test"
-NAMES = os.environ.get("NAMES", "q2_y8+q2_y12+q2_y24+q2_e24+qplacb_net0+qplacb_net1").split("+"); LEAST, TOP, LAM, SHARE, KAP, MG, STOP, LOOK, REST, EXTRA, DAYS = 3e6, 400, .7, .35, 1.4, 5., .3, 4, 24, .01, 5.
+NAMES = os.environ.get("NAMES", "qm_y8+qn_y8+qm_y12+qn_y12+qm_y24+qm_e24+qmplace_net0+qmplace_net1").split("+"); LEAST, TOP, LAM, SHARE, KAP, MG, STOP, LOOK, REST, EXTRA, DAYS = 3e6, 400, .7, .35, 1.4, 5., .3, 4, 24, .01, 5.
 def forecasts(G):
     o = np.full(G["U"].shape, np.nan)
     for h in range(4):

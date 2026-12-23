@@ -55,3 +55,17 @@ Average month on 2021-07..2023-12, limit orders a tick through (2 bps through); 
 - **All six models fitted anew every month**: 54.6% (51.6%), 12.40, -10% against 50.8% (47.9%), 11.91, -12% fitted every quarter. Taken.
 - **Weights in the mix** (`z23.py`, 14 ways; monthly models, decisions every hour, no stop): the four trees alone 54.6% (50.9%), 12.41, -8%; the two networks alone 40.0% (37.5%), 10.11; without the 8-hour trees 50.1% (47.8%), 11.91; the 12-hour trees counted twice 56.1% (52.8%), 12.73, -9%; **8 and 12 hours counted twice 57.9% (54.1%), 12.87, -9%**; 8 + 12 hours and the networks only 56.2% (52.3%), 12.50.
   The networks' shorter horizons instead of 12, 24 and 48 hours: 55.6% (52.0%), 12.54, trading more. A hurdle of 1 instead of 1.4: the same after costs.
+- **Second seeds, 4 hours, other sampling** (monthly, 14 ways): two seeds each for 8 and 12 hours instead of counting them twice: 57.7% (54.0%), 12.91, -7%. Trees for the next 4 hours alone 27.6% (17.3%), added to the mix 58.0% (53.6%), 12.85; sampling by the size of the error (GOSS) no better. Taken: two seeds.
+- **The whole candidate with its stop**: **55.8% (52.1%), 12.85 (12.29), -7%**, worst month +14% (+13%), 42% volatility; without the stop 57.7% (54.0%), 12.91, -7%. The stop stays: it is there for squeezes worse than those of 2021-2023.
+
+## The candidate, frozen on 23 December 2026, 19:45 UTC, before any forecast for 2024-2026 was made
+About 440 variants were looked at on 2021-07..2023-12, none on 2024-2026.
+1. **Coins**: the models learn from every USDT perpetual over $1M a day (Binance's turnover x 0.35, as Bybit's); traded are up to 400 over $3M a day.
+2. **Readings**: 211 of each coin (87 of `second.py`, 64 of `z7.py`, 60 of `z9.py` without the move of 8760 hours), known when the hour has closed.
+3. **Forecast**: the plain mean of eight models' daily rate: trees (31 leaves, a quarter of the readings a tree, 200 rounds) for the next 8 and 12 hours with seeds 2 and 3, for the next 24 hours and for 24 hours beyond the peers with seed 2; two networks on the readings' places among the coins (3 passes, seeds 0 and 1).
+   All fitted anew on the **first of every month** on everything known before it (rows every 4 hours from 2020 on), from January 2024 to December 2026; the limits of the trees' classes are set anew every January.
+4. **Decisions every hour**, orders two minutes later. One optimiser with the daily book (35% of the risk), correlations of hourly moves with a half-life of 5 days (40% of the way to one common movement, 0.7 of them counted), a trade must bring 1.4 times its cost, 40% volatility a year, at most 5 times the account, at most 25% in a coin and 5% short in a coin other than Bitcoin and Ether.
+5. **Orders** as in the app 0.24.0: limit orders a tick better, moved every minute, after 15 minutes the rest at market.
+6. **Stop** for coins sold short: 30% above the lowest price of the last four hourly decisions, paid 1% beyond the stop, then 24 hours out of that coin.
+
+The test: `UNI=all DATA=data/new z20.py test`, once. The daily results of the app 0.24.0 come from `y2.py` (the test of 23 December). Judged with the stop; the lines without it are shown beside it and decide nothing.
