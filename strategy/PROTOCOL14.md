@@ -69,3 +69,20 @@ About 440 variants were looked at on 2021-07..2023-12, none on 2024-2026.
 6. **Stop** for coins sold short: 30% above the lowest price of the last four hourly decisions, paid 1% beyond the stop, then 24 hours out of that coin.
 
 The test: `UNI=all DATA=data/new z20.py test`, once. The daily results of the app 0.24.0 come from `y2.py` (the test of 23 December). Judged with the stop; the lines without it are shown beside it and decide nothing.
+
+## The one test (23 December 2026, 21:40 UTC, run once): FAILED
+| | 2024: month, worst fall | at the app's worst fall | 2025-01..2026-11 | at the app's worst fall | luck |
+|---|---|---|---|---|---|
+| the app 0.24.0 | 19.3%, -11% | 19.3% | 15.1%, -20% | 15.1% | |
+| **the candidate** | 28.1%, -9% | 35.7% | 15.3%, **-28%** | **10.4%** | p 0.016 |
+| the app, 2 bps through | 18.3%, -11% | 18.3% | 14.7%, -20% | 14.7% | |
+| **the candidate, 2 bps through** | 26.4%, -9% | 31.7% | 14.5%, -29% | **9.4%** | p 0.024 |
+| *without the stop (decides nothing)* | 28.6%, -10% | 29.3% | 18.1%, -20% | 17.8% | p 0.005 |
+| *without the stop, 2 bps through* | 26.8%, -11% | 26.7% | 17.4%, -20% | 16.9% | p 0.009 |
+
+Rejected: in 2025-26 it makes no more than the app and falls deeper. The app stays as it is.
+
+What did it: the stop for coins sold short. In 2021-2023 it was hit once in four days, in 2024-2026 four times in five; the coins that jump by 30% come back, and the stop buys them at the top. On 2021-2023 it had cost 2 points a month and saved nothing (fall -7% with and without); it was kept as an insurance, against what the numbers said.
+Without it the same candidate would have met the rule. It was not the one that was frozen, so that is a hint and no result: taking it now would be choosing by the test.
+
+By month, the candidate (the app): 2024 +6 +38 +45 +37 +8 +17 +15 +25 +16 +22 +133 +12 (+5 +36 +37 +27 -3 +23 +10 +3 +14 +11 +64 +21); 2025 +14 +20 +23 +22 +60 +23 +16 +16 +14 +21 +24 +14 (+40 +6 +27 +12 +26 +23 +33 +18 +18 +23 +13 +18); 2026 +23 +11 +12 -10 +6 -20 +24 +32 +16 +5 +6 +17 (+13 +7 +9 -8 +20 -6 +14 +51 +3 +14 -8 +15; December to the 21st).
