@@ -32,11 +32,31 @@ TI = [None]
 def fit_net(X, Y, M, seed, h1, h2, lr, wd, drop, epochs, bs, most):
     import jax, jax.numpy as jnp
     key = jax.random.PRNGKey(seed); k = jax.random.split(key, 3); he = lambda k, a, b, s=1.: jax.random.normal(k, (a, b)) * (2 / a) ** .5 * s; P = dict(a=he(k[0], X.shape[2], h1), ab=jnp.zeros(h1), b=he(k[1], 2 * h1, h2), bb=jnp.zeros(h2), c=he(k[2], h2, Y.shape[2], .1), cb=jnp.zeros(Y.shape[2])); W = (jnp.isfinite(Y) & (M[..., None] > 0)).astype(jnp.float32); Y = jnp.nan_to_num(Y); n = len(X); X = jnp.asarray(X); M = jnp.asarray(M); per = n // bs; steps = min(epochs * per, most)
-    def loss(P, i, k): e = net(P, X[i].astype(jnp.float32), M[i], k, drop) - Y[i]; return (e * e * W[i]).sum() / W[i].sum()
-    def one(s, a): P, m1, m2, t = s; i, kk = a; g = jax.grad(loss)(P, i, kk); t = t + 1; m1 = jax.tree.map(lambda a, b: .9 * a + .1 * b, m1, g); m2 = jax.tree.map(lambda a, b: .999 * a + .001 * b * b, m2, g); c = lr * jnp.minimum(t / 200, 1.) * .5 * (1 + jnp.cos(jnp.pi * t / steps)); P = jax.tree.map(lambda p, a, b: p - c * (a / (1 - .9 ** t) / (jnp.sqrt(b / (1 - .999 ** t)) + 1e-8) + (wd * p if p.ndim == 2 else 0.)), P, m1, m2); return (P, m1, m2, t), 0.
-    run = jax.jit(lambda s, ix, ks: jax.lax.scan(one, s, (ix, ks))[0]); z = jax.tree.map(jnp.zeros_like, P); s = (P, z, z, 0.); done = 0
-    while done < steps: key, a, b = jax.random.split(key, 3); ix = jax.random.permutation(a, n)[: per * bs].reshape(-1, bs)[: steps - done]; s = run(s, ix, jax.random.split(b, len(ix))); done += len(ix)
+    def loss(P, i, k, D): X, Y, M, W = D; e = net(P, X[i].astype(jnp.float32), M[i], k, drop) - Y[i]; return (e * e * W[i]).sum() / W[i].sum()      # D is handed over, not built into the compiled program: half the memory
+    def one(D, s, a): P, m1, m2, t = s; i, kk = a; g = jax.grad(loss)(P, i, kk, D); t = t + 1; m1 = jax.tree.map(lambda a, b: .9 * a + .1 * b, m1, g); m2 = jax.tree.map(lambda a, b: .999 * a + .001 * b * b, m2, g); c = lr * jnp.minimum(t / 200, 1.) * .5 * (1 + jnp.cos(jnp.pi * t / steps)); P = jax.tree.map(lambda p, a, b: p - c * (a / (1 - .9 ** t) / (jnp.sqrt(b / (1 - .999 ** t)) + 1e-8) + (wd * p if p.ndim == 2 else 0.)), P, m1, m2); return (P, m1, m2, t), 0.
+    run = jax.jit(lambda D, s, ix, ks: jax.lax.scan(lambda s, a: one(D, s, a), s, (ix, ks))[0]); z = jax.tree.map(jnp.zeros_like, P); s = (P, z, z, 0.); done = 0
+    while done < steps: key, a, b = jax.random.split(key, 3); ix = jax.random.permutation(a, n)[: per * bs].reshape(-1, bs)[: steps - done]; s = run((X, Y, M, W), s, ix, jax.random.split(b, len(ix))); done += len(ix)
     return s[0]
+def fit_net_rows(x, t, p, shape, Y, seed, h1, h2, lr, wd, drop, epochs, bs, most):      # the same fit from rows (sorted by hour t, p: the coin's place in its hour) instead of one padded block, each batch put together when it is needed: a fifth of the memory
+    import jax, jax.numpy as jnp
+    n, N = shape; at = np.searchsorted(t, np.arange(n + 1)); key = jax.random.PRNGKey(seed); k = jax.random.split(key, 3); he = lambda k, a, b, s=1.: jax.random.normal(k, (a, b)) * (2 / a) ** .5 * s; P = dict(a=he(k[0], x.shape[1], h1), ab=jnp.zeros(h1), b=he(k[1], 2 * h1, h2), bb=jnp.zeros(h2), c=he(k[2], h2, Y.shape[1], .1), cb=jnp.zeros(Y.shape[1])); per = n // bs; steps = min(epochs * per, most)
+    def loss(P, k, X, Y, M, W): e = net(P, X, M, k, drop) - Y; return (e * e * W).sum() / W.sum()
+    @jax.jit
+    def one(s, kk, X, Y, M, W): P, m1, m2, t = s; g = jax.grad(loss)(P, kk, X, Y, M, W); t = t + 1; m1 = jax.tree.map(lambda a, b: .9 * a + .1 * b, m1, g); m2 = jax.tree.map(lambda a, b: .999 * a + .001 * b * b, m2, g); c = lr * jnp.minimum(t / 200, 1.) * .5 * (1 + jnp.cos(jnp.pi * t / steps)); P = jax.tree.map(lambda p, a, b: p - c * (a / (1 - .9 ** t) / (jnp.sqrt(b / (1 - .999 ** t)) + 1e-8) + (wd * p if p.ndim == 2 else 0.)), P, m1, m2); return P, m1, m2, t
+    def batch(i):
+        X = np.zeros((len(i), N, x.shape[1]), np.float32); M = np.zeros((len(i), N), np.float32); Z = np.full((len(i), N, Y.shape[1]), np.nan, np.float32)
+        for j, h in enumerate(i): r = slice(at[h], at[h + 1]); X[j, p[r]] = x[r]; M[j, p[r]] = 1; Z[j, p[r]] = Y[r]
+        return X, np.nan_to_num(Z), M, (np.isfinite(Z) & (M[..., None] > 0)).astype(np.float32)
+    z = jax.tree.map(jnp.zeros_like, P); s = (P, z, z, 0.); done = 0
+    while done < steps:
+        key, a, b = jax.random.split(key, 3); ix = np.asarray(jax.random.permutation(a, n)[: per * bs].reshape(-1, bs)[: steps - done]); ks = jax.random.split(b, len(ix))
+        for i, kk in zip(ix, ks): s = one(s, kk, *batch(i))
+        done += len(ix)
+    return s[0]
+def rows_of(X, R, i, K):      # rows i as fit_net_rows wants them
+    t, p, n = seat(TI[0][i]); o = np.empty((len(i), X.shape[1] + R.shape[1]), np.float16)
+    for k in range(0, len(i), 200000): q = slice(k, k + 200000); o[q] = np.hstack([bell(np.asarray(X[i[q]]), K), R[i[q]]])
+    return t, p, o, n
 def net(P, x, m, key=None, drop=0.):      # x [hour, coin, input], m [hour, coin]: every coin sees the mean of the field
     import jax, jax.numpy as jnp
     f = lambda h, k: h if key is None else h * jax.random.bernoulli(k, 1 - drop, h.shape) / (1 - drop); k1, k2 = (None, None) if key is None else jax.random.split(key); h = f(jax.nn.silu(x @ P["a"] + P["ab"]), k1); c = (h * m[..., None]).sum(1, keepdims=True) / jnp.maximum(m.sum(1), 1.)[:, None, None]; h = jnp.concatenate([h, jnp.broadcast_to(c, h.shape)], -1); return f(jax.nn.silu(h @ P["b"] + P["bb"]), k2) @ P["c"] + P["cb"]

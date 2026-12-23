@@ -58,7 +58,7 @@ Average month on 2021-07..2023-12, limit orders a tick through (2 bps through); 
 - **Second seeds, 4 hours, other sampling** (monthly, 14 ways): two seeds each for 8 and 12 hours instead of counting them twice: 57.7% (54.0%), 12.91, -7%. Trees for the next 4 hours alone 27.6% (17.3%), added to the mix 58.0% (53.6%), 12.85; sampling by the size of the error (GOSS) no better. Taken: two seeds.
 - **The whole candidate with its stop**: **55.8% (52.1%), 12.85 (12.29), -7%**, worst month +14% (+13%), 42% volatility; without the stop 57.7% (54.0%), 12.91, -7%. The stop stays: it is there for squeezes worse than those of 2021-2023.
 
-## The candidate, frozen on 23 December 2026, 19:45 UTC, before any forecast for 2024-2026 was made
+## The candidate, frozen on 23 December 2026, 19:42 UTC, before any forecast for 2024-2026 was made
 About 440 variants were looked at on 2021-07..2023-12, none on 2024-2026.
 1. **Coins**: the models learn from every USDT perpetual over $1M a day (Binance's turnover x 0.35, as Bybit's); traded are up to 400 over $3M a day.
 2. **Readings**: 211 of each coin (87 of `second.py`, 64 of `z7.py`, 60 of `z9.py` without the move of 8760 hours), known when the hour has closed.

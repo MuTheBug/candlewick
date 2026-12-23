@@ -45,12 +45,15 @@ def seen(Z, P, N, see, same=None):      # what the network gets: readings in the
     ti = Z["ti"]; X = Rows(P)
     if see == "raw": return X, np.zeros((len(ti), 0), np.float32), np.zeros(0, bool)
     same, R = places(Z, P, N, same); return (Rows([np.vstack([X[np.arange(a, min(a + 200000, len(ti)))][:, same] for a in range(0, len(ti), 200000)])]) if see == "place" else X), R, same
-def fit_nets(Z, P, N, seed, every=3, first="2021-07-01", last="2024-01-01", see="both", say_=True, to=None, **par):      # the small network of second_fit.py on any readings. see: both (each reading in its usual shape, and its place among the coins of the hour), raw, place (readings that are the same for all coins of an hour always in their usual shape)
+def fit_nets(Z, P, N, seed, every=3, first="2021-07-01", last="2024-01-01", see="both", say_=True, to=None, resume=0, **par):      # the small network of second_fit.py on any readings. see: both (each reading in its usual shape, and its place among the coins of the hour), raw, place (readings that are the same for all coins of an hour always in their usual shape)
     import jax, gc
     t0 = time.time(); ti = SF.TI[0] = Z["ti"]; opt = {**SF.NET, **par}; HS = SF.HS; Y = np.stack([SF.label(Z, "y", h) for h in HS] + [SF.label(Z, "e", h) for h in HS], 1).astype(np.float32); X, R, same = seen(Z, P, N, see)
     out = np.full((len(ti), Y.shape[1]), np.nan, np.float32); f = jax.jit(SF.net); d = [x for x in pd.date_range(first, last, freq=f"{every}MS") if x < pd.Timestamp(last)]
     for a, b in zip(d, d[1:] + [None]):
-        s, e = SF.row(a), SF.row(b) if b is not None else 10 ** 9; tr = np.where(ti < s - 50)[0]; te = np.where((ti >= s) & (ti < e))[0]; K = SF.knots(X[tr[:: max(1, len(tr) // 60000)]]); sd = np.nanstd(Y[tr], 0); t1, p1, x1, m1 = SF.dense(X, R, tr, K, np.float16); y1 = np.full(m1.shape + (Y.shape[1],), np.nan, np.float32); y1[t1, p1] = Y[tr] / sd; x1 = jax.numpy.asarray(x1); gc.collect(); Q = SF.fit_net(x1, y1, m1, seed, **opt); np.savez(f"{to}_{a.date()}.npz", knots=K, sd=sd, see=see, same=same, **{k: np.asarray(v) for k, v in Q.items()}) if to else None; del x1, y1; gc.collect(); t2, p2, x2, m2 = SF.dense(X, R, te, K, np.float32)
+        s, e = SF.row(a), SF.row(b) if b is not None else 10 ** 9; tr = np.where(ti < s - 50)[0]; te = np.where((ti >= s) & (ti < e))[0]
+        if resume and os.path.exists(f"{to}_{a.date()}.npz"): z = np.load(f"{to}_{a.date()}.npz"); K, sd = z["knots"], z["sd"]; Q = {k: z[k] for k in z.files if k not in ("knots", "sd", "see", "same")}
+        else: K = SF.knots(X[tr[:: max(1, len(tr) // 60000)]]); sd = np.nanstd(Y[tr], 0); t1, p1, x1, m1 = SF.rows_of(X, R, tr, K); y1 = Y[tr] / sd; Q = SF.fit_net_rows(x1, t1, p1, m1, y1, seed, **opt); np.savez(f"{to}_{a.date()}.npz", knots=K, sd=sd, see=see, same=same, **{k: np.asarray(v) for k, v in Q.items()}) if to else None; del x1, y1; gc.collect()
+        t2, p2, x2, m2 = SF.dense(X, R, te, K, np.float32)
         out[te] = np.concatenate([np.asarray(f(Q, x2[q:q + 128], m2[q:q + 128])) for q in range(0, len(x2), 128)])[t2, p2] * sd; say_ and print("  net", seed, a.date(), X.shape[1] + R.shape[1], "inputs", round(time.time() - t0), "s", flush=True)
     return out
 def mean(o, share): return np.mean([SF.daily(o[:, SF.HS.index(h)], h) for h in SF.OUT] + [SF.daily(o[:, 5 + SF.HS.index(h)], h) * share for h in SF.OUT], 0)

@@ -1,4 +1,4 @@
-# fourteenth search: THE ONE TEST, 2024-01..2026-11, December to the 21st beside it. Run once, after the candidate is frozen in PROTOCOL14.md. usage: UNI=all DATA=data/new z20.py test | small      UNI=all z20.py dry (2021-07..2023-12, to check the script itself)
+# fourteenth search: THE ONE TEST, 2024-01..2026-11, December to the 21st beside it. Run once, after the candidate is frozen in PROTOCOL14.md. usage: UNI=all DATA=data/new z20.py costs | test      UNI=all z20.py dry (2021-07..2023-12, to check the script itself)
 import os, sys, time; os.environ.setdefault("UNI", "all"); DRY = len(sys.argv) > 1 and sys.argv[1] == "dry"; os.environ.setdefault("DATA", "data" if DRY else "data/new")
 import numpy as np, pandas as pd, limits as L, engine2 as E2, second_trade as ST, rounds.w21 as T, rounds.z14 as Z14, rounds.z15 as Z15, rounds.z16 as Z16
 from rounds.z1 import universe
@@ -51,5 +51,6 @@ def months(R, names, years):
     for n in names: M = ((1 + R[n]).groupby(R[n].index.strftime("%Y-%m")).prod() - 1) * 100; print(n, *[f"\n   {y}: " + " ".join(f"{v:+.0f}" for v in M[M.index.str[:4] == str(y)]) for y in years])
 if __name__ == "__main__":
     if DRY: R = made(); [print(f"{n:34s}", __import__("rounds.z1", fromlist=["f1"]).f1(x)) for n, x in R.items()]
+    elif sys.argv[1] == "costs": t = time.time(); C = costs(ST.grid(END), A, B); print("costs of every hour kept:", C[0][0].shape, round(time.time() - t), "s")
     elif sys.argv[1] == "test":
         f = f"{H}/z20_test.pkl"; assert not os.path.exists(f), "the test has been run"; o = pd.read_pickle(f"{H}/y2_test.pkl"); R = {"the app 0.24.0": o["THE CANDIDATE"], "the app 0.24.0, 2 bps through": o["THE CANDIDATE, 2 bps through"], **made()}; pd.to_pickle(R, f); line(R, (("2024", "2024-01-01", "2024-12-31"), ("2025-01..2026-11", "2025-01-01", "2026-11-30")), "2026-11-30"); months(R, ("the app 0.24.0", "THE CANDIDATE", "THE CANDIDATE, 2 bps through"), (2024, 2025, 2026)); print("(December to the 21st)")
