@@ -61,7 +61,7 @@ Sharpe, average month, worst fall, and the average month if sized to the app's o
 - **Refused, on two counts**: at the same worst fall it makes less in 2025-26 (9.6% against 10.1%), and over both periods the gain (+0.40 Sharpe) is within luck. The app stays as it is.
 - All 35 months: 12.0% against 10.5% a month, 29 against 26 months won, worst month -14% (April 2026) against -16% (November 2026). December 2026 to the 21st: +20% against +11%.
 - Looking back, which proves nothing: the forecasts rank the coins better than the first engine's in 2024 (0.073 against 0.041) and 2026 (0.040 against 0.012) and as well in 2025 (0.084 against 0.086). The networks alone made 14.9% and 11.1% (p 0.11), the trees alone
-  8.7% and 7.9%. Three quarters of the extra Sharpe seen on 2021-2023 (+2.2) is gone, as it goes with 200 variants chosen on 30 months.
+  8.7% and 7.9%. Four fifths of the extra Sharpe seen on 2021-2023 (+2.2) are gone, as it goes with 200 variants chosen on 30 months.
 - The inputs were 99% complete in every quarter and the first engine's forecasts came out identical where they could be compared, so it is no fault in the data.
 - Not checked: open interest and accounts long were read from Binance's public files, since Bybit's interface refuses this machine; Bybit's own numbers may behave differently.
 
