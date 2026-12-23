@@ -3,7 +3,7 @@
 Two labels per horizon: the move without the market ("y") and the move beyond the peers ("e"), both from the price two minutes after the decision, in units of the coin's usual size.
 usage: second.py inputs END | second.py field END SHARD NSHARDS | second.py join END NSHARDS      (UNI=wide; with DATA=data/new for December 2026)"""
 import os, sys, time
-os.environ["UNI"] = "wide"
+ALL = os.environ.get("UNI") == "all"; os.environ["UNI"] = "all" if ALL else "wide"; PH = int(os.environ.get("PHASE", 0)); NAME = ("s2a" if ALL else "s2") + (f"h{PH}" if PH else "")      # UNI=all: every coin over $1M a day -> data/s2a_...; PHASE=1, 2, 3: the rows one, two, three hours after the 4-hour marks, from July 2021 on (with the test years: from 2024 on), only to forecast
 import numpy as np, pandas as pd, numba as nb, tails as TL, relearn as RL, engine2 as E2
 D = TL.D; HS = (4, 8, 12, 24, 48); KS = (1, 4, 12, 24, 72, 168, 720); LEAD = (1, 4, 24); HL, SHRINK, FLOOR = 180., .4, .08; WARM, OLD = 199 * 6, 6      # correlations: 4-hour moves of up to 199 days, the last day left out, so that a move is not judged by itself
 FIELD = [f"beyond peers {k}h" for k in KS] + [f"peers say {k}h" for k in LEAD] + ["share beyond peers"]
@@ -49,9 +49,9 @@ def field(G, rows, Y=None, warm=WARM):      # rows: decisions (ascending). For e
         P = inverse(shape(S, W, act, SHRINK)); s = 1 / np.sqrt(np.diag(P)); x = np.stack([X[k][t, act] for k in KS]); g = x @ P * s; o.append(np.vstack([g, [x[KS.index(k)] - g[KS.index(k)] * s for k in LEAD], s[None]]).T.astype(np.float32)); ti.append(np.full(len(act), t)); ci.append(ever[act])
         if Y is not None: y = np.stack([Y[h][t, ever[act]] for h in HS]); e.append(np.where(np.isfinite(y), np.nan_to_num(np.clip(y, -8, 8)) @ P * s, np.nan).T.astype(np.float32))
     return np.vstack(o), np.concatenate(ti), np.concatenate(ci), (np.vstack(e) if Y is not None else None)
-def decisions(G): return np.arange(G["n"])[3::4]
+def decisions(G): r = np.arange(G["n"])[3 + PH::4]; return r[r >= (13127 if G["n"] < 36000 else 35063)] if PH else r
 if __name__ == "__main__":
-    t0 = time.time(); what, end = sys.argv[1:3]; HOME = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data"); f = lambda x: f"{HOME}/s2_{end}_{x}"; G = TL.base(E2.load(end)); rows = decisions(G)
+    t0 = time.time(); what, end = sys.argv[1:3]; HOME = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data"); f = lambda x: f"{HOME}/{NAME}_{end}_{x}"; G = TL.base(E2.load(end)); rows = decisions(G)
     if what == "inputs":
         from rounds.w4 import crowd
         X, names, hi, ci, be = RL.inputs(G, RL.premium(G), rows); C = crowd(G, hi, ci); np.save(f("X1.npy"), X); np.save(f("X3.npy"), np.stack([np.where(np.isfinite(x), x, np.nan).astype(np.float32) for x in C.values()], 1)); pf = fills(G); Y = {}

@@ -1,5 +1,6 @@
 """The minutes after each decision: for every coin-month the app may trade, high, low and close of the 240 minutes from each 4-hour mark -> data/lim/<SYM>_<YYYY-MM>.npz: x [decisions, 240, 3] float32 (NaN without trades), tick (the finest step of the month's prices)
 usage: fetch_after.py SHARD NSHARDS FROM TO      (months, TO not included; can be resumed)
+       UNI=wide fetch_after.py SHARD NSHARDS FROM TO      (the 200 most traded over $3M a day; all: 400 over $1M)
        fetch_after.py days FROM TO               (a month without a monthly file yet, from its daily files; with DATA=data/new)"""
 import io, os, sys, time, zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -7,7 +8,7 @@ import numpy as np, pandas as pd, tails as TL
 from fetch import S, B
 D = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 def wanted(a, b):      # in the top 100 on a day of the month, the one before or the one after it, or in the daily book
-    G = TL.load(str(pd.Timestamp(b).date())); d = pd.DatetimeIndex(G["t"][23::24]) - pd.Timedelta(days=1); U = pd.DataFrame(G["U"][23::24], index=d, columns=G["syms"]); M = U.groupby(d.strftime("%Y-%m")).any(); M = M | M.shift(1, fill_value=False) | M.shift(-1, fill_value=False)
+    G = TL.load(str(pd.Timestamp(b).date()), *TL.UNIS[os.environ.get("UNI", "")]); d = pd.DatetimeIndex(G["t"][23::24]) - pd.Timedelta(days=1); U = pd.DataFrame(G["U"][23::24], index=d, columns=G["syms"]); M = U.groupby(d.strftime("%Y-%m")).any(); M = M | M.shift(1, fill_value=False) | M.shift(-1, fill_value=False)
     z = np.load(f"{TL.D}/u8_w.npz", allow_pickle=True); q = pd.DataFrame(z["W"] != 0, index=pd.DatetimeIndex(z["dates"]) + pd.Timedelta(days=1), columns=z["syms"]); q = q.groupby(q.index.strftime("%Y-%m")).any(); q = q | q.shift(1, fill_value=False); W = M.reindex(columns=z["syms"], fill_value=False) | q.reindex(M.index, fill_value=False); W = W[(W.index >= a) & (W.index < b)]; return [(s, m) for m in W.index for s in W.columns[W.loc[m]]]
 def tick(p):      # the finest step that all prices are multiples of
     p = p[np.isfinite(p) & (p > 0)]

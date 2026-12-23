@@ -3,11 +3,12 @@ grid(end) -> prices, returns from fill to fill, funding, volatility, costs, univ
 import os, numpy as np, pandas as pd, numba as nb, tails as TL, old as O, fetch_minutes as FM
 D, T0, FEE = TL.D, TL.T0, 5.5e-4; np.seterr(all="ignore")
 UNI = os.environ.get("UNI", ""); TAG = f"_{UNI}" if UNI else ""      # which coins: the app's 100 most traded over $10M a day, or "wide": 200 over $3M
-def load(end): return TL.load(end, *{"": (100, 14, 1e7), "wide": (200, 14, 3e6)}[UNI])
+def load(end): return TL.load(end, *TL.UNIS[UNI])
+KEEP = "_all" if UNI == "all" else ""      # the minute numbers of the widest set are kept apart
 def minutes(G, fields, back=0):      # [hour, coin] arrays of fields of the minute files; NaN where there is none. Kept in data/g2_<field>_<hours>.npy
     n = G["n"]; o = {}; miss = []
     for f in fields:
-        p = f"{D}/g2_{f}_{n}.npy"
+        p = f"{D}/g2_{f}_{n}{KEEP}.npy"
         if os.path.exists(p) and np.load(p, mmap_mode="r").shape == (n, len(G["syms"])): o[f] = np.load(p, mmap_mode="r")
         else: miss.append(f)
     if miss:
@@ -17,7 +18,7 @@ def minutes(G, fields, back=0):      # [hour, coin] arrays of fields of the minu
             if s not in at or h0 >= n or f.endswith(".tmp.npy"): continue
             x = np.load(f"{D}/m5/{f}", mmap_mode="r"); k = min(len(x), n - h0); y = np.asarray(x[:k][:, ix])
             for j, g in enumerate(miss): A[g][h0:h0 + k, at[s]] = y[:, j]
-        for g in miss: np.save(f"{D}/g2_{g}_{n}.npy", A[g]); o[g] = A[g]
+        for g in miss: np.save(f"{D}/g2_{g}_{n}{KEEP}.npy", A[g]); o[g] = A[g]
     return o
 def grid(end, coins=None):
     G = load(end); n = G["n"]; U = G["U"]; k = U.any(0); k[[list(G["syms"]).index(s) for s in ("BTCUSDT", "ETHUSDT")]] = True; full = G["syms"]; m2 = np.array(minutes(G, ["m2"])["m2"])

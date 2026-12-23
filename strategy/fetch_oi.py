@@ -4,10 +4,10 @@ import io, os, sys, time, zipfile
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np, pandas as pd, tails as TL
 from fetch import S, B, D
-WIDE = os.environ.get("UNI") == "wide"      # the wider universe: only what is not there yet, in files of its own
+UNI = os.environ.get("UNI", ""); WIDE = UNI != ""      # a wider universe (wide, all): only what is not there yet, in files of its own (w..., a...)
 COL = ["sum_open_interest", "count_long_short_ratio", "sum_taker_long_short_vol_ratio"]
 def wanted(year):
-    G = TL.load(f"{year + 1}-01-01", *((200, 14, 3e6) if WIDE else ())); d = pd.DatetimeIndex(G["t"][23::24]) - pd.Timedelta(days=1); U = G["U"][23::24]; V = U.copy()
+    G = TL.load(f"{year + 1}-01-01", *TL.UNIS[UNI]); d = pd.DatetimeIndex(G["t"][23::24]) - pd.Timedelta(days=1); U = G["U"][23::24]; V = U.copy()
     for k in range(1, 9): V[:-k] |= U[k:]      # the week before a coin comes in: its inputs look back that far
     V[1:] |= U[:-1]; T, C = np.nonzero(V & (d.year == year)[:, None]); return [(str(d[t].date()), G["syms"][c]) for t, c in zip(T, C)]
 def one(x):
@@ -24,8 +24,8 @@ def one(x):
         except Exception: time.sleep(.5 + n)
     return "err"
 if __name__ == "__main__":
-    i, n, y = map(int, sys.argv[1:4]); O = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data/oi"); os.makedirs(O, exist_ok=True); L = wanted(y); t = time.time(); pre = "w" if WIDE else ""
-    if WIDE: have = set(); [have.update(zip(z["day"].tolist(), z["sym"].tolist())) for f in os.listdir(O) if f.endswith(f"_{y}.npz") and not f.startswith("w") for z in [np.load(f"{O}/{f}", allow_pickle=True)]]; L = [x for x in L if x not in have]
+    i, n, y = map(int, sys.argv[1:4]); O = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data/oi"); os.makedirs(O, exist_ok=True); L = wanted(y); t = time.time(); pre = UNI[:1]
+    if WIDE: have = set(); [have.update(zip(z["day"].tolist(), z["sym"].tolist())) for f in os.listdir(O) if f.endswith(f"_{y}.npz") and not f.startswith(pre) for z in [np.load(f"{O}/{f}", allow_pickle=True)]]; L = [x for x in L if x not in have]
     L = L[i::n]
     with ThreadPoolExecutor(40) as ex: R = list(ex.map(one, L))
     ok = [j for j, r in enumerate(R) if isinstance(r, np.ndarray)]; np.savez_compressed(f"{O}/{pre}{i}_{y}.npz", day=np.array([L[j][0] for j in ok]), sym=np.array([L[j][1] for j in ok]), v=np.array([R[j] for j in ok])); print(y, i, len(L), "wanted", len(ok), "read", sum(isinstance(r, str) for r in R), "errors", round(time.time() - t), "s", flush=True)

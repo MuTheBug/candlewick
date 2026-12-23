@@ -2,6 +2,7 @@
 load(end) -> dict of [hour, coin] arrays; END physically drops every later hour."""
 import numpy as np, pandas as pd, engine as E, bybit_search as B
 D, LIQ = E.D, B.LIQ; T0 = pd.Timestamp("2020-01-01")
+UNIS = {"": (100, 14, 1e7), "wide": (200, 14, 3e6), "all": (400, 14, 1e6)}      # which coins (environment UNI): how many of the most traded, how many days old at least, turnover a day at least
 def load(end="2024-01-01", top=100, min_age=14, min_adv=1e7):
     n = int((pd.Timestamp(end) - T0).total_seconds() // 3600); sy = np.load(f"{D}/panel.npz", allow_pickle=True)["syms"]; c = np.load(f"{D}/h_c.npy", mmap_mode="r")[:n]; n = len(c); keep = np.array([s not in E.NOT_CRYPTO for s in sy]) & np.isfinite(c[::24]).any(0); R = lambda f: np.array(np.load(f"{D}/h_{f}.npy", mmap_mode="r")[:n][:, keep])
     raw = np.array(c[:, keep]); G = dict(syms=sy[keep], n=n, t=T0 + pd.to_timedelta(np.arange(n) + 1, "h"), c=pd.DataFrame(raw).ffill(limit=6).values.astype(np.float32), live=np.isfinite(raw), h=R("h"), l=R("l"), qv=np.nan_to_num(R("qv")), fund=np.nan_to_num(R("fund")))
