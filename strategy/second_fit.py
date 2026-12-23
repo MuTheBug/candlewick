@@ -7,7 +7,8 @@ D = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data"); T0 = pd.Ti
 TREES = dict(objective="regression", learning_rate=.05, num_leaves=15, min_data_in_leaf=5000, feature_fraction=.5, bagging_fraction=.5, bagging_freq=1, lambda_l2=10., max_bin=63, verbose=-1, seed=1, num_threads=1)
 NET = dict(h1=96, h2=48, lr=.002, wd=.01, drop=.2, epochs=6, bs=24, most=2000)
 row = lambda d: int((pd.Timestamp(d) - T0).total_seconds() // 3600) - 1
-def table(end): z = np.load(f"{D}/s2_{end}_rows.npz", allow_pickle=True); return {k: z[k] for k in z.files}, np.load(f"{D}/s2_{end}_X.npy", mmap_mode="r")
+PLAIN = "p" if os.environ.get("PLAIN") else ""      # PLAIN=1: without open interest and accounts, candles and funding only -> data/s2_<END>p_<name>.npy
+def table(end): z = np.load(f"{D}/s2_{end}_rows.npz", allow_pickle=True); X = np.load(f"{D}/s2_{end}_X.npy", mmap_mode="r"); return {k: z[k] for k in z.files}, X[:, :SHARE + 1] if PLAIN else X
 def label(Z, l, h): return np.clip(Z[f"y{h}"] / (Z["vol"] * h ** .5) if l == "y" else Z[f"e{h}"], -4, 4)
 def quarters(first, last): d = list(pd.date_range(first, last, freq="3MS")); d = [x for x in d if x < pd.Timestamp(last)]; return [(a, b) for a, b in zip(d, d[1:] + [None])]
 def daily(p, h): return p * (24 / h) ** .5      # over h hours -> a day's rate
@@ -49,5 +50,5 @@ def nets(Z, X, seed, first, last, say=True):
 MARKET = [3, 7, 12, 16, 46, 47, 48, 49, 50, 85, 86]      # inputs that are the same for all coins of an hour
 if __name__ == "__main__":
     t = time.time(); what = sys.argv[1]
-    if what == "trees": l, h, end, first, last = sys.argv[2], int(sys.argv[3]), *sys.argv[4:7]; Z, X = table(end); p = trees(Z, X, l, h, first, last); p = p * np.asarray(X[:, SHARE]) if l == "e" else p; np.save(f"{D}/s2_{end}_{l}{h}.npy", p.astype(np.float32)); print("trees", l, h, round(time.time() - t), "s", flush=True)
-    if what == "net": seed, end, first, last = int(sys.argv[2]), *sys.argv[3:6]; Z, X = table(end); o = nets(Z, X, seed, first, last); s = np.asarray(X[:, SHARE]); p = np.mean([daily(o[:, HS.index(h)], h) for h in OUT] + [daily(o[:, 5 + HS.index(h)], h) * s for h in OUT], 0); np.save(f"{D}/s2_{end}_net{seed}.npy", p.astype(np.float32)); print("net", seed, round(time.time() - t), "s", flush=True)
+    if what == "trees": l, h, end, first, last = sys.argv[2], int(sys.argv[3]), *sys.argv[4:7]; Z, X = table(end); p = trees(Z, X, l, h, first, last); p = p * np.asarray(X[:, SHARE]) if l == "e" else p; np.save(f"{D}/s2_{end}{PLAIN}_{l}{h}.npy", p.astype(np.float32)); print("trees", l, h, round(time.time() - t), "s", flush=True)
+    if what == "net": seed, end, first, last = int(sys.argv[2]), *sys.argv[3:6]; Z, X = table(end); o = nets(Z, X, seed, first, last); s = np.asarray(X[:, SHARE]); p = np.mean([daily(o[:, HS.index(h)], h) for h in OUT] + [daily(o[:, 5 + HS.index(h)], h) * s for h in OUT], 0); np.save(f"{D}/s2_{end}{PLAIN}_net{seed}.npy", p.astype(np.float32)); print("net", seed, round(time.time() - t), "s", flush=True)

@@ -38,18 +38,20 @@ def fill(X, p0, tick, side, off, every, last, through, first=2):      # side: +1
     return cost, lim, mins
 def paid(G, tr, w, off=0., every=1, last=30, through=0., slip=1.):      # all costs of each trade: price against the reference, fees, slippage where it went at market
     c, lim, mins = fill(w["X"], w["p0"], w["tick"], np.sign(tr["q"]), off, every, last, through); return c + np.where(lim, MAKER, TAKER + slip * G["slip"][tr["t"], tr["i"]]), lim, mins, c
-def matrix(G, a, b, rules, slip=1., rows=4):      # cost of buying and of selling each coin at each decision, for each rule (off, every, last, through): [n, coins] arrays; where there are no minutes, the market's cost
+def matrix(G, a, b, rules, slip=1., hours=(0,), first=2):      # cost of buying and of selling each coin at each decision, for each rule (off, every, last, through): [n, coins] arrays; where there are no minutes, the market's cost. hours: which of the four hours of a window are decided on; first: minutes from the decision to the order
     at = {s: i for i, s in enumerate(G["syms"])}; mk = TAKER + slip * G["slip"].astype(float); O = [(mk.copy(), mk.copy()) for _ in rules]; lo, hi = np.searchsorted(G["t"], pd.Timestamp(a)), np.searchsorted(G["t"], pd.Timestamp(b)); T0 = E2.T0
     for m in [str(p) for p in pd.period_range(a, pd.Timestamp(b) - pd.Timedelta(days=1), freq="M")]:
         h0 = int((pd.Timestamp(m + "-01") - T0).total_seconds() // 3600) - 1      # the row decided at 00:00 of the first day
         for s, i in at.items():
             f = f"{HOME}/lim/{s}_{m}.npz"
             if not os.path.exists(f): continue
-            z = np.load(f); X = z["x"]; t = h0 + 4 * np.arange(len(X)); k = (t >= lo) & (t < min(hi, G["n"])) & np.isfinite(X[:, :, 2]).any(1); t = t[k]
-            if not len(t): continue
-            k2 = np.isfinite(G["pf"][t, i]); t = t[k2]; x = X[k][k2]; p0 = G["pf"][t, i]; tk = np.full(len(t), float(z["tick"])); sl = slip * G["slip"][t, i]
-            for (off, every, last, th), (cb, cs) in zip(rules, O):
-                for s_, c_ in ((1., cb), (-1., cs)): c, lim, _ = fill(x, p0, tk, np.full(len(t), s_), off, every, last, th); c_[t, i] = c + np.where(lim, MAKER, TAKER + sl)
+            z = np.load(f); X = z["x"]; tick = float(z["tick"]); any_ = np.isfinite(X[:, :, 2]).any(1)
+            for h in hours:
+                t = h0 + 4 * np.arange(len(X)) + h; k = (t >= lo) & (t < min(hi, G["n"])) & any_; t = t[k]
+                if not len(t): continue
+                k2 = np.isfinite(G["pf"][t, i]); t = t[k2]; x = X[k][k2]; p0 = G["pf"][t, i] if first == 2 else np.where(np.isfinite(x[:, 60 * h + first - 1, 2]), x[:, 60 * h + first - 1, 2], G["pf"][t, i]).astype(float); ref = p0 / G["pf"][t, i] - 1; tk = np.full(len(t), tick); sl = slip * G["slip"][t, i]
+                for (off, every, last, th), (cb, cs) in zip(rules, O):
+                    for s_, c_ in ((1., cb), (-1., cs)): c, lim, _ = fill(x, p0, tk, np.full(len(t), s_), off, every, last, th, 60 * h + first); c_[t, i] = c + s_ * ref + np.where(lim, MAKER, TAKER + sl)
     return O
 def small(G, W, cb, cs, money, a, b, band=.2, least=5.):      # an account that stays at `money`: Bybit's smallest order (5 USDT; BTC .001, ETH .01), what is too small rounded as the app does it (small_orders.py, "pool"); returns daily profit and the coins held
     import small_orders as SO
