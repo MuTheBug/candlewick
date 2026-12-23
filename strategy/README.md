@@ -120,6 +120,15 @@ from 51 readings of hourly candles, funding and the premium. A position moves on
 
 Worst month -18%, 18 of 23 months won. Every month was forecast by models fitted on the months before it. Reasons for doubt: it is about the tenth idea tried on years that overlap, at 2x costs it is hardly better in 2024, and 2026 made less than half of 2025.
 
+An eleventh search (`PROTOCOL11.md`) built a second engine on 2021-2023: more coins to learn from, what a coin does beyond its peers, open interest, small networks beside the trees, one optimiser for engine and daily book. **It did not pass its one test.** Both with fills two minutes after the decision:
+
+| Average month / worst fall | 2024 | 2025-01..2026-11 | 2025-26 at 2x costs |
+|---|---|---|---|
+| **In the app** | 11.3% / -16% | 10.1% / -21% | 8.1% / -24% |
+| Second engine | 14.3% / -12% | 10.9% / -24% | 8.8% / -25% |
+
+It made more in both, but in 2025-26 with a deeper fall, and the gain may be luck (p 0.19, 0.05 was asked). Not in the app.
+
 ### The short guard in the app
 With the learned engine on, the guard's numbers are 9.5% instead of 9.1% a month and a worst month of -9% instead of -18% (`rounds/x10.py`). What follows is the daily book alone.
 
