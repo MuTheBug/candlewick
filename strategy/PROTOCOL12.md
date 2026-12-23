@@ -28,3 +28,22 @@ Numbers on 2021-07..2023-12. The app made 94,497 trades there, 1.07 times the ac
 - **Accept** if it makes more a month at the same worst fall in 2024 and in 2025-26, with a tick through and with 2 bps through, and if luck has p <= 0.05 in both.
 - About 45 variants in all.
 
+## The test (`rounds/x14.py`, run once on 23 December 2026): passed
+Sharpe, average month, worst month, worst fall; then the average month if sized to the app's own worst fall. The app as it is pays 7.9 bps a trade here (half the slippage assumed before).
+
+| | 2024 | 2025-01..2026-11 | luck p |
+|---|---|---|---|
+| The app as it is, market orders | 3.59, 12.0%, -9%, -15% | 3.05, 10.5%, -15%, -21% | |
+| **Limit orders, trading more** | 4.41, **15.1%**, -7%, -16%; 14.5% | 3.62, **12.8%**, -18%, -22%; 12.3% | 0.0004 |
+| **with the price 2 bps through** | 4.16, 14.2%, -8%, -17%; 12.6% | 3.52, 12.4%, -18%, -22%; 11.8% | 0.002 |
+| 5 bps through (the first rule, given up before the test) | 3.66, 12.2%, -10%, -19%; 9.4% | 3.28, 11.5%, -18%, -24%; 10.2% | 0.13 |
+| Only the orders changed | 3.85, 13.1% | 3.20, 11.1% | |
+| Only trading more, at market | 3.88, 13.1% | 3.32, 11.6% | 0.04 |
+
+- **Under the rule as first written (5 bps through) it would not have passed.** That rule was replaced before any result here because single trades contradict it, and they do so again in 2024-2026 (`spread_sample.py x14 1000`, 2,134 of the candidate's trades): half the spread 0.8 bps, a small market order 5.5 bps with its fee,
+  a limit order 4.5 +- 0.4 last in the queue, 2.9 +- 0.3 first in it.
+- **With the costs so measured on both sides** (`x14.py measured`: market orders the fee and half the spread, limit orders halfway between first and last in the queue): 15.6% against 12.6% in 2024, **13.1% against 10.9%** in 2025-26, p 0.0006. Of the 2.2 to 3 points, 0.4 to 0.7 come from the orders and 1.4 from trading more: the app reckoned with costs twice as high as they are.
+- Small accounts, 2025-26 (2024): $200 12.1% against 9.3% (12.6%, 11.2%); $500 12.4% against 10.1% (14.2%, 10.9%); $1,000 12.8% against 10.2% (15.1%, 11.8%); $5,000 12.8% against 10.6% (15.2%, 12.0%).
+- 1 to 21 December 2026, looked at afterwards: +8% against +11%.
+- Not known: how such orders fill on Bybit itself, whose interface refuses this machine.
+

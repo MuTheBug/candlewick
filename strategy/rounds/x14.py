@@ -1,4 +1,4 @@
-# twelfth test: THE ONE TEST of limit orders, 2024-01..2026-11. Run once, with DATA=data/new. Frozen in PROTOCOL12.md. usage: x14.py test | small
+# twelfth test: THE ONE TEST of limit orders, 2024-01..2026-11. Run once, with DATA=data/new. Frozen in PROTOCOL12.md. usage: x14.py test | small | trades | measured | december
 import os, sys; os.environ.setdefault("DATA", "data/new")
 import numpy as np, pandas as pd, limits as L, engine2 as E2, second_trade as ST, rounds.w21 as T
 A, B, END = "2024-01-01", "2026-12-01", "2026-12-22"; RULES = [(0., 1, 15, 0.), (0., 1, 15, 2e-4), (0., 1, 15, 5e-4)]; OLD, NEW = 1.5, .7
@@ -18,6 +18,12 @@ if __name__ == "__main__":
         for n, (kap, (cb, cs)) in CASES.items(): net, cost, Q = L.run(G, W[kap], cb, cs); R[n] = E2.day(G, net, A, B); q = np.abs(Q[k]).sum(); print(f"{n:42s} trades {q / len(R[n]):.2f} a day at {cost[k].sum() / q * 1e4:.1f} bps, costs {cost[k].sum() / len(R[n]) * 30.44:.1%} a month")
         pd.to_pickle(R, f"{L.HOME}/x14_test.pkl"); ref = next(iter(R)); line(R, ref)
         for n in list(R)[:3]: M = ((1 + R[n]).groupby(R[n].index.strftime("%Y-%m")).prod() - 1) * 100; print(n, *[f"\n   {y}: " + " ".join(f"{v:+.0f}" for v in M[M.index.str[:4] == str(y)]) for y in (2024, 2025, 2026)])
+    elif sys.argv[1] == "measured":      # with what single trades showed (x14.npz, 1,000 coin-days): market orders the fee and half the spread, limit orders halfway between first and last in the queue; by turnover a day: under 20M, 50M, 200M, over
+        q = np.digitize(G["adv"], [2e7, 5e7, 2e8]); mk, li = np.array([6.7, 6.5, 6.0, 5.7])[q] * 1e-4, np.array([4.2, 3.4, 4.3, 2.5])[q] * 1e-4; R = {n: E2.day(G, L.run(G, W[kap], c)[0], A, B) for n, kap, c in (("the app, market orders", OLD, mk), ("THE CANDIDATE", NEW, li), ("  its own trades with limit orders", OLD, li), ("  trading more, market orders", NEW, mk))}; line(R, next(iter(R)))
+    elif sys.argv[1] == "december":
+        M = L.matrix(G, "2026-12-01", END, RULES[:2]); print("1 to 21 December 2026:", ", ".join(f"{n} {(1 + E2.day(G, L.run(G, np.where((G['t'] >= '2026-11-30')[:, None], W[kap], 0.), *c)[0], '2026-12-01', END)).prod() - 1:+.1%}" for n, kap, c in (("the app", OLD, (half, half)), ("the candidate", NEW, M[0]), ("the candidate, 2 bps through", NEW, M[1]))))
+    elif sys.argv[1] == "trades":      # the candidate's own trades, for spread_sample.py
+        tr = L.trades(G, W[NEW], A, B); w = L.windows(G, tr); t = G["t"][tr["t"]]; np.savez(f"{L.HOME}/x14.npz", slip=G["slip"][tr["t"], tr["i"]], adv=G["adv"][tr["t"], tr["i"]], day=np.asarray(t.values.astype("datetime64[D]")), hour=np.asarray(t.hour), syms=G["syms"], **tr, **w)
     else:
         for money in (200., 500., 1000., 5000.):
             R = {n: L.small(G, W[kap], *c, money, A, B)[0] for n, (kap, c) in list(CASES.items())[:3]}; print(f"${money:,.0f}"); line(R, next(iter(R)))

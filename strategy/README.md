@@ -129,6 +129,17 @@ An eleventh search (`PROTOCOL11.md`) built a second engine on 2021-2023: more co
 
 It made more in both, but in 2025-26 with a deeper fall, and the gain may be luck (p 0.19, 0.05 was asked). Not in the app.
 
+### Limit orders
+A twelfth test (`PROTOCOL12.md`) kept every forecast and changed only how the app trades: a limit order one tick better than the last price, moved every minute, after 15 minutes the rest at market; and since that costs less, the engine moves when the forecast pays 0.7 times the cost instead of 1.5.
+Chosen on 2021-2023, **it passed its one test**, by small accounts too. Not in the app yet.
+
+| Average month / worst fall | 2024 | 2025-01..2026-11 | $200 account, 2025-26 |
+|---|---|---|---|
+| In the app, market orders with half the slippage assumed above | 12.0% / -15% | 10.5% / -21% | 9.3% / -23% |
+| **Limit orders, trading more** | **15.1% / -16%** | **12.8% / -22%** | 12.1% / -24% |
+
+About a third of the gain is the orders, two thirds the extra trading. Single trades show that small market orders slip about 1 bp on Binance, not the 5 assumed in every test above, so those tests were too strict on costs. How limit orders fill on Bybit itself is not known.
+
 ### The short guard in the app
 With the learned engine on, the guard's numbers are 9.5% instead of 9.1% a month and a worst month of -9% instead of -18% (`rounds/x10.py`). What follows is the daily book alone.
 
