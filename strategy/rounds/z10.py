@@ -37,8 +37,9 @@ def places(Z, P, N, same=None):      # each reading's place among the coins of t
     own = np.where(~same)[0]
     import hashlib; f = f"{D}/z10{A_}{H_}_{END}_place_{hashlib.md5('|'.join(N[i] for i in own).encode()).hexdigest()[:8]}.npy"
     if not os.path.exists(f):
-        g = f"{f}.{os.getpid()}.tmp"; R = np.lib.format.open_memmap(g, "w+", np.float16, (len(ti), len(own))); b = np.r_[c0[::max(1, len(u) // 8)], len(ti)]
-        for a, e in zip(b, b[1:]): x = X[np.arange(a, e)][:, own]; R[a:e] = np.hstack([SF.place(ti[a:e], x[:, i:i + 10]) for i in range(0, len(own), 10)])
+        from rounds.z43 import places as quick      # the same places, without pandas
+        g = f"{f}.{os.getpid()}.tmp"; R = np.lib.format.open_memmap(g, "w+", np.float16, (len(ti), len(own))); b = np.r_[c0[::max(1, len(u) // 24)], len(ti)]
+        for a, e in zip(b, b[1:]): x = X[np.arange(a, e)][:, own].astype(np.float32); q = ti[a:e]; R[a:e] = quick(x, np.r_[np.unique(q, return_index=True)[1], len(q)])
         R.flush(); del R; os.replace(g, f)
     return same, np.load(f, mmap_mode="r")
 def seen(Z, P, N, see, same=None):      # what the network gets: readings in their usual shape, and as places
