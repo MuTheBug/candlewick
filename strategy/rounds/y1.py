@@ -44,3 +44,13 @@ if __name__ == "__main__":
         k = np.isfinite(q[""]) & np.isfinite(q["p"]); print("likeness of the two versions' forecasts", round(float(np.corrcoef(q[""][k], q["p"][k])[0, 1]), 3))
         for v_, n in (("", "with open interest"), ("p", "candles and funding only")):
             p2 = q[v_]; p = np.where(np.isfinite(p1) & np.isfinite(p2), .5 * p1 + .5 * p2, np.where(np.isfinite(p2), p2, p1)); show(f"second engine alone, {n}", G, ST.second(G, bk, p2, .5, .7, False), P, 4); show(f"both engines, {n}", G, ST.second(G, bk, p, .5, .7, False), P, 4)
+    if sys.argv[1] == "tiny":      # accounts under 200 dollars: what the smallest order (5 dollars) and the limit for a coin sold short (5%) do to them, and two ways around it. y1.py tiny [app]
+        from multiprocessing import get_context
+        from rounds.v7 import mixed
+        P = costs(G)["limit"]; e = np.load(f"{D}/relearn_{B}.npz", allow_pickle=True); p1 = E2.onto(G, {k: e[k] for k in ("ti", "ci", "syms")}, mixed()); z = np.load(f"{D}/s2_{B}_rows.npz", allow_pickle=True); Z = {k: z[k] for k in ("ti", "ci", "syms")}; g = lambda L_: np.mean([np.load(f"{D}/s2_{B}_{n}.npy") for n in L_], 0); p2 = np.where(G["U"], E2.onto(G, Z, .5 * g(("y12", "y24", "y48", "e12", "e24", "e48")) + .5 * g(("net0", "net1", "net2", "net3"))), np.nan); p = np.where(np.isfinite(p1) & np.isfinite(p2), .5 * p1 + .5 * p2, np.where(np.isfinite(p2), p2, p1))
+        W = ST.app(G, bk, p1, .7)[0] if "app" in sys.argv else ST.second(G, bk, p, .5, .7, False); full = E2.day(G, L.run(G, W, *P)[0], A, B); print("any size:", f1(full)); MON = (60., 80., 100., 150., 200.); RU = [(.5, 0.)] + [(x0, up) for up in (.1, .15) for x0 in (.5, .25, 0.)]; J = [(m, *r) for m in MON for r in RU]
+        if "rule" in sys.argv: MON = (51., 60., 80., 100., 110., 150., 200., 500.); J = [(m, r) for m in MON for r in L.RULE]
+        def job(j): d, held, turn, num = L.small(G, W, *P, j[0], A, B, **(L.RULE[j[1]] if len(j) == 2 else dict(x0=j[1], up=j[2]))); d = d[A:B]; return d, held
+        with get_context("fork").Pool(4) as Q: O = Q.map(job, J, chunksize=1)
+        if "rule" in sys.argv: [print(f"${m:,.0f} {r:7s} {f1(d)}; {held:.0f} coins; follows the full book {np.corrcoef(d, full.reindex(d.index).fillna(0))[0, 1]:.2f}") for (m, r), (d, held) in zip(J, O)]; sys.exit()
+        for (m, x0, up), (d, held) in zip(J, O): k = full.index.intersection(d.index); print(f"${m:,.0f} " + ("as the app does it          " if not up else f"short up to {up:.0%}, from {x0:4.0%} of an order") + f" {f1(d)}; {held:.0f} coins; follows the full book {np.corrcoef(d[k], full[k])[0, 1]:.2f}", flush=True)

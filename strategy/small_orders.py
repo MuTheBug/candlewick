@@ -1,8 +1,8 @@
 """Part C of PROTOCOL7.md: how a small account should round a book whose orders are too small. Judged first by how closely it follows the full book (tracking error), then by return.
 usage: small_orders.py MONEY ..."""
 import sys, numpy as np, pandas as pd, overlay as O, dev3 as D, engine as E, trades as Tr
-def pick(w, eq, mn, how, x, big):      # target weights -> dollar targets a small account can hold. big: BTC and ETH
-    t = w * eq; a = np.abs(t); lim = np.where((w > 0) | big, .25, .05) * eq                           # rounding up never goes past the strategy's own limits
+def pick(w, eq, mn, how, x, big, up=0.):      # target weights -> dollar targets a small account can hold. big: BTC and ETH; up: a coin sold short may be one smallest order while that is at most this share of the account
+    t = w * eq; a = np.abs(t); lim = np.where((w > 0) | big, .25, np.maximum(.05, np.minimum(up, mn / eq))) * eq      # rounding up never goes past the strategy's own limits (but for `up`)
     if how == "skip": return np.where(a >= mn, t, 0)
     if how == "round": return np.where(a >= mn, t, np.where(a >= x * mn, np.sign(t) * mn, 0))          # up to the smallest order when close to it
     out = np.where(a >= mn, t, 0.)                                                                    # "pool": what is too small on each side goes to the largest of them, one smallest order each
