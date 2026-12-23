@@ -12,3 +12,19 @@ Asked for on 23 December 2026, after the second engine failed. No new forecasts:
 - Prices are Binance's, as in every test here; Bybit's interface refuses this machine. Fees are Bybit's for an ordinary account.
 
 ## Log
+Numbers on 2021-07..2023-12. The app made 94,497 trades there, 1.07 times the account a day.
+- **Placing them** (`limits.py`, `rounds/x12.py grid`, 24 ways: until 5 to 238 minutes, moved every 1, 5, 15 minutes or never): all pay **4.4 to 5.9 bps a trade instead of 10.6**, in every year. 97% are limit fills within five minutes, 99% within fifteen.
+  Further away than a tick (8 ways) is no better. Chosen for a phone, not for the last tenth of a basis point: **moved every minute, after 15 minutes the rest at market: 5.1 bps**.
+- **How the fill is counted matters**: if the price must go 2 bps through the order, 6.5 bps a trade; 5 bps through, 9.7; 10 bps, 14.7.
+- **Single trades of 700 coin-days** (`spread_sample.py`, 1,333 of the app's own trades): half the spread was 1.1 bps. A small market order paid 0.2 bps more than the last price, not the 5.1 assumed here so far: 5.7 bps with the fee. A limit order paid 4.0 +- 0.5 bps, fee included, if it is always last in the queue, 2.7 +- 0.4 if it is first.
+  So market orders are cheaper than assumed in every test up to now, and limit orders save 2-3 bps, not 5. On Bybit, with fewer orders in the book, both the spread and the saving should be larger; that could not be measured from here.
+- **Trading more** (`rounds/x13.py`, 12 ways): the engine moves a position when the forecast pays 1.5 times the cost it reckons with. At 1, 0.7, 0.5, 0.3 times: 17.4%, 17.8%, 17.9%, 17.5% a month with limit orders against 16.0% at 1.5; with the price 2 bps through 16.7%, 16.9%, 16.8%, 16.2% against 15.4%. A narrower or wider band: no better.
+  Small accounts gain as much: $200 17.0% against 14.4%, $1,000 17.8% against 14.8% (market orders, half the slippage). 10 to 26 orders each time.
+
+## Frozen before the test
+- **Limit orders one tick better than the last price, moved every minute, after 15 minutes the rest at market; the engine moves when the forecast pays 0.7 times the cost instead of 1.5.** Nothing else changes. On 2021-2023: 17.8% a month (Sharpe 4.93, fall -14%); 16.9% with the price 2 bps through.
+- **Two of the rules above are changed here, before any result on 2024-2026.** (1) It is judged against the app as it is with market orders that slip **half** as much as assumed so far (14.9% on 2021-2023, not 13.9%): harder. (2) "5 bps through" becomes **"2 bps through"**: single trades show orders that are last in the queue
+  paying 2 bps more than the last price, where 5 bps through makes them pay 7.5. The result with 5 bps is shown as well.
+- **Accept** if it makes more a month at the same worst fall in 2024 and in 2025-26, with a tick through and with 2 bps through, and if luck has p <= 0.05 in both.
+- About 45 variants in all.
+
