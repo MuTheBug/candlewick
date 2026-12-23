@@ -4,7 +4,7 @@ import os, sys, time
 import numpy as np, pandas as pd, second_fit as SF
 from rounds.z6 import ic
 END = os.environ.get("END", "2024-01-01"); D = SF.D; A_ = "a" if SF.ALL else ""; H_ = SF.PH
-FILES = {"base": f"{D}/{SF.NAME}_{END}_X.npy", "more": f"{D}/z7{A_}{H_}_{END}_more.npy", "more2": f"{D}/z9{A_}{H_}_{END}_more2.npy", "group": f"{D}/z9{A_}_{END}_group.npy"}
+FILES = {"base": f"{D}/{SF.NAME}_{END}_X.npy", "more": f"{D}/z7{A_}{H_}_{END}_more.npy", "more2": f"{D}/z9{A_}{H_}_{END}_more2.npy", "group": f"{D}/z9{A_}_{END}_group.npy", "more3": f"{D}/z30{A_}{H_}_{END}_more3.npy"}
 def KEEP(n): os.makedirs(f"{D}/models", exist_ok=True); return f"{D}/models/z10{A_}_{END}_{n}"
 def names(g, Z): return list(Z["names"]) if g == "base" else open(FILES[g].replace(".npy", ".names")).read().split("\n")
 def inputs(groups, Z):
