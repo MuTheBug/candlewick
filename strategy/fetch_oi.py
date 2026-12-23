@@ -24,8 +24,8 @@ def one(x):
         except Exception: time.sleep(.5 + n)
     return "err"
 if __name__ == "__main__":
-    i, n, y = map(int, sys.argv[1:4]); os.makedirs(f"{D}/oi", exist_ok=True); L = wanted(y); t = time.time(); pre = "w" if WIDE else ""
-    if WIDE: have = set(); [have.update(zip(z["day"].tolist(), z["sym"].tolist())) for f in os.listdir(f"{D}/oi") if f.endswith(f"_{y}.npz") and not f.startswith("w") for z in [np.load(f"{D}/oi/{f}", allow_pickle=True)]]; L = [x for x in L if x not in have]
+    i, n, y = map(int, sys.argv[1:4]); O = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data/oi"); os.makedirs(O, exist_ok=True); L = wanted(y); t = time.time(); pre = "w" if WIDE else ""
+    if WIDE: have = set(); [have.update(zip(z["day"].tolist(), z["sym"].tolist())) for f in os.listdir(O) if f.endswith(f"_{y}.npz") and not f.startswith("w") for z in [np.load(f"{O}/{f}", allow_pickle=True)]]; L = [x for x in L if x not in have]
     L = L[i::n]
     with ThreadPoolExecutor(40) as ex: R = list(ex.map(one, L))
-    ok = [j for j, r in enumerate(R) if isinstance(r, np.ndarray)]; np.savez_compressed(f"{D}/oi/{pre}{i}_{y}.npz", day=np.array([L[j][0] for j in ok]), sym=np.array([L[j][1] for j in ok]), v=np.array([R[j] for j in ok])); print(y, i, len(L), "wanted", len(ok), "read", sum(isinstance(r, str) for r in R), "errors", round(time.time() - t), "s", flush=True)
+    ok = [j for j, r in enumerate(R) if isinstance(r, np.ndarray)]; np.savez_compressed(f"{O}/{pre}{i}_{y}.npz", day=np.array([L[j][0] for j in ok]), sym=np.array([L[j][1] for j in ok]), v=np.array([R[j] for j in ok])); print(y, i, len(L), "wanted", len(ok), "read", sum(isinstance(r, str) for r in R), "errors", round(time.time() - t), "s", flush=True)

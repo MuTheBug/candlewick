@@ -32,3 +32,17 @@ Numbers: average month (compounded) on 2021-07..2023-12, fills two minutes after
 - **Step 4, open interest and the crowd** (25 inputs): 0.0630 against 0.0578 for the next 24 hours. Kept: the mix of eight models makes 18.3% (Sharpe 5.37, fall -12%, 11.5% at 2x costs), half 16.3% (4.58, -14%, 11.4%).
 - **What a forecast is worth before costs** (`w13.py`): yearly Sharpe 9-10 in the first 4 hours, 6 in the next, 2.5 a day later. Costs take the rest: 5.9% a month of 24%.
 - **One optimiser for the daily book and the engine** (`w15.py`), instead of trading each and adding them up: 18.2% a month, worst month +3%, fall -11%, 12.7% at 2x costs, against 16.3%, 0%, -14%, 11.4%. Kept.
+- **Step 5, more to learn from**: models that learned from the 200 most traded coins over $3M a day, trading only the usual 100 over $10M: 19.6% a month against 17.6% (engine alone, same five models). Kept. Trading the small coins as well: 13.0%; the book then leans short on
+  the whole market, and with that hedged the small coins earn the same before costs and cost more. Dropped. Open interest for the wide table too: 0.072 against 0.068.
+- **Another kind of model**: a small network (87 inputs and each one's place among the coins of the hour; 96 and 48 units; all horizons and both labels at once) ranks the coins as well as the trees, and the two together better than either: 0.068 against 0.061 (trees) and 0.062.
+  A larger one and one without a view of the whole field: no better.
+- **Step 6, more risk while more is promised**: on the fifth of days with the highest expected profit it made a Sharpe of 9.0, on the others 2.2-6.4 (`w19.py`), but it already takes twice the risk on those days. Nothing to add.
+- About 200 variants in all, 93 of them the search for the weights of the horizons.
+
+## The one candidate, frozen before its test
+`second.py` (inputs, labels), `second_fit.py` (models), `second_trade.py` (positions), `rounds/w21.py` (the test).
+- **Inputs**: the first engine's 51, 11 on what a coin did beyond its peers (correlations of 4-hour moves over 199 days, half-life 30 days, up to a day before the decision), 25 on open interest and accounts long. All from Bybit's public data of the last 200 days.
+- **Models**: the plain mean of six tree models (labels without the market and beyond the peers; 12, 24, 48 hours) and of four networks that differ only in their starting numbers; half and half. All past data, fitted again each quarter.
+- **Positions**: every 4 hours, one optimiser for the daily book and the engine, half the risk each, cost x1.5, 40% volatility, the app's limits (3x, 25% a coin, 5% an alt short), the 100 most traded coins over $10M a day.
+- On the building years, with two of the four networks: **22.2% a month (Sharpe 6.14; 9.6, 4.4, 5.9 by year), worst month -3%, fall -11%; 15.4% at 2x costs**. The app as it is: 13.9% (4.04), 0%, -14%; 10.1%. These years chose it, so the test will be worse.
+- Inputs and labels are the same with everything after June 2022 removed (gaps up to 0.004, from where the correlation sums begin).
