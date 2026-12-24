@@ -614,7 +614,8 @@ class ScreensTest {
     @Test
     fun a41_strategy() {
         var held = emptyList<String>()
-        call("strategySettings", "budget" to 2000.0, "targetVol" to 0.4, "lockShare" to 0.0, "shortGuard" to false, "learned" to true)
+        call("strategySettings", "budget" to 2000.0, "targetVol" to 0.4, "lockShare" to 0.0, "shortGuard" to false, "learned" to true, "hedgeGuard" to true,
+            "stopAt" to 0.4)
         try {
             // Four tabs, one strategy.
             assertEquals(listOf("Markets", "Chart", "Trade", "Strategy"), Tab.entries.map { it.label })
@@ -655,6 +656,26 @@ class ScreensTest {
             compose.onRoot().captureRoboImage("screens/56_strategy_risk.png")
             compose.onNodeWithTag("riskNormal").performClick()
             assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").let { it.optDouble("targetVol") == 0.4 && it.optInt("leverage") == 10 } })
+
+            // The safeguards: both on from the start.
+            compose.onNode(hasScrollAction()).performScrollToKey("safety")
+            settle(1000)
+            compose.onAllNodesWithText("In a crash Bybit may close winning shorts by force", substring = true).onFirst().assertExists()
+            compose.onNodeWithTag("hedgeSwitch").performClick()
+            assertTrue(waitFor(20_000) { !call("strategyStatus").getJSONObject("settings").optBoolean("hedgeGuard", true) })
+            settle(2500)
+            compose.onNodeWithTag("hedgeSwitch").performClick()
+            assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").optBoolean("hedgeGuard") })
+            compose.onNodeWithTag("stopOff").performClick()
+            assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").optDouble("stopAt") == 0.0 })
+            settle(2500)
+            compose.onAllNodesWithText("Off: it trades on, whatever it loses.").onFirst().assertExists()
+            compose.onNodeWithTag("stop50").performClick()
+            assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").optDouble("stopAt") == 0.5 })
+            compose.onNodeWithTag("stop40").performClick()
+            assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").optDouble("stopAt") == 0.4 })
+            settle(2500)
+            compose.onRoot().captureRoboImage("screens/65_strategy_safety.png")
 
             // The learned engine: on from the start, and the short guard is the daily book's. Without the engine the backtest shown is that book's.
             compose.onNode(hasScrollAction()).performScrollToKey("learned")
@@ -705,7 +726,8 @@ class ScreensTest {
             compose.onNodeWithTag("strategyStart").performClick()
             settle(1000)
             compose.onAllNodesWithText("Start the strategy?").onFirst().assertExists()
-            compose.onAllNodesWithText("There are no stops. At Normal risk its worst day", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("which have no stops. If its money stays 40% below its high, everything is closed. At Normal risk its worst day",
+                substring = true).onFirst().assertExists()
             compose.onAllNodesWithText("now, then every hour", substring = true).onFirst().assertExists()
             captureScreenRoboImage("screens/57_strategy_start.png")
             compose.onAllNodesWithText("Start").onFirst().performClick()
@@ -732,6 +754,11 @@ class ScreensTest {
             compose.onAllNodesWithText("This month").onFirst().assertExists()
             compose.onAllNodesWithText("Month by month").onFirst().assertExists()
             compose.onRoot().captureRoboImage("screens/52_strategy_running.png")
+            // Where the emergency stop acts: 40% below its high, which is its budget still.
+            compose.onNode(hasScrollAction()).performScrollToKey("safety")
+            settle(2500)
+            assertEquals(1200.0, st.optDouble("stopLine"), 1.0)
+            compose.onAllNodesWithText("Acts at \$1,2", substring = true).onFirst().assertExists()
             // Profit lock.
             compose.onNode(hasScrollAction()).performScrollToKey("lock")
             settle(1000)
@@ -835,6 +862,55 @@ class ScreensTest {
         for (version in listOf("0.20.0", "0.21.0", "0.24.0"))
             assertTrue(runBlocking { VpsSetup.moveToServer(cfg, false, version) }.contains("Update it to 0.25.0"))
         assertEquals("Not trading", ServerSummary.parse(org.json.JSONObject("""{"env":0,"comparing":true}""")).line())
+    }
+
+    @Test
+    fun a53_the_safeguards_acted() {
+        // What the tab says while the emergency stop closes everything, after it, and with a server that has no safeguards yet.
+        val now = System.currentTimeMillis() / 1000.0
+        fun json(running: Boolean, safeguards: Boolean = true) = org.json.JSONObject().put("running", running).put("holdings", org.json.JSONArray())
+            .put("settings", org.json.JSONObject().put("budget", 200.0).put("targetVol", 0.8).put("learned", true)
+                .apply { if (safeguards) put("hedgeGuard", true).put("stopAt", 0.4) })
+            .put("status", org.json.JSONObject().put("value", 143.2).put("budget", 200.0).put("pnl", -56.8).put("pnlPct", -28.4).put("drawdownPct", 41.3)
+                .put("highValue", 244.0).put("closing", running && safeguards).put("phase", if (running) "closing its positions" else "stopped")
+                .apply { if (safeguards) {
+                    put("hedge", org.json.JSONObject().put("at", now - 5400).put("shorts", true).put("forced", 212.5).put("share", 0.83).put("cut", 240.2).put("times", 1))
+                    put("stopLine", if (running) 146.4 else 0.0)
+                    put("stopped", org.json.JSONObject().put("at", now - 600).put("value", 145.1).put("high", 244.0))
+                } })
+        val status = androidx.compose.runtime.mutableStateOf(json(running = true))
+        compose.setContent {
+            CandlewickTheme {
+                androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides
+                    com.candlewick.app.ui.theme.Palette.Text) {
+                    com.candlewick.app.ui.strategy.StrategyScreen(Repo.state.value, status = { status.value })
+                }
+            }
+        }
+        settle(2500)
+        compose.onAllNodesWithText("CLOSING").onFirst().assertExists()
+        compose.onAllNodesWithText("its money was \$145.10, 41% below its high of \$244. It closes everything now.", substring = true).onFirst().assertExists()
+        status.value = json(running = false)
+        settle(2500)
+        compose.onAllNodesWithText("EMERGENCY STOP").onFirst().assertExists()
+        compose.onAllNodesWithText("It stays off until you start it", substring = true).onFirst().assertExists()
+        compose.onAllNodesWithText("Start the strategy").onFirst().assertExists()
+        compose.onRoot().captureRoboImage("screens/66_strategy_emergency_stop.png")
+        compose.onNode(hasScrollAction()).performScrollToKey("safety")
+        settle(1000)
+        compose.onAllNodesWithText("Bybit closed 83% of its shorts, it closed \$240", substring = true).onFirst().assertExists()
+        compose.onAllNodesWithText("On, 40% below its high.").onFirst().assertExists()
+        compose.onRoot().captureRoboImage("screens/67_strategy_safety_acted.png")
+        status.value = json(running = true, safeguards = false)
+        settle(2500)
+        compose.onNode(hasScrollAction()).performScrollToKey("safety")
+        settle(1000)
+        compose.onAllNodesWithText("need 0.27.0 on your VPS", substring = true).onFirst().assertExists()
+        compose.onNodeWithTag("hedgeSwitch").assertDoesNotExist()
+        compose.onNode(hasScrollAction()).performScrollToKey("status")
+        settle(1000)
+        compose.onNodeWithTag("emergencyStopped").assertDoesNotExist()
+        compose.onAllNodesWithText("RUNNING").onFirst().assertExists()
     }
 
     @Test

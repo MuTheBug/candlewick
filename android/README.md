@@ -81,7 +81,13 @@ How to use it:
 - **Month by month**: what it made in each calendar month (UTC), in USDT and percent. A changed budget is not counted as
   profit.
 - **Lock profit** sets new profit aside each day (Off, Half or All), and can move it to the Funding wallet.
-- **No stops.** Its positions have no stop-loss on Bybit, and nothing rebalances them while the app or the server is off.
+- **Hedge guard** (new in 0.27.0, on until you switch it off): in a crash Bybit may close winning shorts by force to cover other traders' losses. The
+  app and the server look every three seconds; the same share of every long is then closed at market at once, so that the longs do not fall
+  alone, and nothing is opened before the next full hour that is ten minutes away or more.
+- **Emergency stop** (new in 0.27.0; off, 30%, 40% or 50%, 40% until you change it): when its money has been that far below its high for five minutes,
+  everything is closed and the strategy stays off until you start it. It then measures from what it has.
+- **No stops.** Its positions have no stop-loss on Bybit, and nothing guards or rebalances them while the app or the server is off. The two safeguards make a
+  total loss less likely, not impossible: a crash can be faster than any order. How they were chosen is in [strategy/SAFEGUARDS.md](../strategy/SAFEGUARDS.md).
 
 What the backtest showed, after fees, slippage and funding:
 
@@ -123,6 +129,9 @@ in [strategy/](../strategy/README.md).
 than twice the coin's normal daily move since the daily rebalance; that coin stays out until the next one. In 2025-26 it raised the average
 month from 5.4% to 6.4% and the worst from -22% to -8%, but the rule was picked after looking at those years, and on prices from December 2017 to
 June 2020, which it was not picked on, it did not help.
+
+**Updating from 0.26.0**: a strategy that is running goes on, with both safeguards on. The emergency stop measures from the highest its money has been, or
+from now if it is more than 40% below that already. A VPS needs its server updated too: until then it trades without them.
 
 **Updating from 0.25.0**: a strategy that is running goes on, and there is nothing to set. The first time it makes its forecasts of the last 60 days
 anew, which takes a minute or a few. The book hardly changes: the models are the same, and have only begun to learn.
@@ -592,7 +601,7 @@ Isolated-margin accounts are read from the USDT balance, the only margin there.
 shows the command that updates it (`cd candlewick && git pull && sudo sh server/install.sh`), with a
 copy button. Until then, charts the server does not have yet (Compass needs 0.6.0, Odds 0.7.0) say "update VPS" in
 the chart menu instead of switching to another chart. The strategy needs server 0.21.0; its short guard and
-results by month need 0.22.0, limit orders 0.24.0, the engine that trades every hour 0.25.0, models that learn on 0.26.0: a server from before goes on as it was, and the app says so. A server older than 0.21.0 still runs the old strategies: the Strategy tab can stop them there, and your setup moves only once the server is updated.
+results by month need 0.22.0, limit orders 0.24.0, the engine that trades every hour 0.25.0, models that learn on 0.26.0, the hedge guard and the emergency stop 0.27.0: a server from before goes on as it was, and the app says so. A server older than 0.21.0 still runs the old strategies: the Strategy tab can stop them there, and your setup moves only once the server is updated.
 
 ## Install
 
@@ -664,7 +673,7 @@ Demo...) or resetting the Paper account also stops it. Until then:
 Nothing can survive **Force stop** in Android's app settings or uninstalling the app; open the app
 again to resume. Stops you set on your own positions sit on the exchange (Demo, Testnet, Live), so they still
 work if the phone is off; the Paper account is simulated inside the app, so its stops only trigger while the app
-runs. The strategy's positions have no stops.
+runs. The strategy's positions have no stops, and nothing guards them meanwhile.
 
 ## Your keys and data
 

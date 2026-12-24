@@ -52,6 +52,8 @@ struct Fill {
     double realizedPnl = 0;
     std::string note;     // "open", "close", "stop loss", "take profit", ...
     std::string order{};  // the id of the order it filled ("" where the account does not say)
+    std::string id{};     // its own id ("" where there is none)
+    bool forced = false;  // the exchange closed (a part of) the position by itself: auto-deleveraged or liquidated
 };
 
 struct Account {
@@ -106,6 +108,10 @@ public:
     virtual std::vector<Position> positions() const = 0;
     virtual std::vector<Order> openOrders() const = 0;
     virtual std::vector<Fill> fills() const = 0;
+    // Those of them by which the exchange closed positions by itself, newest first. The simulator does no such thing.
+    virtual std::vector<Fill> forcedFills() const { return {}; }
+    // When refresh() was last done (monotonic seconds). The simulator is always up to date.
+    virtual double refreshedAt() const { return 1e18; }
 
     virtual ActionResult placeOrder(const OrderRequest& req, const Instrument& ins) = 0;
     virtual ActionResult cancelOrder(const std::string& symbol, const std::string& orderId) = 0;

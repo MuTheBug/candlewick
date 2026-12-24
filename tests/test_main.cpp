@@ -6322,6 +6322,84 @@ TEST(flow_short_guard_waits_for_the_fill) {
     std::remove(path.c_str());
 }
 
+// The hedge guard and the emergency stop (strategy/SAFEGUARDS.md; with orders on the exchange: tests/test_orders.cpp).
+TEST(safeguard_settings) {
+    Config cfg;
+    CHECK(cfg.flow.hedgeGuard && cfg.flow.stopAt == 0.40);  // on unless switched off
+    CHECK(!cfg.echo.hedgeGuard && cfg.echo.stopAt == 0);
+    cfg.flow.hedgeGuard = false;
+    cfg.flow.stopAt = 0.3;
+    saveConfig(cfg);
+    CHECK(!loadConfig().flow.hedgeGuard && loadConfig().flow.stopAt == 0.3 && loadConfig().echo.stopAt == 0);
+    cfg.flow.stopAt = 0;
+    saveConfig(cfg);
+    CHECK(loadConfig().flow.stopAt == 0);
+    // A file of a version without them: on.
+    json j = json::parse(serializeConfig(cfg));
+    bool found = false;
+    for (auto& [key, book] : j.items())
+        if (book.is_object() && book.contains("stopAt")) {
+            book.erase("stopAt");
+            book.erase("hedgeGuard");
+            found = true;
+        }
+    CHECK(found);
+    writeFile(configDir() + "/config.json", j.dump());
+    CHECK(loadConfig().flow.hedgeGuard && loadConfig().flow.stopAt == 0.40 && !loadConfig().echo.hedgeGuard && loadConfig().echo.stopAt == 0);
+    saveConfig(Config{});
+}
+
+// Which of Bybit's executions closed a position without an order of its owner.
+TEST(forced_executions) {
+    for (const char* type : {"AdlTrade", "BustTrade"}) CHECK(forcedExecution(type, "") && forcedExecution(type, "CreateByUser"));
+    for (const char* cause : {"CreateByLiq", "CreateByAdl_PassThrough", "CreateByTakeOver_PassThrough"}) CHECK(forcedExecution("Trade", cause));
+    for (const char* cause : {"", "CreateByUser", "CreateByClosing", "CreateByStopLoss", "CreateByTakeProfit", "CreateByTrailingStop", "CreateByPartialStopLoss"})
+        CHECK(!forcedExecution("Trade", cause));
+    CHECK(!forcedExecution("Funding", "") && !forcedExecution("Settle", "") && !forcedExecution("", ""));
+}
+
+TEST(emergency_stop_on_paper) {
+    const std::string path = EchoTrader::statePath(TradeEnv::Paper, "flow");
+    std::remove(path.c_str());
+    auto paper = std::make_shared<PaperBroker>("", 10000);
+    Config cfg;
+    cfg.flow.budget = 1000;
+    cfg.flow.learned = false;
+    cfg.flow.stopAt = 0.2;
+    const EchoMarketData d = flowMarket(flowSynthPanel());
+    auto make = [&] { return std::make_unique<EchoTrader>(paper, "http://127.0.0.1:9", cfg, cfg.flow, flow::book()); };
+    auto tr = make();
+    tr->testStopWait(0);
+    tr->testLoad();
+    CHECK(tr->testRebalance(d));
+    CHECK(tr->status().stopHigh == 1000 && tr->status().stopLine == 800);
+    // Its longs fall until its money is under the line.
+    double lose = 0;
+    for (const auto& h : tr->status().holdings) lose += h.qty > 0 ? h.qty * d.prices.at(h.symbol) : 0;
+    const double by = 250 / lose;
+    CHECK(by < 0.9);
+    for (const auto& h : tr->status().holdings)
+        if (h.qty > 0) paper->onPrice(h.symbol, d.prices.at(h.symbol) * (1 - by));
+    for (int look = 1; look <= 5; ++look) {
+        CHECK(tr->status().stopped.at == 0);  // four looks are not enough, however fast they come
+        tr->testSync();
+    }
+    EchoStatus st = tr->status();
+    CHECK(st.stopped.at > 0 && st.stopped.high == 1000 && st.stopped.value < 760 && st.stopped.value > 740);
+    CHECK(st.log.back().find("emergency stop: its money is ") != std::string::npos && st.log.back().find("until you start it again") != std::string::npos);
+    CHECK(!st.holdings.empty());
+    // What it saved at once: started again, it closes everything first.
+    tr = make();
+    tr->start();
+    for (int i = 0; i < 200 && !tr->finished(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(tr->finished());
+    CHECK(tr->status().holdings.empty() && paper->positions().empty() && tr->status().stopped.at > 0);
+    tr.reset();
+    const auto saved = EchoTrader::savedStatus(TradeEnv::Paper, cfg.flow, "flow");
+    CHECK(saved && saved->stopped.at > 0 && saved->holdings.empty() && saved->value < 760);
+    std::remove(path.c_str());
+}
+
 TEST(flow_monthly_results) {
     const double day = 86400, dec1 = 1796083200;  // 2026-12-01 00:00 UTC
     EchoStatus st;

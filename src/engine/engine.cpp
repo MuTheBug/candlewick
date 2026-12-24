@@ -289,7 +289,12 @@ void Engine::periodic() {
         strategyLast_ = strategy_->status();
         strategy_.reset();
         forgetStrategyRunning();
-        notice("The strategy closed its positions and stopped");
+        if (strategyLast_->stopped.at > 0) {
+            cfg_.flow.on = false;
+            notice("Emergency stop: the strategy closed everything and stays off until you start it again", false);
+        } else {
+            notice("The strategy closed its positions and stopped");
+        }
     }
     if (strategyOn_ && !quit_ && (!strategy_ || !strategy_->running()) && now - lastRestart_ > 60.0) {
         lastRestart_ = now;
@@ -347,6 +352,12 @@ void Engine::resumeStrategyIfWanted() {
         return;
     }
     if (env != cfg_.env) switchEnv(env);
+    // The emergency stop had closed everything just before: it stays off until it is started by hand.
+    if (const auto last = EchoTrader::savedStatus(env, cfg_.flow, "flow"); last && last->stopped.at > 0 && last->holdings.empty()) {
+        cfg_.flow.on = false;
+        forgetStrategyRunning();
+        return;
+    }
     if (env != TradeEnv::Paper && !keys_.keys[env].valid())
         logWarn(std::string(envLabel(env)) + ": no API keys on " + deviceWord() + " any more; the strategy cannot trade until you add them");
     startStrategy();
@@ -475,6 +486,12 @@ void Engine::setStrategySettings(const json& a) {
     if (a.contains("lockToFunding") && a["lockToFunding"].is_boolean()) e.lockToFunding = a["lockToFunding"].get<bool>();
     if (a.contains("shortGuard") && a["shortGuard"].is_boolean()) e.shortGuard = a["shortGuard"].get<bool>();
     if (a.contains("learned") && a["learned"].is_boolean()) e.learned = a["learned"].get<bool>();
+    // The two safeguards; the emergency stop as a share of the high (0: off).
+    if (a.contains("hedgeGuard") && a["hedgeGuard"].is_boolean()) e.hedgeGuard = a["hedgeGuard"].get<bool>();
+    if (a.contains("stopAt") && a["stopAt"].is_number()) {
+        const double at = a["stopAt"].get<double>();
+        e.stopAt = at > 0 ? std::clamp(at, 0.1, 0.9) : 0;
+    }
     // How much it risks: the yearly volatility it aims at.
     if (a.contains("targetVol") && a["targetVol"].is_number()) e.targetVol = std::clamp(a["targetVol"].get<double>(), 0.1, 0.8);
     if (e == was) return;
@@ -569,7 +586,9 @@ json Engine::strategyJson() const {
                 {"lockShare", e.lockShare},
                 {"lockToFunding", e.lockToFunding},
                 {"shortGuard", e.shortGuard},
-                {"learned", e.learned}}}};
+                {"learned", e.learned},
+                {"hedgeGuard", e.hedgeGuard},
+                {"stopAt", e.stopAt}}}};
     // The end of the data the learned engine was fitted on; from there on it learns by itself.
     if (const auto engines = learned::Engines::builtin()) {
         o["learnedTo"] = engines.full->learnedTo();
@@ -642,6 +661,16 @@ json Engine::strategyJson() const {
                        {"months", monthsJson(*st)},
                        {"cut", st->cut},
                        {"cuts", st->cuts},
+                       {"hedge",
+                        {{"at", st->hedge.at},
+                         {"shorts", st->hedge.shorts},
+                         {"forced", st->hedge.forced},
+                         {"share", st->hedge.share},
+                         {"cut", st->hedge.cut},
+                         {"times", st->hedge.times}}},
+                       {"stopHigh", st->stopHigh},
+                       {"stopLine", st->stopLine},
+                       {"stopped", {{"at", st->stopped.at}, {"value", st->stopped.value}, {"high", st->stopped.high}}},
                        {"log", log}};
     }
     o["holdings"] = holdings;

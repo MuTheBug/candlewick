@@ -141,6 +141,9 @@ private fun shortGuard(e: JSONObject?) = e?.optJSONObject("settings")?.optBoolea
 /** The learned engine trades with it (a server from before it has no such setting: it does not). */
 private fun learned(e: JSONObject?) = e?.optJSONObject("settings")?.optBoolean("learned") == true
 
+/** Where the emergency stop acts, as a share of its high (0: off, or a server without one). */
+private fun stopAt(e: JSONObject?) = e?.optJSONObject("settings")?.optDouble("stopAt", 0.0) ?: 0.0
+
 private fun riskOf(e: JSONObject?): Risk? {
     val vol = e?.optJSONObject("settings")?.optDouble("targetVol", 0.40) ?: 0.40
     return RISKS.firstOrNull { abs(it.vol - vol) < 1e-6 }
@@ -196,6 +199,16 @@ fun StrategyScreen(state: AppState, beforeTrading: (() -> Unit) -> Unit = { it()
             val months = cur.optJSONObject("status")?.optJSONArray("months").objects()
             if (months.isNotEmpty()) item(key = "months") { MonthsPanel(cur.getJSONObject("status"), months) }
             item(key = "risk") { RiskPanel(cur) }
+            // A server from before the hourly engine is asked to update by the next panel already.
+            if (!Repo.remote || !ServerVersion.older(serverVersion, ServerVersion.HOURLY)) item(key = "safety") {
+                if (cur.optJSONObject("settings")?.has("stopAt") == true) SafetyPanel(cur)
+                else Panel(Modifier.testTag("strategySafety")) {
+                    Text("Safety", style = MaterialTheme.typography.titleMedium)
+                    Text("The hedge guard and the emergency stop need ${ServerVersion.SAFEGUARDS} on your VPS. Until then it trades without them.",
+                        color = Palette.Warn, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+                    com.candlewick.app.ui.settings.UpdateServer(serverVersion)
+                }
+            }
             item(key = "learned") {
                 if (Repo.remote && ServerVersion.older(serverVersion, ServerVersion.HOURLY)) Panel {
                     Text("Your VPS still trades the version before this one: the engine that trades every hour needs ${ServerVersion.HOURLY} there. " +
@@ -346,6 +359,7 @@ private fun StatusPanel(e: JSONObject?, state: AppState, beforeTrading: (() -> U
     val running = e?.optBoolean("running") == true
     val st = e?.optJSONObject("status")
     val closing = running && st?.optBoolean("closing") == true
+    val stopped = st?.optJSONObject("stopped")?.takeIf { it.optDouble("at", 0.0) > 0 }
     val holdings = e?.optJSONArray("holdings").objects()
     val held = holdings.count { abs(it.optDouble("qty")) > 0 }
     val inPositions = holdings.sumOf { abs(it.optDouble("usdt", 0.0)) }
@@ -365,12 +379,20 @@ private fun StatusPanel(e: JSONObject?, state: AppState, beforeTrading: (() -> U
                 closing -> Pill("CLOSING", Palette.Warn)
                 running -> Pill("RUNNING", Palette.Up, filled = true)
                 held > 0 -> Pill("PAUSED · $held OPEN", Palette.Warn)
+                stopped != null -> Pill("EMERGENCY STOP", Palette.Down, filled = true)
                 else -> Pill("STOPPED", Palette.Dim)
             }
             Spacer(Modifier.width(8.dp))
             EnvBadge(state.env)
         }
-        if (running) Text(if (Repo.remote) "Keeps running on your VPS, whatever this phone does, until you stop it."
+        if (stopped != null) {
+            val was = stopped.optDouble("value")
+            val high = stopped.optDouble("high")
+            Text("Emergency stop on ${stopped.optDouble("at").time("d MMM, HH:mm")}: its money was ${usd(was)}, " +
+                "${((1 - was / high) * 100).fixed(0)}% below its high of ${usd(high)}. " +
+                (if (closing) "It closes everything now." else "It stays off until you start it, and then measures from what it has."),
+                color = Palette.Down, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp).testTag("emergencyStopped"))
+        } else if (running) Text(if (Repo.remote) "Keeps running on your VPS, whatever this phone does, until you stop it."
             else "Keeps running in the background, after the app closes or the phone restarts, until you stop it.",
             color = Palette.Faint, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
         if (st != null) {
@@ -477,8 +499,9 @@ private fun StatusPanel(e: JSONObject?, state: AppState, beforeTrading: (() -> U
         ConfirmDialog("Start the strategy?",
             "It trades ${usd(budget!!)} of your ${state.env.label} account: now, then every " +
                 (if (learned(e)) "hour" else "day at 01:00 UTC") + ", long and short, with limit orders; what they have not " +
-                "filled after 15 minutes goes at market. At most ${risk.most(e)} its money is in positions. There are no stops" +
-                (if (!learned(e) && shortGuard(e)) "; the short guard looks once an hour. " else ". ") + "At ${risk.label} risk its worst day in " +
+                "filled after 15 minutes goes at market. At most ${risk.most(e)} its money is in positions, which have no stops" +
+                (if (!learned(e) && shortGuard(e)) "; the short guard looks once an hour" else "") +
+                (if (stopAt(e) > 0) ". If its money stays ${(stopAt(e) * 100).fixed(0)}% below its high, everything is closed. " else ". ") + "At ${risk.label} risk its worst day in " +
                 "the backtest lost ${tested.day}% and it once fell ${tested.fall}% from a high; it can lose more than that. " +
                 (if (learned(e) && budget < 300) "Small accounts swing more: at Normal risk one of \$100 lost 33% in a day, one of \$200 20%. " else "") + "It runs " +
                 (if (Repo.remote) "on your VPS, whatever this phone does," else "in the background, also after the app closes,") +
@@ -493,7 +516,7 @@ private fun StatusPanel(e: JSONObject?, state: AppState, beforeTrading: (() -> U
             { Repo.send("strategyStop") }, { confirmStop = false }, color = Palette.Down)
     }
     if (confirmPause) {
-        ConfirmDialog("Pause the strategy?", "It stops at once and its positions stay open, with no stops and no rebalance, " +
+        ConfirmDialog("Pause the strategy?", "It stops at once and its positions stay open, with no stops, no safeguards and no rebalance, " +
             "until you start it again or close them here.", "Pause", { Repo.send("strategyPause") }, { confirmPause = false }, color = Palette.Down)
     }
     if (confirmClose) {
@@ -526,6 +549,46 @@ private fun RiskPanel(e: JSONObject) {
         ConfirmDialog("Use ${r.label} risk?", "The same coins in bigger positions, up to ${r.most(e)} its money. In the backtest it made " +
             "${t.month.fixed(1)}% a month on average, but lost ${t.day}% in one day, and once ${t.fall}% from a high. Live can be worse.",
             "Use ${r.label}", { use(r) }, { ask = null }, color = Palette.Warn)
+    }
+}
+
+private val STOPS = listOf("Off" to 0.0, "30%" to 0.3, "40%" to 0.4, "50%" to 0.5)
+
+/** The hedge guard and the emergency stop (strategy/SAFEGUARDS.md), and when they acted. */
+@Composable
+private fun SafetyPanel(e: JSONObject) {
+    val set = e.optJSONObject("settings")
+    val st = e.optJSONObject("status")
+    val guard = set?.optBoolean("hedgeGuard") == true
+    val at = stopAt(e)
+    Panel(Modifier.testTag("strategySafety")) {
+        Text("Safety", style = MaterialTheme.typography.titleMedium)
+        SwitchRow("Hedge guard", guard, { Repo.send("strategySettings", "hedgeGuard" to it) },
+            "In a crash Bybit may close winning shorts by force. The same share of the longs then goes too, within seconds, so that they do not fall alone.",
+            Modifier.testTag("hedgeSwitch"))
+        val h = st?.optJSONObject("hedge")
+        if (h != null && h.optInt("times") > 0) {
+            val (forced, other) = if (h.optBoolean("shorts", true)) "shorts" to "longs" else "longs" to "shorts"
+            Text("It acted on ${h.optDouble("at").time("d MMM, HH:mm")}: Bybit closed ${(h.optDouble("share") * 100).fixed(0)}% of its $forced, " +
+                "it closed ${usd(h.optDouble("cut"))} of its $other.", color = Palette.Warn, style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(bottom = 4.dp).testTag("hedgeActed"))
+        }
+        Spacer(Modifier.height(8.dp))
+        Text("Emergency stop", style = MaterialTheme.typography.bodyLarge)
+        Text("Closes everything and stops when its money stays this far below its high for five minutes.", color = Palette.Dim,
+            style = MaterialTheme.typography.bodySmall)
+        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((label, v) in STOPS) Chip(label, abs(at - v) < 1e-9, { Repo.send("strategySettings", "stopAt" to v) },
+                Modifier.testTag("stop${label.removeSuffix("%")}"))
+        }
+        val line = st?.optDouble("stopLine", 0.0) ?: 0.0
+        Text(when {
+            at <= 0 -> "Off: it trades on, whatever it loses."
+            line > 0 -> "Acts at ${usd(line)}."
+            else -> "On, ${(at * 100).fixed(0)}% below its high."
+        }, color = if (at > 0) Palette.Text else Palette.Warn, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp).testTag("stopLine"))
+        Text("They make a total loss less likely, not impossible: a crash can be faster than any order.", color = Palette.Faint,
+            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
     }
 }
 

@@ -274,10 +274,11 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/test/fail":  # not Bybit's: these candles fail, for tests (?symbols=XRPUSDT,SUIUSDT&interval=60&status=500)
             failing.clear(); failing.update({s: (q.get("interval", "60"), int(q.get("status", "500"))) for s in q.get("symbols", "").split(",")})
             return self.send({})
-        if u.path == "/test/move":  # not Bybit's: a coin's price jumps, for tests (?symbol=XRPUSDT&by=1.6)
+        if u.path == "/test/move":  # not Bybit's: the price of a coin, or of several, jumps, for tests (?symbol=XRPUSDT,SUIUSDT&by=1.6)
             start_live()
             time.sleep(1)
-            with live_lock: live_px[q["symbol"]] = live_px.get(q["symbol"], SYMBOLS[q["symbol"]][0]) * float(q["by"])
+            with live_lock:
+                for s in q["symbol"].split(","): live_px[s] = live_px.get(s, SYMBOLS[s][0]) * float(q["by"])
             time.sleep(1)
             return self.send({})
         if u.path.startswith("/v5/announcements"):

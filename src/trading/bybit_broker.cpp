@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <iterator>
 #include <random>
 #include <string>
 #include <thread>
@@ -152,6 +153,11 @@ HeldReason heldReason(const Account& a, int open) {
                 "the Bybit app shows what holds the rest."};
 }
 
+bool forcedExecution(const std::string& execType, const std::string& createType) {
+    return execType == "AdlTrade" || execType == "BustTrade" || createType == "CreateByLiq" || createType == "CreateByAdl_PassThrough" ||
+           createType == "CreateByTakeOver_PassThrough";
+}
+
 double parseFundingUsdt(const json& result, std::string* amount) {
     auto bal = result.value("balance", json::array());
     if (bal.is_object()) bal = json::array({bal});  // the one-coin query answers with an object
@@ -190,8 +196,9 @@ bybit::Result BybitBroker::post(const std::string& path, const json& body) {
         double wait = 0;
         {
             std::lock_guard lock(paceMu_);
-            const double now = monoSeconds(), slot = std::max(nextPost_, now + (attempt > 0 ? 0.5 : 0.0));
-            nextPost_ = slot + postEvery_;
+            double& next = nextPost_[path];
+            const double now = monoSeconds(), slot = std::max(next, now + (attempt > 0 ? 0.5 : 0.0));
+            next = slot + postEvery_;
             wait = slot - now;
         }
         if (wait > 0) std::this_thread::sleep_for(std::chrono::duration<double>(wait));
@@ -323,7 +330,8 @@ void BybitBroker::refresh() {
                 readPositions({{"category", "linear"}, {"symbol", was.symbol}}, nullptr);
     }
 
-    // Fills, newest first, back to the last ones seen: none is missed when many come at once.
+    // Fills, newest first, back to the last ones seen: none is missed when many come at once. The first time the last
+    // 50, and further back only when the exchange closed something by force among them.
     bool fillsOk = true;
     cursor.clear();
     const bool first = !fillsRead_;
@@ -336,7 +344,7 @@ void BybitBroker::refresh() {
             break;
         }
         const json list = e.result.value("list", json::array());
-        bool known = false;
+        bool known = false, forced = false;
         for (const auto& item : list) {
             const std::string id = str(item, "execId");
             if (std::find(seen_.begin(), seen_.end(), id) != seen_.end()) {
@@ -345,6 +353,7 @@ void BybitBroker::refresh() {
             }
             if (std::find(fillIds.begin(), fillIds.end(), id) != fillIds.end()) continue;
             Fill f;
+            f.id = id;
             f.time = num(item, "execTime") / 1000.0;
             f.order = str(item, "orderId");
             f.symbol = str(item, "symbol");
@@ -353,17 +362,20 @@ void BybitBroker::refresh() {
             f.qty = num(item, "execQty");
             f.fee = num(item, "execFee");
             f.note = str(item, "execType");
+            f.forced = forcedExecution(f.note, str(item, "createType"));
+            forced |= f.forced;
             if (num(item, "closedSize") > 0) f.note += " (close)";
             fills.push_back(f);
             fillIds.push_back(id);
         }
         cursor = str(e.result, "nextPageCursor");
-        if (first || known || list.empty() || cursor.empty()) break;
+        if ((first && !forced) || known || list.empty() || cursor.empty()) break;
     }
 
     acct.error = error;
     std::lock_guard lock(mu_);
     acct_ = acct;
+    refreshedAt_ = monoSeconds();
     if (positionsOk) pos_ = std::move(pos);
     if (ordersOk) orders_ = std::move(orders);
     if (fillsOk) {
@@ -390,6 +402,16 @@ std::vector<Order> BybitBroker::openOrders() const {
 std::vector<Fill> BybitBroker::fills() const {
     std::lock_guard lock(mu_);
     return fills_;
+}
+std::vector<Fill> BybitBroker::forcedFills() const {
+    std::lock_guard lock(mu_);
+    std::vector<Fill> out;
+    std::copy_if(fills_.begin(), fills_.end(), std::back_inserter(out), [](const Fill& f) { return f.forced; });
+    return out;
+}
+double BybitBroker::refreshedAt() const {
+    std::lock_guard lock(mu_);
+    return refreshedAt_;
 }
 
 bool BybitBroker::ensureLeverage(const std::string& symbol, int leverage, std::string* err) {

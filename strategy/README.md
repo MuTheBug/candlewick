@@ -173,7 +173,7 @@ A fourteenth search (`PROTOCOL14.md`: more coins, 211 readings, decisions every 
 | The app 0.24.0 | 4.15 | 15.1% | -8% | -20% |
 | **The fifteenth search's candidate, the app 0.25.0** | **6.79** | **24.5%** | **0%** | **-13%** |
 
-It decides every hour on some 250 coins over $1.5M a day, half trees and half networks on 211 readings, with a model of sudden jumps, a fifth of the daily book, and a risk that follows what the book expects to earn. No stops, no short guard.
+It decides every hour on some 250 coins over $1.5M a day, half trees and half networks on 211 readings, with a model of sudden jumps, a fifth of the daily book, and a risk that follows what the book expects to earn. No stops on its positions, no short guard.
 
 | 2025-01..2026-11, new models every month (`rounds/z58.py`, `rounds/z63.py`) | Low | Medium | **Normal** | High | Max | $200 | $100 |
 |---|---|---|---|---|---|---|---|
@@ -205,6 +205,10 @@ The app's own numbers are those of the last kind, with the rule as the app has i
 
 Reasons for doubt: the seventh test on these two years; how limit orders fill on Bybit is not known from here; it made less every year (71%, 42%, 30%, 18% a month in 2021-23, 2024, 2025, 2026), and from June to November 2026 no more than 0.24.0 (10% a month both).
 
+### The safeguards in the app since 0.27.0
+A **hedge guard** and an **emergency stop**, both on: `SAFEGUARDS.md`. When Bybit closes shorts by force in a crash, the same share of the longs is closed at once; and when its money stays 40% below its high for five
+minutes, everything is closed. Neither changes the numbers above: the backtest has no forced closes, and a $200 account never fell 40%.
+
 ### The short guard in the app
 The learned engine has none. What follows is the daily book alone, with market orders.
 
@@ -230,7 +234,7 @@ deeper fall (-31% against -24%) at 08:00. Better left off.
 - **2026 rests on one month**: August made 61%.
 - **Decay**: Sharpe falls in each period (2.6, 2.5, 1.8), and 2026 made less than half of 2025.
 - **Missing coins**: with a random 15% of coins gone, holdout Sharpe is 1.7-2.1, but 2024 falls to 1.5 in two of three draws.
-- **Not modelled**: exchange failure, auto-deleveraging, outages, order-book depth in a squeeze.
+- **Not modelled**: exchange failure, auto-deleveraging (but see `SAFEGUARDS.md`), outages, order-book depth in a squeeze.
 
 Expect the holdout row or worse.
 
@@ -255,4 +259,5 @@ python3 export_cpp.py && python3 parity.py 3
 ```
 The learned engine in the app since 0.25.0 (`PROTOCOL14.md`, `PROTOCOL15.md`): `relearn.py`, `second.py`, `rounds/w4.py`, `rounds/z7.py` and `rounds/z9.py` (its readings), `rounds/z21.py`, `rounds/z40.py` and `rounds/z10.py` (its models, month by month), `rounds/z36.py` (the optimiser),
 `limits.py` (limit orders minute by minute), `rounds/z41.py` (the test), `rounds/z58.py`, `rounds/z62.py` and `rounds/z63.py` (risk levels, older models, small accounts), `rounds/a13.py`, `rounds/a19.py`, `rounds/a20.py` and `rounds/a22.py` (learning as it goes: the forecasts, the test, outcomes from closes, the app's numbers), `appengine3.py` (as the app does it), `learn3.py` (fit to date, write, embed in the app), `test_vector_learned.py` and `rounds/z61.py` with `z61.cpp` (the C++ against it, and the app's own download and decision on the real past).
+The safeguards (`SAFEGUARDS.md`): `rounds/b1.py` (positions and minutes of the crash hours), `rounds/b2.py` (hedge guard), `rounds/b3.py` (emergency stop).
 Those of 0.23.0 and 0.24.0: `learn.py`, `rounds/v8.py`, `appengine.py`, `rounds/x7.py`, `rounds/x9.py`, `rounds/x10.py`; `second_fit.py`, `learn2.py`, `rounds/y2.py`, `appengine2.py`, `rounds/y3.py`, `rounds/y5.py`. The arguments of each step are at the top of its file.

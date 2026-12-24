@@ -1,6 +1,6 @@
 // The app's engine end to end against the simulated exchange (android/tools/fake_bybit.py), on
 // the paper account: an update from a version with the old strategies, then the new one's life.
-// Run by tests/test_engine.sh, one process per app start: test_engine DIR before|update|resume
+// Run by tests/test_engine.sh, one process per app start: test_engine DIR before|update|resume|stopped
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -229,6 +229,44 @@ int main(int argc, char** argv) {
         CHECK(op("strategyStop").value("ok", false));
         CHECK(until(20, [] { return op("strategyStatus")["holdings"].empty() && !op("strategyStatus").value("running", true); }));
         CHECK(op("state")["positions"].size() == 2);
+        // Started once more, with an emergency stop 10% below its high; then its longs fall by 40%.
+        s = op("strategyStatus");
+        CHECK(s["settings"].value("hedgeGuard", false) && s["settings"].value("stopAt", 0.0) == 0.4 && s["status"]["hedge"].value("times", -1) == 0);
+        CHECK(op("strategySettings", {{"stopAt", 0.02}, {"hedgeGuard", false}}).value("ok", false));
+        s = op("strategyStatus")["settings"];
+        CHECK(s.value("stopAt", 0.0) == 0.1 && !s.value("hedgeGuard", true));  // closer than 10% it does not go
+        CHECK(op("strategyStart").value("ok", false) && op("strategyRebalance").value("ok", false));
+        CHECK(until(60, [&] { return op("strategyStatus")["holdings"].size() >= 4; }));
+        s = op("strategyStatus");
+        const double money = s["status"].value("value", 0.0), line = s["status"].value("stopLine", 0.0);
+        CHECK(std::fabs(line - 0.9 * s["status"].value("stopHigh", 0.0)) < 1e-6 && line < money && line > 0.85 * money && s["status"]["stopped"].value("at", 1.0) == 0);
+        std::string longs;
+        for (const auto& h : s["holdings"])
+            if (h.value("qty", 0.0) > 0) longs += (longs.empty() ? "" : ",") + h.value("symbol", std::string());
+        CHECK(cw::httpRequest("GET", std::string(std::getenv("CANDLEWICK_BYBIT_REST")) + "/test/move?by=0.6&symbol=" + longs).status == 200);
+        CHECK(until(40, [] { return !op("state")["strategy"].value("running", true); }));
+        s = op("strategyStatus");
+        CHECK(s["holdings"].empty() && s["status"]["stopped"].value("at", 0.0) > 0 && s["status"]["stopped"].value("value", 0.0) < line && !s.value("keepRunning", true) &&
+              !s["settings"].value("on", true));
+        CHECK(op("state")["positions"].size() == 2);  // yours stay
+        CHECK(op("alerts")["items"].dump().find("emergency stop: its money is") != std::string::npos);
+        std::printf("    emergency stop: %.2f, then %.2f (its line %.2f)\n", money, s["status"]["stopped"].value("value", 0.0), line);
+        // As if the app had been cut off right after it closed the last position.
+        Engine::get().shutdown();
+        cw::writeFile(data + "flow_keep_running.json", R"({"env":0})");
+        std::printf("%s: %d checks, %d failed\n", step.c_str(), checks, failed);
+        return failed ? 1 : 0;
+    }
+    if (step == "stopped") {
+        // It stays off, and still says why; started by hand it trades again, and measures from what it has now.
+        json s = op("strategyStatus");
+        CHECK(!s.value("running", true) && !s.value("keepRunning", true) && !s["settings"].value("on", true) && s["holdings"].empty());
+        const double left = s["status"].value("value", 0.0);
+        CHECK(s["status"]["stopped"].value("at", 0.0) > 0 && left < 950 && !cw::readFile(data + "flow_keep_running.json"));
+        CHECK(op("strategyStart").value("ok", false) && op("strategyRebalance").value("ok", false));
+        CHECK(until(60, [&] { return op("strategyStatus")["holdings"].size() >= 4; }));
+        s = op("strategyStatus")["status"];
+        CHECK(s["stopped"].value("at", 1.0) == 0 && std::fabs(s.value("stopHigh", 0.0) - left) < 0.02 * left);
     }
     Engine::get().shutdown();
     std::printf("%s: %d checks, %d failed\n", step.c_str(), checks, failed);

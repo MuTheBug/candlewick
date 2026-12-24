@@ -55,6 +55,12 @@ struct FakeBybit {
     std::string marginMode = "REGULAR_MARGIN", hidden;      // hidden: a position that is on none of the pages
     int breakPage = 0;                                      // the n-th page of the positions does not come
     double late = 0;                                        // seconds a market order takes to show in the positions
+    double part = 1;                                        // of a market order that fills; the rest is cancelled
+    int refuseMarket = 0;                                   // so many market orders are turned down
+    double least = 0;                                       // USDT an order that makes a position smaller must have
+    bool oldPositions = false;                              // the positions are answered as they were when this was set
+    std::map<std::string, std::pair<double, double>> was;
+    size_t unlisted = 0;                                    // the newest fills that are not listed yet
     std::vector<std::pair<double, Ord>> later;
     std::atomic<bool> down{false};
     int fd = -1, port = 0;
@@ -129,7 +135,7 @@ struct FakeBybit {
     }
 
     // `qty` of the order at a price: the position, the cash and the list of fills.
-    void fill(const Ord& o, double qty, double px, double rate) {
+    void fill(const Ord& o, double qty, double px, double rate, const char* type = "Trade", const char* cause = "CreateByUser") {
         auto& [size, entry] = held[o.symbol];
         const double was = size, d = o.buy ? qty : -qty;
         size += d;
@@ -139,7 +145,12 @@ struct FakeBybit {
         cash -= d * px + qty * px * rate;
         fees += qty * px * rate;
         fills.insert(fills.begin(), json{{"execId", "e" + std::to_string(next++)}, {"orderId", o.id}, {"orderLinkId", o.link}, {"symbol", o.symbol}, {"side", o.buy ? "Buy" : "Sell"},
-                                     {"execPrice", fmt(px, 2)}, {"execQty", fmt(qty, 3)}, {"execFee", fmt(qty * px * rate, 10)}, {"execTime", std::to_string(nowMillis())}, {"execType", "Trade"}});
+                                     {"execPrice", fmt(px, 2)}, {"execQty", fmt(qty, 3)}, {"execFee", fmt(qty * px * rate, 10)}, {"execTime", std::to_string(nowMillis())}, {"execType", type}, {"createType", cause}});
+    }
+    // The exchange closes a part of a position by itself, a little off the last price.
+    void force(const std::string& symbol, double share, const char* type = "AdlTrade", const char* cause = "CreateByAdl_PassThrough") {
+        const double size = held[symbol].first, qty = share >= 1 ? std::fabs(size) : std::round(std::fabs(size) * share / kStep) * kStep;
+        if (qty > 0) fill({"x" + std::to_string(next++), "", symbol, size < 0, true, false, 0, 0, 0}, qty, std::round(last[symbol] * 1.01 / kTick) * kTick, kTaker, type, cause);
     }
     void settle() {
         for (size_t i = 0; i < later.size();)
@@ -196,7 +207,7 @@ struct FakeBybit {
         }
         if (path == "/v5/position/list") {
             std::vector<json> all;
-            for (const auto& [s, p] : held)
+            for (const auto& [s, p] : oldPositions ? was : held)
                 if (p.first != 0 && (q.count("symbol") ? q.at("symbol") == s : s != hidden))
                     all.push_back({{"symbol", s}, {"side", p.first > 0 ? "Buy" : "Sell"}, {"size", fmt(std::fabs(p.first), 3)}, {"avgPrice", fmt(p.second, 8)}, {"markPrice", fmt(last[s], 2)}, {"leverage", "5"}, {"unrealisedPnl", "0"}});
             if (breakPage > 0 && --breakPage == 0) return refuse(out, 10016, "Server error");
@@ -209,7 +220,7 @@ struct FakeBybit {
                                {"cumExecQty", fmt(o.filled, 3)}, {"reduceOnly", o.reduce}, {"orderStatus", o.filled > 0 ? "PartiallyFilled" : "New"}, {"createdTime", std::to_string(nowMillis())}});
             r = page(all, q);
         }
-        if (path == "/v5/execution/list") r = page(fills, q);
+        if (path == "/v5/execution/list") r = page({fills.begin() + static_cast<long>(std::min(unlisted, fills.size())), fills.end()}, q);
     }
     void answerPost(const std::string& path, const json& b, json& out, bool& lost) {
         if (tooMany > 0) {
@@ -225,10 +236,15 @@ struct FakeBybit {
             const double px = last.at(symbol), size = held.count(symbol) ? held[symbol].first : 0;
             if (o.reduce && size * (o.buy ? 1 : -1) >= 0) return refuse(out, 110017, "reduce-only rule not satisfied");
             if (o.reduce) o.qty = std::min(o.qty, std::fabs(size));
+            if (b.value("orderType", "") == "Market" && refuseMarket > 0) {
+                --refuseMarket;
+                return refuse(out, 10016, "Internal server error");
+            }
+            if (o.reduce && o.qty < std::fabs(size) && o.qty * px < least) return refuse(out, 110094, "Order does not meet minimum order value 5USDT");
             out["result"] = {{"orderId", o.id}, {"orderLinkId", o.link}};
             if (b.value("orderType", "") == "Market") {
                 if (late > 0) later.push_back({monoSeconds() + late, o});
-                else fill(o, o.qty, px, kTaker);
+                else fill(o, part < 1 ? std::max(kStep, std::floor(o.qty * part / kStep) * kStep) : o.qty, px, kTaker);
             } else {
                 o.price = std::stod(b.value("price", "0"));
                 const bool meets = o.buy ? o.price >= px + kTick - 1e-9 : o.price <= px - kTick + 1e-9;
@@ -295,6 +311,8 @@ struct Told {
     std::map<std::string, double> weights;  // base -> share of its money
     std::map<std::string, double> prices;   // symbol -> price
     double at = 0;                          // its decision; 0: each one new
+    std::atomic<int> slow{0};               // milliseconds its download takes
+    std::atomic<bool> fails{false};
     EchoMarketData data() const {
         EchoMarketData d;
         for (const auto& [sym, px] : prices) {
@@ -309,7 +327,12 @@ struct Told {
         BookStrategy b = flow::book();
         b.limits = limits;
         b.times = [](const EchoSettings&) { return BookStrategy::Times{86400, 0}; };
-        b.download = [this](const bybit::Rest&, const EchoSettings&, const std::atomic<bool>*, const BookStrategy::Progress&) { return data(); };
+        b.download = [this](const bybit::Rest&, const EchoSettings&, const std::atomic<bool>* cancel, const BookStrategy::Progress&) {
+            for (int ms = 0; ms < slow && !*cancel; ms += 10) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            EchoMarketData d = data();
+            if (fails) d.error = "no data today";
+            return d;
+        };
         b.targets = [this](const EchoMarketData&, const EchoSettings&, std::set<std::string> skip, double) {
             echo::Targets t;
             for (const auto& [base, w] : weights) {
@@ -702,6 +725,568 @@ static void by_hand() {
     CHECK(s.ex->openOf("flow") == 0 && tr->status().holdings.empty() && s.ex->size("C10USDT") == -3);
 }
 
+// ---------------------------------------------------------------------------
+// The two safeguards
+// ---------------------------------------------------------------------------
+
+// The part of each side it still holds of what it held.
+struct Sides {
+    std::map<std::string, double> had;
+    explicit Sides(Setup& s) {
+        std::lock_guard lock(s.ex->mu);
+        for (const auto& [sym, p] : s.ex->held)
+            if (p.first != 0 && sym != "OWNUSDT") had[sym] = p.first;
+    }
+    double left(Setup& s, bool longs) const {
+        std::lock_guard lock(s.ex->mu);
+        double before = 0, now = 0;
+        for (const auto& [sym, q] : had)
+            if ((q > 0) == longs) before += std::fabs(q) * s.ex->last[sym], now += std::fabs(s.ex->held[sym].first) * s.ex->last[sym];
+        return before > 0 ? now / before : 0;
+    }
+};
+
+static bool said(const EchoTrader& tr, const std::string& what) {
+    const auto log = tr.status().log;
+    return std::any_of(log.begin(), log.end(), [&](const std::string& l) { return l.find(what) != std::string::npos; });
+}
+
+static void cut_evenly() {
+    const auto pos = [](const std::string& s, double qty, double px, double step = 0.001, double least = 0) {
+        EchoHolding h;
+        h.symbol = s;
+        h.qty = qty;
+        h.mark = px;
+        h.ins = coin(s);
+        h.ins.qtyStep = step;
+        h.ins.minOrderQty = least > 0 ? least : step;
+        return h;
+    };
+    const auto worth = [](const std::vector<EchoHolding>& side) {
+        double v = 0;
+        for (const auto& h : side) v += std::fabs(h.qty) * h.mark;
+        return v;
+    };
+    std::vector<EchoHolding> big = {pos("A", 10, 50), pos("B", -4, 100), pos("C", 0.5, 600), pos("D", 100, 2)};
+    for (const double share : {0.05, 0.3, 0.77}) {
+        const auto stays = cutEvenly(big, share, 5);
+        double left = 0;
+        for (const auto& h : big) {
+            CHECK(std::fabs(stays.at(h.symbol) / std::fabs(h.qty) - (1 - share)) < 0.01);
+            CHECK(std::fabs(std::round(stays.at(h.symbol) / 0.001) * 0.001 - stays.at(h.symbol)) < 1e-9);
+            left += stays.at(h.symbol) * h.mark;
+        }
+        CHECK(std::fabs(left / worth(big) - (1 - share)) < 0.002);
+    }
+    for (const auto& [s, q] : cutEvenly(big, 1, 5)) CHECK(q == 0);
+    for (const auto& h : big) CHECK(cutEvenly(big, 0, 5).at(h.symbol) == std::fabs(h.qty));
+    // Forty positions of the smallest size: every tenth goes whole.
+    std::vector<EchoHolding> small;
+    for (int i = 0; i < 40; ++i) small.push_back(pos("S" + std::to_string(i), 6, 1));
+    int closed = 0;
+    for (const auto& [s, q] : cutEvenly(small, 0.1, 5)) {
+        CHECK(q == 0 || q == 6);
+        closed += q == 0;
+    }
+    CHECK(closed == 4);
+    // One that trades in lots of 100 USDT gives a whole lot or none, and the others give the difference.
+    std::vector<EchoHolding> lots = {pos("BTC", 0.003, 100000, 0.001), pos("E", 20, 10), pos("F", 20, 10)};
+    for (const double share : {0.1, 0.25, 0.5}) {
+        const auto stays = cutEvenly(lots, share, 5);
+        double left = 0;
+        for (const auto& h : lots) left += stays.at(h.symbol) * h.mark;
+        CHECK(std::fabs(left / worth(lots) - (1 - share)) < 0.01);
+        CHECK(std::fabs(std::round(stays.at("BTC") * 1000) - stays.at("BTC") * 1000) < 1e-6);
+    }
+    CHECK(cutEvenly({}, 0.5, 5).empty());
+}
+
+// The exchange closes shorts by force: the same share of every long goes too, within seconds, and nothing is opened before the next full hour.
+static void hedge_guard() {
+    for (const double share : {0.35, 1.0}) {
+        Setup s(30);
+        // The user's own position and order in the same account.
+        s.ex->last["OWNUSDT"] = 20;
+        s.ex->held["OWNUSDT"] = {-50, 20};
+        s.ex->open.push_back({"own", "by-hand", "C11USDT", true, false, false, 1, 5, 0});
+        s.cfg.flow.hedgeGuard = true;
+        s.ex->part = 0.6;  // a market order does not always fill whole
+        s.ex->refuseMarket = 0;
+        auto tr = s.trader({0, 0.15, 0.03});
+        tr->start();
+        CHECK(until(10, [&] { return tr->status().lastRebalance > 0; }));
+        // What was closed by force before: news to nobody.
+        CHECK(tr->status().hedge.times == 0 && !said(*tr, "by force"));
+        const Sides before(s);
+        s.ex->refuseMarket = 3;
+        {
+            std::lock_guard lock(s.ex->mu);
+            s.ex->force("OWNUSDT", 0.5);
+            for (const auto& [sym, q] : before.had)
+                if (q < 0) s.ex->force(sym, share);
+        }
+        const double from = monoSeconds();
+        CHECK(until(20, [&] { return before.left(s, true) < 1 - 0.5 * share; }));
+        CHECK(monoSeconds() - from < 3);  // most of it at once, the rest as the exchange fills it
+        CHECK(until(20, [&] { return tr->status().hedge.times == 1 && said(*tr, "the same share of its longs was closed too"); }));
+        CHECK(monoSeconds() - from < 15);
+        if (std::getenv("CW_SHOW"))
+            for (const auto& l : tr->status().log) std::printf("    %s\n", l.c_str());
+        const EchoStatus st = tr->status();
+        CHECK(std::fabs(before.left(s, true) - (1 - share)) < 0.02 && std::fabs(before.left(s, false) - (1 - share)) < 0.01);
+        CHECK(st.hedge.shorts && std::fabs(st.hedge.share - share) < 0.01 && std::fabs(st.hedge.cut - share * [&] {
+                  double v = 0;
+                  for (const auto& [sym, q] : before.had) v += q > 0 ? q * s.ex->last[sym] : 0;
+                  return v;
+              }()) < 10);
+        CHECK(std::fabs(s.ex->size("OWNUSDT") + 25) < 1e-9 && s.ex->open.size() == 1);
+        if (share < 1)
+            for (const auto& [sym, q] : before.had) CHECK(std::fabs(s.ex->size(sym) / q - (1 - share)) < 0.12);  // all of them, not a few
+        else CHECK(st.holdings.empty());
+        CHECK(st.nextRebalance - nowSeconds() > 590);
+        s.ex->held.erase("OWNUSDT");
+        double account = 0, worth = st.cash;
+        {
+            std::lock_guard lock(s.ex->mu);
+            for (const auto& h : st.holdings) {
+                CHECK(std::fabs(s.ex->held[h.symbol].first - h.qty) < 1e-9 && h.cutTo == -1);
+                worth += h.qty * s.ex->last[h.symbol];
+            }
+            account = st.feesPaid;
+        }
+        CHECK(account > 0 && worth > 900 && worth < 1000);
+        // It stays like that, and is still like that after a restart: nothing is counted twice.
+        tr->stop(false);
+        tr = s.trader({0, 0.15, 0.03});
+        const Sides after(s);
+        tr->start();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+        CHECK(tr->status().hedge.times == 1 && std::fabs(tr->status().cash - st.cash) < 1e-9);
+        for (const auto& [sym, q] : after.had) CHECK(s.ex->size(sym) == q);
+        CHECK(tr->status().nextRebalance == st.nextRebalance);
+        // Asked for, it rebalances: then everything is as it should be, and the guard is ready again.
+        s.ex->part = 1;
+        tr->rebalanceNow();
+        CHECK(until(10, [&] { return tr->status().lastRebalance > st.lastRebalance; }));
+        CHECK(tr->status().holdings.size() == 30 && tr->status().nextRebalance > nowSeconds() + 60);
+        const Sides again(s);
+        {
+            std::lock_guard lock(s.ex->mu);
+            for (const auto& [sym, q] : again.had)
+                if (q > 0) s.ex->force(sym, 0.5, "BustTrade", "CreateByTakeOver_PassThrough");  // this time the longs, by liquidation
+        }
+        CHECK(until(20, [&] { return tr->status().hedge.times == 2 && said(*tr, "the same share of its shorts was closed too"); }));
+        CHECK(std::fabs(again.left(s, false) - 0.5) < 0.03 && !tr->status().hedge.shorts);
+        tr->stop(false);
+    }
+}
+
+// What is not a reason to act: a position closed by hand, a small part of a side, the guard switched off.
+static void hedge_guard_stays_out() {
+    Setup s(30);
+    s.cfg.flow.hedgeGuard = true;
+    auto tr = s.trader({0, 0.15, 0.03});
+    tr->start();
+    CHECK(until(10, [&] { return tr->status().lastRebalance > 0; }));
+    const Sides before(s);
+    std::vector<std::string> shorts;
+    for (const auto& [sym, q] : before.had)
+        if (q < 0) shorts.push_back(sym);
+    {
+        std::lock_guard lock(s.ex->mu);
+        for (size_t i = 0; i < 4; ++i)
+            s.ex->fill({"hand", "", shorts[i], true, false, false, 0, 0, 0}, -s.ex->held[shorts[i]].first, s.ex->last[shorts[i]], 0, "Trade", "CreateByClosing");
+        s.ex->force(shorts[5], 0.2);  // about 3% of what is left
+    }
+    CHECK(until(20, [&] { return said(*tr, "the next rebalance evens it out") && said(*tr, "changed outside"); }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    CHECK(before.left(s, true) == 1 && tr->status().hedge.times == 0);
+    // Another little one: together they are enough.
+    {
+        std::lock_guard lock(s.ex->mu);
+        s.ex->force(shorts[6], 0.6);
+    }
+    CHECK(until(20, [&] { return tr->status().hedge.times == 1 && said(*tr, "the same share of its longs was closed too"); }));
+    const double share = tr->status().hedge.share;
+    CHECK(share > 0.05 && share < 0.2 && std::fabs(before.left(s, true) - (1 - share)) < 0.02);
+    // Switched off.
+    EchoSettings off = tr->status().settings;
+    off.hedgeGuard = false;
+    tr->setSettings(off);
+    CHECK(until(5, [&] { return said(*tr, "hedge guard off"); }));
+    const Sides now(s);
+    {
+        std::lock_guard lock(s.ex->mu);
+        for (const auto& [sym, q] : now.had)
+            if (q < 0) s.ex->force(sym, 0.5);
+    }
+    CHECK(until(20, [&] { return said(*tr, "the hedge guard is off"); }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    CHECK(now.left(s, true) == 1 && tr->status().hedge.times == 1);
+    tr->stop(false);
+    s.agrees(*tr, 10000);
+}
+
+// It strikes in the middle of a rebalance, whose limit orders still wait: they come off, and the book is even.
+static void hedge_guard_in_a_rebalance() {
+    Setup s(30);
+    s.cfg.flow.hedgeGuard = true;
+    auto rng = std::make_shared<std::mt19937>(6);
+    s.ex->onPrices = jitter(rng, {"C10USDT", "C11USDT", "C12USDT", "C13USDT", "C14USDT", "C15USDT", "C16USDT", "C17USDT"});  // these do not fill
+    auto tr = s.trader({60, 0.15, 0.03});
+    tr->start();
+    CHECK(until(15, [&] { return s.ex->openOf("flow") == 8 && tr->status().holdings.size() == 22; }));
+    s.ex->onPrices = nullptr;
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const Sides before(s);
+    {
+        std::lock_guard lock(s.ex->mu);
+        for (const auto& [sym, q] : before.had)
+            if (q < 0) s.ex->force(sym, 0.5);
+    }
+    CHECK(until(20, [&] { return tr->status().hedge.times == 1 && said(*tr, "the same share of its longs was closed too"); }));
+    CHECK(s.ex->openOf("flow") == 0 && std::fabs(before.left(s, true) - 0.5) < 0.03 && std::fabs(before.left(s, false) - 0.5) < 0.01);
+    CHECK(said(*tr, "the hedge guard cut a rebalance short, 22 of 30 orders filled"));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    const EchoStatus st = tr->status();
+    CHECK(st.lastRebalance == 0 && st.holdings.size() == 22 && s.ex->openOf("flow") == 0 && st.phase.find("paused after the hedge guard acted; next rebalance in ") == 0);
+    // Not before the next full hour that is ten minutes away or more.
+    CHECK(st.nextRebalance > nowSeconds() + 580 && st.nextRebalance < nowSeconds() + 4300 && std::fmod(st.nextRebalance, 3600) == 60);
+    tr->stop(false);
+    s.agrees(*tr, 10000);
+    for (const auto& l : tr->status().log) CHECK(l.find("changed outside") == std::string::npos);
+}
+
+// The list of fills is behind the positions, or the positions behind the fills; the exchange turns the orders down; the app is off or killed.
+static void hedge_guard_cut_off() {
+    Setup s(24);
+    s.cfg.flow.hedgeGuard = true;
+    auto tr = s.trader({0, 0.15, 0.03});
+    tr->start();
+    CHECK(until(10, [&] { return tr->status().lastRebalance > 0; }));
+    const auto force = [&](const Sides& of, double share) {
+        size_t n = 0;
+        for (const auto& [sym, q] : of.had)
+            if (q < 0) s.ex->force(sym, share), ++n;
+        return n;
+    };
+    // The positions show it first: counted as made outside, then put right.
+    {
+        const Sides before(s);
+        {
+            std::lock_guard lock(s.ex->mu);
+            s.ex->unlisted = force(before, 0.3);
+        }
+        tr->rebalanceNow();  // it looks at the account now; and the orders of a rebalance do not hide it
+        CHECK(until(10, [&] { return said(*tr, "changed outside"); }));
+        CHECK(tr->status().hedge.times == 0);
+        s.ex->unlisted = 0;
+        CHECK(until(20, [&] { return tr->status().hedge.times == 1 && said(*tr, "was closed too"); }));
+        s.agrees(*tr, 10000);
+    }
+    // The fills come first: nothing is done until the positions show it.
+    {
+        const Sides before(s);
+        {
+            std::lock_guard lock(s.ex->mu);
+            s.ex->was = s.ex->held;
+            s.ex->oldPositions = true;
+            force(before, 0.4);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        CHECK(before.left(s, true) == 1);
+        s.ex->oldPositions = false;
+        CHECK(until(20, [&] { return std::fabs(before.left(s, true) - 0.6) < 0.03; }));
+        tr->stop(false);
+        s.agrees(*tr, 10000);
+    }
+    // Every market order is turned down; it is stopped, and started again: it goes on until it is done.
+    {
+        tr = s.trader({0, 0.15, 0.03});
+        tr->start();
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        const Sides before(s);
+        s.ex->refuseMarket = 1000000;
+        {
+            std::lock_guard lock(s.ex->mu);
+            force(before, 0.5);
+        }
+        CHECK(until(40, [&] { return said(*tr, "could not all be closed yet (C") && said(*tr, "Internal server error"); }));
+        CHECK(before.left(s, true) == 1);
+        tr->stop(false);
+        s.ex->refuseMarket = 0;
+        tr = s.trader({0, 0.15, 0.03});
+        tr->start();
+        CHECK(until(20, [&] { return std::fabs(before.left(s, true) - 0.5) < 0.03; }));
+        CHECK(until(10, [&] { return tr->status().log.back().find("was closed too") != std::string::npos; }));
+        tr->stop(false);
+        s.agrees(*tr, 10000);
+    }
+    // It happens while the app is off.
+    {
+        const Sides before(s);
+        {
+            std::lock_guard lock(s.ex->mu);
+            force(before, 0.5);
+        }
+        tr = s.trader({0, 0.15, 0.03});
+        const int times = tr->status().hedge.times;
+        (void)times;
+        tr->start();
+        CHECK(until(20, [&] { return std::fabs(before.left(s, true) - 0.5) < 0.04 && tr->status().log.back().find("was closed too") != std::string::npos; }));
+        tr->stop(false);
+        s.agrees(*tr, 10000);
+    }
+}
+
+// It strikes while the next rebalance is being prepared; the exchange takes no small orders; the app is killed in the middle of the cuts;
+// and what could not be cut stays asked for until a rebalance really works everything out anew.
+static void hedge_guard_and_the_next_rebalance() {
+    Setup s(30);
+    s.cfg.flow.hedgeGuard = true;
+    auto tr = s.trader({0, 0.15, 0.03});
+    tr->start();
+    CHECK(until(10, [&] { return tr->status().lastRebalance > 0; }));
+    const double first = tr->status().lastRebalance;
+    const auto force = [&](const Sides& of, double share) {
+        std::lock_guard lock(s.ex->mu);
+        for (const auto& [sym, q] : of.had)
+            if (q < 0) s.ex->force(sym, share);
+    };
+    // While the data for the next one are read: it acts at once, and that rebalance is left out.
+    {
+        s.told.slow = 6000;
+        s.ex->least = 5;
+        s.ex->part = 0.6;
+        tr->rebalanceNow();
+        CHECK(until(5, [&] { return tr->status().phase.find("downloading") == 0; }));
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        const Sides before(s);
+        force(before, 0.4);
+        CHECK(until(5.4, [&] { return tr->status().hedge.times == 1 && before.left(s, true) < 0.75; }));
+        CHECK(until(20, [&] { return said(*tr, "was closed too") && tr->status().phase.find("paused after") == 0; }));
+        CHECK(tr->status().lastRebalance == first);
+        CHECK(before.left(s, true) > 0.58 && before.left(s, true) < 0.72);  // but for what it takes no order for
+        s.told.slow = 0;
+        s.ex->least = 0;
+        s.ex->part = 1;
+    }
+    // Killed in the middle: what is on the disk then asks for the rest.
+    {
+        const Sides before(s);
+        s.ex->refuseMarket = 1000000;
+        force(before, 0.5);
+        std::string middle;
+        CHECK(until(20, [&] {
+            const auto text = readFile(s.path);
+            const json j = text ? json::parse(*text, nullptr, false) : json();
+            if (!j.is_object() || j.value("guard", true)) return false;
+            for (const auto& [sym, h] : j["holdings"].items())
+                if (h.value("cutTo", -1.0) >= 0) middle = *text;
+            return !middle.empty();
+        }));
+        tr->stop(false);
+        CHECK(before.left(s, true) == 1);
+        s.ex->refuseMarket = 0;
+        writeFile(s.path, middle);
+        tr = s.trader({0, 0.15, 0.03});
+        tr->start();
+        CHECK(until(20, [&] { return std::fabs(before.left(s, true) - 0.5) < 0.03; }));
+        CHECK(until(10, [&] { return tr->status().log.back().find("was closed too") != std::string::npos; }));
+        s.agrees(*tr, 10000);
+    }
+    // Nothing can be sold, and the next rebalance finds no data: the cuts are still asked for. With data it takes over.
+    {
+        const Sides before(s);
+        s.ex->refuseMarket = 1000000;
+        s.told.fails = true;
+        force(before, 0.5);
+        CHECK(until(40, [&] { return tr->status().log.back().find("could not all be closed yet") != std::string::npos; }));
+        tr->rebalanceNow();
+        CHECK(until(40, [&] { return said(*tr, "rebalance put off: no data today"); }));
+        CHECK(before.left(s, true) == 1);
+        s.ex->refuseMarket = 0;
+        CHECK(until(40, [&] { return std::fabs(before.left(s, true) - 0.5) < 0.03; }));
+        s.ex->refuseMarket = 1000000;
+        const Sides again(s);
+        force(again, 0.5);
+        CHECK(until(40, [&] { return tr->status().log.back().find("could not all be closed yet") != std::string::npos; }));
+        s.told.fails = false;
+        s.told.slow = 1500;
+        const double was = tr->status().lastRebalance;
+        tr->rebalanceNow();
+        CHECK(until(40, [&] { return tr->status().phase.find("downloading") == 0; }));
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        s.ex->refuseMarket = 0;
+        CHECK(until(40, [&] { return tr->status().lastRebalance > was; }));
+        s.holdsAll(0.2);
+        for (const auto& h : tr->status().holdings) CHECK(h.cutTo == -1);
+        tr->stop(false);
+        s.agrees(*tr, 10000);
+    }
+}
+
+// Its money stays 40% below its high: everything is closed, and it stops. A moment there is not enough.
+static void emergency_stop() {
+    Setup s(12);
+    for (auto& [base, w] : s.told.weights) w = 0.4;  // 4.8 times its money, long only
+    s.cfg.flow.stopAt = 0.4;
+    const auto fall = [&](double by) {
+        std::lock_guard lock(s.ex->mu);
+        for (const auto& [sym, px] : s.told.prices) s.ex->move(sym, px * (1 - by));
+    };
+    auto tr = s.trader({0, 0.15, 0.03});
+    tr->testStopWait(3);
+    tr->start();
+    CHECK(until(10, [&] { return tr->status().lastRebalance > 0; }));
+    const double high = tr->status().stopHigh;
+    CHECK(std::fabs(high - 1000) < 3 && std::fabs(tr->status().stopLine - high * 0.6) < 1e-6);
+    // A dip under the line that does not last, and a fall that stops short of it.
+    fall(0.095);
+    CHECK(until(5, [&] { return tr->status().value < 0.6 * high; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    fall(0.07);
+    std::this_thread::sleep_for(std::chrono::milliseconds(4500));
+    CHECK(tr->running() && tr->status().stopped.at == 0 && tr->status().holdings.size() == 12);
+    // Up for a moment is no new high either; up for longer is.
+    fall(-0.05);
+    CHECK(until(5, [&] { return tr->status().value > 1.2 * high; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    fall(0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+    CHECK(tr->status().stopHigh == high && tr->status().highValue > 1.2 * high);
+    fall(-0.01);
+    CHECK(until(10, [&] { return tr->status().stopHigh > 1.04 * high; }));
+    CHECK(tr->status().stopHigh < 1.06 * high);
+    const double top = tr->status().stopHigh;
+    // Then it stays down. Some orders are turned down at first, some fill in part.
+    s.ex->refuseMarket = 5;
+    s.ex->part = 0.7;
+    fall(0.09);
+    CHECK(until(30, [&] { return tr->finished(); }));
+    EchoStatus st = tr->status();
+    CHECK(st.holdings.empty() && st.stopped.at > 0 && st.stopped.value < 0.6 * top && st.stopped.high == top && !st.closing);
+    CHECK(said(*tr, "emergency stop: its money is ") && said(*tr, "until you start it again"));
+    for (const auto& [sym, px] : s.told.prices) CHECK(s.ex->size(sym) == 0);
+    tr->stop(false);
+    s.agrees(*tr, 10000);
+    // The screens know it from the saved state.
+    const auto saved = EchoTrader::savedStatus(TradeEnv::Demo, s.cfg.flow, "flow");
+    CHECK(saved && saved->stopped.at == st.stopped.at && saved->holdings.empty() && saved->value < 0.6 * high);
+    // Started again it trades, and measures from what it has now.
+    s.ex->part = 1;
+    {
+        std::lock_guard lock(s.ex->mu);
+        s.told.prices = s.ex->last;
+    }
+    tr = s.trader({0, 0.15, 0.03});
+    tr->testStopWait(1.5);
+    tr->testLoad();
+    tr->testNextDay();
+    tr->testSave();
+    tr = s.trader({0, 0.15, 0.03});
+    tr->testStopWait(1.5);
+    tr->start();
+    CHECK(until(10, [&] { return tr->status().holdings.size() == 12; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+    CHECK(tr->running() && tr->status().stopped.at == 0 && tr->status().stopHigh < 0.65 * high && tr->status().highValue > 990);
+    // Again, and this time the app is killed while Bybit turns everything down: it goes on closing when it is back.
+    s.ex->refuseMarket = 1000000;
+    fall(0.09);
+    CHECK(until(20, [&] { return tr->status().closing; }));
+    tr->stop(false);
+    CHECK(!tr->finished() && tr->status().holdings.size() == 12);
+    s.ex->refuseMarket = 0;
+    tr = s.trader({0, 0.15, 0.03});
+    tr->start();
+    CHECK(until(20, [&] { return tr->finished(); }));
+    CHECK(tr->status().holdings.empty() && tr->status().stopped.at > 0);
+    tr->stop(false);
+    s.agrees(*tr, 10000);
+}
+
+// Paused by hand while it closes everything: started again, it trades, and does not go on closing.
+static void paused_while_closing() {
+    Setup s(12);
+    auto tr = s.trader({0, 0.15, 0.03});
+    tr->start();
+    CHECK(until(10, [&] { return tr->status().lastRebalance > 0; }));
+    for (const bool byHand : {true, false}) {
+        s.ex->part = 0.02;  // it takes a while
+        tr->closeAll();
+        CHECK(until(10, [&] { return tr->status().closing && s.ex->size("C10USDT") < 4.5; }));
+        tr->stop(byHand);
+        CHECK(!tr->finished() && tr->status().holdings.size() == 12);
+        s.ex->part = 1;
+        tr = s.trader({0, 0.15, 0.03});
+        tr->start();
+        if (byHand) {
+            CHECK(until(10, [&] { return tr->status().phase.find("holding") == 0; }));
+            CHECK(tr->running() && tr->status().holdings.size() == 12);
+        } else {  // the app was closed: what you asked for goes on
+            CHECK(until(10, [&] { return tr->finished(); }));
+            CHECK(tr->status().holdings.empty());
+        }
+    }
+    tr->stop(false);
+    s.agrees(*tr, 10000);
+}
+
+// Where the emergency stop measures from when its settings, the budget or the version change.
+static void emergency_stop_line() {
+    Setup s(12);
+    for (auto& [base, w] : s.told.weights) w = 0.25;  // 3 times its money
+    s.cfg.flow.stopAt = 0.4;
+    auto tr = s.trader({0, 0.15, 0.03});
+    tr->testLoad();
+    CHECK(tr->testRebalance(s.told.data()));
+    {
+        std::lock_guard lock(s.ex->mu);
+        for (const auto& [sym, px] : s.told.prices) s.ex->move(sym, px * 0.9);  // 30% down
+    }
+    tr->testSync();
+    const auto down = [](const EchoStatus& st) { return 1 - st.value / st.stopHigh; };
+    CHECK(std::fabs(down(tr->status()) - 0.3) < 0.01);
+    // More money, less money: as many percent below as before.
+    EchoSettings set = s.cfg.flow;
+    set.budget = 5000;
+    tr->testApplySettings(set);
+    CHECK(std::fabs(down(tr->status()) - 0.3) < 0.01 && tr->status().value > 4600);
+    set.budget = 400;
+    tr->testApplySettings(set);
+    CHECK(std::fabs(down(tr->status()) - 0.3) < 0.01 && tr->status().value < 200);
+    set.budget = 1000;
+    tr->testApplySettings(set);
+    // Set closer than it already is: from now on, so that a tap sells nothing. Then further away: from there.
+    const double value = tr->status().value;
+    set.stopAt = 0.3;
+    set.stopAt = 0.25;
+    tr->testApplySettings(set);
+    CHECK(std::fabs(tr->status().stopHigh - value) < 1e-6 && std::fabs(tr->status().stopLine - 0.75 * value) < 1e-6);
+    set.stopAt = 0;
+    tr->testApplySettings(set);
+    CHECK(tr->status().stopLine == 0 && said(*tr, "emergency stop off"));
+    set.stopAt = 0.5;
+    tr->testApplySettings(set);
+    CHECK(std::fabs(tr->status().stopLine - 0.5 * value) < 1e-6 && said(*tr, "its money has been 50% below its high"));
+    tr->testSave();
+    // A state of 0.26.0 knows no such high: its money's own, unless it is far below that already.
+    const std::string text = *readFile(s.path);
+    for (const double at : {0.4, 0.2}) {
+        json j = json::parse(text);
+        for (const char* key : {"stopHigh", "stopped", "hedge", "closing", "emergency", "guard", "keep", "forced", "resumeAt", "syncedAt", "forcedSeen"}) j.erase(key);
+        writeFile(s.path, j.dump());
+        s.cfg.flow.stopAt = at;
+        s.ex->held["C10USDT"].first = s.ex->held["C10USDT"].first;
+        auto old = s.trader({0, 0.15, 0.03});
+        old->start();
+        CHECK(until(5, [&] { return old->status().phase.find("next rebalance") != std::string::npos; }));
+        CHECK(std::fabs(old->status().stopHigh - (at == 0.4 ? old->status().highValue : old->status().value)) < 1);
+        old->stop(false);
+        CHECK(old->status().holdings.size() == 12);
+    }
+}
+
 static void on_paper() {
     const std::string path = EchoTrader::statePath(TradeEnv::Paper, "flow");
     {
@@ -776,7 +1361,10 @@ int main(int argc, char** argv) {
     setenv("XDG_DATA_HOME", (home + "/data").c_str(), 1);
     setenv("XDG_CONFIG_HOME", (home + "/config").c_str(), 1);
     const std::vector<std::pair<std::string, void (*)()>> all = {{"broker_orders", broker_orders}, {"limits_fill", limits_fill}, {"limits_go_wrong", limits_go_wrong},
-                                                                 {"stopped_and_started", stopped_and_started}, {"cut_off", cut_off}, {"by_hand", by_hand}, {"many_positions", many_positions}, {"isolated_margin", isolated_margin}, {"on_paper", on_paper}};
+                                                                 {"stopped_and_started", stopped_and_started}, {"cut_off", cut_off}, {"by_hand", by_hand}, {"many_positions", many_positions}, {"cut_evenly", cut_evenly}, {"hedge_guard", hedge_guard},
+                                                                 {"hedge_guard_stays_out", hedge_guard_stays_out}, {"hedge_guard_in_a_rebalance", hedge_guard_in_a_rebalance},
+                                                                 {"hedge_guard_cut_off", hedge_guard_cut_off}, {"hedge_guard_and_the_next_rebalance", hedge_guard_and_the_next_rebalance},
+                                                                 {"emergency_stop", emergency_stop}, {"emergency_stop_line", emergency_stop_line}, {"paused_while_closing", paused_while_closing}, {"isolated_margin", isolated_margin}, {"on_paper", on_paper}};
     for (const auto& [name, f] : all) {
         if (argc > 1 && name != argv[1]) continue;
         const int before = g_failed;

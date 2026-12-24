@@ -19,6 +19,12 @@
 // It holds only coins no other trader holds and leaves positions it did not open alone.
 // Positions have no stops: the book is rebalanced daily, as in echobot's backtest.
 //
+// Two safeguards (strategy/SAFEGUARDS.md). Hedge guard (EchoSettings::hedgeGuard): in a crash an exchange may close
+// winning shorts by force to cover other traders' losses, and the longs then fall with nothing against them. It is
+// seen within seconds; the same share of every position on the other side is closed at market at once, its open
+// orders are cancelled, and nothing is opened before the next full hour. Emergency stop (EchoSettings::stopAt): when
+// its money stays so far below its high for five minutes, it closes everything and stops until it is started again.
+//
 // The Flow strategy (auto/flow_trader.hpp) trades through the same class with its own data, targets and
 // times: with its learned engine it rebalances every hour. The first rebalance of a UTC day is then the
 // "daily" one: it sets profit aside, lists its orders and sends the summary.
@@ -119,8 +125,14 @@ struct EchoHolding {
     double mark = 0, entry = 0, upnl = 0;
     double ref = 0;       // its price at the daily rebalance (or when it was opened since), and its daily volatility
     double vol = 0;       // then (0: not known): what the short guard measures a jump by
+    double cutTo = -1;    // coins the hedge guard leaves of it (-1: it asks nothing of this one)
     Instrument ins;
 };
+
+// How much of each of these positions, one side of the book, stays when `share` of the side has to go: the same share
+// of each, in steps the exchange takes and orders of at least `minOrder` USDT. What one is too small to give, the next
+// one gives. symbol -> coins, positive.
+std::map<std::string, double> cutEvenly(std::vector<EchoHolding> side, double share, double minOrder);
 
 struct EchoStatus {
     bool running = false;
@@ -149,6 +161,20 @@ struct EchoStatus {
     std::vector<std::pair<double, double>> moves;    // (time, change) of its budget since it started: not profit
     std::map<std::string, double> cut;  // shorts the guard closed since the last daily rebalance, and when
     int cuts = 0;                       // and all it closed since it started
+    // What the exchange closed by force when the hedge guard last acted, and what it closed for it.
+    struct Hedge {
+        double at = 0;        // unix seconds; 0: never
+        bool shorts = true;   // the exchange closed shorts (else longs)
+        double forced = 0;    // USDT of them
+        double share = 0;     // that part of the side, 0 to 1
+        double cut = 0;       // USDT closed of the other side
+        int times = 0;        // how often it acted
+    } hedge;
+    double stopHigh = 0;      // what the emergency stop measures a fall from
+    double stopLine = 0;      // where it acts (0: off)
+    struct Stopped {          // it did, and everything is closed (at 0: it did not)
+        double at = 0, value = 0, high = 0;
+    } stopped;
     std::deque<std::string> log;
     Account account;
     bool closing = false;
@@ -172,7 +198,8 @@ double maxDrawdownPct(const EchoStatus& st);
 
 class EchoTrader {
 public:
-    static constexpr double kGuardJump = 2.0;  // daily volatilities a short may rise (strategy/PROTOCOL6.md)
+    static constexpr double kGuardJump = 2.0;    // daily volatilities a short may rise (strategy/PROTOCOL6.md)
+    static constexpr double kForcedShare = 0.05;  // the hedge guard acts from this part of a side on; less is evened out at the next rebalance
     using LogSink = std::function<void(const std::string&)>;
 
     EchoTrader(std::shared_ptr<Broker> broker, std::string marketRest, Config cfg, std::shared_ptr<SymbolClaims> claims = {});
@@ -215,6 +242,11 @@ public:
     // Where its prices come from, instead of the exchange's public address.
     void testPrices(std::function<std::vector<Ticker>()> f) { tickers_ = std::move(f); }
     void testNextDay() { lastSlot_ -= 86400; }
+    // The emergency stop waits so long, and the account is looked at ten times in it.
+    void testStopWait(double seconds) {
+        stopWait_ = seconds;
+        syncEvery_ = seconds / 10;
+    }
     void testLastSlot(double t) { lastSlot_ = t; }
     double testLastSlot() const { return lastSlot_; }
     void testApplySettings(const EchoSettings& s) {
@@ -233,8 +265,15 @@ private:
     bool pollPrices(bool force = false);  // false: no prices came
     void checkShortGuard();               // at each full hour
     int guardShorts();                    // closes the shorts that jumped; how many could not be closed
-    int closeHoldings(const std::vector<EchoHolding>& list);  // at market; how many failed
-    void syncHoldings();               // positions changed outside it, marks, its money
+    int closeHoldings(const std::vector<EchoHolding>& list, bool quiet = false);  // at market; how many failed
+    void lookAfter();                  // prices, the account and the hedge guard: between rebalances, and while one is being prepared
+    void syncHoldings(bool refresh = true);  // positions changed outside it, marks, its money
+    void takeForcedLocked(const std::vector<Position>& positions, const std::vector<Fill>& fills, std::vector<std::string>& notes);  // what the exchange closed by force
+    void watch();                         // looks for that; between two looks at the account it costs nothing
+    void guardHedge();                    // cuts the other side
+    void endGuardLocked();                // forgets what it has not done: everything is worked out anew
+    void checkStop();                     // the emergency stop
+    void measureStopLocked();             // where it measures from, when it starts or its settings change
     double valueLocked() const;        // cash + positions at their marks
     double totalLocked() const;        // its money: valueLocked() + what it moved to Funding
     double tradingLocked() const;      // what it trades with: valueLocked() less what it set aside and still holds
@@ -247,7 +286,7 @@ private:
     double nextRebalanceAt() const;
     bool rebalance();                  // downloads, then rebalanceWith
     bool rebalanceWith(const EchoMarketData& d);
-    bool halted() const { return stop_ || closeRequest_; }
+    bool halted() const { return stop_ || closeRequest_ || guardRequest_; }
     // An order of the rebalance under way: what is left of it, and what of it is in its money already.
     struct Working {
         Instrument ins;
@@ -288,6 +327,8 @@ private:
     std::thread th_;
     std::atomic<bool> stop_{false}, running_{false}, finished_{false}, announceStop_{true};
     std::atomic<bool> closeRequest_{false}, rebalanceRequest_{false};
+    std::atomic<bool> guardRequest_{false};         // the hedge guard has something to do
+    std::atomic<bool> emergency_{false};            // the emergency stop is closing everything
     mutable std::mutex mu_;
     EchoStatus st_;
     std::optional<EchoSettings> settingsRequest_;  // guarded by mu_
@@ -297,6 +338,31 @@ private:
     double retryAt_ = 0;                            // after a failed rebalance (monotonic seconds)
     long guardHour_ = -1;                           // the hour (since 1970) the short guard last looked in
     double guardRetryAt_ = 0;                       // look again then (monotonic seconds); 0: at the next full hour
+    double keep_[2] = {1, 1};                       // what the exchange left of its longs and shorts since the last rebalance, and what the guard made of it
+    double forced_[2] = {0, 0};                     // USDT it closed of them by force
+    double resumeAt_ = 0;                           // no rebalance before that (unix seconds), after the hedge guard acted
+    double guardTryAt_ = 0;                         // after a try that did not do it all (monotonic seconds)
+    int guardTries_ = 0;
+    std::deque<std::string> forcedSeen_;            // the ids of forced fills it has counted
+    double forcedSince_ = 0, syncedAt_ = 0;         // older ones are not its business; its last good look at the account (unix seconds)
+    struct Outside {
+        double qty = 0, price = 0, at = 0;          // a change it did not make, counted at that price; monotonic seconds
+    };
+    std::map<std::string, Outside> outside_;        // the last quarter of an hour: the fill that explains it may be listed later
+    double watchedAt_ = -1e9;                       // the look at the account that watch() has seen (monotonic seconds)
+    bool measureStop_ = false;                      // the emergency stop's high is not known yet
+    struct Lasting {                                // something is so at every look since then
+        double since = 0;
+        int looks = 0;
+        bool look(double now, double seconds) {
+            if (looks++ == 0) since = now;
+            return now - since >= seconds && looks >= 5;
+        }
+    };
+    Lasting below_, above_;                         // its money is under the emergency stop's line; above its high
+    double aboveLeast_ = 0;                         // the least it was meanwhile
+    double stopWait_ = 300;                         // seconds either has to last to count
+    double syncEvery_ = 15;                         // seconds between looks at the account when nothing happens
     double lastPrices_ = -1e9, lastSync_ = -1e9, lastSave_ = 0;
     bool dirty_ = false;
     struct Funding {

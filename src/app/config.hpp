@@ -198,6 +198,12 @@ struct EchoSettings {
     // Short guard (the Flow strategy without its learned engine): at each full hour a short that is up more than
     // twice its daily volatility since the daily rebalance is closed, and stays out until the next one.
     bool shortGuard = false;
+    // Hedge guard: when the exchange closes a part of one side by force (in a crash it closes winning shorts to cover
+    // other traders' losses), the same share of the other side is closed at market at once.
+    bool hedgeGuard = false;
+    // Emergency stop: when its money has been this far below its high for five minutes, everything is closed and it
+    // stops until it is started again. 0 is off, 0.4 is 40%.
+    double stopAt = 0;
     bool operator==(const EchoSettings&) const = default;
 };
 
@@ -210,6 +216,8 @@ inline EchoSettings flowDefaults() {
     s.minDollarVolM = 10;
     s.rebalanceMinute = 60;  // 01:00 UTC, as it was tested
     s.learned = true;
+    s.hedgeGuard = true;
+    s.stopAt = 0.40;
     return s;
 }
 

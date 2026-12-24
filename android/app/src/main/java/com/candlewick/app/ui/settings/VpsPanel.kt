@@ -350,7 +350,7 @@ fun UpdateServer(version: String) {
             fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
             modifier = Modifier.padding(vertical = 6.dp).fillMaxWidth().clip(RoundedCornerShape(8.dp))
                 .background(Palette.Bg).padding(8.dp))
-        Text("Trading pauses for the few minutes it builds. Positions stay open on Bybit; the strategy's have no stops.",
+        Text("Trading pauses for the few minutes it builds. Positions stay open on Bybit; the strategy's have no stops or safeguards meanwhile.",
             color = Palette.Faint, style = MaterialTheme.typography.labelSmall)
         Spacer(Modifier.height(6.dp))
         GhostButton(if (copied) "Copied" else "Copy the command", {

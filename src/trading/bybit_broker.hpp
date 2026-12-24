@@ -24,6 +24,8 @@ public:
     std::vector<Position> positions() const override;
     std::vector<Order> openOrders() const override;
     std::vector<Fill> fills() const override;
+    std::vector<Fill> forcedFills() const override;
+    double refreshedAt() const override;
 
     ActionResult placeOrder(const OrderRequest& req, const Instrument& ins) override;
     ActionResult cancelOrder(const std::string& symbol, const std::string& orderId) override;
@@ -49,8 +51,9 @@ public:
 
 private:
     bool ensureLeverage(const std::string& symbol, int leverage, std::string* err);
-    // A request that trades. Bybit takes 10 a second of each kind: they go out a little slower than that, and one
-    // it turned away for coming too soon is sent again.
+    // A request that trades. Bybit takes 10 a second of each kind: those of a kind go out a little slower than that,
+    // and one it turned away for coming too soon is sent again. From several threads they do not wait for each
+    // other's answers.
     bybit::Result post(const std::string& path, const bybit::json& body);
     // USDT that can move out of the Funding wallet (-1 if Bybit did not say).
     double queryFunding(std::string* amount, std::string* err);
@@ -60,8 +63,8 @@ private:
     std::mutex refreshMu_;  // one refresh at a time, so that an older answer never replaces a newer one
     bool timeSynced_ = false;
     std::mutex paceMu_;
-    double nextPost_ = 0;      // monotonic seconds
-    double postEvery_ = 0.11;  // seconds between requests that trade
+    std::map<std::string, double> nextPost_;  // path -> monotonic seconds
+    double postEvery_ = 0.11;                 // seconds between requests that trade
 
     mutable std::mutex mu_;
     Account acct_;
@@ -70,6 +73,7 @@ private:
     std::vector<Fill> fills_;        // newest first
     std::vector<std::string> seen_;  // Bybit's ids of them
     bool fillsRead_ = false;
+    double refreshedAt_ = -1e9;      // monotonic seconds
     std::map<std::string, int> leverageSet_;
     double funding_ = -1;            // last Funding wallet check (USDT), -1 not checked
     std::string fundingAmount_;      // the same, as Bybit wrote it
@@ -77,6 +81,10 @@ private:
     std::string marginMode_;         // from /v5/account/info ("" until known)
     double lastModeCheck_ = -1e9;    // monotonic seconds
 };
+
+// Bybit's execType and createType of an execution: did it close the position by itself, by auto-deleveraging or
+// liquidation, and not on an order of the account's owner?
+bool forcedExecution(const std::string& execType, const std::string& createType);
 
 // /v5/account/wallet-balance result -> the account. `marginMode` is Bybit's
 // (/v5/account/info). In isolated margin mode only USDT is margin, and Bybit

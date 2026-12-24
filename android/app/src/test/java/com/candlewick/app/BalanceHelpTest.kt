@@ -90,6 +90,8 @@ class BalanceHelpTest {
         // The strategy came with 0.21.0, and the older strategies left with it.
         assertTrue(ServerVersion.older("0.20.0", ServerVersion.STRATEGY))
         assertTrue(!ServerVersion.older("0.21.0", ServerVersion.STRATEGY))
+        assertTrue(ServerVersion.older("0.26.0", ServerVersion.SAFEGUARDS))
+        assertTrue(!ServerVersion.older("0.27.0", ServerVersion.SAFEGUARDS))
     }
 
     @Test

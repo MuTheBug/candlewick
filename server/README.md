@@ -128,6 +128,8 @@ comparison. A strategy that is running takes that up after the update: it first 
 (about 75 MB on disk), then trades much of its book once. A server older than 0.25.0 cannot take your setup over from the app.
 0.26.0 lets the engine learn on from what every coin did since: update a server on 0.25.0 too, its models would only get older. A strategy that is
 running goes on; the first time it makes the forecasts of the last 60 days anew, a minute or a few.
+0.27.0 adds two safeguards against a total loss, both on: the hedge guard closes longs when Bybit closes shorts by force, and the emergency stop closes
+everything when the strategy's money stays 40% below its high. A strategy that is running takes them up after the update.
 On older servers, newer charts and indicators offer the update command instead.
 
 `git pull` updates the branch your copy was cloned from. If the server's code came from

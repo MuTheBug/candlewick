@@ -28,6 +28,9 @@ object ServerVersion {
     /** The first server with the learned engine that trades a few hundred coins every hour. */
     const val HOURLY = "0.25.0"
 
+    /** The first server with the strategy's hedge guard and emergency stop. */
+    const val SAFEGUARDS = "0.27.0"
+
     val app: String get() = BuildConfig.VERSION_NAME
 
     /** Dotted versions compared number by number: 0.5.0 < 0.6.0 < 0.10.0; missing parts count as 0. */
