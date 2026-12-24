@@ -13,8 +13,10 @@ if __name__ == "__main__":
         else:
             if a.year != year: full = None; full = lgb.Dataset(Z21.F(a.year), params=PAR).construct(); year = a.year
             tr = np.where((ti < s - H - 2) & np.isfinite(y))[0]; sub = full.subset(tr).construct(); sub.set_label(y[tr]); m = lgb.train(PAR, sub, 200); m.save_model(f); del sub; G += m.feature_importance("gain")
+        if "fitonly" in kv: continue      # a helper: only the models of its months, which the whole run then finds
         for t, o in zip(T, O): te = np.where((t[0] >= s) & (t[0] < e))[0]; o[te] = m.predict(Z21.some(t, te), num_threads=1) if len(te) else 0
         print(nm, a.date(), round(time.time() - t0), "s", flush=True)
+    if "fitonly" in kv: sys.exit()
     for i, o in enumerate(O): np.save(f"{D}/z10a{f'h{i}' if i else ''}_{END}_{nm}.npy", o)
     if "quiet" in kv: sys.exit()      # the test years: nothing is read
     P, N = Z10.inputs(Z21.GR, Z); print("readings that count:", ", ".join(f"{N[i]} {G[i] / G.sum():.0%}" for i in np.argsort(-G)[:14])); p = O[0]; k = np.isfinite(p) & np.isfinite(y)

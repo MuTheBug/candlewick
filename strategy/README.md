@@ -165,6 +165,15 @@ It stays ahead with every order at market, at twice the cost, 4 or 12 hours late
 
 20 of 23 months won at every level. An account that stays at $200: 13.1%, -24%; at $1,000: 15.1%, -21%. The daily book alone with limit orders: 5.4%, -26%.
 
+A fourteenth search (`PROTOCOL14.md`: more coins, 211 readings, decisions every hour) **did not pass** its one test: 15.3% a month against the app's 15.1% in 2025-26, with a deeper fall. A fifteenth (`PROTOCOL15.md`) took 2024 as a year to choose on, and **passed**:
+
+| 2025-01..2026-11 | Sharpe | A month | Worst month | Worst fall |
+|---|---|---|---|---|
+| The app 0.24.0 | 4.15 | 15.1% | -8% | -20% |
+| The fifteenth search's candidate | 6.79 | 24.5% | 0% | -13% |
+
+It decides every hour on some 250 coins over $1.5M a day, with models fitted anew every month and a risk that follows what the book expects to earn. **It is not in the app yet.** From June to November 2026 it made no more than the app (10% a month both).
+
 ### The short guard in the app
 With the learned engines on, the guard's numbers are in the table above. What follows is the daily book alone, with market orders.
 

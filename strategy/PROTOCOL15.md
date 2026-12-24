@@ -55,3 +55,33 @@ About 290 variants and 110 looks at forecasts led here (search 15 alone).
 
 **One test**: `UNI=all DATA=data/new python3 rounds/z41.py test`, 2025-01..2026-11, accepted by the four rules at the top.
 
+## Result: passed (24 December 2026)
+`z41.py test`, run once. 2025-01..2026-11, limit orders a tick through; 2 bps through in brackets.
+
+| | Sharpe | A month | Months won | Worst month | Worst fall | A month at the app's worst fall | Luck |
+|---|---|---|---|---|---|---|---|
+| The app 0.24.0 | 4.15 (4.04) | 15.1% (14.7%) | 87% | -8% | -20% | | |
+| **The candidate** | **6.79 (6.53)** | **24.5% (23.4%)** | **96%** | **0% (-1%)** | **-13%** | 39.3% (37.2%) | p .0028 (.0038) |
+| Search 14 without its stop | 5.43 (5.22) | 19.3% (18.4%) | 91% | -13% | -20% | 18.9% (17.9%) | p .036 (.048) |
+
+1. More a month at the app's worst fall, both fills: **yes**. 2. Luck p <= .006: **yes**, .0028 and .0038. 3. Coins from $1M to $3M a day, never looked at in these years: +0.255% a day after costs, Sharpe 3.2, p < .001, with 28% of the positions: **yes**. 4. Better than the base: **yes**.
+
+| Month by month, % | J | F | M | A | M | J | J | A | S | O | N | D |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Candidate 2025 | 21 | 15 | 35 | 32 | 72 | 40 | 26 | 17 | 30 | 35 | 16 | 36 |
+| Candidate 2026 (December to the 21st) | 49 | 33 | 9 | 33 | 24 | 3 | 23 | 8 | 13 | 0 | 15 | 6 |
+| App 2025 | 40 | 6 | 27 | 12 | 26 | 23 | 33 | 18 | 18 | 23 | 13 | 18 |
+| App 2026 | 13 | 7 | 9 | -8 | 20 | -6 | 14 | 51 | 3 | 14 | -8 | 15 |
+
+**By half-year**: 35.2%, 26.1%, 24.6% a month and 11.4% in July to November 2026; the app 21.9%, 20.1%, 5.6%, 13.1%. **From June to November 2026 the candidate made no more than the app** (10.0% against 9.8%), with less than half of what it made before. It may be chance (two months of 3% and 0%); it may be that this fades as every year before it did: 71%, 42%, 30%, 18% a month in 2021-23, 2024, 2025, 2026.
+Worst days: -8.0% (4 November 2025), -5.6%, -5.3%. Without its best 10 days of 700: 20.5% a month.
+
+Beside the test (`z58.py`):
+- **Small accounts** that stay at their size: $200 21.0% (19.3%), -21%; $1,000 23.8% (22.7%), -13%; $5,000 24.5% (23.4%), -13%.
+- **Risk** half, three quarters, one, one and a half, twice: 15.2%, -9%; 20.5%, -10%; 24.5%, -13%; 38.2%, -19%; 52.5%, -25%, with up to 5, 5, 5, 7.5 and 10 times the account in positions.
+- **Inside the hours**, followed every 5 minutes: worst fall -14.6% instead of -14.2%; 10 October 2025, the big crash, cost 5.2% and 3.3% in its two worst hours. An exchange that closes profitable shorts by force on such a day is not in the simulation.
+
+**Reasons for doubt**: the seventh test to look at these years, and the base's result in them was known before (a pass was partly known in advance); 290 variants led here; prices, volumes and open interest are Binance's, the app trades on Bybit; how limit orders fill on Bybit is not known from here; the profit has fallen every year.
+
+**What the app would need**: decisions every hour instead of every four, 211 readings instead of 87 (270 days of hourly candles for some 500 coins), correlations from hourly moves, eight models of the forecast and one of jumps in a new model file every month, the new optimiser, and as now a second set of models without open interest for when Bybit's numbers do not look like those learned from.
+
