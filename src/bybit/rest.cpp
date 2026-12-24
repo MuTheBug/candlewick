@@ -101,14 +101,16 @@ std::vector<std::string> Rest::authHeaders(const std::string& payload) const {
 
 bool refused(const std::string& err) { return err.rfind("HTTP 403", 0) == 0; }
 
-bool ask(const std::atomic<bool>* cancel, std::string& err, const std::function<void()>& request) {
+bool ask(const Stopped& stopped, std::string& err, const std::function<void()>& request) {
+    err = "stopped";
     for (int attempt = 0; attempt < 3; ++attempt) {
+        if (stopped && stopped()) return false;
         err.clear();
         request();
         if (err.empty()) return true;
         if (refused(err)) return false;
         for (int ms = 0; ms < 500 * (attempt + 1); ms += 50) {
-            if (cancel && cancel->load()) return false;
+            if (stopped && stopped()) return false;
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
     }

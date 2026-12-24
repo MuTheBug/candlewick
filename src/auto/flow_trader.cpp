@@ -63,7 +63,7 @@ struct Reader {
 
 // Brings one market up to yesterday's close. False when Bybit did not answer.
 bool update(const bybit::Rest& rest, const std::string& symbol, Days& d, const Params& prm, long today, double now,
-            const std::atomic<bool>* cancel, std::string& err) {
+            const bybit::Stopped& stopped, std::string& err) {
     const long oldest = today - kDays;
     d.rows.erase(d.rows.begin(), d.rows.lower_bound(oldest));
     d.rows.erase(d.rows.lower_bound(today), d.rows.end());
@@ -78,7 +78,7 @@ bool update(const bybit::Rest& rest, const std::string& symbol, Days& d, const P
             const double newest = end > 0 ? static_cast<double>(end) / 1000.0 : now;
             const int want = std::clamp(static_cast<int>((newest - start) / kBar) + 2, 2, 1000);
             std::vector<Candle> bars;
-            if (!bybit::ask(cancel, err, [&] { bars = rest.klines(Category::Linear, symbol, "240", end, want, &err); })) return false;
+            if (!bybit::ask(stopped, err, [&] { bars = rest.klines(Category::Linear, symbol, "240", end, want, &err); })) return false;
             if (bars.empty()) break;
             const double first = bars.front().t;
             const bool full = static_cast<int>(bars.size()) >= want;
@@ -98,7 +98,7 @@ bool update(const bybit::Rest& rest, const std::string& symbol, Days& d, const P
     const auto funding = [&] {
         got = rest.fundingHistory(symbol, static_cast<int64_t>(since) * 86400000, static_cast<int64_t>(today) * 86400000 - 1, &err);
     };
-    if (!bybit::ask(cancel, err, funding)) return false;
+    if (!bybit::ask(stopped, err, funding)) return false;
     d.fund.erase(d.fund.lower_bound(since), d.fund.end());
     for (const auto& [t, r] : got) d.fund[static_cast<long>(std::floor(t / kDay))] += r;
     if (since == oldest) d.fundFrom = oldest;
@@ -199,11 +199,12 @@ EchoMarketData download(const bybit::Rest& rest, const Params& prm, bool learned
     const auto tell = [&](double done, int from, int to) {
         if (progress) progress(from + static_cast<int>(done * (to - from)), 1000);
     };
+    const bybit::Stopped stopped = [&] { return refused.load() || (cancel && cancel->load()); };
     auto work = [&] {
         for (size_t k; (k = next++) < todo.size();) {
-            if (refused || (cancel && cancel->load())) return;
+            if (stopped()) return;
             std::string why;
-            ok[k] = update(rest, d.symbols.at(todo[k].first), todo[k].second, prm, today, now, cancel, why);
+            ok[k] = update(rest, d.symbols.at(todo[k].first), todo[k].second, prm, today, now, stopped, why);
             if (!ok[k] && bybit::refused(why)) refused = true;
             const size_t n = ++done;
             std::lock_guard lock(pmu);
@@ -294,8 +295,8 @@ echo::Targets mixTargets(const EchoMarketData& d, const Params& prm, const std::
     std::vector<std::vector<double>> held(learned::kBack + 1, std::vector<double>(m.coins.size(), 0.0));
     const long lastDay = static_cast<long>(std::floor(p.days.back() / kDay + 0.5)), days = static_cast<long>(book.path.size());
     for (size_t j = 0; j < m.coins.size(); ++j) {
-        const auto it = std::lower_bound(p.coins.begin(), p.coins.end(), m.coins[j].base);
-        if (it == p.coins.end() || *it != m.coins[j].base) continue;
+        const auto it = std::find(p.coins.begin(), p.coins.end(), m.coins[j].base);
+        if (it == p.coins.end()) continue;
         const auto col = static_cast<size_t>(it - p.coins.begin());
         for (int u = 0; u <= learned::kBack; ++u) {
             const long row = days - 1 - (lastDay - (m.day() - learned::kBack + u - 1));

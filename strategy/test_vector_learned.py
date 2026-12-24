@@ -1,7 +1,10 @@
 """A made-up market for the C++ tests of the learned engine (tests/test_main.cpp builds the same one): writes what strategy/appengine3.py makes of it.
 usage: UNI=all test_vector_learned.py > ../tests/learned_vector.inc      (needs data/full_model.bin and data/plain_model.bin, see learn3.py)"""
 import os; os.environ.setdefault("UNI", "all")
-import numpy as np, pandas as pd, appengine3 as A, learn3 as L3
+import numpy as np, pandas as pd, appengine3 as A, learn3 as L3, rounds.z9 as Z9
+def exact(x, y, k, least=None, cor=Z9.cor, T=Z9.T):      # correlations in full precision, as the app has them: with prices that hardly move they are lost in the rounding otherwise
+    Z9.T = lambda v, k: (lambda s: s - np.vstack([np.zeros((k, v.shape[1])), s[:-k]]))(np.cumsum(np.asarray(v, float), 0)); o = cor(x.astype(float), y.astype(float), k, least); Z9.T = T; return o
+Z9.cor = exact
 AT, N = pd.Timestamp("2025-09-18 05:00"), 30; T1 = int(AT.timestamp()) // 3600; FIRST = (T1 // 24 - A.DAYS) * 24; n = T1 - FIRST
 def market():
     i, j = np.arange(n)[:, None].astype(float), np.arange(N)[None, :].astype(float); f4 = lambda x: np.asarray(x * np.ones((1, N)), np.float32)

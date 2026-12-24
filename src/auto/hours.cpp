@@ -43,14 +43,14 @@ constexpr size_t kPremium = 7;
 size_t lengthOf(size_t column, long hours) { return static_cast<size_t>(column < kPremium ? hours : hours / kBar); }
 
 // Its hourly candles until `until`. False when Bybit did not answer.
-bool readCandles(const bybit::Rest& rest, const std::string& symbol, Known& k, long first, long until, long& changed, const std::atomic<bool>* cancel,
+bool readCandles(const bybit::Rest& rest, const std::string& symbol, Known& k, long first, long until, long& changed, const bybit::Stopped& stopped,
                  std::string& err) {
     Coin& c = k.hours;
     const long from = std::max(first, k.candles - kAgain);
     for (long last = until; last > from;) {
         const int want = static_cast<int>(std::min(last - from, 1000L));
         std::vector<Candle> bars;
-        if (!bybit::ask(cancel, err, [&] { bars = rest.klines(Category::Linear, symbol, "60", static_cast<int64_t>(last) * 3600000 - 1, want, &err); })) return false;
+        if (!bybit::ask(stopped, err, [&] { bars = rest.klines(Category::Linear, symbol, "60", static_cast<int64_t>(last) * 3600000 - 1, want, &err); })) return false;
         for (const Candle& b : bars) {
             const long h = hourOf(b.t) - first;
             if (h < 0 || h >= static_cast<long>(c.close.size()) || !(b.c > 0) || !(b.turnover > 0)) continue;  // no trade in it: no price
@@ -70,9 +70,9 @@ bool readCandles(const bybit::Rest& rest, const std::string& symbol, Known& k, l
 
 // Its highest price before the window, from monthly candles. The month the window begins in counts whole: that is long
 // before the first decision worked out again.
-bool readTop(const bybit::Rest& rest, const std::string& symbol, Known& k, long first, const std::atomic<bool>* cancel, std::string& err) {
+bool readTop(const bybit::Rest& rest, const std::string& symbol, Known& k, long first, const bybit::Stopped& stopped, std::string& err) {
     std::vector<Candle> bars;
-    if (!bybit::ask(cancel, err, [&] { bars = rest.klines(Category::Linear, symbol, "M", static_cast<int64_t>(first) * 3600000 - 1, 200, &err); })) return false;
+    if (!bybit::ask(stopped, err, [&] { bars = rest.klines(Category::Linear, symbol, "M", static_cast<int64_t>(first) * 3600000 - 1, 200, &err); })) return false;
     k.hours.top = 0;
     for (const Candle& b : bars)
         if (hourOf(b.t) < first) k.hours.top = std::max(k.hours.top, static_cast<float>(b.h));
@@ -82,7 +82,7 @@ bool readTop(const bybit::Rest& rest, const std::string& symbol, Known& k, long 
 // The funding paid until `until`: paid at 08:00 it belongs to the hour that ends there, as in the data the models learned
 // from. Asked for only when some was due.
 bool readFunding(const bybit::Rest& rest, const std::string& symbol, Known& k, long first, long until, int everyMinutes, long& changed,
-                 const std::atomic<bool>* cancel, std::string& err) {
+                 const bybit::Stopped& stopped, std::string& err) {
     Coin& c = k.hours;
     for (long h = std::max(first, k.funding); h < until; ++h)
         if (float& x = c.funding[static_cast<size_t>(h - first)]; std::isnan(x)) x = 0;
@@ -91,7 +91,7 @@ bool readFunding(const bybit::Rest& rest, const std::string& symbol, Known& k, l
     const long from = std::max(first + kFundingFrom, k.funding - kAgain);
     if (from >= until) return true;
     std::vector<std::pair<double, double>> rates;
-    if (!bybit::ask(cancel, err, [&] { rates = rest.fundingHistory(symbol, static_cast<int64_t>(from) * 3600000 + 1, static_cast<int64_t>(until) * 3600000 + 59999, &err); }))
+    if (!bybit::ask(stopped, err, [&] { rates = rest.fundingHistory(symbol, static_cast<int64_t>(from) * 3600000 + 1, static_cast<int64_t>(until) * 3600000 + 59999, &err); }))
         return false;
     std::fill(c.funding.begin() + (from - first), c.funding.begin() + (until - first), 0.f);
     for (const auto& [t, rate] : rates) {
@@ -104,11 +104,11 @@ bool readFunding(const bybit::Rest& rest, const std::string& symbol, Known& k, l
 }
 
 // Its premium index, bar by bar.
-bool readPremium(const bybit::Rest& rest, const std::string& symbol, Known& k, long first, long until, long& changed, const std::atomic<bool>* cancel, std::string& err) {
+bool readPremium(const bybit::Rest& rest, const std::string& symbol, Known& k, long first, long until, long& changed, const bybit::Stopped& stopped, std::string& err) {
     const long last = until / kBar * kBar, from = std::max(first + kPremiumFrom, k.premium - kBar);
     if (last <= k.premium || last <= from) return true;
     std::vector<std::pair<double, double>> bars;
-    if (!bybit::ask(cancel, err, [&] { bars = rest.premiumIndex(symbol, "240", static_cast<int64_t>(last) * 3600000 - 1, static_cast<int>((last - from) / kBar), &err); }) &&
+    if (!bybit::ask(stopped, err, [&] { bars = rest.premiumIndex(symbol, "240", static_cast<int64_t>(last) * 3600000 - 1, static_cast<int>((last - from) / kBar), &err); }) &&
         err.rfind("retCode 10001", 0) != 0)  // that one means it has none
         return false;
     for (const auto& [t, x] : bars)
@@ -120,7 +120,7 @@ bool readPremium(const bybit::Rest& rest, const std::string& symbol, Known& k, l
 
 // Its open interest and the accounts that are long. An hour's number is the one stamped as it ended; the engine reads
 // them an hour late, so the last one is not asked for.
-bool readCrowd(const bybit::Rest& rest, const std::string& symbol, Known& k, long first, long until, long& changed, const std::atomic<bool>* cancel, std::string& err) {
+bool readCrowd(const bybit::Rest& rest, const std::string& symbol, Known& k, long first, long until, long& changed, const bybit::Stopped& stopped, std::string& err) {
     Coin& c = k.hours;
     const long from = std::max({first, until - kCrowdHours, k.crowd - kAgain, hourOf(c.listed)}), last = until - 1;
     if (last <= k.crowd || from >= last) return true;
@@ -128,7 +128,7 @@ bool readCrowd(const bybit::Rest& rest, const std::string& symbol, Known& k, lon
     for (auto* column : {&c.interest, &c.accounts}) {
         std::vector<std::pair<double, double>> x;
         const auto request = [&] { x = column == &c.interest ? rest.openInterest(symbol, startMs, endMs, &err) : rest.accountRatio(symbol, startMs, endMs, &err); };
-        if (!bybit::ask(cancel, err, request) && err.rfind("retCode 10001", 0) != 0) return false;  // that one means it has none
+        if (!bybit::ask(stopped, err, request) && err.rfind("retCode 10001", 0) != 0) return false;  // that one means it has none
         for (const auto& [t, v] : x) {
             const long h = static_cast<long>(std::floor(t / 3600 + 0.5)) - 1 - first;
             if (h >= 0 && h < static_cast<long>(column->size()) && v > 0) (*column)[static_cast<size_t>(h)] = static_cast<float>(v);
@@ -377,19 +377,20 @@ Hours download(const bybit::Rest& rest, std::vector<Coin> coins, const std::map<
     std::atomic<size_t> next{0}, done{0};
     std::atomic<bool> refused{false};
     std::mutex pmu;
+    const bybit::Stopped stopped = [&] { return refused.load() || (cancel && cancel->load()); };
     const auto work = [&] {
         for (size_t q; (q = next++) < jobs.size();) {
-            if (refused || (cancel && cancel->load())) return;
+            if (stopped()) return;
             Job& j = jobs[q];
             Known& k = *j.known;
             const std::string& symbol = j.ins->symbol;
             std::string err;
-            j.ok = (k.candles >= j.until || readCandles(rest, symbol, k, first, j.until, j.changed, cancel, err)) &&
-                   (k.top || readTop(rest, symbol, k, first, cancel, err)) &&
-                   (!j.lately || (readFunding(rest, symbol, k, first, j.until, j.ins->fundingMinutes, j.changed, cancel, err) &&
-                                  readPremium(rest, symbol, k, first, j.until, j.changed, cancel, err)));
+            j.ok = (k.candles >= j.until || readCandles(rest, symbol, k, first, j.until, j.changed, stopped, err)) &&
+                   (k.top || readTop(rest, symbol, k, first, stopped, err)) &&
+                   (!j.lately || (readFunding(rest, symbol, k, first, j.until, j.ins->fundingMinutes, j.changed, stopped, err) &&
+                                  readPremium(rest, symbol, k, first, j.until, j.changed, stopped, err)));
             // Without these the engine can still decide.
-            if (j.ok && j.lately && !readCrowd(rest, symbol, k, first, j.until, j.changed, cancel, err)) ++noCrowd;
+            if (j.ok && j.lately && !readCrowd(rest, symbol, k, first, j.until, j.changed, stopped, err)) ++noCrowd;
             if (bybit::refused(err)) refused = true;
             const size_t n = ++done;
             if (progress) {

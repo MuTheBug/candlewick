@@ -49,8 +49,9 @@ using Query = std::vector<std::pair<std::string, std::string>>;
 bool refused(const std::string& err);
 
 // Makes a request (which sets err when it fails) up to three times, waiting longer each time. Not again when Bybit
-// refuses the address: asking on only makes that last.
-bool ask(const std::atomic<bool>* cancel, std::string& err, const std::function<void()>& request);
+// refuses the address: asking on only makes that last. And not at all once `stopped` says so.
+using Stopped = std::function<bool()>;
+bool ask(const Stopped& stopped, std::string& err, const std::function<void()>& request);
 
 class Rest {
 public:

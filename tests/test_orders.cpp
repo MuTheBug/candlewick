@@ -52,6 +52,8 @@ struct FakeBybit {
     std::function<void(FakeBybit&)> onPrices;               // at every look at the prices; mu is held
     double cash = 10000, fees = 0, share = 1;               // share: of an order that fills when the price comes to it
     int next = 1, tooMany = 0, turnAway = 0, loseAnswer = 0, failed = 0;
+    std::string marginMode = "REGULAR_MARGIN", hidden;      // hidden: a position that is on none of the pages
+    int breakPage = 0;                                      // the n-th page of the positions does not come
     double late = 0;                                        // seconds a market order takes to show in the positions
     std::vector<std::pair<double, Ord>> later;
     std::atomic<bool> down{false};
@@ -168,10 +170,13 @@ struct FakeBybit {
     }
 
     json page(const std::vector<json>& all, const std::map<std::string, std::string>& q) {
-        const size_t limit = q.count("limit") ? std::stoul(q.at("limit")) : 20, from = q.count("cursor") ? std::stoul(q.at("cursor")) : 0;
+        // Bybit's cursors come with encoded characters, and are only known as they came.
+        const std::string start = "p%3A", at = q.count("cursor") ? q.at("cursor") : start + "0";
+        CHECK(at.rfind(start, 0) == 0);
+        const size_t limit = q.count("limit") ? std::stoul(q.at("limit")) : 20, from = at.rfind(start, 0) == 0 ? std::stoul(at.substr(start.size())) : 0;
         json list = json::array();
         for (size_t i = from; i < all.size() && i < from + limit; ++i) list.push_back(all[i]);
-        return {{"list", list}, {"nextPageCursor", from + limit < all.size() ? std::to_string(from + limit) : ""}};
+        return {{"list", list}, {"nextPageCursor", from + limit < all.size() ? start + std::to_string(from + limit) : ""}};
     }
     void answerGet(const std::string& path, const std::map<std::string, std::string>& q, json& out) {
         json& r = out["result"];
@@ -183,18 +188,19 @@ struct FakeBybit {
                 list.push_back({{"symbol", s}, {"lastPrice", fmt(px, 2)}, {"markPrice", fmt(px, 2)}, {"bid1Price", fmt(px - kTick, 2)}, {"ask1Price", fmt(px + kTick, 2)}, {"fundingRate", "0"}});
             r = {{"list", list}};
         }
-        if (path == "/v5/account/info") r = {{"marginMode", "REGULAR_MARGIN"}};
+        if (path == "/v5/account/info") r = {{"marginMode", marginMode}};
         if (path == "/v5/account/wallet-balance") {
             double v = cash;
             for (const auto& [s, p] : held) v += p.first * last[s];
             r = {{"list", {{{"totalEquity", fmt(v, 6)}, {"totalAvailableBalance", fmt(v, 6)}, {"totalWalletBalance", fmt(cash, 6)}, {"totalPerpUPL", "0"}, {"totalInitialMargin", "0"}, {"coin", json::array()}}}}};
         }
         if (path == "/v5/position/list") {
-            json list = json::array();
+            std::vector<json> all;
             for (const auto& [s, p] : held)
-                if (p.first != 0 && (!q.count("symbol") || q.at("symbol") == s))
-                    list.push_back({{"symbol", s}, {"side", p.first > 0 ? "Buy" : "Sell"}, {"size", fmt(std::fabs(p.first), 3)}, {"avgPrice", fmt(p.second, 8)}, {"markPrice", fmt(last[s], 2)}, {"leverage", "5"}, {"unrealisedPnl", "0"}});
-            r = {{"list", list}};
+                if (p.first != 0 && (q.count("symbol") ? q.at("symbol") == s : s != hidden))
+                    all.push_back({{"symbol", s}, {"side", p.first > 0 ? "Buy" : "Sell"}, {"size", fmt(std::fabs(p.first), 3)}, {"avgPrice", fmt(p.second, 8)}, {"markPrice", fmt(last[s], 2)}, {"leverage", "5"}, {"unrealisedPnl", "0"}});
+            if (breakPage > 0 && --breakPage == 0) return refuse(out, 10016, "Server error");
+            r = page(all, q);
         }
         if (path == "/v5/order/realtime") {
             std::vector<json> all;
@@ -394,7 +400,7 @@ static void broker_orders() {
     for (const auto& o : b.openOrders()) mine += o.tag == "flow";
     CHECK(mine == 57);
     CHECK(BybitBroker::tagOf("cw-1766476800000-123") == "" && BybitBroker::tagOf("cw-flow-1766476800000-123") == "flow" && BybitBroker::tagOf("mine") == "" && BybitBroker::tagOf("") == "");
-    CHECK(BybitBroker::linkId("compare_guard").size() <= 36 && BybitBroker::tagOf(BybitBroker::linkId("compare_guard")) == "compare_guard");
+    CHECK(BybitBroker::linkId("a_longer_name").size() <= 36 && BybitBroker::tagOf(BybitBroker::linkId("a_longer_name")) == "a_longer_name");
     // Moved, moved to where it is, and one that is gone.
     const Order o = b.openOrders()[0];
     CHECK(b.amendOrder(o.symbol, o.id, o.price - 0.05, coin("X")).ok && std::fabs(s.ex->open[0].price - (o.price - 0.05)) < 1e-9);
@@ -615,6 +621,66 @@ static void cut_off() {
     for (const auto& [base, w] : s.told.weights) CHECK(s.ex->size(base + "USDT") * w > 0);
 }
 
+// More positions than a page holds, as the learned engine has them: all of them are seen, or none.
+static void many_positions() {
+    Setup s(250);
+    auto tr = s.trader({0});  // at market at once
+    tr->testLoad();
+    CHECK(tr->testRebalance(s.told.data()));
+    s.holdsAll();
+    s.agrees(*tr, 10000);
+    EchoStatus st = tr->status();
+    CHECK(st.holdings.size() == 250 && s.broker->positions().size() == 250 && st.lastFailed == 0);
+    CHECK(st.log.size() < 10);  // not a line for each of them
+    CHECK(std::any_of(st.log.begin(), st.log.end(), [](const std::string& l) { return l.find(" and 210 more") != std::string::npos; }));
+    const auto held = [&](const std::string& symbol) {
+        const auto h = tr->status().holdings;
+        return std::any_of(h.begin(), h.end(), [&](const EchoHolding& x) { return x.symbol == symbol; });
+    };
+    // One moved from the second page to the first between the two looks: asked for by itself, it is still there.
+    s.ex->hidden = "C100USDT";
+    tr->testSync();
+    CHECK(held("C100USDT") && s.broker->positions().size() == 250);
+    s.ex->hidden = "";
+    // The second page does not come: what was known stands.
+    for (const int page : {1, 2}) {
+        s.ex->breakPage = page;
+        tr->testSync();
+        CHECK(tr->status().holdings.size() == 250 && s.broker->account().error.find("positions: ") == 0);
+    }
+    // One that is closed on Bybit is gone.
+    {
+        std::lock_guard lock(s.ex->mu);
+        s.ex->fill({"hand", "", "C100USDT", false, false, false, 0, 0, 0}, s.ex->held["C100USDT"].first, s.ex->last["C100USDT"], 0);
+    }
+    tr->testSync();
+    CHECK(!held("C100USDT") && s.broker->positions().size() == 249 && s.broker->account().error.empty());
+    // Everything is closed.
+    const size_t lines = tr->status().log.size();
+    tr->testClose();
+    CHECK(tr->status().holdings.empty() && tr->status().log.size() < lines + 10);
+    std::lock_guard lock(s.ex->mu);
+    for (const auto& [symbol, p] : s.ex->held) CHECK(p.first == 0);
+}
+
+// Where each position can be liquidated on its own it takes half the leverage, and says what to change.
+static void isolated_margin() {
+    for (const bool isolated : {false, true}) {
+        Setup s(6);
+        if (isolated) s.ex->marginMode = "ISOLATED_MARGIN";
+        auto tr = s.trader({0});
+        tr->testLoad();
+        CHECK(tr->testRebalance(s.told.data()));
+        s.holdsAll();
+        int set = 0;
+        for (const auto& [path, b] : s.ex->posts)
+            if (path == "/v5/position/set-leverage") set += b.value("buyLeverage", "") == (isolated ? "5" : "10") && b.value("sellLeverage", "") == b.value("buyLeverage", "");
+        CHECK(set == 6);
+        const auto log = tr->status().log;
+        CHECK(std::count_if(log.begin(), log.end(), [](const std::string& l) { return l.find("switch to it in the Bybit app") != std::string::npos; }) == (isolated ? 1 : 0));
+    }
+}
+
 // The user trades the same coin by hand while an order waits.
 static void by_hand() {
     Setup s(6);
@@ -638,13 +704,11 @@ static void by_hand() {
 
 static void on_paper() {
     const std::string path = EchoTrader::statePath(TradeEnv::Paper, "flow");
-    for (const bool comparison : {false, true}) {
+    {
         std::remove(path.c_str());
         Setup s(12);
         auto paper = std::make_shared<PaperBroker>("", 10000);
-        BookStrategy book = s.told.book({3, 0.1, 0.02});
-        book.comparison = comparison;
-        EchoTrader tr(paper, "http://127.0.0.1:9", s.cfg, s.cfg.flow, book);
+        EchoTrader tr(paper, "http://127.0.0.1:9", s.cfg, s.cfg.flow, s.told.book({3, 0.1, 0.02}));
         std::map<std::string, double> last = s.told.prices;
         std::mt19937 rng(5);
         tr.testPrices([&] {
@@ -674,7 +738,7 @@ static void on_paper() {
             CHECK(std::fabs(f.fee / (f.qty * f.price) - (f.symbol == "C10USDT" ? kTaker : kMaker)) < 1e-9);
         }
         CHECK(std::fabs(st.feesPaid - fees) < 1e-9 && atMarket > 0);
-        CHECK(std::fabs((worth - 1000) - (account - 10000) + (comparison ? atMarket * 0.0005 : 0)) < 1e-6);  // only what went at market slips
+        CHECK(std::fabs((worth - 1000) - (account - 10000)) < 1e-6);
     }
     std::remove(path.c_str());
     // Kept over a restart, with whose it is.
@@ -712,7 +776,7 @@ int main(int argc, char** argv) {
     setenv("XDG_DATA_HOME", (home + "/data").c_str(), 1);
     setenv("XDG_CONFIG_HOME", (home + "/config").c_str(), 1);
     const std::vector<std::pair<std::string, void (*)()>> all = {{"broker_orders", broker_orders}, {"limits_fill", limits_fill}, {"limits_go_wrong", limits_go_wrong},
-                                                                 {"stopped_and_started", stopped_and_started}, {"cut_off", cut_off}, {"by_hand", by_hand}, {"on_paper", on_paper}};
+                                                                 {"stopped_and_started", stopped_and_started}, {"cut_off", cut_off}, {"by_hand", by_hand}, {"many_positions", many_positions}, {"isolated_margin", isolated_margin}, {"on_paper", on_paper}};
     for (const auto& [name, f] : all) {
         if (argc > 1 && name != argv[1]) continue;
         const int before = g_failed;

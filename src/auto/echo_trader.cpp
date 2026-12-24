@@ -551,6 +551,7 @@ int EchoTrader::testGuard(const std::map<std::string, double>& prices) {
     {
         std::lock_guard lock(mu_);
         for (const auto& [sym, px] : prices) marks_[sym] = px;
+        if (!guards(st_.settings)) return 0;
     }
     const int before = status().cuts;
     guardShorts();

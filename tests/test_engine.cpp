@@ -65,6 +65,7 @@ int main(int argc, char** argv) {
         cw::writeFile(data + "odds_keep_running.json", R"({"env":0})");
         cw::writeFile(data + "echo_keep_running.json", R"({"env":0})");
         cw::writeFile(data + "auto_state_paper.json", R"({"slots":[{"symbol":"DOGEUSDT","open":{"active":true}},{"symbol":"XRPUSDT","open":{"active":false}}]})");
+        cw::writeFile(data + "compare_keep_running.json", R"({"since":1})");  // of the paper comparison, until 0.24.0
         cw::writeFile(data + "echo_state_paper.json", R"({"holdings":{"BTCUSDT":{"qty":0.002},"LINKUSDT":{"qty":3}}})");
         cw::writeFile(data + "gainers_state_paper.json", "broken");
         cw::writeFile(data + "ai_history.json", R"([{"time":1,"symbol":"BTCUSDT","text":"up"},{"time":2,"isStrategy":true,"raw":{}}])");
@@ -81,7 +82,7 @@ int main(int argc, char** argv) {
         CHECK(until(10, [] { return op("state")["positions"].size() == 3; }));
     }
     if (step == "update") {
-        for (const char* f : {"keep_running", "odds_keep_running", "echo_keep_running"}) CHECK(!cw::readFile(data + f + ".json"));
+        for (const char* f : {"keep_running", "odds_keep_running", "echo_keep_running", "compare_keep_running"}) CHECK(!cw::readFile(data + f + ".json"));
         json st = op("state");
         CHECK(!st["strategy"].value("running", true));
         CHECK(st["oldPositions"].size() == 2 && holds(st["oldPositions"], "BTCUSDT") && holds(st["oldPositions"], "DOGEUSDT"));
@@ -89,7 +90,7 @@ int main(int argc, char** argv) {
         CHECK(op("analyses")["analyses"].size() == 1);
         // Nothing of the old strategies is left to call.
         for (const char* gone : {"autoStart", "oddsWatchStart", "gainersStart", "echoStart", "labStart", "runnerStart", "autoScan", "aiTradeStart",
-                                 "chartTradePrepare", "labPin", "setRiskSetup"})
+                                 "chartTradePrepare", "labPin", "setRiskSetup", "compareStart", "compareStop"})
             CHECK(op(gone).value("error", "").find("unknown op") == 0);
         // Today's picks, without trading.
         CHECK(op("strategyPreview", {{"budget", 1000}}).value("ok", false));
@@ -113,19 +114,21 @@ int main(int argc, char** argv) {
                 if (f.value("fee", 1.0) < worth * 0.0003) maker += worth;
             }
         CHECK(all > 0 && maker > 0.3 * all && now["orders"].empty());
-        // The learned engines trade every 4 hours, on hours they keep.
+        // The learned engine trades every hour, on hours and forecasts it keeps.
         const double next = s["status"].value("nextRebalance", 0.0), wait = next - cw::nowSeconds();
-        CHECK(s["settings"].value("learned", false) && s.value("learnedTo", 0.0) > 1.79e9 && std::fmod(next, 14400) == 60 && wait > -5 && wait < 14465);
+        CHECK(s["settings"].value("learned", false) && s.value("learnedTo", 0.0) > 1.79e9 && std::fmod(next, 3600) == 60 && wait > -5 && wait < 3665);
         CHECK(s["status"].value("asof", "").find(" UTC") != std::string::npos && s["status"].value("eligible", 0) >= 8);
         CHECK(s["status"].value("note", "").find("open interest ") == 0);
-        CHECK(cw::readFile(data + "hours_cache.bin").value_or("").size() > 1000000);
+        CHECK(cw::readFile(data + "hours_cache.bin").value_or("").size() > 1000000 && cw::readFile(data + "forecasts.bin").value_or("").size() > 100000);
+        CHECK(s["settings"].value("leverage", 0) == 10 && !s.contains("compare"));
         // Each coin comes with the day Bybit listed it: the engine asks how old it is.
         const std::string exchange = std::getenv("CANDLEWICK_BYBIT_REST");
         const auto load = [&] { return cw::flow::download(cw::bybit::Rest(exchange), {}, true, nullptr, nullptr); };
         auto d = load();
         CHECK(d.error.empty() && d.failed == 0 && d.stale.empty() && d.hours && d.hours->coins.size() >= 8);
         const double at = d.hours ? d.hours->at : 0;
-        const size_t size = cw::learned::kHours;
+        const size_t size = d.hours ? d.hours->hours() : 0;
+        CHECK(d.forecasts && d.forecasts->made <= 1 && d.forecasts->full.size() == d.hours->coins.size() && size >= 5760);
         if (d.hours)
             for (const auto& c : d.hours->coins) {
                 int n = 0;
@@ -148,12 +151,12 @@ int main(int argc, char** argv) {
                     CHECK(std::fabs(c.accounts[size - 1 - back] - r / (1 - r)) < 1e-3);
                 }
                 for (const auto* x : {&c.interest, &c.accounts}) CHECK(std::isnan((*x)[size - 1 - 1600]) == (s == "LINKUSDT"));  // a month without any: what came before it is read all the same
-                const double start = at - 14400, mid = 0.0003 * std::sin(start / 14400 / 11 + static_cast<double>(s.size()) + s[0]);
+                const double start = std::floor(at / 14400) * 14400 - 14400, mid = 0.0003 * std::sin(start / 14400 / 11 + static_cast<double>(s.size()) + s[0]);
                 CHECK(std::fabs(c.premium.back() - (mid + 0.25e-5)) < 1e-7);
             }
         // The hours of one coin cannot be read: its position is left as it is. Of too many: it waits.
         const auto fail = [&](const char* symbols) {
-            for (const char* f : {"hours_cache.bin", "flow_cache.bin"}) std::remove((data + f).c_str());
+            for (const char* f : {"hours_cache.bin", "hours_today.bin", "flow_cache.bin"}) std::remove((data + f).c_str());
             CHECK(cw::httpRequest("GET", exchange + "/test/fail?symbols=" + symbols).status == 200);
             const double from = cw::monoSeconds();
             d = load();
@@ -167,7 +170,7 @@ int main(int argc, char** argv) {
         for (const char* interval : {"60", "240"}) {
             const double took = fail((std::string("SUIUSDT,WIFUSDT,XRPUSDT,ADAUSDT&status=403&interval=") + interval).c_str());
             CHECK(d.error == "Bybit refuses this address for now (HTTP 403)" && !d.hours && !d.flow && took < 6);
-            if (took >= 6) std::printf("    it took %.1f s\n", took);
+            std::printf("    refused (%s): it took %.1f s\n", interval, took);
         }
         // Without an answer about open interest: it goes on without, and asks again next time.
         cw::httpRequest("GET", exchange + "/test/nocrowd?symbols=SUIUSDT,WIFUSDT,XRPUSDT");
@@ -195,48 +198,20 @@ int main(int argc, char** argv) {
         // Bitcoin bought by hand now is not an old position.
         CHECK(trade("BTCUSDT", "buy"));
         CHECK(op("state")["oldPositions"].empty());
-    }
-    if (step == "update") {
-        // The paper comparison runs beside it on accounts of its own.
-        CHECK(!op("state").value("comparing", true) && !op("strategyStatus")["compare"].contains("plain"));
-        const json before = op("strategyStatus")["holdings"];
-        const size_t positions = op("state")["positions"].size();
-        CHECK(op("compareStart").value("ok", false) && op("state").value("comparing", false));
-        CHECK(until(60, [] {
-            const json c = op("strategyStatus")["compare"];
-            return c["plain"].value("lastRebalance", 0.0) > 0 && c["guard"].value("lastRebalance", 0.0) > 0;
-        }));
-        const json c = op("strategyStatus")["compare"];
-        CHECK(c["plain"].value("open", 0) >= 4 && c["plain"].value("open", 0) == c["guard"].value("open", 1));
-        CHECK(std::fabs(c["plain"].value("value", 0.0) - 2000) < 40 && c["plain"]["months"].size() == 1);
-        CHECK(op("strategyStatus")["holdings"].size() == before.size() && op("state")["positions"].size() == positions);
-        // Its short guard on, and one of its shorts jumps 60% while the app is down.
-        CHECK(op("strategySettings", {{"shortGuard", true}}).value("ok", false) && op("strategyStatus")["settings"].value("shortGuard", false));
-        const std::string jumped = shortOf(before);
+        // The daily book alone, with its short guard, and one of its shorts jumps 60% while the app is down.
+        CHECK(op("strategySettings", {{"learned", false}, {"shortGuard", true}}).value("ok", false) && op("strategyStatus")["settings"].value("shortGuard", false));
+        const std::string jumped = shortOf(op("strategyStatus")["holdings"]);
         CHECK(!jumped.empty());
         cw::writeFile(dir + "/jumped", jumped);
         CHECK(cw::httpRequest("GET", std::string(std::getenv("CANDLEWICK_BYBIT_REST")) + "/test/move?by=1.6&symbol=" + jumped).status == 200);
     }
     if (step == "resume") {
-        // Still comparing after the restart, with the same books; moved along with the setup; stopped, its results stay.
-        CHECK(op("state").value("comparing", false) && op("strategyStatus")["settings"].value("shortGuard", false));
-        CHECK(op("strategyStatus")["compare"]["guard"].value("open", 0) >= 4);
-        // The guard looks as soon as it is back: the short that jumped is closed, here and in the comparison's book with the guard.
+        // The guard looks as soon as it is back: the short that jumped is closed.
+        CHECK(op("strategyStatus")["settings"].value("shortGuard", false) && !op("strategyStatus")["settings"].value("learned", true));
         const std::string jumped = cw::readFile(dir + "/jumped").value_or("?");
         CHECK(until(30, [&] { return op("strategyStatus")["status"]["cut"].contains(jumped); }));
         CHECK(!holds(op("strategyStatus")["holdings"], jumped) && op("strategyStatus")["status"].value("cuts", 0) == 1);
         CHECK(op("alerts")["items"].dump().find("short guard: " + jumped) != std::string::npos);
-        CHECK(until(30, [] { return op("strategyStatus")["compare"]["guard"].value("cuts", 0) == 1; }));
-        const json both = op("strategyStatus")["compare"];
-        CHECK(both["plain"].value("cuts", 1) == 0 && both["plain"].value("open", 0) == both["guard"].value("open", 0) + 1);
-        const json moved = op("exportSetup");
-        CHECK(moved.value("compare", false) && moved["files"].contains("data/candlewick/compare_keep_running.json") &&
-              moved["files"].contains("data/candlewick/compare_guard_state_paper.json"));
-        CHECK(!op("state").value("comparing", true));
-        CHECK(op("resumeTrading", {{"env", 0}, {"strategy", true}, {"compare", true}}).value("ok", false) && op("state").value("comparing", false));
-        CHECK(op("compareStop").value("ok", false) && !op("state").value("comparing", true));
-        CHECK(!cw::readFile(data + "compare_keep_running.json") && op("strategyStatus")["compare"]["plain"].value("open", 0) >= 4);
-        CHECK(op("compareReset").value("ok", false) && !op("strategyStatus")["compare"].contains("plain"));
         CHECK(until(20, [] { return op("state")["strategy"].value("running", false); }));
         json s = op("strategyStatus");
         const size_t held = s["holdings"].size();

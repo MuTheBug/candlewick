@@ -34,6 +34,7 @@
 #include "auto/flow_trader.hpp"
 #include "auto/hours.hpp"
 #include "auto/learned.hpp"
+#include "auto/learned_parts.hpp"
 #include "auto/watchdog.hpp"
 #include "backtest/engine.hpp"
 #include "backtest/lab.hpp"
@@ -6294,558 +6295,610 @@ TEST(flow_months_of_an_older_state) {
     std::remove(path.c_str());
 }
 
-TEST(flow_comparison_counts_costs_and_stays_quiet) {
-    auto shared = std::make_shared<flow::SharedDownload>();
-    CHECK(flow::comparisonSettings(true).shortGuard && !flow::comparisonSettings(false).shortGuard);
-    CHECK(flow::comparisonSettings(true).targetVol == 0.40 && flow::comparisonSettings(true).budget == flow::kCompareMoney);
-    const EchoMarketData d = flowMarket(flowSynthPanel());
-    const int64_t alerts = feed::lastSeq();
-    std::vector<EchoStatus> got;
-    for (bool guard : {false, true}) {
-        const BookStrategy book = flow::comparisonBook(guard, shared);
-        const std::string path = EchoTrader::statePath(TradeEnv::Paper, book.file);
-        std::remove(path.c_str());
-        EchoSettings daily = flow::comparisonSettings(guard);
-        CHECK(daily.learned);
-        daily.learned = false;
-        EchoTrader tr(std::make_shared<PaperBroker>("", flow::kCompareMoney * 10), "http://127.0.0.1:9", Config{}, daily, book);
-        tr.testLoad();
-        CHECK(tr.testRebalance(d));
-        got.push_back(tr.status());
-        std::remove(path.c_str());
-    }
-    CHECK(feed::lastSeq() == alerts);
-    // The same book at the same prices; each trade costs the fee and 0.05%.
-    CHECK(got[0].holdings.size() == got[1].holdings.size() && got[0].value == got[1].value);
-    double traded = 0;
-    for (const auto& h : got[0].holdings) traded += std::fabs(h.qty) * d.prices.at(h.symbol);
-    CHECK(std::fabs(flow::kCompareMoney - got[0].value - traded * (PaperBroker::kTakerFee + 0.0005)) < 1e-6);
-    // The second one takes the first one's download.
-    shared->data = d;
-    shared->at = monoSeconds();
-    const auto again = flow::comparisonBook(true, shared).download(bybit::Rest("http://127.0.0.1:9"), flow::comparisonSettings(true), nullptr, {});
-    CHECK(again.error.empty() && again.prices == d.prices);
-}
-
 // ---------------------------------------------------------------------------
-// The learned engines (strategy/appengine2.py in Python, src/auto/learned.cpp in the app)
+// The learned engine (strategy/appengine3.py in Python, src/auto/learned*.cpp in the app)
 // ---------------------------------------------------------------------------
 
 namespace {
 
-constexpr double kLearnedAt = 1758168000;  // 2025-09-18 04:00 UTC: the day after flowSynthPanel() ends
+#include "learned_vector.inc"
+
+constexpr double kLearnedAt = 1758171600;  // 2025-09-18 05:00 UTC: flowSynthPanel() ends the day before
+constexpr size_t kLearnedCoins = std::size(kFull);
 
 // The made-up market of strategy/test_vector_learned.py: gaps, a late listing, coins that come and go among the most traded.
 learned::Market learnedSynthMarket(double at = kLearnedAt) {
     learned::Market m;
     m.at = at;
-    const long first = static_cast<long>(at / 3600) - learned::kHours;
-    const long days = (first + learned::kHours - 1) / 24 - first / 24 + 1;
+    const long first = m.first(), n = static_cast<long>(m.hours());
     const float none = static_cast<float>(kNaN);
-    for (int j = 0; j < 24; ++j) {
+    for (int j = 0; j < static_cast<int>(kLearnedCoins); ++j) {
         learned::Coin c;
         char name[8];
         std::snprintf(name, sizeof name, "C%02d", j);
         c.base = j == 0 ? "BTC" : j == 1 ? "ETH" : name;
-        for (int i = 0; i < learned::kHours; ++i) {
+        for (long h = 0; h < n; ++h) {
+            const double i = static_cast<double>(h);
             const double px = std::exp(std::log(100.0) + 0.00002 * ((j % 7) - 3) * i +
                                        0.03 * (std::sin(0.0131 * i * (1 + 0.1 * j)) + 0.5 * std::sin(0.37 * i + j) + 0.4 * std::sin(1.9 * i * (1 + 0.01 * j) + 2 * j)) +
                                        (0.5 + 0.05 * j) * (0.02 * std::sin(0.05 * i) + 0.05 * std::sin(0.004 * i)));
-            const bool early = j == 23 && i < 3000, off = early || (j == 7 && i % 311 < 3) || (j == 9 && i >= 4000 && i < 4010);
+            const bool early = j == 23 && h < 3000, off = early || (j == 7 && h % 311 < 3) || (j == 9 && h >= 4000 && h < 4010);
             c.close.push_back(off ? none : static_cast<float>(px));
             c.high.push_back(off ? none : static_cast<float>(px * (1.002 + 0.002 * std::sin(i + j))));
             c.low.push_back(off ? none : static_cast<float>(px * (0.998 - 0.002 * std::cos(2 * i + j))));
-            c.turnover.push_back(off ? none : static_cast<float>(1e6 * (1 + 0.5 * std::sin(0.13 * i + j)) * (1 + j / 10.0)));
-            c.funding.push_back((first + i) % 8 == 0 && !early ? static_cast<float>(1e-4 * (1 + std::sin(0.01 * i + j))) : 0.f);
-            const bool gone = (j == 5 && i % 97 < 2) || (j == 8 && i >= 4200 && i < 4300) || j == 19;
+            c.turnover.push_back(off ? none : static_cast<float>(1e6 * (1 + 0.5 * std::sin(0.13 * i + j)) * (1 + j / 10.0) * std::exp(0.3 * std::sin(2.3 * i + j))));
+            c.funding.push_back((first + h + 1) % 8 == 0 && !early ? static_cast<float>(1e-4 * (1 + std::sin(0.01 * i + j))) : 0.f);
+            const bool gone = (j == 5 && h % 97 < 2) || (j == 8 && h >= 4200 && h < 4300) || j == 21 || h < n - learned::kCrowdHours;
             c.interest.push_back(gone ? none : static_cast<float>(1e4 * (1 + j) * std::exp(0.2 * std::sin(0.0047 * i * (1 + 0.03 * j) + j) + 0.05 * std::sin(0.05 * i * (1 + 0.02 * j) + 3 * j) +
                                                                                             0.02 * std::sin(1.1 * i * (1 + 0.05 * j) + 2 * j))));
             c.accounts.push_back(gone ? none : static_cast<float>(std::exp(0.6 + 0.3 * std::sin(5 * j) + 0.12 * std::sin(0.0021 * i * (1 + 0.05 * j) + j) + 0.15 * std::sin(0.02 * i * (1 + 0.03 * j) + j) +
                                                                          0.03 * std::sin(0.7 * i * (1 + 0.02 * j) + j) + 0.2 * std::sin(0.003 * i))));
         }
-        for (int g = 0; g < learned::kHours / learned::kBar; ++g) c.premium.push_back(static_cast<float>(2e-4 * std::sin(0.02 * g + j)));
-        for (long k = 0; k < days; ++k) {
-            c.member.push_back((j % 5 != 4 || k % 50 < 35) && !(j == 23 && k < 140));
-            c.wide.push_back(!(j == 23 && k < 140) && !(j == 17 && k % 40 < 5));
-            c.adv.push_back(2e7 * (1 + j / 10.0) * (1 + 0.2 * std::sin(0.1 * static_cast<double>(k) + j)));
+        for (long g = 0; g < n / learned::kBar; ++g) c.premium.push_back(static_cast<float>(2e-4 * std::sin(0.02 * static_cast<double>(g) + j)));
+        for (long k = 0; k < (n + 23) / 24; ++k) {
+            c.member.push_back((j % 5 != 4 || k % 50 < 35) && !(j == 23 && k < 140) && !(j == 17 && k % 40 < 5));
+            c.adv.push_back((j == 26 ? 1.2e6 : 2e7 * (1 + j / 10.0)) * (1 + 0.2 * std::sin(0.1 * static_cast<double>(k) + j)));
         }
+        c.top = j % 3 == 1 ? 130.f + static_cast<float>(j) : 0.f;
         c.listed = (static_cast<double>(first) + (j == 23 ? 3000 : -700.0 * j - 5000)) * 3600;
         m.coins.push_back(std::move(c));
     }
     return m;
 }
 
-std::vector<std::vector<double>> learnedSynthBook(double times) {
+// The daily book of each of the last days.
+std::vector<std::vector<double>> learnedSynthBook() {
     std::vector<std::vector<double>> b;
-    for (int u = 0; u <= learned::kReplay; ++u) {
+    for (int u = 0; u <= learned::kBack; ++u) {
         b.emplace_back();
-        const int day = (learned::kHours / learned::kBar - learned::kReplay - 1 + u) / 6;
-        for (int j = 0; j < 24; ++j) b.back().push_back(times * 0.05 * std::sin(0.05 * day + j));
+        for (size_t j = 0; j < kLearnedCoins; ++j) b.back().push_back(0.05 * std::sin(0.05 * u + static_cast<double>(j)));
     }
     return b;
 }
 
-// A model file with one tree a model.
-std::string learnedFile(const std::vector<std::array<double, 5>>& nodes /*input, flags, left, right, threshold*/, const std::vector<float>& leaves,
-                        const std::string& firstName = learned::inputName(0)) {
-    std::string b = "CWTREES1";
-    auto put = [&](auto v) { b.append(reinterpret_cast<const char*>(&v), sizeof v); };
-    put(int64_t{1700000000});
-    put(static_cast<uint32_t>(learned::kInputs));
-    put(uint32_t{1});
-    for (size_t i = 0; i < learned::kInputs; ++i) {
-        const std::string name = i ? learned::inputName(i) : firstName;
-        put(static_cast<uint8_t>(name.size()));
-        b += name;
-    }
-    put(uint32_t{24});
-    put(2.0);
-    put(uint32_t{1});
-    put(static_cast<uint8_t>(leaves.size()));
-    for (const auto& n : nodes) {
-        put(static_cast<uint8_t>(n[0]));
-        put(static_cast<uint8_t>(n[1]));
-        put(static_cast<int8_t>(n[2]));
-        put(static_cast<int8_t>(n[3]));
-        put(static_cast<float>(n[4]));
-    }
-    for (float x : leaves) put(x);
-    uint32_t crc = 0xFFFFFFFFu;
-    for (const char ch : b) {
-        crc ^= static_cast<uint8_t>(ch);
-        for (int k = 0; k < 8; ++k) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
-    }
-    put(~crc);
-    return b;
+// Two columns are the same, what is not known included.
+bool sameColumn(const std::vector<float>& a, const std::vector<float>& b) {
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](float x, float y) { return x == y || (std::isnan(x) && std::isnan(y)); });
+}
+
+// The forecasts of the made-up market, made once for all tests that need them.
+const learned::Forecasts& learnedSynthForecasts() {
+    static const std::shared_ptr<const learned::Forecasts> f = [] {
+        learned::Memory memory;
+        return learned::forecasts(learnedSynthMarket(), learned::Engines::builtin(), memory);
+    }();
+    return *f;
 }
 
 }  // namespace
 
 TEST(learned_matches_python) {
-    // python3 strategy/test_vector_learned.py
-    const double scales[] = {
-        5.38963597, 7.45583425,
-    };
-    const double weights[] = {
-        -0.118412939, -0.0634585797, -0.05, -0.03356114, 0.120960179, 0.138025853, 0.151054496, -0.05,
-        -0.0335634631, 0.0128152905, -0.0478911764, 0.0556420538, 0.0644272933, -0.0076170927, -0.0489064651, -0.0483571198,
-        -0.0359567312, 0.0697462518, 0.0148130714, 0.0601909794, 0.0222226904, -0.0380622334, -0.0212398672, -0.05,
-    };
-    const double ahead[] = {
-        -0.00127818143, -0.0010836316, -0.00134082352, -0.000700641196, 0.00187864506, 0.00185020514, 0.00122772095, -0.00132080159,
-        -0.000675997009, 0.000875877691, -0.000351385348, 0.00109040339, 0.00116708101, -0.000357488001, -0.000312980034, -5.03048674e-05,
-        -0.000869740754, 0.00120542954, 0.000420401366, 0.00199091019, 0.000302229421, 2.60816485e-05, -0.000990737237, -0.000980759846,
-    };
-    const double vol[] = {
-        0.043909174, 0.0428088906, 0.0521745604, 0.0445127623, 0.0475501657, 0.047168727, 0.047864616, 0.0490125033,
-        0.0493217158, 0.0499407543, 0.0511990907, 0.0515253812, 0.0520855952, 0.0528593834, 0.0530765827, 0.0536556271,
-        0.0544573225, 0.0547539036, 0.0551547971, 0.0555270807, 0.0556343891, 0.0561361462, 0.0564471842, 0.0566540688,
-    };
-    // Of the first engine, the second, and the second without open interest.
-    const double engines[3][24] = {
-        {
-            0.0283209349, 0.00557874474, 0.00347220455, 0.039534477, 0.0907448721, 0.085722817, 0.0872197773, 0.00824444879,
-            0.017669114, 0.064295148, 0.0370481937, 0.0599933744, 0.0605205484, 0.0569188424, 0.0287429287, 0.0374192376,
-            0.0298533009, 0.0292735545, 0.0610870339, 0.106674056, 0.0384267077, 0.0362567881, 0.0336755092, 0.00280608634,
-        },
-        {
-            0.00396743282, -0.0261358052, -0.0396358701, -0.0531588552, 0.00498799722, 0.00957833397, 0.0164201079, -0.0219782509,
-            -0.0289657675, -0.0133031455, -0.0352502518, -0.00224260391, 0.0273298248, -0.0253903029, -0.0255614199, -0.0244809124,
-            -0.0472000558, kNaN, -0.0132322514, 0.0122050152, -0.00762048764, -0.0211687025, -0.0546978295, -0.0233994176,
-        },
-        {
-            -0.00986653864, -0.0436438109, -0.0413194896, -0.0258259955, 0.00903580436, 0.0521359046, 0.0518287993, -0.0241122255,
-            -0.0270847472, -0.0132816072, -0.0103216234, 0.00855122866, 0.0398560775, 0.0181257358, -0.0214056523, -0.00951990443,
-            -0.0320682005, kNaN, 0.0361739643, 0.0175545973, 0.00557292823, -0.0177414247, -0.0326260247, -0.000937143804,
-        },
-    };
-    const size_t which[] = {0, 7, 8, 19, 23};
-    const double inputs[5][learned::kInputs2] = {
-        {
-            1.01507711, -0.169866353, -0.38267231, 1.11873531, 0.503617108, 0.184319556, -0.428136349, 3.21842694,
-            0.232410714, -0.36983338, 0.31551519, -0.0443622693, 1.89056313, 0.0559568107, -0.0681321993, -0.219815582,
-            0.797347546, -0.0897663385, 1.00212753, 1.01834106, -1.57006192, 1.7957027, 0.37604332, 0.38334465,
-            0.104226112, 0.0196256638, 9.46111977e-05, 0.000290396478, 0.000285036105, -0.000195785295, -0.000182776057, -0.000186496938,
-            0.685265481, 0.803355694, 0.610653996, 0.329883218, 0.00847694278, 0.00167848787, -4.24382591, 16.9789486,
-            9.19013786, 0.850677133, 0.984276354, 0.00346487085, -0.00287615717, 0.10852439, 0.0307630245, -0.340929449,
-            0.739130437, 4, 3, 0.482327878, 0.067873925, 0.459713608, 0.39887318, 0.31529209,
-            0.264157683, -0.157215074, 0.618774891, -0.225634605, -0.14341253, 0.821644783, 0.0172519684, -0.0190963745,
-            -0.0183720589, 0.0215377808, 0.0466766357, 0.0539102554, -0.000358581543, -0.0572004318, -0.034070015, -0.131858826,
-            0.0190963745, 0.0466766357, -0.0572004318, -3.52490163, -0.103527442, 0.86216557, 0.114162803, 0.139562517,
-            -0.0211889148, -0.0260882974, 0.0145355463, 0.0825966001, 0.280108094, 0.748002768, -0.00723361969,
-        },
-        {
-            0.664240003, -0.00738443388, -0.212442681, 1.11873531, -0.152209222, -0.0923256353, -0.683045805, 3.21842694,
-            0.485116661, -0.0955567062, 0.217955977, -0.127769202, 1.89056313, 0.208065227, -0.0755044892, -0.221919373,
-            0.797347546, -0.115552276, 0.584582448, 0.718674541, -1.5842948, 1.79340553, 0.215323448, 0.269753456,
-            0.255639076, 0.039686203, 2.07126141e-06, 0.000118107135, 0.000266569608, -0.000116035873, -8.44500901e-05, -9.33510892e-05,
-            0.542232752, 0.734636545, 0.65471828, 0.329807341, 0.00480235973, -0.00739272404, -4.20792866, 17.5168953,
-            9.59560299, 0.97176975, 0.980942845, 0.0129911713, -0.00319733121, 0.0456188843, 0.0307630245, -0.340929449,
-            0.739130437, 4, 3, 0.582118273, 0.401761204, 0.0165643319, 0.0525623299, 0.512455285,
-            0.12958622, -0.0649130419, 0.166213512, -0.351107925, -0.137294918, 0.855541766, 0.0232696533, 0.00189876556,
-            0.00262308121, 0.00555896759, 0.00262355804, 0.00985717773, -0.15719986, -0.19257164, -0.169441223, 0.176382065,
-            -0.00189876556, -0.00262355804, -0.19257164, -1.89345872, -0.0243052114, 0.702029705, -0.0459730625, 0.0274475608,
-            -0.0239338279, -0.00693923235, -0.0952410698, -0.251459062, -0.0533251762, 0.748002768, -0.00723361969,
-        },
-        {
-            -0.380024403, -0.0904806703, -0.293283522, 1.11873531, -0.215132073, 0.162805751, -0.420888186, 3.21842694,
-            0.3875283, -0.186770603, 0.0954315811, -0.247601748, 1.89056313, 0.195529953, -0.034866605, -0.179260284,
-            0.797347546, -0.0807096735, -0.586111128, -0.200164124, -1.59797919, 1.5912931, -0.260404587, -0.149681091,
-            0.247258186, 0.0352983475, 0.000114414841, 3.83853912e-05, 0.000268820673, 7.60294497e-05, 0.000106926607, 9.82882993e-05,
-            0.466020346, 0.660337567, 0.723753393, 0.367806256, -0.0179749224, -0.00138790312, -4.19763803, 17.4517937,
-            9.64212322, 1.04909825, 0.978931904, 0.0120567922, -0.00146805751, -0.0225378554, 0.0307630245, -0.340929449,
-            0.739130437, 4, 3, 0.0750091597, 0.133348361, 0.209760666, 0.156391725, 0.180359617,
-            -0.0234153382, 0.0257896166, -0.443146169, -0.2026961, 0.031198848, 0.841520905, -0.0211400986, 0.0112771988,
-            0.0120015144, 0.0361785889, 0.0698671341, 0.0771007538, -0.00574588776, -0.0842103958, -0.0610799789, -0.256310463,
-            -0.0112771988, 0.0698671341, -0.0842103958, -1.95512867, -0.137408376, 1.17438149, 0.426378727, 0.183496296,
-            -0.00289142132, 0.0550614595, 0.0295094252, 0.199836254, 0.178449929, 0.748002768, -0.00723361969,
-        },
-        {
-            0.136507049, -0.390912414, -0.582738876, 1.11873531, 0.577705324, 0.273396671, -0.278871208, 3.21842694,
-            0.443945169, -0.0990886241, 0.534893751, 0.209890947, 1.89056313, 0.446396261, 0.290500015, 0.153346047,
-            0.797347546, 0.115265727, 0.11562109, 0.14489843, -1.42304695, 1.5372771, 0.35307312, 0.370203972,
-            0.142968178, 0.0251712799, 6.42873347e-05, 0.000250662531, 0.000280153123, -0.000186375211, -0.000168541985, -0.000173611465,
-            0.636566281, 0.793258786, 0.869657159, 0.799821436, -0.00102262315, 0.00359294284, -4.14105654, 18.0522232,
-            10.0475883, 1.09117782, 0.978474259, 0.0275874976, 0.0121975988, 0.0861983746, 0.0307630245, -0.340929449,
-            0.739130437, 4, 3, -0.470075697, -0.315332621, 0.502951801, 0.270841688, 0.358846158,
-            0.429039061, 0.283683479, 0.555201709, -0.110046804, 0.032158982, 0.890696287, kNaN, kNaN,
-            kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, kNaN,
-            kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, kNaN,
-            kNaN, kNaN, kNaN, kNaN, kNaN, 0.748002768, -0.00723361969,
-        },
-        {
-            1.28319442, 1.39587462, 1.20704591, 1.11873531, 1.31088889, 1.19990587, 0.656754494, 3.21842694,
-            0.781092942, 0.247775316, 0.770247281, 0.450982124, 1.89056313, 0.575227916, 0.257469147, 0.122844547,
-            0.797347546, 0.0293624271, 1.14375496, 1.44830298, -1.37045538, 1.83189666, -0.112642288, -0.220636368,
-            -0.374862671, -0.0448722839, 0.000593734905, 0.000530077436, 0.000336503348, 6.36574914e-05, 2.86787599e-05, 3.85129752e-05,
-            0.975621402, 0.983421385, 0.98700726, 0.66574192, 0.021769613, 0.0052381414, -4.12274265, 17.8232174,
-            7.49554205, 1.03684986, 0.977053702, 0.0352360085, 0.0108313542, -0.0301392581, 0.0307630245, -0.340929449,
-            0.739130437, 4, 3, 1.50013638, 1.17328417, 0.927066684, 0.74083811, 0.49091658,
-            0.68324697, 0.0975120589, -0.0643389896, 0.341943949, 0.534430325, 0.898273945, 0.0280447006, 0.0333032608,
-            0.0340275764, 0.0116500854, -0.0756568909, -0.0684232712, -0.0648260117, -0.168772697, -0.145642281, -0.102636337,
-            0.0333032608, -0.0756568909, -0.168772697, -1.38295484, -0.116255872, 1.19506502, 0.447062254, 0.200475872,
-            0.0246316195, -0.0150415897, -0.103081584, -0.026825428, 0.218396246, 0.748002768, -0.00723361969,
-        },
-    };
+    // UNI=all python3 strategy/test_vector_learned.py > tests/learned_vector.inc
     const learned::Market m = learnedSynthMarket();
     const auto e = learned::Engines::builtin();
-    CHECK(e && e.first->learnedTo() == 1796083200 && e.second->learnedTo() == 1797897600 && e.plain->learnedTo() == 1797897600);  // 1 and 22 December 2026
+    CHECK(e && e.full->learnedTo() == 1797897600 && e.plain->learnedTo() == 1797897600);  // 22 December 2026
     if (!e) return;
-    CHECK(e.second->inputs() == learned::kInputs2 && e.plain->inputs() == learned::kPlain);
-    const learned::Decision d = learned::decide(m, learnedSynthBook(1), e, {});
-    CHECK(d.weights.size() == 24 && d.forecasts == 24);
-    if (d.weights.size() != 24) return;
-    CHECK(d.crowd.used && std::fabs(d.crowd.known - 0.955658452) < 1e-4 && std::fabs(d.crowd.alike - 0.768562117) < 1e-3 && d.crowd.odd == 0);
-    CHECK(std::fabs(d.engineScale / scales[0] - 1) < 5e-4 && std::fabs(d.scale / scales[1] - 1) < 5e-4);
-    for (size_t j = 0; j < 24; ++j) {
-        CHECK(std::fabs(d.weights[j] - weights[j]) < 1e-4);
-        CHECK(std::fabs(d.forecast[j] - ahead[j]) < 1e-5);
-        CHECK(std::fabs(d.vol[j] / vol[j] - 1) < 1e-5);
+    CHECK(e.full->readings() == learned::kReadings && e.plain->looks() == 0 && e.plain->readings() + e.full->looks() == learned::kReadings);
+    const learned::Forecasts& f = learnedSynthForecasts();
+    const size_t rows = learned::decisions(m);
+    CHECK(rows == 1446 && f.made == rows && f.days.size() == 61 && f.full.size() == kLearnedCoins && f.full[0].size() == rows);
+    const auto alike = [](double got, double want, double off) { return std::isnan(want) ? std::isnan(got) : std::fabs(got - want) < off; };
+    for (size_t j = 0; j < kLearnedCoins; ++j) {
+        CHECK(alike(f.full[j].back(), kFull[j], 3e-4));
+        CHECK(alike(f.plain[j].back(), kPlain[j], 3e-4));
+        CHECK(alike(f.full[j][rows - 901], kFull9[j], 3e-4));
     }
-    const auto now = learned::forecastsNow(m, e);
-    const double tolerance[] = {1e-6, 3e-4, 3e-4};  // a number on the edge of a tree's branch can fall to the other side
-    for (size_t k = 0; k < 3; ++k)
-        for (size_t j = 0; j < 24; ++j)
-            CHECK(std::isnan(engines[k][j]) ? std::isnan(now[k][j]) : std::fabs(now[k][j] - engines[k][j]) < tolerance[k]);
-    const auto x = learned::inputsNow(m, true), x1 = learned::inputsNow(m, false);
-    CHECK(x.size() == 24 && x1.size() == 24 && x[17].empty() && x1[17].size() == learned::kInputs);  // C17 is not one of the 200 today
-    for (size_t k = 0; k < std::size(which); ++k) {
-        const auto& got = x.at(which[k]);
-        CHECK(got.size() == learned::kInputs2);
-        for (size_t i = 0; i < got.size(); ++i) {
-            const double want = inputs[k][i], off = std::fabs(static_cast<double>(got[i]) - want);
-            const bool same = std::isnan(want) ? std::isnan(got[i]) : off < 2e-4 * std::max(0.1, std::fabs(want));
+    CHECK(f.crowd.used == (kCrowd[0] == 1) && std::fabs(f.crowd.known - kCrowd[1]) < 1e-3 && std::fabs(f.crowd.alike - kCrowd[2]) < 1e-3 && f.crowd.odd == static_cast<int>(kCrowd[3]));
+    const learned::Decision d = learned::decide(m, f, learnedSynthBook(), {});
+    CHECK(d.weights.size() == kLearnedCoins && d.gross.size() == rows);
+    if (d.weights.size() != kLearnedCoins) return;
+    CHECK(d.forecasts == static_cast<int>(std::count_if(std::begin(kFull), std::end(kFull), [](double x) { return !std::isnan(x); })) - 1);  // C26 is too small to be traded
+    // A number on the edge of a tree's branch can fall to the other side: a position then moves an hour earlier or later.
+    const auto near = [](const std::vector<double>& got, const double* want) {
+        double most = 0, all = 0;
+        for (size_t j = 0; j < got.size(); ++j) {
+            most = std::max(most, std::fabs(got[j] - want[j]));
+            all += std::fabs(got[j] - want[j]);
+        }
+        return most < 5e-4 && all < 1.5e-3;
+    };
+    CHECK(near(d.weights, kWeights));
+    for (size_t j = 0; j < kLearnedCoins; ++j) CHECK(std::fabs(d.vol[j] / kVol[j] - 1) < 1e-5);
+    CHECK(d.weights[26] == 0 && std::isnan(d.forecast[26]) && d.forecast[6] > 0);
+    CHECK(std::fabs(d.risk - kRisk[0]) < 1e-3);
+    const size_t at[] = {0, 1, 200, 700, rows - 2, rows - 1};
+    for (size_t k = 0; k < std::size(at); ++k) CHECK(std::fabs(d.gross[at[k]] - kRisk[2 + k]) < 2e-3);
+    // Decided without open interest.
+    learned::Forecasts without = f;
+    without.crowd.used = false;
+    const learned::Decision p = learned::decide(m, without, learnedSynthBook(), {});
+    CHECK(near(p.weights, kPlainWeights));
+    CHECK(std::fabs(p.risk - kRisk[1]) < 1e-3);
+    // The readings.
+    const auto x = learned::readingsNow(m);
+    CHECK(x.size() == kLearnedCoins && x[4].empty() && x[26].size() == learned::kReadings);
+    const std::pair<size_t, const double*> which[] = {{0, kReadings0}, {7, kReadings7}, {8, kReadings8}, {21, kReadings21}, {23, kReadings23}};
+    for (const auto& [j, want] : which) {
+        CHECK(x.at(j).size() == learned::kReadings);
+        for (size_t i = 0; i < x[j].size(); ++i) {
+            const bool same = alike(x[j][i], want[i], 2e-4 * std::max(0.1, std::fabs(want[i])));
             CHECK(same);
-            if (!same) printf("    %s of %s: %g, not %g\n", learned::inputName(i), m.coins[which[k]].base.c_str(), static_cast<double>(got[i]), want);
+            if (!same) printf("    %s of %s: %g, not %g\n", learned::readingName(i), m.coins[j].base.c_str(), static_cast<double>(x[j][i]), want[i]);
         }
     }
-    // Twice the risk with twice the caps: twice the positions.
-    flow::Params max;
-    max.targetVol *= 2;
-    max.maxWeight *= 2;
-    max.maxShort *= 2;
-    max.maxGross *= 2;
-    const learned::Decision twice = learned::decide(m, learnedSynthBook(2), e, max);
-    for (size_t j = 0; j < 24; ++j) CHECK(std::fabs(twice.weights[j] - 2 * d.weights[j]) < 1e-9);
+    // Twice the risk with twice the caps: twice the positions. Half of it: half of them, under the same caps.
+    const learned::Limits twice = learned::limitsFor(0.8), half = learned::limitsFor(0.2);
+    CHECK(twice.maxGross == 10 && twice.maxWeight == 0.5 && twice.maxShort == 0.1 && half.maxGross == 5 && half.maxWeight == 0.25 && half.maxShort == 0.05);
+    const learned::Decision d2 = learned::decide(m, f, learnedSynthBook(), twice);
+    for (size_t j = 0; j < kLearnedCoins; ++j) CHECK(std::fabs(d2.weights[j] - 2 * d.weights[j]) < 1e-9);
     // Nothing without Bitcoin, or with data of another length.
+    learned::Memory memory;
     learned::Market bad = m;
     bad.coins[0].base = "C00";
-    CHECK(learned::decide(bad, learnedSynthBook(1), e, {}).weights.empty());
-    for (auto column : {&learned::Coin::high, &learned::Coin::interest, &learned::Coin::accounts}) {
+    CHECK(!learned::forecasts(bad, e, memory) && learned::decide(bad, f, learnedSynthBook(), {}).weights.empty());
+    for (auto column : {&learned::Coin::high, &learned::Coin::interest, &learned::Coin::accounts, &learned::Coin::premium}) {
         bad = m;
         (bad.coins[3].*column).pop_back();
-        CHECK(learned::decide(bad, learnedSynthBook(1), e, {}).weights.empty());
+        CHECK(!learned::forecasts(bad, e, memory) && learned::decide(bad, f, learnedSynthBook(), {}).weights.empty());
     }
+    auto book = learnedSynthBook();
+    book.pop_back();
+    CHECK(learned::decide(m, f, book, {}).weights.empty());
+}
+
+// Forecasts are made once: afterwards only those of new hours, whatever became of the numbers they were made from.
+TEST(learned_remembers_its_forecasts) {
+    const learned::Market m = learnedSynthMarket(), next = learnedSynthMarket(kLearnedAt + 3600);
+    const auto e = learned::Engines::builtin();
+    const std::string path = dataDir() + "/forecasts_test.bin";
+    std::remove(path.c_str());
+    learned::Memory memory(path);
+    std::vector<double> told;
+    const auto a = learned::forecasts(m, e, memory, "https://a", true, nullptr, [&](double x) { told.push_back(x); });
+    CHECK(a && a->made == 1446 && memory.size() == 1446);
+    CHECK(told.size() > 5 && std::is_sorted(told.begin(), told.end()) && told.front() > 0 && told.back() == 1);
+    const auto same = [&](const learned::Forecasts& x, const learned::Forecasts& y, size_t rows) {
+        for (size_t j = 0; j < kLearnedCoins; ++j)
+            for (size_t t = 0; t < rows; ++t)
+                if (!(x.full[j][t] == y.full[j][t] || (std::isnan(x.full[j][t]) && std::isnan(y.full[j][t]))) || std::isnan(x.plain[j][t]) != std::isnan(y.plain[j][t])) return false;
+        return true;
+    };
+    // How many it knows from its file, without making any.
+    const std::atomic<bool> cancelled{true};
+    const auto known = [&](const std::string& host, const learned::Market& market) {
+        learned::Memory other(path);
+        CHECK(!learned::forecasts(market, e, other, host, true, &cancelled));
+        return other.size();
+    };
+    CHECK(known("https://a", next) == 1446 && known("https://b", next) == 0);
+    const std::string good = readFile(path).value_or("");
+    CHECK(good.size() > 300000);
+    for (const size_t cut : {good.size() - 1, good.size() / 2, size_t{12}, size_t{0}}) {
+        writeFile(path, good.substr(0, cut));
+        CHECK(known("https://a", next) == 0);
+    }
+    writeFile(path, good);
+    // After a restart: read, not made.
+    learned::Memory again(path);
+    const auto b = learned::forecasts(m, e, again, "https://a");
+    CHECK(b && b->made == 0 && same(*a, *b, 1446) && b->crowd.used == a->crowd.used && std::fabs(b->crowd.alike - a->crowd.alike) < 1e-12);
+    // An hour on, some coins' last hours are missing: this hour's forecasts are used, not kept.
+    learned::Market gap = next;
+    for (size_t j : {size_t{2}, size_t{3}}) gap.coins[j].close.back() = static_cast<float>(kNaN);
+    const auto c = learned::forecasts(gap, e, again, "https://a", false);
+    CHECK(c && c->made == 1 && again.size() == 1446 && c->full[0].size() == 1447 && same(*a, *c, 1446) && !std::isnan(c->full[0].back()));
+    const auto d = learned::forecasts(next, e, again, "https://a");
+    CHECK(d && d->made == 1 && again.size() == 1447 && c->full[2].back() != d->full[2].back());
+    // The next day: the days that fall out are forgotten, the day's correlations are new.
+    const auto f = learned::forecasts(learnedSynthMarket(kLearnedAt + 20 * 3600), e, again, "https://a");
+    CHECK(f && f->made == 19 && f->full[0].size() == 1442 && again.size() == 1442 && f->full[0][0] == d->full[0][24]);
+    std::remove(path.c_str());
 }
 
 // Open interest that is missing, or means something else than what the engine learned from: it decides without it.
 TEST(learned_leaves_odd_open_interest_out) {
-    const learned::Market m = learnedSynthMarket();
+    learned::Market m = learnedSynthMarket();
     const auto e = learned::Engines::builtin();
-    const auto book = learnedSynthBook(1);
-    const learned::Decision right = learned::decide(m, book, e, {});
+    const learned::Forecasts& right = learnedSynthForecasts();
     CHECK(right.crowd.used);
-    const auto with = [&](const std::function<void(learned::Coin&, size_t)>& change) {
-        learned::Market x = m;
-        for (size_t j = 0; j < x.coins.size(); ++j) change(x.coins[j], j);
-        return learned::decide(x, book, e, {});
-    };
+    const learned::Decision with = learned::decide(m, right, learnedSynthBook(), {});
+    for (learned::Coin& c : m.coins)
+        for (float& v : c.accounts) v = 1 / v;  // short for each long, not long for each short
+    learned::Memory memory;
+    const auto turned = learned::forecasts(m, e, memory);
+    CHECK(turned && !turned->crowd.used && turned->crowd.odd > 3 && std::fabs(turned->crowd.known - right.crowd.known) < 1e-9);
     const float none = static_cast<float>(kNaN);
-    const auto gone = with([&](learned::Coin& c, size_t) { std::fill(c.interest.begin(), c.interest.end(), none), std::fill(c.accounts.begin(), c.accounts.end(), none); });
-    const auto third = with([&](learned::Coin& c, size_t j) { if (j % 3 == 0) std::fill(c.interest.begin(), c.interest.end(), none); });
-    const auto turned = with([&](learned::Coin& c, size_t) { for (float& v : c.accounts) v = 1 / v; });
-    CHECK(!gone.crowd.used && gone.crowd.known == 0 && !third.crowd.used && third.crowd.known < 0.8 && !turned.crowd.used && turned.crowd.odd == 2);
-    // All of these are the same decision: that of the engine without it.
+    for (size_t j = 0; j < m.coins.size(); j += 3) std::fill(m.coins[j].interest.begin(), m.coins[j].interest.end(), none);
+    learned::Memory memory2;
+    const auto third = learned::forecasts(m, e, memory2);
+    CHECK(third && !third->crowd.used && third->crowd.known < 0.8);
+    if (!turned || !third) return;
+    // Both are the same decision: that of the models without it.
+    const learned::Decision a = learned::decide(m, *turned, learnedSynthBook(), {}), b = learned::decide(m, *third, learnedSynthBook(), {});
     double off = 0;
     for (size_t j = 0; j < m.coins.size(); ++j) {
-        CHECK(gone.weights[j] == third.weights[j] && gone.weights[j] == turned.weights[j]);
-        off += std::fabs(gone.weights[j] - right.weights[j]);
+        CHECK(a.weights[j] == b.weights[j] && std::fabs(a.weights[j] - kPlainWeights[j]) < 5e-4);
+        off += std::fabs(a.weights[j] - with.weights[j]);
     }
     CHECK(off > 0.01);
 }
 
-TEST(learned_model_file) {
-    // input 3 <= 0.5 ? leaf 0 : (input 0 <= 1 ? leaf 1 : leaf 2); times 2
-    const auto file = [](double flags) { return learnedFile({{3, flags, ~0, 1, 0.5}, {0, 0, ~1, ~2, 1}}, {10, 20, 30}); };
-    auto ask = [](const std::string& bytes, float three, float zero) {
-        const auto m = learned::Model::parse(bytes);
-        std::vector<float> x(learned::kInputs, 0.f);
-        x[3] = three;
-        x[0] = zero;
-        return m ? m->forecast(x.data()) : -1.0;
-    };
-    const float nan = static_cast<float>(kNaN);
-    CHECK(ask(file(0), 0.5f, 0) == 20 && ask(file(0), 0.6f, 1) == 40 && ask(file(0), 0.6f, 1.1f) == 60);
-    CHECK(ask(file(0), nan, 0) == 20 && ask(file(1), nan, 0) == 20);  // no missing values seen: like 0
-    CHECK(ask(file(4), nan, 0) == 40 && ask(file(5), nan, 0) == 20);  // missing goes its own way
-    CHECK(ask(file(2), 0.f, 0) == 40 && ask(file(3), 0.f, 0) == 20 && ask(file(2), nan, 0) == 40);  // zero is missing
-    CHECK(ask(file(2), 0.4f, 0) == 20);
-    CHECK(learned::Model::parse(file(0))->learnedTo() == 1700000000);
-    std::string bad = file(0);
-    bad[60] ^= 1;
-    CHECK(!learned::Model::parse(bad) && !learned::Model::parse(file(0).substr(0, 200)) && !learned::Model::parse(""));
-    CHECK(!learned::Model::parse(learnedFile({}, {1}, "moove 1h")));  // made for other inputs
-    CHECK(!learned::Model::parse(learnedFile({{0, 0, 0, ~1, 0}}, {1, 2})));  // a branch that leads back
-    CHECK(learned::Model::parse(learnedFile({}, {1})) != nullptr);
-}
-
 namespace {
 
-// A second engine's file: one tree on input 3, one network with one middle node a layer.
-std::string secondFile(size_t inputs, const std::string& lastName = "", float knot = 1.f, uint8_t own = 2, float share = 0) {
-    std::string b = "CWSECND1";
-    auto put = [&](auto v) { b.append(reinterpret_cast<const char*>(&v), sizeof v); };
-    put(int64_t{1700000000});
-    put(static_cast<uint32_t>(inputs));
-    put(uint32_t{61});  // the share of a coin's moves that its peers do not explain
-    for (size_t i = 0; i < inputs; ++i) {
-        const std::string name = i + 1 == inputs && !lastName.empty() ? lastName : learned::inputName(i);
-        put(static_cast<uint8_t>(name.size()));
-        b += name;
-    }
-    put(uint32_t{1});  // models: beyond the peers, times 2
-    put(uint32_t{1});
-    put(2.0);
-    put(uint32_t{1});
-    put(uint8_t{2});  // input 3 <= 0.5 ? 10 : 20
-    for (int v : {3, 0, -1, -2}) put(static_cast<int8_t>(v));
-    put(0.5f);
-    put(10.f);
-    put(20.f);
-    put(uint32_t{1});  // networks, inputs also seen by rank, twice the first layer, the second
-    put(uint32_t{1});
-    put(uint32_t{2});
-    put(uint32_t{1});
-    for (size_t i = 0; i < inputs; ++i) {
+// A model file of the learned engine: one tree, one network with one middle node a layer, on four readings.
+struct ModelFile {
+    std::vector<std::string> names = {learned::readingName(0), learned::readingName(3), learned::readingName(5), learned::readingName(9)};
+    double flags = 0;                    // of the first branch
+    int back = 1;                        // where it leads on
+    float knot = 1;                      // the second value of the first reading's shape
+    uint8_t own = 2;                     // the reading seen by its place: this one, and the last two
+    uint32_t looks = 0;
+    std::string bytes() const {
+        std::string b = "CWLEARN3";
+        auto put = [&](auto v) { b.append(reinterpret_cast<const char*>(&v), sizeof v); };
+        put(int64_t{1700000000});
+        put(static_cast<uint32_t>(names.size()));
+        for (const auto& n : names) {
+            put(static_cast<uint8_t>(n.size()));
+            b += n;
+        }
+        put(uint32_t{1});  // one group of trees, times 2
+        put(2.0);
+        put(uint32_t{1});
+        put(uint8_t{3});  // the second reading <= 0.5 ? 10 : (the first <= 1 ? 20 : 30)
+        const auto node = [&](int input, double f, int left, int right, float threshold) {
+            put(static_cast<uint8_t>(input));
+            put(static_cast<uint8_t>(f));
+            put(static_cast<int8_t>(left));
+            put(static_cast<int8_t>(right));
+            put(threshold);
+        };
+        node(1, flags, ~0, back, 0.5f);
+        node(0, 0, ~1, ~2, 1.f);
+        for (float x : {10.f, 20.f, 30.f}) put(x);
+        put(uint32_t{1});  // one network: one reading in its usual shape, three by their place; one node a layer
+        put(uint32_t{1});
+        put(static_cast<uint32_t>(names.size() - 1));
+        put(uint32_t{1});
+        put(uint32_t{1});
+        put(uint8_t{0});
         put(uint32_t{2});
+        for (float x : {0.f, knot, -1.f, 1.f}) put(x);
+        for (uint8_t i : {uint8_t{1}, own, uint8_t{3}}) put(i);
+        for (float x : {0.5f, 0.f, 1.f, 0.f}) put(x);  // half of the first, and the place of the third
         put(0.f);
-        put(knot);
-        put(-1.f);
-        put(1.f);
+        put(1.f);  // itself
+        put(3.f);  // and three times the mean of the field
+        put(0.f);
+        put(4.f);
+        put(0.25f);
+        put(looks);
+        for (uint32_t i = 0; i < looks; ++i) {
+            put(static_cast<uint8_t>(i));
+            put(uint32_t{2});
+            for (float x : {0.f, 1.f, -1.f, 1.f}) put(x);
+        }
+        for (float x : {-0.1f, 0.1f, 0.9f, 1.1f})
+            for (uint32_t i = 0; i < looks; ++i) put(x);
+        uint32_t crc = 0xFFFFFFFFu;
+        for (const char ch : b) {
+            crc ^= static_cast<uint8_t>(ch);
+            for (int k = 0; k < 8; ++k) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+        }
+        put(~crc);
+        return b;
     }
-    put(own);
-    for (size_t i = 0; i <= inputs; ++i) put(i == inputs ? 1.f : i == 0 ? 0.5f : 0.f);  // half of input 0, and the rank of input 2
-    put(0.f);
-    put(1.f);  // itself
-    put(3.f);  // and three times the mean of the field
-    put(0.f);
-    put(4.f);
-    put(share);
-    put(0.25f);
-    put(0.f);
-    const size_t crowd = inputs > learned::kPlain ? inputs - learned::kPlain : 0;
-    put(static_cast<uint32_t>(crowd));
-    for (size_t i = 0; i < 4 * crowd; ++i) put(i < crowd ? -1.f : 1.f);
-    uint32_t crc = 0xFFFFFFFFu;
-    for (const char ch : b) {
-        crc ^= static_cast<uint8_t>(ch);
-        for (int k = 0; k < 8; ++k) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
-    }
-    put(~crc);
-    return b;
-}
+};
 
 }  // namespace
 
-TEST(learned_second_file) {
-    const auto m = learned::Second::parse(secondFile(learned::kInputs2)), plain = learned::Second::parse(secondFile(learned::kPlain));
-    CHECK(m && plain && m->inputs() == learned::kInputs2 && plain->inputs() == learned::kPlain && m->learnedTo() == 1700000000);
-    if (!m || !plain) return;
-    // Two coins of one hour, by hand.
-    std::vector<std::vector<float>> x(2, std::vector<float>(learned::kInputs2, 0.5f));  // in the middle of its knots: 0 for the network
-    x[0][0] = 1;    // the top of its normal shape: 1
-    x[0][3] = 0.6f;
-    x[1][2] = 0.7f;  // rank 2 of 2: 1; the other one 0
-    x[0][61] = x[1][61] = 0.25f;
+TEST(learned_model_file) {
+    const auto read = [](const ModelFile& f) { return learned::Models::parse(f.bytes()); };
     const auto wake = [](double v) { return v / (1 + std::exp(-v)); };
-    const double h0 = wake(0.5 * 1 + 0), h1 = wake(1), mean = (h0 + h1) / 2;  // ranks of input 2: (0.5 - 0.5) * 2 and (1 - 0.5) * 2
+    const float nan = static_cast<float>(kNaN);
+    // Two coins of one hour, by hand.
+    std::vector<std::vector<float>> x(2, std::vector<float>(learned::kReadings, 0.5f));
+    x[0][0] = 1;     // the top of its usual shape: 1; the other one in the middle: 0
+    x[0][3] = 0.6f;
+    x[1][5] = 0.7f;  // place 2 of 2: 1; the other one 0
+    const double h0 = wake(0.5 * 1 + 0), h1 = wake(0 + 1), mean = (h0 + h1) / 2;  // places: (0.5 - 0.5) * 2 and (1 - 0.5) * 2
     const double n0 = 4 * wake(h0 + 3 * mean) + 0.25, n1 = 4 * wake(h1 + 3 * mean) + 0.25;
-    const std::vector<double> got = plain->forecast({x[0].data(), x[1].data()});
-    CHECK(got.size() == 2 && std::fabs(got[0] - (0.5 * 20 * 2 * 0.25 + 0.5 * n0)) < 1e-5 && std::fabs(got[1] - (0.5 * 10 * 2 * 0.25 + 0.5 * n1)) < 1e-5);
-    std::vector<std::vector<float>> shapes(learned::kCrowd);
-    x[1][learned::kPlain] = static_cast<float>(kNaN);
-    CHECK(m->forecast({x[0].data(), x[1].data()}, &shapes).size() == 2 && shapes[0].size() == 1 && shapes[1].size() == 2 && shapes[1][0] == 0);
-    CHECK(m->odd(shapes) == static_cast<int>(learned::kCrowd));  // all of them the same: no spread at all
+    const auto m = read({});
+    CHECK(m && m->learnedTo() == 1700000000 && m->readings() == 4 && m->looks() == 0);
+    if (!m) return;
+    const auto y = m->forecast({x[0].data(), x[1].data()});
+    CHECK(y.size() == 2 && std::fabs(y[0] - (2 * 20 + n0)) < 1e-5 && std::fabs(y[1] - (2 * 10 + n1)) < 1e-5);
+    CHECK(m->forecast({}).empty());
+    // Missing: in the middle for the networks, and as each branch learned it for the trees.
+    const auto tree = [&](double flags, float second, float first) {
+        ModelFile f;
+        f.flags = flags;
+        const auto k = read(f);
+        std::vector<float> a(learned::kReadings, nan);
+        a[0] = first;
+        a[3] = second;
+        const double h = wake(0.5 * std::clamp(2.0 * (std::isnan(first) ? 0.5 : first) - 1, -1.0, 1.0));
+        return std::lround(100 * (k->forecast({a.data()})[0] - (4 * wake(4 * h) + 0.25))) / 100.0;
+    };
+    CHECK(tree(0, 0.5f, 0) == 20 && tree(0, 0.6f, 1) == 40 && tree(0, 0.6f, 1.1f) == 60);
+    CHECK(tree(0, nan, 0) == 20 && tree(1, nan, 0) == 20);  // no missing values seen: like 0
+    CHECK(tree(4, nan, 0) == 40 && tree(5, nan, 0) == 20);  // missing goes its own way
+    CHECK(tree(2, 0.f, 0) == 40 && tree(3, 0.f, 0) == 20 && tree(2, nan, 0) == 40);  // zero is missing
+    CHECK(tree(2, 0.4f, 0) == 20 && tree(4, 0.6f, nan) == 40);
+    // How open interest and accounts look: the middle and the spread of the coins, and how many of them are odd.
+    ModelFile two;
+    two.looks = 2;
+    const auto l = read(two);
+    CHECK(l && l->looks() == 2 && l->mark() != m->mark());
+    std::vector<std::vector<float>> many(11, std::vector<float>(learned::kReadings, nan));
+    for (size_t i = 0; i < many.size(); ++i) {
+        many[i][0] = static_cast<float>(i) / 10;
+        if (i < 4) many[i][3] = 0.5f;
+    }
+    std::vector<const float*> rows;
+    for (const auto& r : many) rows.push_back(r.data());
+    std::vector<float> middle, width;
+    l->look(rows, middle, width);
+    CHECK(middle.size() == 2 && std::fabs(middle[0]) < 1e-6 && std::fabs(width[0] - 1.6) < 1e-6 && std::isnan(middle[1]) && std::isnan(width[1]));  // the second one: 4 coins
+    CHECK(l->odd({0, 0}, {1, 1}) == 0 && l->odd({0.61, 0}, {1, 1}) == 1 && l->odd({0.59, -0.61}, {1, 1}) == 1 && l->odd({0, 0}, {0.59, 1.66}) == 2 && l->odd({kNaN, 0}, {1, 1}) == 1);
     // Damaged, cut short, or made for something else.
-    const std::string good = secondFile(learned::kPlain);
+    const std::string good = ModelFile{}.bytes();
     for (size_t at : {size_t{9}, size_t{60}, good.size() / 2, good.size() - 6}) {
         std::string bad = good;
         bad[at] ^= 1;
-        CHECK(!learned::Second::parse(bad));
+        CHECK(!learned::Models::parse(bad));
     }
-    CHECK(!learned::Second::parse(good.substr(0, good.size() - 4)) && !learned::Second::parse(good.substr(0, 300)) && !learned::Second::parse(""));
-    CHECK(!learned::Second::parse(secondFile(learned::kInputs)) && !learned::Second::parse(secondFile(learned::kPlain, "other")));
-    CHECK(!learned::Second::parse(secondFile(learned::kPlain, "", 0.f)) && !learned::Second::parse(secondFile(learned::kPlain, "", 1.f, 62)));
-    CHECK(!learned::Second::parse(learnedFile({}, {1})) && !learned::Model::parse(good));  // one for the other
+    CHECK(!learned::Models::parse(good.substr(0, good.size() - 4)) && !learned::Models::parse(good.substr(0, 40)) && !learned::Models::parse(""));
+    ModelFile f;
+    f.names[1] = "moove 1h";
+    CHECK(!read(f));
+    f = {};
+    f.back = 0;  // a branch that leads back
+    CHECK(!read(f));
+    f = {};
+    f.knot = 0;  // a shape that does not rise
+    CHECK(!read(f));
+    f = {};
+    f.own = 4;  // a reading it does not have
+    CHECK(!read(f));
+}
+
+// How the coins move together: correlations that do not fit together are mended, and solved for as they are after it.
+TEST(learned_correlations) {
+    using namespace learned::parts;
+    Pairs p(3, 1e9);
+    const double on[] = {1, 1, 1}, part[] = {1, 1, 0};
+    for (int i = 0; i < 400; ++i) {
+        const double a = std::sin(0.7 * i), b = std::sin(1.9 * i + 1), z[] = {a, a + b, i < 20 ? b : 0};
+        p.add(z, i < 20 ? on : part);
+    }
+    const auto c = correlations(p, {0, 1, 2});
+    CHECK(c.size() == 9 && c[0] == 1 && c[4] == 1 && c[1] == c[3]);
+    // Two coins with 400 moves in common: 1/sqrt(2), 40% of the way to one movement; the third had 20: taken for average.
+    CHECK(c[1] > 0.6 && c[1] < 0.85 && c[2] > 0.3 && c[2] < 0.9 && std::fabs(c[2] - c[6]) < 1e-12);
+    const auto product = [](const Vec& a, const Vec& x) {
+        Vec o(x.size(), 0.0);
+        for (size_t i = 0; i < x.size(); ++i)
+            for (size_t j = 0; j < x.size(); ++j) o[i] += a[i * x.size() + j] * x[j];
+        return o;
+    };
+    const Vec sound = {1, 0.5, 0.2, 0.5, 1, 0.3, 0.2, 0.3, 1}, torn = {1, 0.95, -0.9, 0.95, 1, 0.9, -0.9, 0.9, 1};
+    CHECK(Mended::matrix(sound, 3, 0.05) == sound);
+    for (const Vec& a : {sound, torn}) {
+        const Vec fine = Mended::matrix(a, 3, 0.05), x = {1, -2, 0.5};
+        for (size_t i = 0; i < 3; ++i) CHECK(std::fabs(fine[i * 3 + i] - 1) < 1e-12);
+        const Mended inverse(a, 3, 0.05);
+        const Vec back = product(fine, inverse.inverseTimes(x)), diagonal = inverse.inverseDiagonal();
+        for (size_t i = 0; i < 3; ++i) {
+            CHECK(std::fabs(back[i] - x[i]) < 1e-9);
+            Vec one(3, 0.0);
+            one[i] = 1;
+            CHECK(std::fabs(inverse.inverseTimes(one)[i] - diagonal[i]) < 1e-9);
+        }
+    }
 }
 
 TEST(learned_hours_are_kept) {
-    learned::Market m = learnedSynthMarket();
-    const long end = static_cast<long>(kLearnedAt / 3600);
-    m.coins[0].known = end;
-    m.coins[7].known = end - 9;
-    m.coins[7].crowdKnown = end - 11;
-    const std::string path = dataDir() + "/hours_test.bin";
-    CHECK(learned::saveHours(path, "https://a", end, {{"BTCUSDT", &m.coins[0]}, {"C07USDT", &m.coins[7]}}));
-    long at = 0;
-    auto got = learned::loadHours(path, "https://a", &at);
-    CHECK(at == end && got.size() == 2 && got["BTCUSDT"].known == end && got["C07USDT"].known == end - 9);
-    CHECK(got["BTCUSDT"].crowdKnown == 0 && got["C07USDT"].crowdKnown == end - 11 && got["C07USDT"].interest == m.coins[7].interest && got["C07USDT"].accounts == m.coins[7].accounts);
-    CHECK(got["BTCUSDT"].close == m.coins[0].close && got["BTCUSDT"].premium == m.coins[0].premium && got["C07USDT"].funding == m.coins[7].funding);
-    CHECK(std::isnan(got["C07USDT"].high[312]) && got["C07USDT"].high[400] == m.coins[7].high[400]);
-    CHECK(learned::loadHours(path, "https://b", &at).empty());
-    const std::string bytes = readFile(path).value_or("");
-    for (size_t cut : {bytes.size() - 1, bytes.size() / 2, size_t{12}, size_t{0}}) {
-        writeFile(path, bytes.substr(0, cut));
-        CHECK(learned::loadHours(path, "https://a", &at).empty());
+    const learned::Market m = learnedSynthMarket();
+    const long first = m.first(), end = first + static_cast<long>(m.hours());
+    learned::Cache c;
+    c.first = first;
+    c.end = end;
+    for (const size_t j : {size_t{0}, size_t{7}, size_t{23}}) {
+        learned::Known& k = c.coins[m.coins[j].base + "USDT"];
+        k.hours = m.coins[j];
+        k.candles = end;
+        k.funding = end - 5;
+        k.premium = end / 4 * 4;
+        k.crowd = end - 1;
+        k.top = j != 7;
     }
-    std::remove(path.c_str());
-    CHECK(learned::loadHours(path, "https://a", &at).empty());
-    // Eight hours on: two more bars, not known yet.
-    learned::Coin c = m.coins[0];
-    learned::slideHours(c, 8);
-    CHECK(c.close.size() == 4800 && c.close[0] == m.coins[0].close[8] && c.close[4791] == m.coins[0].close[4799] && std::isnan(c.close[4792]));
-    CHECK(c.premium.size() == 1200 && c.premium[1197] == m.coins[0].premium[1199] && std::isnan(c.premium[1198]) && c.known == end);
-    CHECK(c.interest.size() == 4800 && c.interest[4791] == m.coins[0].interest[4799] && std::isnan(c.interest[4792]) && std::isnan(c.accounts[4799]));
-    for (long by : {-1L, 4800L}) {  // the clock was turned back, or it was off for too long: all again
-        c = m.coins[0];
-        learned::slideHours(c, by);
-        CHECK(c.known == 0 && c.crowdKnown == 0 && c.close.size() == 4800 && std::isnan(c.close[0]) && std::isnan(c.close[4799]) && c.premium.size() == 1200);
+    const auto same = [&](const learned::Cache& a, const learned::Cache& b) {
+        if (a.first != b.first || a.end != b.end || a.coins.size() != b.coins.size()) return false;
+        for (const auto& [symbol, x] : a.coins) {
+            if (!b.coins.count(symbol)) return false;
+            const learned::Known& y = b.coins.at(symbol);
+            if (x.candles != y.candles || x.funding != y.funding || x.premium != y.premium || x.crowd != y.crowd || x.top != y.top || x.hours.top != y.hours.top) return false;
+            for (const auto column : {&learned::Coin::close, &learned::Coin::high, &learned::Coin::low, &learned::Coin::turnover, &learned::Coin::funding, &learned::Coin::interest,
+                                      &learned::Coin::accounts, &learned::Coin::premium})
+                if (!sameColumn(x.hours.*column, y.hours.*column)) return false;
+        }
+        return true;
+    };
+    const std::string one = dataDir() + "/hours_test.bin", two = dataDir() + "/today_test.bin", host = "https://a";
+    CHECK(c.save(one, two, host, first) && same(learned::Cache::load(one, two, host), c) && !readFile(two));
+    CHECK(learned::Cache::load(one, two, "https://b").first == 0);
+    const std::string whole = readFile(one).value_or("");
+    // Hour by hour only the second file is written; the two together give everything.
+    for (int hour = 1; hour <= 6; ++hour) {
+        c.slide(first, end + hour);
+        CHECK(c.end == end + hour);
+        for (auto& [symbol, k] : c.coins) {
+            CHECK(k.hours.close.size() == m.hours() + static_cast<size_t>(hour) && std::isnan(k.hours.close.back()) && k.hours.premium.size() == k.hours.close.size() / 4);
+            if (symbol == "C07USDT" && hour == 3) continue;  // it did not come
+            k.hours.close[k.hours.close.size() - 2] = 100.f + static_cast<float>(hour);  // the last hours are read again
+            k.hours.close.back() = k.hours.high.back() = 101.f + static_cast<float>(hour);
+            k.candles = end + hour;
+        }
+        CHECK(c.save(one, two, host, end + hour - 3) && readFile(one) == whole && readFile(two).value_or("").size() < 4000);
+        CHECK(same(learned::Cache::load(one, two, host), c));
     }
+    // The second file is damaged, or belongs to another first one: what is in the first one stands.
+    const std::string rest = readFile(two).value_or("");
+    for (const std::string& bad : {rest.substr(0, rest.size() - 1), rest.substr(0, 20), std::string()}) {
+        writeFile(two, bad);
+        const learned::Cache x = learned::Cache::load(one, two, host);
+        CHECK(x.end == end && x.coins.size() == 3 && sameColumn(x.coins.at("BTCUSDT").hours.close, m.coins[0].close));
+    }
+    // Something older was read again: everything is written.
+    CHECK(c.save(one, two, host, end - 100) && !readFile(two) && same(learned::Cache::load(one, two, host), c));
+    const std::string later = readFile(one).value_or("");
+    writeFile(two, rest);
+    CHECK(same(learned::Cache::load(one, two, host), c));
+    for (const size_t cut : {later.size() - 1, later.size() / 2, size_t{12}, size_t{0}}) {
+        writeFile(one, later.substr(0, cut));
+        CHECK(learned::Cache::load(one, two, host).first == 0);
+    }
+    std::remove(two.c_str());
+    // The next day: a day falls out in front, its highest price is not forgotten.
+    learned::Known& k = c.coins.at("C23USDT");
+    k.hours.high[5] = 777;
+    const learned::Cache before = c;
+    c.slide(first + 24, end + 24);
+    const learned::Coin &x = c.coins.at("BTCUSDT").hours, &y = before.coins.at("BTCUSDT").hours;
+    const size_t n = y.close.size();
+    CHECK(x.close.size() == m.hours() && x.close[0] == y.close[24] && x.close[n - 25] == y.close.back() && std::isnan(x.close[n - 24]) && std::isnan(x.interest.back()));
+    CHECK(x.premium.size() == m.hours() / 4 && x.premium[0] == y.premium[6] && c.coins.at("BTCUSDT").candles == end + 6 && c.coins.at("BTCUSDT").top);
+    CHECK(x.top == std::max(0.f, *std::max_element(y.high.begin(), y.high.begin() + 24)) && k.hours.top == 777);
+    CHECK(c.save(one, two, host, end) && same(learned::Cache::load(one, two, host), c));  // another window: all of it
+    // Away for a while: what was missed may have been higher.
+    c.slide(first + 24 * 250, end + 24 * 250);
+    CHECK(c.coins.at("BTCUSDT").hours.close.size() == m.hours() && std::isnan(x.close[0]) && !c.coins.at("BTCUSDT").top);
+    // The clock was turned back: all again.
+    c.slide(first, end);
+    CHECK(c.coins.at("BTCUSDT").candles == 0 && c.coins.at("BTCUSDT").funding == 0 && std::isnan(x.close[0]) && x.close.size() == m.hours());
+    std::remove(one.c_str());
+    CHECK(learned::Cache::load(one, two, host).first == 0);
 }
 
 TEST(learned_reads_the_coins_it_needs) {
     const flow::Panel p = flowSynthPanel();
-    const auto coins = learned::coinsFor(p, kLearnedAt, {});
+    const auto coins = learned::coinsFor(p, kLearnedAt);
     auto find = [&](const std::string& base) {
         for (const auto& c : coins)
             if (c.base == base) return c;
         return learned::Coin{};
     };
-    // 4800 hours before 18 September 04:00 is 2 March 04:00: 201 days. Each day's list is from the days before it.
+    // 240 days before 18 September is 21 January, day 20 of the history: with today 241 days. Each day's list is from the days before it.
     const learned::Coin btc = find("BTC"), late = find("C39"), small = find("C04");
-    CHECK(btc.member.size() == 201 && btc.adv.size() == 201 && btc.member.front() && btc.member.back());
-    // C39's first day is 170 (20 June): from 13 days later on it is old enough, known the day after. 2 March is day 60.
-    CHECK(late.member.size() == 201 && !late.member[170 + 13 - 60] && late.member[170 + 14 - 60]);
-    // C04 trades 5 to 15 million a day: compared with on every day, forecast on some.
-    CHECK(small.wide.size() == 201 && std::all_of(small.wide.begin(), small.wide.end(), [](char x) { return x == 1; }));
-    const auto often = std::count(small.member.begin(), small.member.end(), 1);
-    CHECK(often > 0 && often < 201);
-    for (const auto& c : coins)
-        for (size_t d = 0; d < 201; ++d) CHECK(c.wide[d] >= c.member[d]);
-    std::vector<double> q(p.turnover[0].begin() + 229, p.turnover[0].begin() + 259);  // the 30 days to 16 September
+    CHECK(btc.member.size() == 241 && btc.adv.size() == 241 && btc.member.front() && btc.member.back());
+    // C39's first day is 170 (20 June): from 13 days later on it is old enough, known the day after.
+    CHECK(late.member.size() == 241 && !late.member[170 + 13 - 20] && late.member[170 + 14 - 20]);
+    CHECK(std::all_of(small.member.begin() + 5, small.member.end(), [](char x) { return x == 1; }));  // 5 to 15 million a day are enough
+    std::vector<double> q(p.turnover[0].begin() + 230, p.turnover[0].begin() + 260);  // the 30 days to 17 September
     std::sort(q.begin(), q.end());
-    CHECK(std::fabs(find("BTC").adv[199] - (q[14] + q[15]) / 2) < 1e-6);
-    // Every coin the daily book held in those 90 days is among them.
+    CHECK(std::fabs(btc.adv[240] - (q[14] + q[15]) / 2) < 1e-6);
+    // Every coin the daily book held in those 60 days is among them.
     const flow::Book book = flow::targetWeights(p, {});
-    CHECK(book.path.size() == static_cast<size_t>(flow::kPath) && book.path.back() == book.weights);
+    CHECK(book.path.size() == static_cast<size_t>(flow::kPath) && flow::kPath > learned::kBack && book.path.back() == book.weights);
     for (const auto& day : book.path)
         for (size_t j = 0; j < day.size(); ++j) CHECK(day[j] == 0 || !find(p.coins[j]).base.empty());
+    // Under a million a day: not looked at. Bitcoin and Ether are read all the same.
+    flow::Panel tiny = p;
+    for (const size_t j : {size_t{0}, size_t{2}})
+        for (double& x : tiny.turnover[j]) x = 9e5;
+    const auto fewer = learned::coinsFor(tiny, kLearnedAt);
+    CHECK(fewer.size() == coins.size() - 1 && fewer[0].base == "BTC" && std::count(fewer[0].member.begin(), fewer[0].member.end(), 1) == 0 && fewer[0].adv[240] == 9e5);
+    // Only the 400 most traded.
+    flow::Panel wide;
+    wide.days = p.days;
+    for (int j = 0; j < 450; ++j) {
+        wide.coins.push_back(j == 0 ? "BTC" : j == 1 ? "ETH" : "K" + std::to_string(1000 + j));
+        wide.close.push_back(p.close[0]);
+        wide.turnover.push_back(std::vector<double>(p.rows(), 2e6 + 1000.0 * (j < 2 ? 1000 : j)));
+    }
+    const auto most = learned::coinsFor(wide, kLearnedAt);
+    CHECK(most.size() == 400 && most[2].base == "K1052" && most.back().base == "K1449");
 }
 
-TEST(learned_trades_every_4_hours) {
-    const BookStrategy::Times day{86400, 3600}, four = flow::book().times(flowDefaults());
-    CHECK(four.every == 14400 && four.after == 60 && flow::book().times(flow::comparisonSettings(true)).every == 14400);
+TEST(learned_trades_every_hour) {
+    const BookStrategy::Times day{86400, 3600}, hourly = flow::book().times(flowDefaults());
+    CHECK(hourly.every == 3600 && hourly.after == 60);
     const double mid = 1796083200;  // 2026-12-01 00:00 UTC
     CHECK(day.slot(mid + 3599) == mid - 86400 && day.slot(mid + 3600) == mid);
-    CHECK(four.slot(mid + 59) == mid - 14400 && four.slot(mid + 60) == mid && four.slot(mid + 14459) == mid);
-    CHECK(four.next(mid + 100, mid) == mid + 14460 && four.next(mid + 100, mid - 14400) == mid + 60);  // done; due
-    CHECK(four.next(mid + 30, mid) == mid + 14460);                                                    // asked for by hand in the first minute
-    CHECK(day.next(mid + 7200, mid + 14400 * 4) == mid + 86400 + 3600);                                // the engine switched off that day
-    CHECK(four.slot(mid + 50000) > mid);                                                               // and on: due at once
+    CHECK(hourly.slot(mid + 59) == mid - 3600 && hourly.slot(mid + 60) == mid && hourly.slot(mid + 3659) == mid);
+    CHECK(hourly.next(mid + 100, mid) == mid + 3660 && hourly.next(mid + 100, mid - 3600) == mid + 60);  // done; due
+    CHECK(hourly.next(mid + 30, mid) == mid + 3660);                                                      // asked for by hand in the first minute
+    CHECK(day.next(mid + 7200, mid + 3600 * 16) == mid + 86400 + 3600);                                   // the engine switched off that day
+    CHECK(hourly.slot(mid + 50000) > mid);                                                                // and on: due at once
+    EchoSettings max = flowDefaults();
+    CHECK(flow::book().leverage(max) == 10);
+    max.targetVol = 0.8;
+    CHECK(flow::book().leverage(max) == 20);
 
-    EchoMarketData d = flowMarket(flowSynthPanel());
-    d.hours = std::make_shared<const learned::Market>(learnedSynthMarket());
+    learned::Memory memory;  // one for all: only what is new is made
+    const auto at = [&](double hours, double move) {
+        EchoMarketData x = flowMarket(flowSynthPanel());
+        x.hours = std::make_shared<const learned::Market>(learnedSynthMarket(kLearnedAt + hours * 3600));
+        x.forecasts = learned::forecasts(*x.hours, learned::Engines::builtin(), memory);
+        for (auto& [sym, px] : x.prices) px *= 1 + move;
+        if (hours >= 19) {  // the daily history has to reach the day before
+            flow::Panel p = *x.flow;
+            for (auto& d : p.days) d += 86400;
+            x.flow = std::make_shared<const flow::Panel>(p);
+        }
+        return x;
+    };
+    const EchoMarketData d = at(0, 0);
     const flow::Params prm;
     const echo::Targets t = flow::mixTargets(d, prm, {});
-    CHECK(t.error.empty() && t.eligible == 24 && t.weights.size() > 20 && t.asof == "2025-09-18 04:00 UTC" && t.asofTime == kLearnedAt);
-    // Half of it is the daily book: of 17 September at 00:00 until the book of the 18th takes over.
+    CHECK(t.error.empty() && t.eligible == 22 && t.weights.size() > 20 && t.asof == "2025-09-18 05:00 UTC" && t.asofTime == kLearnedAt);
+    CHECK(std::fabs(t.scale - kRisk[0]) < 1e-3 && t.note == "open interest used (known for 96%, alike 0.94, 3 odd)");
+    // The daily book goes in as it was held: on each day the one worked out from the days before.
     const flow::Book book = flow::targetWeights(*d.flow, prm);
     std::vector<std::vector<double>> held;
-    for (int u = 0; u <= learned::kReplay; ++u) {
+    for (size_t u = 0; u <= static_cast<size_t>(learned::kBack); ++u) {
         held.emplace_back();
-        const int day0 = static_cast<int>(std::floor((kLearnedAt - (learned::kReplay - u) * 14400.0) / 86400)) - 1 - 20089;  // 1 January 2025 is day 20089
         for (const auto& c : d.hours->coins) {
             const size_t j = static_cast<size_t>(std::find(d.flow->coins.begin(), d.flow->coins.end(), c.base) - d.flow->coins.begin());
-            held.back().push_back(book.path[static_cast<size_t>(day0 - (260 - flow::kPath))][j]);
+            held.back().push_back(book.path[book.path.size() - 61 + u][j]);
         }
     }
-    CHECK(t.note.find("open interest used (known for 96%, alike 0.77, 0 odd)") == 0);
-    const auto x = learned::decide(*d.hours, held, learned::Engines::builtin(), prm);
+    const auto x = learned::decide(*d.hours, *d.forecasts, held, {});
     for (size_t j = 0; j < x.weights.size(); ++j) {
         const auto w = t.weights.find(d.hours->coins[j].base + "USDT");
         CHECK(std::fabs((w == t.weights.end() ? 0.0 : w->second) - x.weights[j]) < 1.1e-6);
     }
     CHECK(flow::mixTargets(d, prm, {"C05"}).weights.count("C05USDT") == 0 && flow::mixTargets(d, prm, {"C05"}).skipped == std::vector<std::string>{"C05"});
-    // Without its hours, or without the last one, nothing is traded.
+    // At another risk the daily book stays the same: the positions follow, half and double.
+    for (const double times : {0.5, 2.0}) {
+        EchoSettings s = flowDefaults();
+        s.targetVol *= times;
+        const echo::Targets other = flow::mixTargets(d, flow::paramsFrom(s), {});
+        CHECK(std::fabs(other.gross - times * t.gross) < 0.02 * times);
+    }
+    // Without its hours, their forecasts, or the last hour, nothing is traded.
     EchoMarketData none = flowMarket(flowSynthPanel());
     CHECK(!flow::book().targets(none, flowDefaults(), {}, 1000).error.empty());
+    none.hours = d.hours;
+    CHECK(!flow::book().targets(none, flowDefaults(), {}, 1000).error.empty());
+    none.forecasts = d.forecasts;
+    CHECK(flow::book().targets(none, flowDefaults(), {}, 1000).error.empty());
     learned::Market early = learnedSynthMarket();
     early.coins[0].close.back() = static_cast<float>(kNaN);
     none.hours = std::make_shared<const learned::Market>(early);
     CHECK(!flow::book().targets(none, flowDefaults(), {}, 1000).error.empty());
 
-    // A day with it, and the short guard.
+    // A day with it. The short guard is the daily book's: switched on in the settings, it stays out of this.
     auto paper = std::make_shared<PaperBroker>("", 10000);
     Config cfg;
     cfg.flow.budget = 1000;
     cfg.flow.shortGuard = true;
+    CHECK(cfg.flow.learned);
     const std::string path = EchoTrader::statePath(TradeEnv::Paper, "flow");
     std::remove(path.c_str());
     EchoTrader tr(paper, "http://127.0.0.1:9", cfg, cfg.flow, flow::book());
     tr.testLoad();
-    auto at = [&](double hours, double move) {
-        EchoMarketData x = d;
-        x.hours = std::make_shared<const learned::Market>(learnedSynthMarket(kLearnedAt + hours * 3600));
-        for (auto& [sym, px] : x.prices) px *= 1 + move;
-        // The daily history has to reach the day before.
-        if (hours >= 20) {
-            flow::Panel p = *d.flow;
-            for (auto& day : p.days) day += 86400;
-            x.flow = std::make_shared<const flow::Panel>(p);
-        }
-        return x;
-    };
     auto find = [&](const std::string& sym) {
         for (const auto& h : tr.status().holdings)
             if (h.symbol == sym) return h;
@@ -6856,33 +6909,27 @@ TEST(learned_trades_every_4_hours) {
     CHECK(tr.testLastSlot() == kLearnedAt && feed::lastSeq() == alerts + 1);
     EchoStatus st = tr.status();
     CHECK(st.targets.error.empty() && st.lastFailed == 0 && st.holdings.size() > 15 && st.history.size() == 1);
+    CHECK(std::any_of(st.log.begin(), st.log.end(), [](const std::string& l) { return l.find("risk ") != std::string::npos; }));
     std::string shorted;
     for (const auto& h : st.holdings)
         if (h.qty < 0 && h.symbol != "BTCUSDT" && h.symbol != "ETHUSDT") shorted = h.symbol;
     CHECK(!shorted.empty());
     const EchoHolding s = find(shorted);
-    CHECK(s.vol > 0.03 && std::fabs(s.vol - st.targets.vol.at(shorted)) < 1e-12 && s.ref == d.prices.at(shorted));
-    // Four hours later: sized again, still measured from the day's first rebalance; one line of orders and no summary.
+    CHECK(s.vol > 0.03 && s.ref == d.prices.at(shorted));
+    CHECK(tr.testGuard({{shorted, s.ref * (1 + 3 * s.vol)}}) == 0 && find(shorted).qty == s.qty);
+    // An hour later: sized again; one line of orders and no summary.
     const size_t lines = st.log.size();
-    CHECK(tr.testRebalance(at(4, 0.01)));
+    CHECK(tr.testRebalance(at(1, 0.01)));
     st = tr.status();
-    CHECK(tr.testLastSlot() == kLearnedAt + 14400 && feed::lastSeq() == alerts + 1 && st.log.size() <= lines + 2 && st.history.size() == 2);
-    CHECK(find(shorted).ref == s.ref && find(shorted).vol == s.vol);
-    // The guard closes it: it stays out for the rest of the day and comes back with the next one.
-    CHECK(tr.testGuard({{shorted, s.ref * (1 + 2.05 * s.vol)}}) == 1);
-    CHECK(find(shorted).qty == 0);
-    CHECK(tr.testRebalance(at(8, 0.01)));
-    CHECK(tr.status().targets.weights.count(shorted) == 0 && find(shorted).qty == 0);
-    tr.testSave();
-    CHECK(EchoTrader::savedStatus(TradeEnv::Paper, cfg.flow, "flow")->cut.count(shorted) == 1);
-    CHECK(tr.testRebalance(at(20, 0.02)));  // 19 September 00:00
-    CHECK(tr.status().cut.empty() && feed::lastSeq() > alerts + 1);
-    for (const auto& h : tr.status().holdings) CHECK(h.ref == at(20, 0.02).prices.at(h.symbol));
+    CHECK(tr.testLastSlot() == kLearnedAt + 3600 && feed::lastSeq() == alerts + 1 && st.log.size() <= lines + 2 && st.history.size() == 2);
+    // The next day's first one lists its orders and sends the summary.
+    CHECK(tr.testRebalance(at(19, 0.02)));  // 19 September 00:00
+    CHECK(feed::lastSeq() > alerts + 1 && tr.testLastSlot() == kLearnedAt + 19 * 3600);
     // The slot survives a restart; a state from before 0.23.0 has a day instead.
     tr.testSave();
     EchoTrader again(paper, "http://127.0.0.1:9", cfg, cfg.flow, flow::book());
     again.testLoad();
-    CHECK(again.testLastSlot() == kLearnedAt + 20 * 3600);
+    CHECK(again.testLastSlot() == kLearnedAt + 19 * 3600);
     writeFile(path, R"({"budget":1000,"cash":1000,"startedAt":1796090000,"lastDay":20788,"holdings":{}})");
     EchoTrader old(paper, "http://127.0.0.1:9", cfg, cfg.flow, flow::book());
     old.testLoad();
@@ -6891,7 +6938,7 @@ TEST(learned_trades_every_4_hours) {
     EchoSettings off = cfg.flow;
     off.learned = false;
     old.testApplySettings(off);
-    CHECK(old.status().log.back().find("learned engines off") != std::string::npos && old.status().log.back().find("daily at 01:00 UTC") != std::string::npos);
+    CHECK(old.status().log.back().find("learned engine off") != std::string::npos && old.status().log.back().find("daily at 01:00 UTC") != std::string::npos);
     std::remove(path.c_str());
 }
 
@@ -6903,7 +6950,9 @@ TEST(bybit_is_asked_again_unless_it_refuses) {
     CHECK(!bybit::ask(nullptr, err, [&] { ++asked, err = "HTTP 403: unexpected response"; }) && asked == 1 && bybit::refused(err));
     std::atomic<bool> cancel{false};
     asked = 0;
-    CHECK(!bybit::ask(&cancel, err, [&] { ++asked, err = "HTTP 500", cancel = true; }) && asked == 1 && !bybit::refused(err));
+    const auto stopped = [&] { return cancel.load(); };
+    CHECK(!bybit::ask(stopped, err, [&] { ++asked, err = "HTTP 500", cancel = true; }) && asked == 1 && !bybit::refused(err));
+    CHECK(!bybit::ask(stopped, err, [&] { ++asked; }) && asked == 1 && err == "stopped");  // not at all any more
 }
 
 TEST(learned_premium_index) {
@@ -7484,7 +7533,7 @@ TEST(trend_rules_scan_settings) {
 // All tests; or those whose name contains one of the arguments; or, with "2/4", the second of four parts.
 int main(int argc, char** argv) {
     // The orders at market at once; those that wait in the book are tested in test_orders.cpp.
-    CHECK(flow::book().limits.lasts == 900 && flow::book().limits.moves == 60 && flow::comparisonBook(true, nullptr).limits.lasts == 900);
+    CHECK(flow::book().limits.lasts == 900 && flow::book().limits.moves == 60);
     setenv("CANDLEWICK_LIMIT_SECONDS", "0", 1);
     CHECK(flow::book().limits.lasts == 0);
     // Never touch the user's real data or config (state files, journal, keys).
