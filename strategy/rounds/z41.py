@@ -6,8 +6,8 @@ BASE = dict(mix="qm_y8+qn_y8+qm_y12+qn_y12+qm_y24+qm_e24+qmplace_net0+qmplace_ne
 APP = f"{os.path.dirname(os.path.dirname(os.path.abspath(__file__)))}/data/y2_test.pkl"
 def held(G, W, cb, cs):      # each coin's profit after costs, every hour
     net, c, Q = L.run(G, W, cb, cs, .2, 1); pos = np.zeros(W.shape); q = np.zeros(W.shape[1])
-    for i in range(len(W)): q = q + Q[i]; pos[i] = q; q = q * (1 + np.nan_to_num(G["r"][i]))
-    return net, pos * np.nan_to_num(G["r"] - G["pay"]) - np.where(Q > 0, Q * cb, -Q * cs), pos
+    for i in range(len(W)): q = q + Q[i]; pos[i] = q; q = q * (1 + np.nan_to_num(G["r"][i])) / max(1 + net[i], .05)      # as shares of the account, which has changed too
+    each = pos * np.nan_to_num(G["r"] - G["pay"]) - np.where(Q > 0, Q * cb, -Q * cs); assert np.abs(each.sum(1) - net).max() < 1e-4, "the parts do not add up"; return net, each, pos
 def alone(x, n=5000, l=20): x = x.values; N = len(x); s = np.random.default_rng(0).integers(0, N, (n, N // l + 1)); b = x[((s[:, :, None] + np.arange(l)) % N).reshape(n, -1)[:, :N]].mean(1); return np.mean(b - x.mean() >= x.mean())      # luck: 20-day blocks
 def run(X, last):
     G = X["G"]; R = {}; S = {}; F = {}

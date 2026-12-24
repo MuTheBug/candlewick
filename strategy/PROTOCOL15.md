@@ -45,7 +45,8 @@ Average month, Sharpe, worst fall on 2021-07..2023-12 | 2024 (limit orders a tic
 - **Labels measured against how wild a coin is just now** (`z56.py`, `z21.py cond=1`): 12-hour trees rank .0884 against .0879 | .0616 against .0579, worth .0623 against .0643 | .0466 against .0462; in the mix 73.4%, 12.34, -12% | 42.6%, 10.25 (4 ways). Nothing. Dropped.
 - **Half the mix, half the second stage** (11 ways): with everything 79.8% (72.8%), 13.19, -7% | 43.6% (40.5%), 10.94, -5% against 71.1% (65.1%), 12.29, -10% | 42.3% (39.8%), 10.45, -4%: more than luck in 2021-23, in 2024 not (p .16). It would need seven more models, one of them learning every day. **Not taken**, for simplicity.
 
-## The candidate, frozen on 24 December 2026 before any forecast for 2025-26 was made for it
+## The candidate, frozen on 24 December 2026 before anything of it was looked at in 2025-26
+(Its trees and two of its networks for these years were made for the fourteenth search's test; the other two networks were fitted in the background an hour before the freeze, their logs unread; the model of jumps was fitted after it.)
 About 290 variants and 110 looks at forecasts led here (search 15 alone).
 1. **Coins**: every USDT perpetual (no stocks, no metals) over $1.5M a day (at Bybit's share of the turnover, 0.35 of Binance's), at most 400. Decisions every hour, orders two minutes later: a limit order a tick better, moved every minute, after 15 minutes the rest at market.
 2. **Forecast** (`qm_y8+qn_y8+qm_y12+qn_y12+4*n:y8,y12,y24~1*qj_x24`): half four tree models on the 211 readings (next 8 and 12 hours, two seeds), half four networks on the readings' places (3 passes, four seeds; their outputs for 8, 12 and 24 hours), and on top the model of what lies beyond four usual moves (next 24 hours). All fitted anew every month on everything before.
