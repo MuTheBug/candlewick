@@ -39,3 +39,24 @@ Three ideas that were not in the plan above came up on the way, before any look 
     - January's as they are: 36.4%, -16% | 31.1%, -13% | 41.9%, -9%
     - **January's, learning (trees 1e-5, networks 1e-4): 58.8%, -5% | 39.1%, -8% | 41.9%, -5%**
     - learning from every hour instead of every fourth: ruined in 2024. The model of jumps went out of control: nearly all coins sit in the same leaves there and its outcomes come 26 hours late, so with more coins each step overshoots. The step must not grow with the number of coins; to be settled before anything is frozen.
+11. **A step that cannot run away** (`rounds/a15.py`; 10 ways looked at on the 12-hour trees). The error that all coins of an hour share is left out (what is traded is the difference between coins), and no lesson may move the forecasts it is about by more than a tenth of their errors. Worth over 4, 12 and 24 hours .0508, .0559, .0458 against .0504, .0555, .0452 with the shared error; as they were in January .0429, .0468, .0397, new every month .0507, .0569, .0494. A lesson moves the trees' own forecasts by 1% at most: far from running away. The model of jumps is left as it is: learning, it earns less (45.4% against 47.1%). Networks learn from the outcomes that are used (8, 12 and 24 hours, 28 hours late) as well as from all ten.
+12. **How long** (`rounds/a16.py`; looks at forecasts only). The models of January 2022 in the second half of 2024, worth over 12 hours: trees .0256 as they were, .0470 having learned, .0533 those of January 2024 having learned; networks .0267, .0468, .0575.
+13. **Traded** (`rounds/a17.py`), 2022 | 2023 | 2024 | all three: new models every month 62.2% | 41.7% | 42.3% | 48.5%, Sharpe 10.98, -10%; January's as they are 36.4% | 31.1% | 41.9% | 36.4%, 8.29, -16%; **January's, learning 59.8% | 40.6% | 41.5% | 47.1%, 10.68, -8%** (43.8% against 32.7% with 2 bps through; luck p < .0001).
+14. **Before the crowd** (`rounds/a18.py`; 4 runs). After a full hour prices go on the trade's way by 4.3 | 3.0 bps in a quarter of an hour, after half past by 2.2 | 1.0. So decisions at quarter to, with their own forecasts: 66.8% | 40.3% | 40.0% in 2022 | 2023 | 2024 against 62.2% | 41.7% | 42.3% at the full hour (all: 48.5% both); at half past 59.1% | 37.4% | 42.5%. Trades cost .6 | .3 bps less and bring as much less: dropped.
+15. **The price on positions and the hurdle by worth, looked at again at equal risk.** 71.9% a month against 62.3% over all choosing years, worst fall -10% both, but Sharpe 11.53 against 11.72: at the same volatility 61.0% against 62.3%. They earn more by swinging more. That is what the app's risk levels are for: **both dropped.**
+16. **Fresh models and older ones that learned, half and half**: Sharpe 11.21 against 10.98 with fresh ones alone in 2022-2024 (p .06): not worth twice the models.
+
+## The candidate, frozen on 24 December 2026 before anything of it was looked at in 2025-26
+About 75 variants and 60 looks at forecasts led here. **None of them makes the strategy of 0.25.0 better than it is with new models.** What is left keeps it as good as it is when no new models come:
+
+The app 0.25.0, unchanged but for this: **its models learn as they go** (`rounds/a19.py FROZEN`).
+1. Trees (8 and 12 hours, two seeds each): every fourth hour, when the outcomes of the coins looked at 10 or 14 hours before are known, each leaf that spoke for a coin moves by 1e-5 x (outcome - forecast, less the mean of that over all coins), with the cap of item 11. Outcomes as in the fits: the move from two minutes after the hour, without the market, in usual sizes.
+2. Networks (four): at the same hours one step of Adam (1e-4, the first hundred steps smaller) on the coins of 28 hours before, on the outcomes over 8, 12 and 24 hours.
+3. The model of jumps, the optimiser, the orders and all limits stay.
+
+**The question of the test is another one than at the top of this page**: not whether a new strategy beats the app, but whether the app should learn. So it gets its own rule, written down now. `UNI=all DATA=data/new END=2026-12-22 python3 rounds/a19.py test`, run once, on 2025-01..2026-11: the same app with old models as they are and learning, (a) with the models of each January (up to 12 months old) and (b) with the models of January 2025 for both years (up to 23 months old). **Accept** if all of this holds:
+- (b) more a month at the others' worst fall, with a tick through and with 2 bps through, luck (gain in Sharpe, 20-day blocks) p <= .05;
+- (a) more a month at the others' worst fall, with a tick through and with 2 bps through: learning must not harm models that are still young;
+- more from June to November 2026, in (a) and in (b).
+
+On 2024 the same script gives (a) 41.5% against 41.9% (9.69 against 10.04; more at the same worst fall), (b) 35.9% against 25.5% (9.20 against 7.18, p .012).

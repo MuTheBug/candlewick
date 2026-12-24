@@ -1,5 +1,5 @@
 # sixteenth search: decisions several times an hour. The same optimiser and the same simulation as the hourly ones (a3.py, z33.py) on a grid of M steps an hour: prices, limit orders and their costs from the minutes, forecasts between the full hours from a5.py.
-# usage: UNI=all a6.py make M (prices and costs at the steps between the hours -> data/a6_K_M.npz) | check M | every M ...
+# usage (M: steps an hour, or 2:45 for a second step at quarter to): UNI=all a6.py make M (prices and costs at the steps between the hours -> data/a6_K_M.npz) | check M | every M ...
 import sys, time, os
 import numpy as np, pandas as pd, numba as nb, limits as L, engine2 as E2, second_trade as ST, rounds.z33 as Z, rounds.z36 as Y, rounds.z1 as Z1, rounds.a1 as A, rounds.a3 as A3
 D = Z.D; RULES = {"limit": (0., 1, 15, 0.), "2 bps through": (0., 1, 15, 2e-4)}; FIRST = 2
@@ -24,7 +24,9 @@ def make(marks, first=FIRST, last=15, procs=4, stretches=(1, 2)):      # -> {str
         for (k, *_), r in zip(J, P.imap(_one, J, chunksize=20)):
             if r is not None: i, t, pf, C = r; O[k][0][t, :, i] = pf; O[k][1][:, :, t, :, i] = np.moveaxis(C, 2, 0)
     return O
-def between(M): return [60 * q // M for q in range(1, M)]
+MARKS = {}      # M -> minutes of the steps between the hours, where they are not evenly spread
+def between(M): return MARKS.get(M) or [60 * q // M for q in range(1, M)]
+def name(k, M): return f"{D}/a6_{k}_{M}" + ("" if M not in MARKS else "_" + "_".join(map(str, MARKS[M]))) + ".npz"
 def ahead(X, M, end):      # the forecasts between the hours: [hour, step 1..M-1, coin]
     G = X["G"]; o = np.full((G["n"], M - 1, len(G["syms"])), np.nan); at = {s: i for i, s in enumerate(G["syms"])}
     for q, mk in enumerate(between(M)):
@@ -34,7 +36,7 @@ def ahead(X, M, end):      # the forecasts between the hours: [hour, step 1..M-1
             z = np.load(f, allow_pickle=True); j = np.array([at.get(s, -1) for s in z["syms"]]); r = int(z["first"]) - X["lo"] + np.arange(len(z["p"])); w = (r >= 0) & (r < G["n"]); o[np.ix_(r[w], [q], np.where(np.isin(np.arange(len(at)), j))[0])] = z["p"][w][:, np.argsort(j)[(j < 0).sum():]][:, None]
     return o
 def grid(k, M, cut=None):      # a stretch on M steps an hour
-    X = Z._X.get(k) or Z.load(k); G = X["G"]; n, N = G["U"].shape; z = np.load(f"{D}/a6_{k}_{M}.npz"); pf1 = np.where(np.isfinite(z["pf"]), z["pf"], G["pf"][:, None]); pf = np.concatenate([G["pf"][:, None], pf1], 1); r = np.empty((n, M, N)); r[:, :-1] = np.nan_to_num(pf[:, 1:] / pf[:, :-1] - 1); r[:, -1] = np.nan_to_num((1 + G["r"]) * np.where(np.isfinite(pf[:, 0] / pf[:, -1]), pf[:, 0] / pf[:, -1], 1.) - 1); pay = np.zeros((n, M, N)); pay[:, -1] = G["pay"]; up = lambda x: np.repeat(x, M, 0); fl = lambda x: x.reshape(n * M, N)
+    X = Z._X.get(k) or Z.load(k); G = X["G"]; n, N = G["U"].shape; z = np.load(name(k, M)); pf1 = np.where(np.isfinite(z["pf"]), z["pf"], G["pf"][:, None]); pf = np.concatenate([G["pf"][:, None], pf1], 1); r = np.empty((n, M, N)); r[:, :-1] = np.nan_to_num(pf[:, 1:] / pf[:, :-1] - 1); r[:, -1] = np.nan_to_num((1 + G["r"]) * np.where(np.isfinite(pf[:, 0] / pf[:, -1]), pf[:, 0] / pf[:, -1], 1.) - 1); pay = np.zeros((n, M, N)); pay[:, -1] = G["pay"]; up = lambda x: np.repeat(x, M, 0); fl = lambda x: x.reshape(n * M, N)
     P = {}
     for ri, (nm, (cb, cs)) in enumerate(X["P"].items()): P[nm] = tuple(fl(np.concatenate([c0[:, None], np.where(np.isfinite(z["cost"][ri, u]), z["cost"][ri, u], G["cost"][:, None])], 1)) for u, c0 in enumerate((cb, cs)))
     t = (pd.DatetimeIndex(np.repeat(G["t"], M)) + pd.to_timedelta(np.tile([0] + between(M), n), "min")); return dict(X=X, M=M, P=P, A=X["A"], B=X["B"], G=dict(n=n * M, t=t, syms=G["syms"], btc=G["btc"], eth=G["eth"], r=fl(r), pay=fl(pay), pf=fl(pf), vol=up(G["vol"]), beta=up(G["beta"]), cost=up(G["cost"]), adv=up(G["adv"]), U=up(G["U"])))
@@ -99,9 +101,9 @@ def go(J, M, procs=3):      # J: [(name, forecasts from (V, {"p": hourly, "q": b
             H.setdefault(i, {})[k] = (R, s)
             if len(H[i]) == 2: Y.show(J[i][0], [H[i][1][0], H[i][2][0]]); print("      " + H[i][1][1] + " | " + H[i][2][1], flush=True)
 if __name__ == "__main__":
-    t = time.time(); what, M = sys.argv[1], int(sys.argv[2])
+    t = time.time(); what, M = sys.argv[1], int(sys.argv[2].split(":")[0]); MARKS.update({M: [int(x) for x in sys.argv[2].split(":")[1].split(",")]} if ":" in sys.argv[2] else {})
     if what == "make":
-        for k, (pf, C) in make(between(M)).items(): np.savez(f"{D}/a6_{k}_{M}.npz", pf=pf, cost=C); print(k, pf.shape, "prices at", between(M), np.isfinite(pf).mean((0, 2)).round(3), round(time.time() - t), "s", flush=True)
+        for k, (pf, C) in make(between(M)).items(): np.savez(name(k, M), pf=pf, cost=C); print(k, pf.shape, "prices at", between(M), np.isfinite(pf).mean((0, 2)).round(3), round(time.time() - t), "s", flush=True)
     if what == "zero":      # the same at the full hours: must be what the hourly simulation uses
         O = make([0], stretches=(2,)); X = Z.load(2); G = X["G"]; pf, C = O[2]; U = G["U"]; a = int(np.searchsorted(G["t"], pd.Timestamp(X["A"]))); s = slice(a, G["n"]); d = np.abs(pf[s, 0] / G["pf"][s] - 1)[U[s]]; print("price", np.nanmax(d), np.isnan(d).mean())
         for r, (nm, c) in enumerate(X["P"].items()):
