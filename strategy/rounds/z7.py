@@ -30,7 +30,7 @@ def more(G, ti, ci):      # every number known at the close of the row's hour
     for k in (24, 168, 720, 2160): put(f"price against paid {k}h", np.log(c / ((T(ty, k) + 1e-9) / (T(np.where(np.isfinite(c), qv, 0.), k) + 1e-9))) / (v * k ** .5))
     il = {k: np.log((T(np.abs(np.nan_to_num(r)), k) + 1e-6) / (T(qv, k) + 1)) for k in (24, 168, 720)}; put("illiquid 24h/720h", il[24] - il[720]); lq = np.log(qv + 1); put("turnover jumpiness 168h", pd.DataFrame(lq).rolling(168, min_periods=72).std().values)
     for k in (2160, 4320): y = T(np.nan_to_num(r), k); y[: k] = np.nan; past = np.vstack([np.full((k - 1, N), False), np.isfinite(r[: n - k + 1])]); put(f"move {k}h", np.where(past, y / (v * k ** .5), np.nan))
-    hi = np.fmax.accumulate(np.where(np.isfinite(h), h, np.nan), 0); put("below its highest ever", np.log(c / hi)); lo = pd.DataFrame(l).rolling(4320, min_periods=720).min().values; put("above its half-year low", np.log(c / lo))
+    hi = np.fmax.accumulate(np.where(np.isfinite(h), h, np.nan), 0); hi = np.fmax(hi, G["top"]) if "top" in G else hi; put("below its highest ever", np.log(c / hi)); lo = pd.DataFrame(l).rolling(4320, min_periods=720).min().values; put("above its half-year low", np.log(c / lo))
     be = {}; mm = m[:, None]
     for nm, w in (("up", mm > 0), ("down", mm < 0)): be[nm] = ew(np.nan_to_num(r) * mm * w, 720, 240) / ew(np.repeat(mm ** 2 * w, N, 1), 720, 240)
     put("beta when falling less rising", be["down"] - be["up"]); z = np.where(np.isfinite(r), r, 0.)

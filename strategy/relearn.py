@@ -11,14 +11,16 @@ def inputs(G, pr, s):      # G: hourly arrays after tails.base, pr: the 4-hour p
     q = G["qv"]; w = {k: np.log(TL.roll(q, k, "mean") + 1) for k in (1, 4, 24, 168, 720, 1440)}
     for x, y in ((1, 168), (4, 168), (24, 720), (168, 1440)): put(f"turnover {x}h/{y}h", w[x] - w[y])
     f = np.vstack([np.zeros((1, r.shape[1])), np.cumsum(G["fund"], 0)]); fs = {k: total(f, k) / k * 24 for k in (24, 168, 720)}; [put(f"funding {k}h", x) for k, x in fs.items()]; put("funding 24h less 168h", fs[24] - fs[168])
-    p1 = np.repeat(pr, 4, 0); p1 = np.vstack([np.full((3, p1.shape[1]), np.nan, np.float32), p1])[:n]; put("premium 4h", p1); put("premium 24h", np.repeat(TL.roll(pr, 6, "mean"), 4, 0)[np.maximum(np.arange(n) - 3, 0)] if n % 4 == 0 else p1)
+    p1 = np.repeat(pr, 4, 0); p1 = np.vstack([np.full((3, p1.shape[1]), np.nan, np.float32), p1])[:n]; put("premium 4h", p1); put("premium 24h", np.repeat(TL.roll(pr, 6, "mean"), 4, 0)[np.maximum(np.arange(n) - 3, 0)])
     for k in (24, 168, 720, 2160): lo, hi = TL.roll(G["l"], k, "min"), TL.roll(G["h"], k, "max"); put(f"place in range {k}h", (G["c"] - lo) / (hi - lo))
     vs = {k: np.sqrt(TL.roll(np.clip(r, -.2, .2) ** 2, k, "mean")) for k in (24, 168, 1440)}; put("volatility 24h/usual", np.log(vs[24] / v)); put("volatility 168h/1440h", np.log(vs[168] / vs[1440])); put("volatility", np.log(v)); put("turnover", np.log(G["adv"])); put("age", np.log(G["age"]))
     x = pd.DataFrame(r); mm = pd.Series(m); be = (x.mul(mm, axis=0).ewm(halflife=720, min_periods=240).mean().div((mm ** 2).ewm(halflife=720, min_periods=240).mean(), axis=0)).clip(0, 3).values; put("beta", be); put("share of own movement", np.sqrt(TL.roll((r - be * m[:, None]) ** 2, 720, "mean") / TL.roll(r ** 2, 720, "mean")))
     for k in (336, 720): put(f"steadiness {k}h", total(cr, k) / TL.roll(np.abs(r), k))
     c = (2 * G["c"] - G["h"] - G["l"]) / (G["h"] - G["l"]); put("closes high 120h", TL.roll(c, 120, "mean")); zz = np.where(U, np.clip(z, -5, 5), np.nan); h = pd.Series(np.nanmean(zz, 1) ** 2).rolling(480, min_periods=100).mean() / pd.Series(np.nanmean(zz ** 2, 1)).rolling(480, min_periods=100).mean(); put("herd", h.values); put("market volatility", np.log(np.sqrt(pd.Series(m ** 2).rolling(24).mean()).values / mv)); up = np.where(U, total(cr, 720) > 0, np.nan); put("share rising 720h", np.nanmean(up, 1))
     t = pd.DatetimeIndex(G["t"]); put("hour", t.hour.values.astype(float)); put("weekday", t.weekday.values.astype(float)); return np.stack(list(F.values()), 1), list(F), hi_, ci, be
-def premium(G): pr = np.load(f"{D}/prem4.npy", mmap_mode="r"); ix = {s_: i for i, s_ in enumerate(np.load(f"{D}/panel.npz", allow_pickle=True)["syms"])}; return np.asarray(pr[: len(G["c"]) // 4][:, [ix[y] for y in G["syms"]]], np.float32)
+def premium(G):
+    if "prem4" in G: return G["prem4"]      # the app's window brings its own (appengine3.py)
+    pr = np.load(f"{D}/prem4.npy", mmap_mode="r"); ix = {s_: i for i, s_ in enumerate(np.load(f"{D}/panel.npz", allow_pickle=True)["syms"])}; return np.asarray(pr[: len(G["c"]) // 4][:, [ix[y] for y in G["syms"]]], np.float32)
 def matrix(end):
     G = TL.base(TL.load(end)); n = len(G["m"]); X, names, hi_, ci, be = inputs(G, premium(G), np.arange(n)[STEP - 1::STEP]); Y = {}; U, v = G["U"], G["vol"]
     for H in HS:
