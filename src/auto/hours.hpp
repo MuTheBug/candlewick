@@ -1,6 +1,6 @@
-// What the learned engines (auto/learned.hpp) read, from Bybit's public API: 200 days of hourly candles, funding and
-// premium index of the coins they look at, and 150 days of open interest and of the share of accounts that are long. The
-// first download takes some minutes; then only new hours are read.
+// What the learned engine (auto/learned.hpp) reads, from Bybit's public API: hourly candles of every coin it looked at in
+// the last 240 days, and of those it looked at lately also funding, premium index and 150 days of open interest and of
+// accounts that are long. The first download takes some minutes; then only new hours are read.
 #pragma once
 
 #include <atomic>
@@ -11,15 +11,15 @@
 #include <string>
 #include <vector>
 
+#include "auto/flow.hpp"
 #include "auto/learned.hpp"
 #include "bybit/rest.hpp"
 
 namespace cw::learned {
 
-// The coins to read for a decision, from the daily history: the kWide of each day of the window, and those the daily
-// book can have held in the 90 days worked out again. Who was one of the kTop and of the kWide and the turnover are filled
-// in, not the hours.
-std::vector<Coin> coinsFor(const flow::Panel& p, double at, const flow::Params& prm);
+// The coins to read for a decision, from the daily history: those it looks at on any day of the window. Which days those
+// are and the turnover are filled in, not the hours.
+std::vector<Coin> coinsFor(const flow::Panel& p, double at);
 
 // The hour before `at` has closed on Bybit, whatever this device's clock says, and the funding paid at `at` is published
 // (waited for ten minutes at most). Empty, or why not.
@@ -30,14 +30,39 @@ struct Hours {
     std::set<std::string> failed;          // bases whose new hours did not come: they end earlier
     int noCrowd = 0;                       // coins whose open interest or accounts did not come: the engine does without
     std::string error;
+    bool whole() const { return failed.empty() && noCrowd == 0; }
 };
-// Known hours are kept in dataDir()/hours_cache.bin.
-Hours download(const bybit::Rest& rest, std::vector<Coin> coins, const std::map<std::string, std::string>& symbols, double at,
+// `instruments`: by base. Known hours are kept in dataDir()/hours_cache.bin, those of the day in hours_today.bin.
+Hours download(const bybit::Rest& rest, std::vector<Coin> coins, const std::map<std::string, Instrument>& instruments, double at,
                const std::atomic<bool>* cancel, const std::function<void(int, int)>& progress);
 
-// Exposed for the tests. Coins by symbol, their windows ending at `end` (hours since 1970); empty when the file does not fit.
-bool saveHours(const std::string& path, const std::string& host, long end, const std::map<std::string, const Coin*>& coins);
-std::map<std::string, Coin> loadHours(const std::string& path, const std::string& host, long* end);
-void slideHours(Coin& c, long by);  // moves the window on by so many hours; what is new is not known
+// ---- Exposed for the tests.
+
+// What is known of a coin, and until which hour (since 1970) each kind was read; 0: never.
+struct Known {
+    Coin hours;  // its columns, over the window of the Cache, and its highest price before that
+    long candles = 0, funding = 0, premium = 0, crowd = 0;
+    bool top = false;  // that price was asked for
+};
+
+// The hours known of all coins, all over the same window.
+class Cache {
+public:
+    long first = 0, end = 0;             // hours since 1970; the first one from 00:00 UTC
+    std::map<std::string, Known> coins;  // by symbol
+
+    // To another window: the highs that fall out in front go into `top`, what is new is not known.
+    void slide(long to, long until);
+    // Two files, so that not everything is written every hour: `path`, once a day, and `path2`, the hours since.
+    static Cache load(const std::string& path, const std::string& path2, const std::string& host);
+    // `changed`: the first hour that is new or was read again.
+    bool save(const std::string& path, const std::string& path2, const std::string& host, long changed);
+
+private:
+    bool read(const std::string& path, const std::string& host, bool rest);
+    bool write(const std::string& path, const std::string& host, long from) const;
+    int64_t stamp_ = 0;               // of the first file; the second belongs to it
+    long wholeFirst_ = 0, wholeEnd_ = 0;  // the window it holds
+};
 
 }  // namespace cw::learned

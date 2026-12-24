@@ -21,7 +21,7 @@ namespace {
 constexpr double kDay = 86400.0;
 constexpr double kFee = PaperBroker::kTakerFee;     // its fee estimate at market
 constexpr double kWaited = PaperBroker::kMakerFee;  // and for a limit order that waited in the book
-constexpr double kSlip = 0.0005;                 // slippage counted in a paper comparison
+constexpr size_t kListed = 40;                      // the daily rebalance lists its orders one by one when there are no more
 
 json insJson(const Instrument& i) {
     return {{"base", i.base},         {"quote", i.quote},           {"tickSizeStr", i.tickSizeStr},
@@ -99,6 +99,9 @@ std::string utcMinute(int m) {
 
 // 42 of 120 -> "35%"
 std::string percent(int done, int total) { return std::to_string(total > 0 ? done * 100 / total : 0) + "%"; }
+
+// The short guard is the daily book's: the learned engine sizes its shorts anew every hour.
+bool guards(const EchoSettings& s) { return s.shortGuard && !s.learned; }
 
 // The last known close of a coin (close.ffill().iloc[-1]).
 double lastClose(const std::vector<Candle>& bars) { return bars.empty() ? 0.0 : bars.back().c; }
@@ -302,7 +305,6 @@ void EchoTrader::log(const std::string& text) {
         st_.log.push_back(line);
         while (st_.log.size() > 400) st_.log.pop_front();
     }
-    if (book_.comparison) return;
     logTrade("[" + book_.file + "] " + text);
     appendLine(dataDir() + "/journal.jsonl",
                json({{"stage", book_.file + "-trader"}, {"time", fmtTime(nowSeconds(), false, true)}, {"env", envLabel(st_.env)}, {"event", text}})
@@ -311,7 +313,6 @@ void EchoTrader::log(const std::string& text) {
 }
 
 void EchoTrader::alert(int kind, const std::string& text) {
-    if (book_.comparison) return;
     feed::publish(kind, std::string("[") + envLabel(st_.env) + "] " + text);
     if (!notify_ || !notify_->enabled()) return;
     const auto& a = cfg_.alerts;
@@ -389,7 +390,15 @@ BookStrategy::Times EchoTrader::times(const EchoSettings& s) const {
 
 std::string EchoTrader::timesText(const EchoSettings& s) const {
     const auto t = times(s);
-    return t.every < kDay ? "every " + fmt(t.every / 3600, 0) + " hours" : "daily at " + utcMinute(static_cast<int>(t.after / 60)) + " UTC";
+    return t.every >= kDay    ? "daily at " + utcMinute(static_cast<int>(t.after / 60)) + " UTC"
+           : t.every == 3600 ? std::string("every hour")
+                             : "every " + fmt(t.every / 3600, 0) + " hours";
+}
+
+int EchoTrader::leverage(const EchoSettings& s) const {
+    const int most = book_.leverage ? book_.leverage(s) : s.leverage;
+    // Where each position has only its own margin, a high leverage closes it after a small move.
+    return broker_->account().marginMode == "ISOLATED_MARGIN" ? std::max(1, most / 2) : most;
 }
 
 double EchoTrader::nextRebalanceAt() const { return times(st_.settings).next(nowSeconds(), std::max(lastSlot_, slot_)); }
@@ -429,7 +438,7 @@ void EchoTrader::applyRequests() {
             note += std::string(note.empty() ? "" : "; ") + (s->shortGuard ? "short guard on: checked every hour, a short up more than " + fmt(kGuardJump, 0) +
                         "x its daily volatility since the daily rebalance is closed until the next daily one" : std::string("short guard off"));
         if (s->learned != st_.settings.learned)
-            note += std::string(note.empty() ? "" : "; ") + "learned engines " + (s->learned ? "on" : "off") + ": it trades " + book_.about(*s) + "), rebalanced " + timesText(*s);
+            note += std::string(note.empty() ? "" : "; ") + "learned engine " + (s->learned ? "on" : "off") + ": it trades " + book_.about(*s) + "), rebalanced " + timesText(*s);
         st_.settings = *s;
         savedBudget_ = s->budget;
         dirty_ = true;
@@ -458,8 +467,8 @@ bool EchoTrader::pollPrices(bool force) {
         if (it == holdings_.end()) continue;
         it->second.mark = t.mark > 0 ? t.mark : t.last;
         // Funding on Bybit: charged at each funding time on the position held then
-        // (longs pay a positive rate). The paper simulator charges none; a comparison counts it.
-        if (!paper || book_.comparison) {
+        // (longs pay a positive rate). The paper simulator charges none.
+        if (!paper) {
             auto& f = funding_[t.symbol];
             if (f.next > 0 && wall >= f.next) {
                 const double paid = it->second.qty * it->second.mark * f.rate;
@@ -477,14 +486,12 @@ bool EchoTrader::pollPrices(bool force) {
     return true;
 }
 
-double EchoTrader::paperSlip() const { return book_.comparison ? kSlip : 0.0; }
-
 void EchoTrader::checkShortGuard() {
     const long hour = static_cast<long>(std::floor(nowSeconds() / 3600.0));
     bool on = false;
     {
         std::lock_guard lock(mu_);
-        on = st_.settings.shortGuard;
+        on = guards(st_.settings);
     }
     if (!on) {
         guardHour_ = hour;  // switched on, it first looks at the next full hour
@@ -514,7 +521,7 @@ int EchoTrader::guardShorts() {
         }
     }
     if (jumped.empty()) return 0;
-    closeHoldings(jumped, paperSlip() * 2);  // in a squeeze it costs more
+    closeHoldings(jumped);
     int failed = 0;
     for (const auto& h : jumped) {
         double up = 0, left = 0;
@@ -640,7 +647,7 @@ void EchoTrader::countFillsLocked(const std::string& symbol, Working& w, const s
     w.fees += fee;
     if (!w.market) w.waited += value;
     w.left = w.left - got <= tol ? 0 : w.left - got;
-    st_.cash -= dir * value + fee + (w.market ? value * paperSlip() : 0.0);
+    st_.cash -= dir * value + fee;
     st_.feesPaid += fee;
     dirty_ = true;
     const double now = before + dir * got;
@@ -711,7 +718,7 @@ ActionResult EchoTrader::send(const EchoSettings& set, const std::string& symbol
     req.price = w.price;
     req.qty = qty;
     req.reduceOnly = w.reduceOnly;
-    req.leverage = std::clamp(set.leverage, 1, std::max(1, static_cast<int>(w.ins.maxLeverage)));
+    req.leverage = std::clamp(leverage(set), 1, std::max(1, static_cast<int>(w.ins.maxLeverage)));
     req.tag = book_.file;
     if (broker_->env() == TradeEnv::Paper) broker_->onPrice(symbol, quotes_[symbol].last);
     const ActionResult r = broker_->placeOrder(req, w.ins);
@@ -861,6 +868,12 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
     const bool newDay = std::floor(slot / kDay) > std::floor(lastSlot_ / kDay);
     const bool daily = newDay || times(set).every >= kDay;
     Account acct = broker_->account();
+    if (daily && acct.marginMode == "ISOLATED_MARGIN") {
+        const std::string text = "your Bybit account is in isolated margin mode, where each position can be liquidated on its own. The strategy was "
+                                 "tested with cross margin: switch to it in the Bybit app (Derivatives, Margin Mode)";
+        log(text);
+        alert(1, book_.name + ": " + text);
+    }
     double money = 0;
     std::string lockNote;
     {
@@ -907,7 +920,7 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
         if (newDay) st_.cut.clear();
         for (const auto& [sym, at] : st_.cut) {
             auto w = t.weights.find(sym);
-            if (!set.shortGuard || w == t.weights.end() || w->second >= 0) continue;
+            if (!guards(set) || w == t.weights.end() || w->second >= 0) continue;
             t.gross += w->second;
             t.net -= w->second;
             --t.shorts;
@@ -999,8 +1012,8 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
         saveState();
         log("stopped in the middle of a rebalance, " + std::to_string(filled) + " of " + std::to_string(orders.size()) + " orders filled" +
             (halted() ? "" : ": " + (error.empty() ? std::string("an order could not be cancelled") : error) + "; trying again in 5 min"));
-        for (const auto& l : lines)
-            if (l.rfind("bought", 0) == 0 || l.rfind("sold", 0) == 0) log("  " + l);
+        std::erase_if(lines, [](const std::string& l) { return l.rfind("bought", 0) != 0 && l.rfind("sold", 0) != 0; });
+        logOrders(lines, true);
         return false;
     }
     std::erase_if(working_, [](const auto& x) { return x.second.left <= 0 || !x.second.market; });
@@ -1040,8 +1053,8 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
     }
     std::string text = "rebalanced on the " + t.asof + " close: " + std::to_string(t.longs) + " long, " + std::to_string(t.shorts) +
                        " short" + (picks.empty() ? "" : " (" + picks + ")") + ", positions " + fmt(t.gross, 2) +
-                       "x its " + (done.locked > 0 ? "trading " : "") + "money " + usd(sized) + cut + ", volatility scale " +
-                       fmt(t.scale, 2) + ", " + std::to_string(orders.size()) + " orders" +
+                       "x its " + (done.locked > 0 ? "trading " : "") + "money " + usd(sized) + cut + ", " +
+                       (d.forecasts ? "risk " : "volatility scale ") + fmt(t.scale, 2) + ", " + std::to_string(orders.size()) + " orders" +
                        (value > 0 && book_.limits.lasts > 0 ? " (" + fmt(waited / value * 100, 0) + "% as limit orders)" : "") +
                        (failed ? ", " + std::to_string(failed) + " FAILED" : "") + ". Its money " + usd(v) + " (" +
                        signedPct((v / budget - 1) * 100) + " on its budget " + usd(budget) + ")";
@@ -1054,14 +1067,23 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
         text += "; left out " + std::to_string(t.skipped.size()) + " coins (" + book_.skipped(set) + ")";
     if (!t.note.empty()) text += "; " + t.note;
     log(text);
-    // The daily rebalance lists its orders; those in between take one line and send no summary.
-    std::string brief;
-    for (const auto& l : lines)
-        if (daily || l.find("FAILED") != std::string::npos) log("  " + l);
-        else brief += (brief.empty() ? "" : ", ") + l.substr(0, l.find(" ("));
-    if (!brief.empty()) log("  " + brief);
+    logOrders(lines, daily);
     if (failed || daily) alert(failed ? 1 : 2, book_.name + " " + text);
     return true;
+}
+
+// Those of the daily rebalance one by one, when they are not too many; the others in one line. One that failed gets its own.
+void EchoTrader::logOrders(const std::vector<std::string>& lines, bool each) {
+    std::string brief;
+    size_t bad = 0, others = 0;
+    for (const auto& l : lines) {
+        const bool failed = l.find("FAILED") != std::string::npos;
+        if (failed ? ++bad <= kListed : each && lines.size() <= kListed) log("  " + l);
+        else if (!failed && ++others <= kListed) brief += (brief.empty() ? "" : ", ") + l.substr(0, l.find(" ("));
+    }
+    if (others > kListed) brief += " and " + std::to_string(others - kListed) + " more";
+    if (bad > kListed) log("  " + std::to_string(bad - kListed) + " more FAILED");
+    if (!brief.empty()) log("  " + brief);
 }
 
 void EchoTrader::closeEverything() {
@@ -1081,7 +1103,7 @@ void EchoTrader::closeEverything() {
         std::lock_guard lock(mu_);
         for (const auto& [sym, h] : holdings_) list.push_back(h);
     }
-    const int failed = closeHoldings(list, paperSlip());
+    const int failed = closeHoldings(list);
     {
         std::lock_guard lock(mu_);
         st_.targets.weights.clear();
@@ -1101,11 +1123,12 @@ void EchoTrader::closeEverything() {
     st_.closing = false;
 }
 
-int EchoTrader::closeHoldings(const std::vector<EchoHolding>& list, double slip) {
+int EchoTrader::closeHoldings(const std::vector<EchoHolding>& list) {
     const bool paper = broker_->env() == TradeEnv::Paper;
     int failed = 0;
     std::set<std::string> sent;
     for (const auto& h : list) {
+        if (list.size() > kListed) setPhase("closing its positions: " + std::to_string(sent.size() + static_cast<size_t>(failed)) + " of " + std::to_string(list.size()));
         double px = h.mark;
         {
             std::lock_guard lock(mu_);
@@ -1113,9 +1136,10 @@ int EchoTrader::closeHoldings(const std::vector<EchoHolding>& list, double slip)
         }
         if (paper && px > 0) broker_->onPrice(h.symbol, px);
         ActionResult r = broker_->closePosition(h.symbol, h.ins);
-        log(h.symbol + ": closed its " + std::string(h.qty > 0 ? "long" : "short") + (r.ok ? "" : " - FAILED: " + r.message));
-        if (r.ok) sent.insert(h.symbol);
-        else ++failed;
+        if (!r.ok) ++failed;
+        else sent.insert(h.symbol);
+        if (list.size() <= kListed || (!r.ok && failed <= static_cast<int>(kListed)))
+            log(h.symbol + ": closed its " + std::string(h.qty > 0 ? "long" : "short") + (r.ok ? "" : " - FAILED: " + r.message));
     }
     broker_->refresh();
     auto after = broker_->positions();
@@ -1134,7 +1158,7 @@ int EchoTrader::closeHoldings(const std::vector<EchoHolding>& list, double slip)
             if (p.symbol == it->first) size = p.size;
         const double change = size - it->second.qty;
         const double px = marks_.count(it->first) ? marks_[it->first] : it->second.mark;
-        st_.cash -= change * px + std::fabs(change) * px * (kFee + slip);
+        st_.cash -= change * px + std::fabs(change) * px * kFee;
         st_.feesPaid += std::fabs(change) * px * kFee;
         it->second.qty = size;
         if (size == 0) holdings_.erase(it);

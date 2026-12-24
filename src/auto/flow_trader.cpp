@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <thread>
 
@@ -18,10 +19,11 @@ namespace cw::flow {
 
 namespace {
 
-constexpr double kDay = 86400, kBar = 14400;
+constexpr double kDay = 86400, kHour = 3600, kBar = 14400;
 constexpr char kMagic[] = "CWFLOW1";
 
 std::string cachePath() { return dataDir() + "/flow_cache.bin"; }
+std::string forecastsPath() { return dataDir() + "/forecasts.bin"; }
 
 void put(std::string& out, const void* p, size_t n) { out.append(static_cast<const char*>(p), n); }
 template <class T>
@@ -58,14 +60,6 @@ struct Reader {
         return s.substr(at - n, n);
     }
 };
-
-bool pause(const std::atomic<bool>* cancel, int ms) {
-    for (int t = 0; t < ms; t += 50) {
-        if (cancel && cancel->load()) return false;
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    return true;
-}
 
 // Brings one market up to yesterday's close. False when Bybit did not answer.
 bool update(const bybit::Rest& rest, const std::string& symbol, Days& d, const Params& prm, long today, double now,
@@ -186,7 +180,7 @@ EchoMarketData download(const bybit::Rest& rest, const Params& prm, bool learned
         }
     const double now = nowSeconds();
     const long today = static_cast<long>(std::floor(now / kDay));
-    const double at = std::floor(now / kBar) * kBar;  // the learned engine decides on the last 4-hour candles
+    const double at = std::floor(now / kHour) * kHour;  // the learned engine decides at the full hour
     if (learned)
         if (const std::string wait = learned::notClosedYet(rest, at); !wait.empty()) {
             d.error = wait;
@@ -201,6 +195,10 @@ EchoMarketData download(const bybit::Rest& rest, const Params& prm, bool learned
     std::atomic<size_t> next{0}, done{0};
     std::atomic<bool> refused{false};
     std::mutex pmu;
+    // How far it is, in thousandths: the days, the hours and the forecasts.
+    const auto tell = [&](double done, int from, int to) {
+        if (progress) progress(from + static_cast<int>(done * (to - from)), 1000);
+    };
     auto work = [&] {
         for (size_t k; (k = next++) < todo.size();) {
             if (refused || (cancel && cancel->load())) return;
@@ -208,10 +206,8 @@ EchoMarketData download(const bybit::Rest& rest, const Params& prm, bool learned
             ok[k] = update(rest, d.symbols.at(todo[k].first), todo[k].second, prm, today, now, cancel, why);
             if (!ok[k] && bybit::refused(why)) refused = true;
             const size_t n = ++done;
-            if (progress) {
-                std::lock_guard lock(pmu);
-                progress(static_cast<int>(n), static_cast<int>(todo.size() * (learned ? 2 : 1)));
-            }
+            std::lock_guard lock(pmu);
+            tell(static_cast<double>(n) / static_cast<double>(todo.size()), 0, learned ? 150 : 1000);
         }
     };
     std::vector<std::thread> pool;
@@ -240,11 +236,11 @@ EchoMarketData download(const bybit::Rest& rest, const Params& prm, bool learned
     }
     const Panel panel = makePanel(good, today);
     if (learned) {
-        auto coins = learned::coinsFor(panel, at, prm);
-        for (auto& c : coins) c.listed = d.instruments.at(d.symbols.at(c.base)).launch;
-        auto h = learned::download(rest, std::move(coins), d.symbols, at, cancel, [&](int n, int of) {
-            if (progress) progress(static_cast<int>(todo.size() + todo.size() * static_cast<size_t>(n) / static_cast<size_t>(of)), static_cast<int>(todo.size() * 2));
-        });
+        std::map<std::string, Instrument> byBase;
+        for (const auto& [base, symbol] : d.symbols) byBase[base] = d.instruments.at(symbol);
+        auto coins = learned::coinsFor(panel, at);
+        for (auto& c : coins) c.listed = byBase.at(c.base).launch;
+        auto h = learned::download(rest, std::move(coins), byBase, at, cancel, [&](int n, int of) { tell(static_cast<double>(n) / of, 150, 750); });
         if (!h.error.empty()) {
             d.error = h.error;
             return d;
@@ -252,6 +248,19 @@ EchoMarketData download(const bybit::Rest& rest, const Params& prm, bool learned
         for (const auto& base : h.failed)
             if (d.stale.insert(d.symbols.at(base)).second) ++d.failed;
         d.hours = h.market;
+        // The forecasts of the last 60 days are kept: only those of new hours are made.
+        static std::string where;
+        static std::unique_ptr<learned::Memory> memory;
+        if (!memory || where != forecastsPath()) memory = std::make_unique<learned::Memory>(where = forecastsPath());
+        d.forecasts = learned::forecasts(*d.hours, learned::Engines::builtin(), *memory, rest.baseUrl(), h.whole(), cancel, [&](double x) { tell(x, 750, 1000); });
+        if (cancel && cancel->load()) {
+            d.error = "cancelled";
+            return d;
+        }
+        if (!d.forecasts) {
+            d.error = "the hourly candles of BTC or ETH are missing, or the learned engine's numbers are damaged";
+            return d;
+        }
     }
     for (const auto& t : rest.tickers(Category::Linear, &err))  // last: the prices it sizes and orders with
         if (t.last > 0) d.prices[t.symbol] = t.last;
@@ -267,34 +276,35 @@ echo::Targets mixTargets(const EchoMarketData& d, const Params& prm, const std::
     echo::Targets out;
     const Panel& p = *d.flow;
     const learned::Market& m = *d.hours;
-    const auto engines = learned::Engines::builtin();
     out.universe = static_cast<int>(p.coins.size());
-    const Book book = p.rows() < static_cast<size_t>(kMinDays) ? Book{} : targetWeights(p, prm);
+    // The daily book at its normal risk, whatever is chosen: the optimiser puts it in its own units.
+    Params normal;
+    normal.minTurnover = prm.minTurnover;
+    const Book book = p.rows() < static_cast<size_t>(kMinDays) ? Book{} : targetWeights(p, normal);
     const auto btc = std::find_if(m.coins.begin(), m.coins.end(), [](const learned::Coin& c) { return c.base == "BTC"; });
-    if (book.weights.empty() || btc == m.coins.end() || !engines) {
-        out.error = !engines ? "the learned engines' numbers are damaged" : "not enough history (" + std::to_string(p.rows()) + " days)";
+    if (book.weights.empty() || btc == m.coins.end()) {
+        out.error = "not enough history (" + std::to_string(p.rows()) + " days)";
         return out;
     }
     if (std::isnan(btc->close.back())) {
         out.error = "the last hour's candles are not there yet";
         return out;
     }
-    // The daily book held at each of the last decisions: of that day, decided at its 00:00 on the days before.
-    std::vector<std::vector<double>> held(learned::kReplay + 1, std::vector<double>(m.coins.size(), 0.0));
-    const long lastDay = static_cast<long>(std::floor(p.days.back() / kDay + 0.5));
+    // As it was held on each of the last days: decided at 00:00 on the days before.
+    std::vector<std::vector<double>> held(learned::kBack + 1, std::vector<double>(m.coins.size(), 0.0));
+    const long lastDay = static_cast<long>(std::floor(p.days.back() / kDay + 0.5)), days = static_cast<long>(book.path.size());
     for (size_t j = 0; j < m.coins.size(); ++j) {
-        const auto it = std::find(p.coins.begin(), p.coins.end(), m.coins[j].base);
-        if (it == p.coins.end()) continue;
+        const auto it = std::lower_bound(p.coins.begin(), p.coins.end(), m.coins[j].base);
+        if (it == p.coins.end() || *it != m.coins[j].base) continue;
         const auto col = static_cast<size_t>(it - p.coins.begin());
-        for (int u = 0; u <= learned::kReplay; ++u) {
-            const long day = static_cast<long>(std::floor((m.at - (learned::kReplay - u) * kBar) / kDay + 1e-9));
-            const long row = static_cast<long>(book.path.size()) - 1 - (lastDay - (day - 1));
-            if (row >= 0 && row < static_cast<long>(book.path.size())) held[static_cast<size_t>(u)][j] = book.path[static_cast<size_t>(row)][col];
+        for (int u = 0; u <= learned::kBack; ++u) {
+            const long row = days - 1 - (lastDay - (m.day() - learned::kBack + u - 1));
+            if (row >= 0 && row < days) held[static_cast<size_t>(u)][j] = book.path[static_cast<size_t>(row)][col];
         }
     }
-    const learned::Decision x = learned::decide(m, held, engines, prm);
+    const learned::Decision x = learned::decide(m, *d.forecasts, held, learned::limitsFor(prm.targetVol));
     if (x.weights.empty()) {
-        out.error = "the learned engines' data does not fit";
+        out.error = "the learned engine's data does not fit";
         return out;
     }
     for (size_t j = 0; j < m.coins.size(); ++j) {
@@ -313,9 +323,10 @@ echo::Targets mixTargets(const EchoMarketData& d, const Params& prm, const std::
         out.shorts += w < 0;
     }
     out.eligible = x.forecasts;
-    out.scale = x.scale;
-    out.note = std::string(x.crowd.used ? "open interest used" : "open interest left out, Bybit's does not look like what the engine learned from") + " (known for " +
-               fmt(x.crowd.known * 100, 0) + "%, alike " + fmt(x.crowd.alike, 2) + ", " + std::to_string(x.crowd.odd) + " odd)";
+    out.scale = x.risk;
+    const learned::Crowd& crowd = d.forecasts->crowd;
+    out.note = std::string(crowd.used ? "open interest used" : "open interest left out, Bybit's does not look like what the engine learned from") + " (known for " +
+               fmt(crowd.known * 100, 0) + "%, alike " + fmt(crowd.alike, 2) + ", " + std::to_string(crowd.odd) + " odd)";
     out.asofTime = m.at;
     out.asof = fmtTime(m.at, false, false) + " UTC";
     if (out.weights.empty()) out.error = "no positions came out of the data";
@@ -342,11 +353,11 @@ BookStrategy book() {
     b.role = TraderRole::Flow;
     b.data = "candles, funding and open interest";
     b.about = [](const EchoSettings& s) {
-        return (s.learned ? std::string("a daily long/short book and two learned engines (") : std::string("a daily long/short book (")) +
+        return (s.learned ? std::string("a daily long/short book and a learned engine (") : std::string("a daily long/short book (")) +
                fmt(s.targetVol * 100, 0) + "% target volatility";
     };
-    // The learned engines were tested two minutes after their decisions: a minute, and what the download takes.
-    b.times = [](const EchoSettings& s) { return s.learned ? BookStrategy::Times{kBar, 60} : BookStrategy::Times{kDay, s.rebalanceMinute * 60.0}; };
+    // The learned engine was tested two minutes after its decisions: a minute, and what the download takes.
+    b.times = [](const EchoSettings& s) { return s.learned ? BookStrategy::Times{kHour, 60} : BookStrategy::Times{kDay, s.rebalanceMinute * 60.0}; };
     // Limit orders one tick better than the last price, moved every minute; after 15 minutes the rest goes at market.
     b.limits = {900, 60, 5};
     if (const char* t = std::getenv("CANDLEWICK_LIMIT_SECONDS"); t && *t) {  // for the tests; 0: at market at once
@@ -355,6 +366,8 @@ BookStrategy book() {
         b.limits.looks = std::min(b.limits.looks, b.limits.lasts / 30);
     }
     b.skipped = [](const EchoSettings&) { return std::string("another position is open there"); };
+    // It holds up to 5 times its money, above its normal risk up to 10 times: that takes half of the money as margin.
+    b.leverage = [](const EchoSettings& s) { return s.targetVol > 0.401 ? 20 : 10; };
     b.download = [](const bybit::Rest& rest, const EchoSettings& s, const std::atomic<bool>* cancel, const BookStrategy::Progress& progress) {
         return download(rest, paramsFrom(s), s.learned, cancel, progress);
     };
@@ -366,46 +379,13 @@ BookStrategy book() {
             t.error = "yesterday's candles are not there yet";
             return t;
         }
-        if (s.learned && !d.hours) {
+        if (s.learned && !(d.hours && d.forecasts)) {
             t.error = "the hourly candles are not there yet";
             return t;
         }
         t = s.learned ? mixTargets(d, paramsFrom(s), skip) : computeTargets(*p, d.symbols, paramsFrom(s), skip);
         fitSmallOrders(t, money, d.prices, d.instruments, paramsFrom(s));
         return t;
-    };
-    return b;
-}
-
-EchoSettings comparisonSettings(bool guard) {
-    EchoSettings s = flowDefaults();
-    s.budget = kCompareMoney;
-    s.shortGuard = guard;
-    return s;
-}
-
-BookStrategy comparisonBook(bool guard, std::shared_ptr<SharedDownload> shared) {
-    BookStrategy b = book();
-    b.name = guard ? "Comparison with the short guard" : "Comparison without the short guard";
-    b.file = guard ? "compare_guard" : "compare_plain";
-    b.comparison = true;
-    b.download = [shared](const bybit::Rest& rest, const EchoSettings& s, const std::atomic<bool>* cancel, const BookStrategy::Progress& progress) {
-        std::unique_lock lock(shared->mu, std::defer_lock);
-        while (!lock.try_lock()) {
-            if (!pause(cancel, 200)) {
-                EchoMarketData d;
-                d.error = "cancelled";
-                return d;
-            }
-        }
-        // Both rebalance at the same minute: the second takes what the first got, so they trade the same prices.
-        if (monoSeconds() - shared->at < 300) return shared->data;
-        EchoMarketData d = download(rest, paramsFrom(s), s.learned, cancel, progress);
-        if (d.error.empty()) {
-            shared->data = d;
-            shared->at = monoSeconds();
-        }
-        return d;
     };
     return b;
 }

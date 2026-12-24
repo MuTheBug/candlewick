@@ -46,6 +46,8 @@ add_library(candlewick SHARED
     ${CW_SRC}/auto/flow.cpp
     ${CW_SRC}/auto/flow_trader.cpp
     ${CW_SRC}/auto/learned.cpp
+    ${CW_SRC}/auto/learned_models.cpp
+    ${CW_SRC}/auto/learned_readings.cpp
     ${CW_SRC}/auto/hours.cpp
     ${CW_SRC}/notify/notifier.cpp
     ${CW_SRC}/notify/feed.cpp

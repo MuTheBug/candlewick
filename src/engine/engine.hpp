@@ -101,10 +101,6 @@ private:
     void forgetStrategyRunning();
     void resumeStrategyIfWanted();
     void setStrategySettings(const nlohmann::json& a);
-    // The paper comparison: the strategy with and without its short guard, on paper accounts of their own.
-    void startCompare();
-    void stopCompare(bool forget);        // their results stay; `forget`: they do not start again by themselves
-    nlohmann::json compareJson() const;
     // Positions left open by the strategies the app had before 0.21.0.
     void migrateOldStrategies();
     std::vector<Position> openOldPositions() const;
@@ -188,9 +184,6 @@ private:
     std::optional<EchoStatus> strategyLast_;
     bool strategyOn_ = false;  // flow_keep_running.json exists: it stays on until the user stops it
     double lastRestart_ = 0;
-    std::unique_ptr<EchoTrader> compare_[2];  // without, with the short guard
-    bool compareOn_ = false;                  // compare_keep_running.json exists
-    double lastCompareRestart_ = 0;
     EchoPreview preview_;      // today's picks without trading
     nlohmann::json oldPositions_ = nlohmann::json::object();  // account -> symbols of the removed strategies
 

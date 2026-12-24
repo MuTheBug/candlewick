@@ -34,7 +34,7 @@ CORE_SRC := \
 	src/ai/claude_cli.cpp src/ai/api_client.cpp src/ai/prompt.cpp src/ai/autopilot.cpp src/ai/strategy.cpp \
 	src/market/market_data.cpp src/app/config.cpp \
 	src/backtest/bars.cpp src/backtest/spec.cpp src/backtest/engine.cpp src/backtest/library.cpp src/backtest/lab.cpp src/backtest/lab_store.cpp src/backtest/runner.cpp src/backtest/scanner.cpp \
-	src/news/news.cpp src/auto/claims.cpp src/auto/auto_trader.cpp src/auto/odds_watch.cpp src/auto/watchdog.cpp src/auto/echo.cpp src/auto/echo_trader.cpp src/auto/flow.cpp src/auto/flow_trader.cpp src/auto/learned.cpp src/auto/hours.cpp src/notify/notifier.cpp src/notify/feed.cpp
+	src/news/news.cpp src/auto/claims.cpp src/auto/auto_trader.cpp src/auto/odds_watch.cpp src/auto/watchdog.cpp src/auto/echo.cpp src/auto/echo_trader.cpp src/auto/flow.cpp src/auto/flow_trader.cpp src/auto/learned.cpp src/auto/learned_models.cpp src/auto/learned_readings.cpp src/auto/hours.cpp src/notify/notifier.cpp src/notify/feed.cpp
 
 # The VPS server: the Android app's engine behind HTTPS.
 SERVER_SRC := src/engine/engine.cpp src/server/identity.cpp src/server/https.cpp src/server/frame_delta.cpp \
@@ -101,13 +101,9 @@ $(BUILD)/candlewick_test_engine: $(filter-out $(BUILD)/obj/src/server/main.o,$(S
 test-engine: $(BUILD)/candlewick_test_engine
 	sh tests/test_engine.sh $(BUILD)/candlewick_test_engine
 
-# The Flow strategy's own download and decision with its clock set to the past, for strategy/rounds/x11.py.
-$(BUILD)/x11: strategy/rounds/x11.cpp $(filter-out $(BUILD)/obj/src/server/main.o,$(SERVER_OBJ))
+# The Flow strategy's own download and decision with its clock set to the past, and its engine alone, for strategy/rounds/z61.py.
+$(BUILD)/z61: strategy/rounds/z61.cpp $(filter-out $(BUILD)/obj/src/server/main.o,$(SERVER_OBJ))
 	$(CXX) $(CXXSTD) $(OPT) $(WARN) $(INCLUDES) $^ -Wl,--wrap=_ZN2cw10nowSecondsEv -Wl,--wrap=_ZN2cw11monoSecondsEv -o $@ $(SERVER_LIBS) -lpthread
-
-# The learned engine on markets from Python, for strategy/rounds/y4.py.
-$(BUILD)/y4: strategy/rounds/y4.cpp $(BUILD)/obj/src/auto/learned.o $(BUILD)/obj/src/core/util.o
-	$(CXX) $(CXXSTD) $(OPT) $(WARN) $(INCLUDES) $^ -o $@ $(NET_LIBS) -lpthread
 
 # The orders of a rebalance against a stand-in for Bybit.
 $(BUILD)/candlewick_test_orders: $(CORE_OBJ) $(BUILD)/obj/tests/test_orders.o

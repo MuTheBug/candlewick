@@ -25,7 +25,7 @@ namespace {
 
 constexpr int kNoSuchOrder = 110001;   // "order not exists or too late to cancel"
 constexpr int kTooManyVisits = 10006;  // over the rate limit: nothing was done
-constexpr size_t kFillsKept = 500;
+constexpr size_t kFillsKept = 2000;
 
 std::string priceStr(double v, const Instrument& ins) {
     return formatStepRound(v, ins.tickSize, decimalsOf(ins.tickSizeStr));
@@ -281,9 +281,18 @@ void BybitBroker::refresh() {
         if (list.size() < 50 || cursor.empty()) break;
     }
 
-    auto p = rest_.privateGet("/v5/position/list", {{"category", "linear"}, {"settleCoin", "USDT"}, {"limit", "200"}});
-    if (p.ok) {
-        for (const auto& item : p.result.value("list", json::array())) {
+    // Positions, 200 a page. All of them or none: one that is missing would look closed.
+    bool positionsOk = true;
+    const auto readPositions = [&](bybit::Query q, std::string* next) {
+        auto p = rest_.privateGet("/v5/position/list", q);
+        if (!p.ok) {
+            positionsOk = false;
+            if (error.empty()) error = "positions: " + p.describe();
+            return;
+        }
+        const json list = p.result.value("list", json::array());
+        if (next) *next = list.size() < 200 ? std::string() : str(p.result, "nextPageCursor");
+        for (const auto& item : list) {
             double size = num(item, "size");
             if (size <= 0) continue;
             Position x;
@@ -297,10 +306,21 @@ void BybitBroker::refresh() {
             x.stopLoss = num(item, "stopLoss");
             x.takeProfit = num(item, "takeProfit");
             x.margin = num(item, "positionIM");
-            pos.push_back(x);
+            if (std::none_of(pos.begin(), pos.end(), [&](const Position& y) { return y.symbol == x.symbol; })) pos.push_back(x);
         }
-    } else if (error.empty()) {
-        error = "positions: " + p.describe();
+    };
+    cursor.clear();
+    int pages = 0;
+    do {
+        bybit::Query q = {{"category", "linear"}, {"settleCoin", "USDT"}, {"limit", "200"}};
+        if (!cursor.empty()) q.push_back({"cursor", cursor});
+        readPositions(q, &cursor);
+    } while (++pages < 10 && positionsOk && !cursor.empty());
+    if (pages > 1) {
+        // One that changed between two pages may have moved from the second to the first and be on neither: is it closed?
+        for (const Position& was : positions())
+            if (positionsOk && std::none_of(pos.begin(), pos.end(), [&](const Position& y) { return y.symbol == was.symbol; }))
+                readPositions({{"category", "linear"}, {"symbol", was.symbol}}, nullptr);
     }
 
     // Fills, newest first, back to the last ones seen: none is missed when many come at once.
@@ -344,7 +364,7 @@ void BybitBroker::refresh() {
     acct.error = error;
     std::lock_guard lock(mu_);
     acct_ = acct;
-    if (p.ok) pos_ = std::move(pos);
+    if (positionsOk) pos_ = std::move(pos);
     if (ordersOk) orders_ = std::move(orders);
     if (fillsOk) {
         fillsRead_ = true;

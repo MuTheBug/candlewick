@@ -20,8 +20,8 @@
 // Positions have no stops: the book is rebalanced daily, as in echobot's backtest.
 //
 // The Flow strategy (auto/flow_trader.hpp) trades through the same class with its own data, targets and
-// times: with its learned engines it rebalances every 4 hours. The first rebalance of a UTC day is then the
-// "daily" one: the short guard measures from it, and what the guard closed comes back with it.
+// times: with its learned engine it rebalances every hour. The first rebalance of a UTC day is then the
+// "daily" one: it sets profit aside, lists its orders and sends the summary.
 //
 // State (its money, positions, last rebalance, value history, log) is saved to
 // echo_state_<env>.json, so a restart carries on where it stopped.
@@ -55,6 +55,7 @@ struct Panel;
 }
 namespace learned {
 struct Market;
+struct Forecasts;
 }
 
 // What a rebalance reads: the markets, their closed daily bars and their prices.
@@ -66,7 +67,8 @@ struct EchoMarketData {
     int failed = 0;                                     // markets whose bars could not be downloaded
     std::string error;
     std::shared_ptr<const flow::Panel> flow;            // the Flow strategy's daily history (no `bars` then)
-    std::shared_ptr<const learned::Market> hours;       // and its hours, for the learned engines: the decision they are for is hours->at
+    std::shared_ptr<const learned::Market> hours;       // and its hours, for the learned engine: the decision they are for is hours->at
+    std::shared_ptr<const learned::Forecasts> forecasts;  // what that engine forecasts from them
     std::set<std::string> stale;                        // symbols not downloaded this time: positions in them stay as they are
 };
 
@@ -97,13 +99,11 @@ struct BookStrategy {
     std::function<Times(const EchoSettings&)> times;        // none: once a day, rebalanceMinute past 00:00
     std::function<std::string(const EchoSettings&)> about;  // for the line it logs when it starts
     std::function<std::string(const EchoSettings&)> skipped;  // why Targets::skipped coins are left out
+    std::function<int(const EchoSettings&)> leverage;       // on its markets, for the margin; none: the settings' own
     std::function<EchoMarketData(const bybit::Rest&, const EchoSettings&, const std::atomic<bool>*, const Progress&)> download;
     // `skip`: bases it must not hold; `money`: what it sizes on.
     std::function<echo::Targets(const EchoMarketData&, const EchoSettings&, std::set<std::string> skip, double money)> targets;
     LimitRule limits;
-    // A paper comparison (flow::comparisonBook): no alerts and no journal, and funding and slippage
-    // count although the paper simulator charges neither.
-    bool comparison = false;
 };
 BookStrategy echoBook();
 
@@ -164,7 +164,7 @@ struct MonthResult {
 std::vector<MonthResult> monthlyResults(const EchoStatus& st, double now);
 // Its money after each rebalance of the last 30 days; of older days the first, lowest and highest. At most
 // kMaxHistory entries, about two years: then the oldest go.
-inline constexpr size_t kMaxHistory = 2400;
+inline constexpr size_t kMaxHistory = 3000;
 void trimHistory(std::vector<std::pair<double, double>>& history, double now);
 std::string monthText(int year, int month);  // "Dec 2026"
 // Its deepest fall from a high at a rebalance (or now), percent, positive.
@@ -225,6 +225,7 @@ public:
 private:
     void loop();
     void log(const std::string& text);
+    void logOrders(const std::vector<std::string>& lines, bool each);
     void alert(int kind, const std::string& text);
     void setPhase(const std::string& p);
     bool sleepFor(double seconds);
@@ -232,8 +233,7 @@ private:
     bool pollPrices(bool force = false);  // false: no prices came
     void checkShortGuard();               // at each full hour
     int guardShorts();                    // closes the shorts that jumped; how many could not be closed
-    int closeHoldings(const std::vector<EchoHolding>& list, double slip);  // at market; how many failed
-    double paperSlip() const;             // slippage counted on a paper comparison's trades
+    int closeHoldings(const std::vector<EchoHolding>& list);  // at market; how many failed
     void syncHoldings();               // positions changed outside it, marks, its money
     double valueLocked() const;        // cash + positions at their marks
     double totalLocked() const;        // its money: valueLocked() + what it moved to Funding
@@ -241,7 +241,8 @@ private:
     std::string lockProfitLocked(const EchoSettings& set);  // sets aside new profit; a note for the log
     void moveLockedOut(const EchoSettings& set);            // to the Funding wallet, when asked
     BookStrategy::Times times(const EchoSettings& s) const;
-    std::string timesText(const EchoSettings& s) const;  // "every 4 hours"
+    std::string timesText(const EchoSettings& s) const;  // "every hour"
+    int leverage(const EchoSettings& s) const;
     bool due() const;
     double nextRebalanceAt() const;
     bool rebalance();                  // downloads, then rebalanceWith

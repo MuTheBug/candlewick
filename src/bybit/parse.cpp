@@ -90,6 +90,7 @@ Instrument parseInstrument(const json& item) {
     ins.symbolType = str(item, "symbolType");
     ins.contractType = str(item, "contractType");
     ins.launch = num(item, "launchTime") / 1000.0;
+    ins.fundingMinutes = static_cast<int>(num(item, "fundingInterval"));
     if (auto pf = item.find("priceFilter"); pf != item.end()) {
         std::string ts = str(*pf, "tickSize");
         if (!ts.empty()) {

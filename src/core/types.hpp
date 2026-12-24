@@ -91,6 +91,7 @@ struct Instrument {
     std::string symbolType;  // Bybit: "" for crypto, "commodity", stock types for TradFi perpetuals
     std::string contractType;  // Bybit: "LinearPerpetual", "LinearFutures", ... ("" when not given)
     double launch = 0;         // when it was listed, unix seconds (0: not given)
+    int fundingMinutes = 0;    // between two fundings (0: not given)
     bool isCrypto() const { return symbolType.empty() || symbolType == "innovation" || symbolType == "adventure"; }
 };
 

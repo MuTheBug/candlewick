@@ -349,7 +349,6 @@ std::string Server::summaryJson() {
         json st = json::parse(s);
         o["env"] = st.value("env", 0);
         o["strategy"] = st.value("strategy", json::object());
-        o["comparing"] = st.value("comparing", false);
         o["oldPositions"] = st.value("oldPositions", json::array()).size();
         o["aiEnabled"] = st.value("aiEnabled", true);
         o["equity"] = st.value("account", json::object()).value("equity", 0.0);
@@ -387,8 +386,10 @@ Response Server::importSetup(const Request& r) {
     } catch (...) {
         return error(400, "not JSON");
     }
-    const json files = j.value("files", json::object());
+    json files = j.value("files", json::object());
     if (!files.is_object() || files.empty()) return error(400, "no files");
+    // An app before 0.25.0 sends its paper comparison along, which is no more.
+    for (auto it = files.begin(); it != files.end();) it = it.key().rfind("data/candlewick/compare_", 0) == 0 ? files.erase(it) : std::next(it);
     const auto& allowed = Engine::setupFiles();
     for (auto it = files.begin(); it != files.end(); ++it) {
         if (std::find(allowed.begin(), allowed.end(), it.key()) == allowed.end()) return error(400, "unexpected file " + it.key());
@@ -413,8 +414,7 @@ Response Server::importSetup(const Request& r) {
     }
     // What was not running on the phone does not run here either. The strategy's saved positions
     // stay: started again, it manages what it opened.
-    for (const char* keep : {"data/candlewick/flow_keep_running.json", "data/candlewick/compare_keep_running.json"})
-        if (!files.contains(keep)) std::remove((root_ + "/" + keep).c_str());
+    if (const std::string keep = "data/candlewick/flow_keep_running.json"; !files.contains(keep)) std::remove((root_ + "/" + keep).c_str());
     Response res = jsonResponse(200, {{"ok", true}, {"restarting", true}});
     res.close = true;
     std::vector<std::string> args = argv_;

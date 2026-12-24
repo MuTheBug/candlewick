@@ -62,7 +62,6 @@ Engine& Engine::get() {
 
 namespace {
 std::string strategyKeepPath() { return dataDir() + "/flow_keep_running.json"; }
-std::string compareKeepPath() { return dataDir() + "/compare_keep_running.json"; }
 }  // namespace
 
 void Engine::init(const std::string& filesDir, const std::string& platform) {
@@ -116,7 +115,6 @@ void Engine::init(const std::string& filesDir, const std::string& platform) {
     logInfo("Candlewick " + (platform_ == "server" ? std::string("server") : "for " + platform_) + " started");
     migrateOldStrategies();
     resumeStrategyIfWanted();
-    if (readFile(compareKeepPath())) startCompare();
     th_ = std::thread([this] { loop(); });
 }
 
@@ -131,7 +129,6 @@ void Engine::shutdown() {
             strategy_->stop(false);
             strategy_.reset();
         }
-        stopCompare(false);
         saveConfig(cfg_);
         savedConfig_ = serializeConfig(cfg_);
         logInfo("Candlewick " + platform_ + " stopped");
@@ -299,11 +296,6 @@ void Engine::periodic() {
         logWarn("the strategy had stopped; restarting it (it stays on until you stop it)");
         startStrategy();
     }
-    if (compareOn_ && !quit_ && !(compare_[0] && compare_[0]->running() && compare_[1] && compare_[1]->running()) && now - lastCompareRestart_ > 60.0) {
-        lastCompareRestart_ = now;
-        logWarn("the paper comparison had stopped; restarting it");
-        startCompare();
-    }
     if (broker_->env() != TradeEnv::Paper && now - lastRefresh_ > 3.0) requestRefresh();
     if (now - lastSave_ > 5.0) {
         lastSave_ = now;
@@ -377,6 +369,7 @@ const char* envKey(TradeEnv e) {
 // Once, after the update: the old traders do not start again, and what they left open is noted
 // so the app can show it. Their files stay where they are.
 void Engine::migrateOldStrategies() {
+    std::remove((dataDir() + "/compare_keep_running.json").c_str());  // the paper comparison of versions before 0.25.0
     int wasOn = 0;
     for (const char* f : {"keep_running", "odds_keep_running", "gainers_keep_running", "echo_keep_running"})
         wasOn += std::remove((dataDir() + "/" + f + ".json").c_str()) == 0;
@@ -483,11 +476,7 @@ void Engine::setStrategySettings(const json& a) {
     if (a.contains("shortGuard") && a["shortGuard"].is_boolean()) e.shortGuard = a["shortGuard"].get<bool>();
     if (a.contains("learned") && a["learned"].is_boolean()) e.learned = a["learned"].get<bool>();
     // How much it risks: the yearly volatility it aims at.
-    if (a.contains("targetVol") && a["targetVol"].is_number()) {
-        e.targetVol = std::clamp(a["targetVol"].get<double>(), 0.1, 0.8);
-        // Above 40% it can hold up to 6x its money, which needs less margin per position to fit.
-        e.leverage = e.targetVol > 0.401 ? 10 : flowDefaults().leverage;
-    }
+    if (a.contains("targetVol") && a["targetVol"].is_number()) e.targetVol = std::clamp(a["targetVol"].get<double>(), 0.1, 0.8);
     if (e == was) return;
     saveConfig(cfg_);
     savedConfig_ = serializeConfig(cfg_);
@@ -505,7 +494,7 @@ json Engine::strategyStart(const json& j) {
     if (wasRunning) return {{"ok", true}};
     startStrategy();
     notice("The strategy trades a budget of " + fmt(e.budget, 2) + " USDT on " + envLabel(cfg_.env) + ": it rebalances now, then " +
-           (e.learned ? std::string("every 4 hours.") : "every day at " + timeOfDay(e.rebalanceMinute) + " UTC."));
+           (e.learned ? std::string("every hour.") : "every day at " + timeOfDay(e.rebalanceMinute) + " UTC."));
     return {{"ok", true}};
 }
 
@@ -555,47 +544,6 @@ json monthsJson(const EchoStatus& st) {
 }
 }  // namespace
 
-void Engine::startCompare() {
-    stopCompare(false);
-    auto shared = std::make_shared<flow::SharedDownload>();
-    for (int g = 0; g < 2; ++g) {
-        // More than its money on the account: the comparison is of the book, never cut by a balance.
-        auto paper = std::make_shared<PaperBroker>(dataDir() + (g ? "/compare_paper_guard.json" : "/compare_paper_plain.json"), flow::kCompareMoney * 10);
-        compare_[g] = std::make_unique<EchoTrader>(paper, bybit::endpointsFor(TradeEnv::Paper).marketRest, cfg_, flow::comparisonSettings(g == 1),
-                                                   flow::comparisonBook(g == 1, shared));
-        compare_[g]->start();
-    }
-    if (!readFile(compareKeepPath())) writeFile(compareKeepPath(), json{{"since", nowSeconds()}}.dump());
-    compareOn_ = true;
-}
-
-void Engine::stopCompare(bool forget) {
-    for (auto& c : compare_)
-        if (c) {
-            c->stop(false);
-            c.reset();
-        }
-    if (forget) {
-        std::remove(compareKeepPath().c_str());
-        compareOn_ = false;
-    }
-}
-
-json Engine::compareJson() const {
-    json o = {{"running", compareOn_}, {"money", flow::kCompareMoney}};
-    for (int g = 0; g < 2; ++g) {
-        const std::string file = flow::comparisonBook(g == 1, nullptr).file;
-        const std::optional<EchoStatus> st = compare_[g] ? std::optional<EchoStatus>(compare_[g]->status())
-                                                         : EchoTrader::savedStatus(TradeEnv::Paper, flow::comparisonSettings(g == 1), file);
-        if (!st) continue;
-        o[g ? "guard" : "plain"] = {{"phase", st->phase}, {"value", st->value}, {"pnl", st->value - st->settings.budget},
-                                    {"startedAt", st->startedAt}, {"lastRebalance", st->lastRebalance}, {"open", st->holdings.size()},
-                                    {"maxDrawdownPct", maxDrawdownPct(*st)}, {"cuts", st->cuts}, {"months", monthsJson(*st)},
-                                    {"lastLog", st->log.empty() ? std::string() : st->log.back()}};
-    }
-    return o;
-}
-
 json Engine::strategyJson() const {
     std::optional<EchoStatus> st;
     if (strategy_) st = strategy_->status();
@@ -612,7 +560,7 @@ json Engine::strategyJson() const {
                 {"targetVol", e.targetVol},
                 {"topN", e.topN},
                 {"maxGross", e.maxGross},
-                {"leverage", e.leverage},
+                {"leverage", flow::book().leverage(e)},
                 {"band", e.band},
                 {"minOrder", e.minOrder},
                 {"maxLotPct", e.maxLotPct},
@@ -622,9 +570,8 @@ json Engine::strategyJson() const {
                 {"lockToFunding", e.lockToFunding},
                 {"shortGuard", e.shortGuard},
                 {"learned", e.learned}}}};
-    // The end of the data the learned engines were fitted on: that of the newest of them.
-    if (const auto engines = learned::Engines::builtin()) o["learnedTo"] = std::max(engines.first->learnedTo(), engines.second->learnedTo());
-    o["compare"] = compareJson();
+    // The end of the data the learned engine was fitted on.
+    if (const auto engines = learned::Engines::builtin()) o["learnedTo"] = engines.full->learnedTo();
     json holdings = json::array();
     if (st) {
         const double money = st->value;
@@ -1140,29 +1087,12 @@ json Engine::handle(const json& req) {
         TradeEnv env = static_cast<TradeEnv>(std::clamp(req.value("env", static_cast<int>(cfg_.env)), 0, 3));
         if (env != cfg_.env) switchEnv(env);
         if (req.value("strategy", false)) startStrategy();
-        if (req.value("compare", false)) startCompare();
         return ok();
     }
     if (op == "strategyStart") return strategyStart(req);
     if (op == "strategyStop") return strategyStop();
     if (op == "strategyPause") return strategyPause();
     if (op == "strategyStatus") return strategyJson();
-    if (op == "compareStart") {
-        if (!compareOn_) startCompare();
-        return ok();
-    }
-    if (op == "compareStop") {
-        stopCompare(true);
-        return ok();
-    }
-    if (op == "compareReset") {  // both from the start again
-        const bool on = compareOn_;
-        stopCompare(true);
-        for (const char* f : {"compare_plain", "compare_guard"}) std::remove(EchoTrader::statePath(TradeEnv::Paper, f).c_str());
-        for (const char* f : {"/compare_paper_plain.json", "/compare_paper_guard.json"}) std::remove((dataDir() + f).c_str());
-        if (on) startCompare();
-        return ok();
-    }
     if (op == "strategySettings") {
         setStrategySettings(req);
         return ok();
@@ -1271,7 +1201,6 @@ json Engine::state() {
         {"orders", orders},
         {"fills", fills},
         {"strategy", {{"running", strategy_ && strategy_->running()}, {"keepRunning", strategyOn_}}},
-        {"comparing", compareOn_},
         {"aiEnabled", cfg_.aiEnabled},
         {"ai", {{"busy", analyst_.busy()}, {"elapsed", analyst_.elapsed()}, {"name", aiName(cfg_)},
                 {"count", analyses_.size()}, {"hasKey", !cfg_.aiApiKey.empty()}}},
@@ -1489,9 +1418,6 @@ const std::vector<std::string>& Engine::setupFiles() {
         "data/candlewick/paper_account.json",     "data/candlewick/flow_keep_running.json",
         "data/candlewick/flow_state_paper.json",  "data/candlewick/flow_state_demo.json",
         "data/candlewick/flow_state_testnet.json", "data/candlewick/flow_state_live.json",
-        "data/candlewick/compare_keep_running.json",
-        "data/candlewick/compare_plain_state_paper.json", "data/candlewick/compare_guard_state_paper.json",
-        "data/candlewick/compare_paper_plain.json", "data/candlewick/compare_paper_guard.json",
         "data/candlewick/old_positions.json",     "data/candlewick/ai_history.json",
         "data/candlewick/journal.jsonl",
     };
@@ -1507,16 +1433,12 @@ json Engine::exportSetup() {
     const bool trading = strategyOn_ || (strategy_ && strategy_->running());
     stopStrategy(std::string("trading ") + where);
     forgetStrategyRunning();  // this side must not resume: the other one trades from now on
-    const std::optional<std::string> keepCompare = readFile(compareKeepPath());
-    stopCompare(true);
     saveConfig(cfg_);
     savedConfig_ = serializeConfig(cfg_);
     json files = json::object();
     size_t total = 0;
     for (const auto& rel : setupFiles()) {
-        const std::optional<std::string> text = rel == "data/candlewick/flow_keep_running.json"      ? keep
-                                                : rel == "data/candlewick/compare_keep_running.json" ? keepCompare
-                                                                                                     : readFile(filesDir_ + "/" + rel);
+        const std::optional<std::string> text = rel == "data/candlewick/flow_keep_running.json" ? keep : readFile(filesDir_ + "/" + rel);
         if (!text) continue;
         // Big extras (a long journal) stay behind on slow connections.
         const bool extra = rel.find("journal") != std::string::npos || rel.find("ai_history") != std::string::npos;
@@ -1526,7 +1448,7 @@ json Engine::exportSetup() {
     }
     logInfo(std::string("setup exported (") + where + ", " + std::to_string(files.size()) + " files, " + std::to_string(total / 1024) +
             " KB" + (trading ? ", the strategy moves along" : "") + ")");
-    return {{"ok", true}, {"files", files}, {"trading", trading}, {"compare", keepCompare.has_value()}, {"env", static_cast<int>(cfg_.env)}};
+    return {{"ok", true}, {"files", files}, {"trading", trading}, {"env", static_cast<int>(cfg_.env)}};
 }
 
 // ---------------------------------------------------------------------------

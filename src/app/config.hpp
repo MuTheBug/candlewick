@@ -181,23 +181,23 @@ struct EchoSettings {
     double targetVol = 0.80;    // yearly volatility the book aims at
     int topN = 8;               // coins held
     double maxGross = 3.0;      // positions at most this many times its money
-    int leverage = 5;           // exchange leverage on its markets (margin), not its exposure
+    int leverage = 5;           // exchange leverage on its markets (margin), not its exposure; the Flow strategy sets its own
     double band = 0.10;         // a position is resized only when it is this far from its target
     double minOrder = 5;        // USDT, or the market's own minimum when higher
     double maxLotPct = 0.10;    // coins whose smallest order is above this share of its money are skipped
     double minDollarVolM = 20;  // 30-day median daily volume, million USDT
-    int rebalanceMinute = 5;    // minutes after 00:00 UTC (with the learned engines: a minute after every 4th hour)
+    int rebalanceMinute = 5;    // minutes after 00:00 UTC (with the learned engine: a minute after every hour)
     // Profit lock: at each daily rebalance (the first of the UTC day) this share of any new profit (its trading money
     // above its mark, which starts at the budget) is set aside and never traded again.
     // 0 is off, 0.5 sets aside half of each new profit, 1 all of it (it then trades the budget).
     double lockShare = 0;
     bool lockToFunding = false;  // on a real Bybit account, also move what it sets aside to the Funding wallet
-    // Short guard (the Flow strategy): at each full hour a short that is up more than twice its daily
-    // volatility since the daily rebalance is closed, and stays out until the next one.
-    bool shortGuard = false;
-    // The learned engines (the Flow strategy; auto/learned.hpp) beside the daily book, rebalanced every 4 hours.
+    // The learned engine (the Flow strategy; auto/learned.hpp) beside the daily book, rebalanced every hour.
     // Without it the daily book trades alone, once a day.
     bool learned = false;
+    // Short guard (the Flow strategy without its learned engine): at each full hour a short that is up more than
+    // twice its daily volatility since the daily rebalance is closed, and stays out until the next one.
+    bool shortGuard = false;
     bool operator==(const EchoSettings&) const = default;
 };
 

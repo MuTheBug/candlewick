@@ -55,7 +55,9 @@ std::string Rest::buildQuery(const Query& q) {
     std::string s;
     for (const auto& [k, v] : q) {
         if (!s.empty()) s += '&';
-        s += k + '=' + urlEncode(v);
+        // Bybit's page cursors come with their special characters encoded and go back as they came.
+        const bool encoded = k == "cursor" && v.find('%') != std::string::npos;
+        s += k + '=' + (encoded ? v : urlEncode(v));
     }
     return s;
 }
