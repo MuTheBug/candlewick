@@ -321,9 +321,10 @@ fun VpsStrip(onClick: () -> Unit) {
     val label = Repo.vps?.label.orEmpty()
     val (color, text) = when {
         !st.checked -> Palette.Dim to "Connecting to your VPS $label..."
-        st.connected && ServerVersion.older(st.version) ->
+        !st.connected -> Palette.Warn to "VPS offline: ${st.error.ifEmpty { "no answer" }} · retrying"
+        ServerVersion.older(st.version) ->
             Palette.Warn to "Your VPS runs ${st.version}, this app ${ServerVersion.app}: tap to update it"
-        else -> Palette.Warn to "VPS offline: ${st.error.ifEmpty { "no answer" }} · retrying"
+        else -> Palette.Up to "Running on your VPS · $label"
     }
     Row(Modifier.fillMaxWidth().background(Palette.Surface).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically) {

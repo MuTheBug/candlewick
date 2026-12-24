@@ -435,6 +435,35 @@ class ScreensTest {
         assertTrue(call("setChart", "type" to 99).optString("error").contains("does not have that chart type"))
     }
 
+    /** The line at the top says what is true of the VPS: from 0.6.1 to 0.25.0 one that was online and up to date was called offline. */
+    @Test
+    fun a30_vps_line_says_how_the_vps_is() {
+        val app = com.candlewick.app.core.ServerVersion.app
+        fun status(connected: Boolean, version: String = app, error: String = "", checked: Boolean = true) =
+            RemoteLink.inject(RemoteLink.Status(connected = connected, checked = checked, version = version, error = error))
+        fun says(text: String) {
+            settle(300)
+            compose.onAllNodesWithText(text, substring = true).assertCountEquals(1)
+            for (other in listOf("Connecting to your VPS", "Running on your VPS", "tap to update it", "VPS offline"))
+                if (!text.startsWith(other) && other !in text) compose.onAllNodesWithText(other, substring = true).assertCountEquals(0)
+        }
+        try {
+            status(connected = false, checked = false)
+            compose.setContent { CandlewickTheme { com.candlewick.app.ui.settings.VpsStrip {} } }
+            says("Connecting to your VPS")
+            status(connected = true)
+            says("Running on your VPS")
+            status(connected = true, version = "0.5.0")
+            says("Your VPS runs 0.5.0, this app $app: tap to update it")
+            status(connected = false, error = "Cannot reach it")
+            says("VPS offline: Cannot reach it")
+            status(connected = false)
+            says("VPS offline: no answer")
+        } finally {
+            RemoteLink.inject(RemoteLink.Status())
+        }
+    }
+
     @Test
     fun a31_odds_chart() {
         // A clean picture: the indicators, position lines and backtest trades earlier tests left are hidden
@@ -1323,12 +1352,22 @@ class ScreensTest {
             compose.waitUntil(60_000) { RemoteLink.status.value.connected && (Repo.chart.value?.n ?: 0) > 0 && Repo.state.value.last > 0 }
             settle(3000)
             compose.onRoot().captureRoboImage("screens/21_vps_chart.png")
+            compose.onAllNodesWithText("Running on your VPS", substring = true).assertCountEquals(1)
+            compose.onAllNodesWithText("VPS offline", substring = true).assertCountEquals(0)
             page.intValue = 1
             settle(3000)
             compose.onRoot().captureRoboImage("screens/22_vps_settings.png")
             // Stopping from the notification reaches the server.
             runBlocking { Repo.pauseTrading() }
             assertEquals(false, call("strategyStatus").optBoolean("running", true))
+            // Once the server is gone, the line says so, and why.
+            page.intValue = 0
+            proc.destroy()
+            proc.waitFor()
+            compose.waitUntil(60_000) { !RemoteLink.status.value.connected }
+            settle(1000)
+            compose.onAllNodesWithText("VPS offline: Cannot reach", substring = true).assertCountEquals(1)
+            compose.onAllNodesWithText("Running on your VPS", substring = true).assertCountEquals(0)
         } finally {
             Repo.useServerForTest(null)
             Repo.foreground = false
