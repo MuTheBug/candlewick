@@ -112,6 +112,7 @@ $(BUILD)/candlewick_test_orders: $(CORE_OBJ) $(BUILD)/obj/tests/test_orders.o
 test: $(BUILD)/candlewick_tests $(BUILD)/candlewick_test_orders
 	./$(BUILD)/candlewick_tests
 	./$(BUILD)/candlewick_test_orders
+	sh tests/test_install.sh
 
 run: $(BUILD)/candlewick
 	./$(BUILD)/candlewick

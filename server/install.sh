@@ -3,14 +3,14 @@
 # at boot and comes back if it ever stops. Run it from the Candlewick source folder:
 #
 #   sudo sh server/install.sh                  install or update, then show the pairing code
-#   sudo sh server/install.sh --port 9443      use another port (default 8443)
+#   sudo sh server/install.sh --port 9443      use another port (default 8443; an update keeps the one it has)
 #   sudo sh server/install.sh --address 203.0.113.7   the address the phone should use
 #   sudo sh server/install.sh --uninstall      remove the service (your data is kept)
 #
 # Tested on Ubuntu 22.04/24.04 and Debian 12/13; Fedora, Rocky and Alma work through dnf.
 set -eu
 
-PORT=8443
+PORT=""
 ADDRESS=""
 UNINSTALL=0
 DATA=/var/lib/candlewick-server
@@ -32,6 +32,12 @@ die() { printf '\nError: %s\n' "$*" >&2; exit 1; }
 
 [ "$(id -u)" -eq 0 ] || die "run this with sudo: sudo sh server/install.sh"
 command -v systemctl >/dev/null 2>&1 || die "this script needs systemd (most VPS images have it)"
+# An update keeps the port and the address of the last time, or the app would lose the server.
+if [ -f "$UNIT" ]; then
+    [ -n "$PORT" ] || PORT=$(sed -n 's/^ExecStart=.* --port \([0-9][0-9]*\).*/\1/p' "$UNIT")
+    [ -n "$ADDRESS" ] || ADDRESS=$(sed -n 's/^ExecStart=.* --address \([^ ]*\).*/\1/p' "$UNIT")
+fi
+[ -n "$PORT" ] || PORT=8443
 case "$PORT" in ''|*[!0-9]*) die "the port must be a number" ;; esac
 [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || die "the port must be between 1 and 65535"
 

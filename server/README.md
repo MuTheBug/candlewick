@@ -57,6 +57,8 @@ Options:
 - `--address 203.0.113.7`: the address the phone should use. Use it when the server
   only sees a private address, which is common on AWS, Google Cloud and Oracle Cloud.
 
+An update keeps both as they are.
+
 ## Pair the app
 
 In the app, open **Settings > Run on my VPS**, paste the code and tap **Connect**.
@@ -127,9 +129,17 @@ comparison. A strategy that is running takes that up after the update: it first 
 On older servers, newer charts and indicators offer the update command instead.
 
 `git pull` updates the branch your copy was cloned from. If the server's code came from
-another branch, fetch and switch to it first, for example
-`git fetch origin <branch> && git checkout <branch> && git pull`, then run the install
-script. Your data, keys and pairing stay as they are.
+another branch, `git pull` finds nothing new: switch to that branch once, then run the install script.
+The versions from 0.21.0 on are on `claude/elegant-hawking-7t0vx0`:
+
+```sh
+cd candlewick
+git remote set-branches --add origin claude/elegant-hawking-7t0vx0
+git fetch origin && git checkout claude/elegant-hawking-7t0vx0
+sudo sh server/install.sh
+```
+
+After that the usual command updates it. Your data, keys, pairing, port and address stay as they are.
 
 When you stop or update the server, trading pauses and carries on when it starts
 again. Your own positions keep their stop-loss and take-profit orders on Bybit
