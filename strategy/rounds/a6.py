@@ -10,7 +10,7 @@ def _one(a):      # one coin's month: price at each step (two minutes after it),
     if not len(t): return None
     pf = np.full((len(t), len(marks)), np.nan); C = np.full((len(RULES), 2, len(t), len(marks)), np.nan); pad = np.vstack([x, np.full((60, 3), np.nan, x.dtype)]); cc = np.r_[c, np.full(60, np.nan)]
     for q, mk in enumerate(marks):
-        ref = cc[j + mk + FIRST - 1]; p0 = cc[j + mk + first - 1] if mk + first > 0 else ref; pf[:, q] = ref; ok = np.isfinite(ref) & np.isfinite(p0); W = np.stack([pad[b:b + first + last] for b in j[ok] + mk]).astype(np.float32) if ok.any() else None
+        ref = cc[j + mk + FIRST - 1]; p0 = np.where(j + mk + first > 0, cc[j + mk + first - 1], np.nan); pf[:, q] = ref; ok = np.isfinite(ref) & np.isfinite(p0); W = np.stack([pad[b:b + first + last] for b in j[ok] + mk]).astype(np.float32) if ok.any() else None
         if W is None: continue
         for r, (off, every, _, th) in enumerate(RULES.values()):
             for u, sd in enumerate((1., -1.)): f, lim, _ = L.fill(W, p0[ok], np.full(ok.sum(), tick), np.full(ok.sum(), sd), off, every, last, th, first); C[r, u, ok, q] = f + sd * (p0[ok] / ref[ok] - 1) + np.where(lim, L.MAKER, L.TAKER + slip[t[ok], i])
