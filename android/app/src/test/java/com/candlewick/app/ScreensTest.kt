@@ -599,7 +599,7 @@ class ScreensTest {
             assertEquals("", pv.optString("error"))
             assertTrue(picks.isNotEmpty())
             assertTrue(picks.any { it.optDouble("weight") > 0 } && picks.any { it.optDouble("weight") < 0 })
-            assertTrue(pv.optDouble("gross") <= 3.0 + 1e-9)
+            assertTrue(pv.optDouble("gross") <= 5.0 + 1e-9)
             show(Tab.Strategy)
             settle(3000)
             compose.onAllNodesWithText("Start the strategy").onFirst().assertExists()
@@ -614,25 +614,26 @@ class ScreensTest {
             compose.onNodeWithTag("riskLow").performClick()
             assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").optDouble("targetVol") == 0.2 })
             settle(2500)
-            compose.onAllNodesWithText("7.4% a month on average, worst month -4%", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("11.8% a month on average, worst month +0.1%", substring = true).onFirst().assertExists()
             // More than its normal risk is asked first, with what it can cost.
             compose.onNodeWithTag("riskMax").performClick()
             settle(1000)
             assertEquals(0.2, call("strategyStatus").getJSONObject("settings").optDouble("targetVol"), 0.0)
-            compose.onAllNodesWithText("lost 18% in its worst month", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("52.5% a month on average", substring = true).onFirst().assertExists()
             compose.onNodeWithText("Use Max").performClick()
-            assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").let { it.optDouble("targetVol") == 0.8 && it.optInt("leverage") == 10 } })
+            assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").let { it.optDouble("targetVol") == 0.8 && it.optInt("leverage") == 20 } })
             settle(2500)
             compose.onRoot().captureRoboImage("screens/56_strategy_risk.png")
             compose.onNodeWithTag("riskNormal").performClick()
-            assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").let { it.optDouble("targetVol") == 0.4 && it.optInt("leverage") == 5 } })
+            assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").let { it.optDouble("targetVol") == 0.4 && it.optInt("leverage") == 10 } })
 
-            // The learned engines: on from the start. Without it the backtest shown is the daily book's.
+            // The learned engine: on from the start, and the short guard is the daily book's. Without the engine the backtest shown is that book's.
             compose.onNode(hasScrollAction()).performScrollToKey("learned")
             settle(1000)
-            compose.onAllNodesWithText("15.0% a month on average with them, 5.4% without", substring = true).onFirst().assertExists()
-            compose.onAllNodesWithText("They learned from prices up to 22 Dec 2026", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("24.5% a month on average with it, 5.4% without", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("It learned from prices up to 22 Dec 2026", substring = true).onFirst().assertExists()
             compose.onRoot().captureRoboImage("screens/63_strategy_learned.png")
+            compose.onAllNodesWithTag("guardSwitch").assertCountEquals(0)
             compose.onNodeWithTag("learnedSwitch").performClick()
             assertTrue(waitFor(20_000) { !call("strategyStatus").getJSONObject("settings").optBoolean("learned", true) })
             compose.onNode(hasScrollAction()).performScrollToKey("risk")
@@ -641,41 +642,33 @@ class ScreensTest {
             compose.onNode(hasScrollAction()).performScrollToKey("header")
             settle(1000)
             compose.onAllNodesWithText("Rebalanced once a day at 01:00 UTC", substring = true).onFirst().assertExists()
+
+            // Its short guard: off until it is switched on, and the backtest shown is then the one with it.
+            compose.onNode(hasScrollAction()).performScrollToKey("guard")
+            settle(1000)
+            assertEquals(false, call("strategyStatus").getJSONObject("settings").optBoolean("shortGuard"))
+            compose.onNodeWithTag("guardSwitch").performClick()
+            assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").optBoolean("shortGuard") })
+            compose.onAllNodesWithText("worst month -8% instead of -22%", substring = true).onFirst().assertExists()
+            compose.onNode(hasScrollAction()).performScrollToKey("risk")
+            settle(2500)
+            compose.onAllNodesWithText("6.4% a month on average, worst month -8%", substring = true).onFirst().assertExists()
+            compose.onRoot().captureRoboImage("screens/62_strategy_risk_guard.png")
+            compose.onNode(hasScrollAction()).performScrollToKey("measured")
+            settle(1000)
+            compose.onAllNodesWithText("What the backtest showed").onFirst().performClick()
+            settle(1500)
+            compose.onAllNodesWithText("Without guard").onFirst().assertExists()
+            compose.onAllNodesWithText("With guard").onFirst().assertExists()
+            compose.onRoot().captureRoboImage("screens/59_strategy_guard.png")
+            compose.onAllNodesWithText("What the backtest showed").onFirst().performClick()
             compose.onNode(hasScrollAction()).performScrollToKey("learned")
             settle(1000)
             compose.onNodeWithTag("learnedSwitch").performClick()
             assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").optBoolean("learned") })
             compose.onNode(hasScrollAction()).performScrollToKey("header")
             settle(2500)
-            compose.onAllNodesWithText("Rebalanced every 4 hours", substring = true).onFirst().assertExists()
-
-            // The short guard: off until it is switched on, and the backtest shown is then the one with it.
-            compose.onNode(hasScrollAction()).performScrollToKey("guard")
-            settle(1000)
-            assertEquals(false, call("strategyStatus").getJSONObject("settings").optBoolean("shortGuard"))
-            compose.onNodeWithTag("guardSwitch").performClick()
-            assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").optBoolean("shortGuard") })
-            compose.onAllNodesWithText("worst month -7% instead of -9%", substring = true).onFirst().assertExists()
-            compose.onNode(hasScrollAction()).performScrollToKey("risk")
-            settle(2500)
-            compose.onAllNodesWithText("16.0% a month on average, worst month -7%", substring = true).onFirst().assertExists()
-            compose.onRoot().captureRoboImage("screens/62_strategy_risk_guard.png")
-
-            // The paper comparison: both books on paper money of their own, the account untouched.
-            compose.onNode(hasScrollAction()).performScrollToKey("compare")
-            settle(1000)
-            compose.onNodeWithTag("compareStart").performClick()
-            assertTrue(waitUi(120_000) {
-                val c = call("strategyStatus").getJSONObject("compare")
-                listOf("plain", "guard").all { (c.optJSONObject(it)?.optDouble("lastRebalance", 0.0) ?: 0.0) > 0 }
-            })
-            assertTrue(waitUi(20_000) { runBlocking { Repo.refreshState() }; Repo.state.value.comparing })
-            assertTrue(Repo.state.value.busy && !Repo.state.value.trading)
-            assertEquals(false, call("strategyStatus").optBoolean("running"))
-            settle(3000)
-            compose.onAllNodesWithText("With guard").onFirst().assertExists()
-            compose.onAllNodesWithText("Stop comparing").onFirst().assertExists()
-            compose.onRoot().captureRoboImage("screens/59_strategy_guard.png")
+            compose.onAllNodesWithText("Rebalanced every hour", substring = true).onFirst().assertExists()
 
             // Started from the screen: asked once, then it rebalances on paper, with limit orders first.
             compose.onNode(hasScrollAction()).performScrollToKey("status")
@@ -683,8 +676,8 @@ class ScreensTest {
             compose.onNodeWithTag("strategyStart").performClick()
             settle(1000)
             compose.onAllNodesWithText("Start the strategy?").onFirst().assertExists()
-            compose.onAllNodesWithText("There are no stops", substring = true).onFirst().assertExists()
-            compose.onAllNodesWithText("now, then every 4 hours", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("There are no stops. At Normal risk its worst day", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("now, then every hour", substring = true).onFirst().assertExists()
             captureScreenRoboImage("screens/57_strategy_start.png")
             compose.onAllNodesWithText("Start").onFirst().performClick()
             assertTrue(waitUi(120_000) {
@@ -700,7 +693,7 @@ class ScreensTest {
             held = hs.map { it.optString("symbol") }
             assertEquals(2000.0, st.optDouble("value"), 20.0)  // its money, less fees and the spread
             assertTrue(st.optDouble("feesPaid") > 0)
-            assertTrue(st.optDouble("nextRebalance").let { it > System.currentTimeMillis() / 1000.0 && it < System.currentTimeMillis() / 1000.0 + 14_465 })
+            assertTrue(st.optDouble("nextRebalance").let { it > System.currentTimeMillis() / 1000.0 && it < System.currentTimeMillis() / 1000.0 + 3_665 })
             assertTrue(waitUi(20_000) { runBlocking { Repo.refreshState() }; Repo.state.value.strategyRunning && Repo.state.value.strategyOpen == held.size })
             assertTrue(Repo.state.value.trading)
             compose.onNode(hasScrollAction()).performScrollToKey("header")
@@ -727,7 +720,7 @@ class ScreensTest {
             compose.onAllNodesWithText("What the backtest showed").onFirst().performClick()
             settle(1500)
             compose.onAllNodesWithText("Not a promise", substring = true).onFirst().assertExists()
-            compose.onAllNodesWithText("this was the thirteenth idea tried", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("this was the fifteenth idea tried", substring = true).onFirst().assertExists()
             compose.onRoot().captureRoboImage("screens/54_strategy_backtest.png")
             compose.onAllNodesWithText("a year", substring = true).assertCountEquals(0)
 
@@ -744,21 +737,14 @@ class ScreensTest {
             val ex = call("exportSetup")
             val names = ex.getJSONObject("files").keys().asSequence().toList()
             assertTrue(names.toString(), "data/candlewick/flow_keep_running.json" in names && "data/candlewick/flow_state_paper.json" in names)
-            assertTrue(names.toString(), "data/candlewick/compare_keep_running.json" in names && "data/candlewick/compare_guard_state_paper.json" in names)
-            assertEquals(false, call("state").optBoolean("comparing"))
             assertEquals(false, call("strategyStatus").optBoolean("running"))
-            call("resumeTrading", "env" to ex.optInt("env"), "strategy" to true, "compare" to ex.optBoolean("compare"))
-            assertEquals(true, call("state").optBoolean("comparing"))
+            call("resumeTrading", "env" to ex.optInt("env"), "strategy" to true)
             assertEquals(true, call("strategyStatus").optBoolean("running"))
 
             // The notification's Stop: it stops, and its positions stay open.
             runBlocking { Repo.pauseTrading() }
             assertEquals(false, call("strategyStatus").optBoolean("running"))
-            call("compareStop")
             assertTrue(call("exportSetup").getJSONObject("files").keys().asSequence().none { it.endsWith("keep_running.json") })
-            assertTrue(call("strategyStatus").getJSONObject("compare").has("plain"))  // its results stay
-            call("compareReset")
-            assertTrue(!call("strategyStatus").getJSONObject("compare").has("plain"))
             assertEquals(held.size, call("strategyStatus").optJSONArray("holdings").objects().count { it.optDouble("qty") != 0.0 })
 
             // Stop and close: nothing is left.
@@ -771,8 +757,6 @@ class ScreensTest {
         } finally {
             call("strategyStop")
             waitFor(60_000) { !call("strategyStatus").optBoolean("running") }
-            call("compareStop")
-            call("compareReset")
             call("strategySettings", "lockShare" to 0.0, "shortGuard" to false, "learned" to true)
             call("closeTradeChart")
             call("setChart", "type" to 0)
@@ -791,11 +775,6 @@ class ScreensTest {
         val on = java.io.File(dir, "flow_keep_running.json").apply { writeText("{}") }
         assertTrue(background.wanted(context))
         on.delete()
-        assertTrue(!background.wanted(context))
-        // So does the paper comparison's.
-        val compare = java.io.File(dir, "compare_keep_running.json").apply { writeText("{}") }
-        assertTrue(background.wanted(context))
-        compare.delete()
         assertTrue(!background.wanted(context))
     }
 
@@ -824,9 +803,48 @@ class ScreensTest {
         assertTrue(!com.candlewick.app.core.AppState.parse(org.json.JSONObject("""{"strategy":{"running":false}}""")).trading)
         // The setup does not move to a server that cannot run it.
         val cfg = VpsConfig.parse("candlewick://pair?host=127.0.0.1&port=9&token=${"A".repeat(42)}w&pin=${"b".repeat(42)}Q")!!
-        for (version in listOf("0.20.0", "0.21.0", "0.22.1"))
-            assertTrue(runBlocking { VpsSetup.moveToServer(cfg, false, version) }.contains("Update it to 0.24.0"))
-        assertEquals("Comparing on paper", ServerSummary.parse(org.json.JSONObject("""{"env":0,"comparing":true}""")).line())
+        for (version in listOf("0.20.0", "0.21.0", "0.24.0"))
+            assertTrue(runBlocking { VpsSetup.moveToServer(cfg, false, version) }.contains("Update it to 0.25.0"))
+        assertEquals("Not trading", ServerSummary.parse(org.json.JSONObject("""{"env":0,"comparing":true}""")).line())
+    }
+
+    @Test
+    fun a52_hundreds_of_positions() {
+        // The engine holds a few hundred coins at a time: the biggest are shown, the rest when asked for.
+        val coins = (0 until 260).map { "COIN${it}USDT" }
+        val list = org.json.JSONArray(coins.mapIndexed { i, c -> org.json.JSONObject().put("symbol", c).put("qty", if (i % 2 == 0) 10.0 else -10.0)
+            .put("usdt", (if (i % 2 == 0) 1 else -1) * (300.0 - i)).put("targetUsdt", (if (i % 2 == 0) 1 else -1) * (300.0 - i)).put("mark", 2.5).put("upnl", i / 10.0 - 13) })
+        val status = org.json.JSONObject().put("running", true).put("holdings", list)
+            .put("settings", org.json.JSONObject().put("budget", 5000.0).put("targetVol", 0.4).put("learned", true))
+            .put("status", org.json.JSONObject().put("asof", "24 Dec 08:00 UTC").put("value", 5120.0).put("phase", "waiting"))
+        compose.setContent {
+            CandlewickTheme {
+                androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides
+                    com.candlewick.app.ui.theme.Palette.Text) {
+                    com.candlewick.app.ui.strategy.StrategyScreen(Repo.state.value, status = { status })
+                }
+            }
+        }
+        settle(2500)
+        compose.onAllNodesWithText("RUNNING").onFirst().assertExists()
+        compose.onNode(hasScrollAction()).performScrollToKey("holdings")
+        settle(1000)
+        compose.onAllNodesWithText("COIN0USDT").onFirst().assertExists()
+        compose.onNode(hasScrollAction()).performScrollToKey("holdMore")
+        settle(500)
+        compose.onAllNodesWithText("COIN11USDT").onFirst().assertExists()
+        compose.onAllNodesWithText("COIN12USDT").assertCountEquals(0)
+        compose.onNodeWithText("Show all 260").performClick()
+        settle(1000)
+        compose.onNode(hasScrollAction()).performScrollToKey("holdings10")
+        settle(1000)
+        compose.onAllNodesWithText("COIN259USDT").onFirst().assertExists()
+        compose.onRoot().captureRoboImage("screens/64_strategy_all_positions.png")
+        compose.onNode(hasScrollAction()).performScrollToKey("holdMore")
+        settle(500)
+        compose.onNodeWithText("Show the biggest 12").performClick()
+        settle(1000)
+        compose.onAllNodesWithText("COIN259USDT").assertCountEquals(0)
     }
 
     @Test

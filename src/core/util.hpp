@@ -18,6 +18,9 @@ double nowSeconds();         // wall clock, Unix seconds with fraction
 int64_t nowMillis();         // wall clock, Unix milliseconds
 double monoSeconds();        // monotonic clock for timers
 
+// Hands memory that is free again back to the system instead of keeping it for later: after a piece of work that took much.
+void giveBackMemory();
+
 // Parses a decimal number; returns 0 for empty or malformed text.
 double toDouble(std::string_view s);
 

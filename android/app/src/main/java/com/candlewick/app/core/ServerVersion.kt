@@ -25,14 +25,8 @@ object ServerVersion {
     /** The first server that trades the one strategy, and only that. Older ones still have the strategies removed since. */
     const val STRATEGY = "0.21.0"
 
-    /** The first server with the strategy's short guard, its paper comparison and results by month. */
-    const val GUARD = "0.22.0"
-
-    /** The first server whose strategy has a learned engine and rebalances every 4 hours. */
-    const val LEARNED = "0.23.0"
-
-    /** The first server with both learned engines, limit orders and the orders of small accounts. */
-    const val ENGINES = "0.24.0"
+    /** The first server with the learned engine that trades a few hundred coins every hour. */
+    const val HOURLY = "0.25.0"
 
     val app: String get() = BuildConfig.VERSION_NAME
 

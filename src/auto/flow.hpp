@@ -70,9 +70,13 @@ echo::Targets computeTargets(const Panel& p, const std::map<std::string, std::st
 // them instead, one smallest order each: from a quarter of that order on, and within the caps, but for a short,
 // which may be a tenth of the account when that is what one order takes: otherwise an account under 100 USDT
 // could sell no coin short, and would be left with the longs alone (strategy/PROTOCOL13.md). The rest are dropped.
-inline constexpr double kSmallFrom = 0.25, kSmallShort = 0.10;
+// `even`, for the learned engine's book of hundreds of coins (strategy/rounds/z63.py): when that leaves one side
+// short of its share (an account of 50 USDT can sell nothing short, one of 100 has no hedge in BTC and ETH), it gets
+// more smallest orders, from a twentieth of one on, and after that the smallest positions of the other side go, so
+// that long and short differ by what the strategy wants. The daily book alone gains nothing by it.
+inline constexpr double kSmallFrom = 0.25, kSmallShort = 0.10, kSmallEven = 0.05;
 void fitSmallOrders(echo::Targets& t, double money, const std::map<std::string, double>& prices,
-                    const std::map<std::string, Instrument>& instruments, const Params& prm);
+                    const std::map<std::string, Instrument>& instruments, const Params& prm, bool even = false);
 // The smallest order Bybit takes, in USDT: whole steps, with a little room for the price to move.
 double smallestOrder(const Instrument& ins, double price);
 

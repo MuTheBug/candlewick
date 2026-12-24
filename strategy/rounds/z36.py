@@ -3,8 +3,8 @@ import sys, time
 import numpy as np, pandas as pd, numba as nb, rounds.z33 as Z, rounds.z16 as Z16, rounds.z1 as Z1, engine2 as E2, limits as L, second_trade as ST
 N4 = "qmplace_net0+qmplace_net1+qm24place_net2+qm24place_net3"; T8 = "qm_y8+qn_y8+qm_y12+qn_y12+qm_y24+qm_e24"; MIX = T8 + "+" + N4; FLOOR = 1.5e6
 @nb.njit(cache=True)
-def joint(mu, want, share, sg, cost, r, pay, ok, C, per, t0, lam, kap, g, step, capl, caps, target, mg, sweeps, a, S0, hs, lo, hi, days, b):
-    # as z14.joint. a: how strongly the risk follows the expected Sharpe of a day S (S / S0 to the power a, between lo and hi), S averaged with a half-life of hs hours; days: half-life of the book's own past risk; b: part of the risk's measure taken from the correlations now
+def joint(mu, want, share, sg, cost, r, pay, ok, C, per, t0, lam, kap, g, step, capl, caps, target, mg, sweeps, a, S0, hs, lo, hi, days, b, first=0.):
+    # as z14.joint. a: how strongly the risk follows the expected Sharpe of a day S (S / S0 to the power a, between lo and hi), S averaged with a half-life of hs hours; days: half-life of the book's own past risk; b: part of the risk's measure taken from the correlations now; first: the scale the limits go by until the own past risk is known (0: no limits, as tested; the app's replay of 60 days needs one, z65.py)
     T, N = mu.shape; w = np.zeros(N); E = np.zeros((T, N), np.float32); st = np.zeros(6); al = 1 - np.exp(-np.log(2.) / (6 * days)); ann = np.sqrt(365. * 6); k = 0.; x1 = np.nan; x2 = np.nan; blk = 0.; on = False; w0 = np.zeros(N); e = np.zeros(N); u = np.zeros(N); m = np.zeros(N); K = np.zeros((T, 3)); As = 1 - np.exp(-np.log(2.) / hs); s1 = 0.; s0 = 0.; f = 1.; sm = np.nan; sl = 0.; sn = 0.; k0 = 0.
     for t in range(t0, T):
         if (t + 1) % 4 == 0:
@@ -12,7 +12,7 @@ def joint(mu, want, share, sg, cost, r, pay, ok, C, per, t0, lam, kap, g, step, 
             x2 = x1; x1 = blk if on else np.nan; blk = 0.; on = False; v = E2._sd(st, 120) * ann; k0 = min(target / v, 1e3) if v == v and v > 0 else 0.
         k = k0 * f
         if (t + 1) % step == 0:
-            act = np.where(ok[t] | (w != 0))[0]; q = 1 / k if k > 0 else 1e9; c = C[(t - t0) // per]
+            act = np.where(ok[t] | (w != 0))[0]; q = 1 / k if k > 0 else 1 / (first * f) if first > 0 else 1e9; c = C[(t - t0) // per]
             for i in act:
                 if not ok[t, i]: w[i] = 0.
             for i in act: w0[i] = w[i]
@@ -45,11 +45,11 @@ def joint(mu, want, share, sg, cost, r, pay, ok, C, per, t0, lam, kap, g, step, 
         for i in range(N):
             if w[i] != 0: blk += w[i] * (r[t, i] - pay[t, i]); on = True; w[i] *= 1 + r[t, i]
     return E, K
-def trade(X, p, share=.35, kap=1.4, target=.4, mg=5., wide=.25, short=.05, by=.5, least=FLOOR, top=400, lam=.7, a=0., S0=.65, hs=24., lo=.4, hi=2., days=30., b=0., full=False, risk=None, bk=None, hard=None, chance=None, jp=0., jlo=.3, jhi=2., size=None, sp=1.):      # by: shorts to short x (100 / number of coins)^by
+def trade(X, p, share=.35, kap=1.4, target=.4, mg=5., wide=.25, short=.05, by=.5, least=FLOOR, top=400, lam=.7, a=0., S0=.65, hs=24., lo=.4, hi=2., days=30., b=0., full=False, risk=None, bk=None, hard=None, chance=None, jp=0., jlo=.3, jhi=2., size=None, sp=1., first=0.):      # by: shorts to short x (100 / number of coins)^by
     G = X["G"]; bk = X["bk"] if bk is None else bk; g = risk or ST.RISK; U = Z1.universe(G, top, least); mu, ok0, v = E2.neutral(G, np.where(U, p, np.nan) * G["vol"]); m4 = ((np.arange(G["n"]) + 1) % 4 == 0)[:, None]; wish = np.where(ok0 & m4, mu / (g * v ** 2), 0.); ke = E2.scale(G, wish); want = np.where(ke[:, None] > 0, bk / np.maximum(ke, 1e-9)[:, None], 0.); ok = (ok0 | (np.abs(want) > 0)) & np.isfinite(G["pf"]) & np.isfinite(G["vol"]); vv = np.where(np.isfinite(G["vol"]), G["vol"], 1.); mj = E2.major(G); n = np.maximum(U.sum(1), 1); sh = (short * (100 / n) ** by)[:, None] * np.ones(p.shape); sh = sh if chance is None or not jp else sh * np.where(np.isfinite(chance), np.clip((.003 / np.maximum(chance, 1e-5)) ** jp, jlo, jhi), 1.)      # chance: that the coin jumps up in the next 24 hours; its usual value .003
     if size is not None: vv = vv * np.where(np.isfinite(size), np.clip(size, .4, 3.) ** sp, 1.)      # size: how far it will move against its usual move
     C, t0 = X["M"]
-    E, K = joint(np.where(ok0, mu, 0.), want, share, vv, G["cost"] if hard is None else G["cost"] * hard, G["r"], G["pay"], ok, C, 24, t0, lam, kap * (1 - share), g, 1, wide * np.ones(p.shape), np.where(mj, wide, sh), target, mg, 60, a, S0, hs, lo, hi, days, b); return (E.astype(float), K) if full else E.astype(float)
+    E, K = joint(np.where(ok0, mu, 0.), want, share, vv, G["cost"] if hard is None else G["cost"] * hard, G["r"], G["pay"], ok, C, 24, t0, lam, kap * (1 - share), g, 1, wide * np.ones(p.shape), np.where(mj, wide, sh), target, mg, 60, a, S0, hs, lo, hi, days, b, first); return (E.astype(float), K) if full else E.astype(float)
 def fair(d, deep=.05, tail=.05):      # a month's profit if the bets were scaled so that the 5% worst days of the way down lie 5% under the last peak on average: less a matter of one day than the worst fall
     x = d.values
     def cd(k): e = np.cumprod(1 + k * x); u = e / np.maximum.accumulate(np.r_[1, e])[1:] - 1; m = max(1, int(tail * len(u))); return -np.sort(u)[:m].mean()

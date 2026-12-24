@@ -6142,6 +6142,72 @@ TEST(flow_small_orders) {
     CHECK(echo::reconcile(small.weights, 150, {}, d.prices, d.instruments, 5, .2).size() == small.weights.size());
 }
 
+// With the learned engine the two sides are made even again after that.
+TEST(small_orders_even) {
+    std::map<std::string, double> prices{{"BTCUSDT", 90000}, {"BIGUSDT", 1}, {"AUSDT", 1}, {"BUSDT", 1}, {"CUSDT", 1}, {"DUSDT", 1}, {"EUSDT", 1}, {"FUSDT", 1.3}};
+    std::map<std::string, Instrument> ins;
+    for (const auto& [sym, px] : prices) {
+        ins[sym].qtyStep = ins[sym].minOrderQty = sym == "BTCUSDT" ? 0.001 : sym == "FUSDT" ? 1 : 0.1;
+        ins[sym].minNotional = 5;
+    }
+    const flow::Params prm;
+    const auto fit = [&](std::map<std::string, double> w, double money) {
+        echo::Targets s;
+        s.weights = std::move(w);
+        flow::fitSmallOrders(s, money, prices, ins, prm, true);
+        CHECK(echo::reconcile(s.weights, money, {}, prices, ins, 5, .2).size() == s.weights.size());  // each can be ordered
+        return s;
+    };
+    std::map<std::string, double> w{{"BIGUSDT", .1}, {"AUSDT", .024}, {"BUSDT", .02}, {"CUSDT", .015}, {"DUSDT", .005}, {"EUSDT", -.02}, {"FUSDT", -.011}};
+    // 200 USDT. The shorts want 6.2: E takes 5.1, and 1.1 is under half of F's order. That would be 3.6 too long, so F gets one too.
+    echo::Targets s = fit(w, 200);
+    CHECK(s.longs == 4 && s.shorts == 2 && s.weights.at("BIGUSDT") == .1 && !s.weights.count("DUSDT"));
+    CHECK(std::fabs(s.weights.at("EUSDT") * 200 + 5.1) < 1e-6 && std::fabs(s.weights.at("FUSDT") * 200 + 5.2) < 1e-6);
+    CHECK(std::fabs(s.gross * 200 - (20 + 4 * 5.1 + 5.2)) < 1e-5 && std::fabs(s.net * 200 - (20 + 2 * 5.1 - 5.2)) < 1e-5);
+    // 48 of BTC cannot be bought (90 is the least, 50 its cap): D gets an order, the shorts go.
+    auto btc = w;
+    btc["BTCUSDT"] = .24;
+    s = fit(btc, 200);
+    CHECK(!s.weights.count("BTCUSDT") && std::fabs(s.weights.at("DUSDT") * 200 - 5.1) < 1e-6 && s.longs == 5 && s.shorts == 0);
+    // 50 USDT can sell nothing short, so it does not hold the longs alone: 15 long and 9 short wanted leave one order long.
+    s = fit({{"AUSDT", .06}, {"BUSDT", .061}, {"CUSDT", .062}, {"DUSDT", .063}, {"BIGUSDT", .054}, {"EUSDT", -.09}, {"FUSDT", -.09}}, 50);
+    CHECK(s.weights.size() == 1 && std::fabs(s.weights.at("DUSDT") * 50 - 5.1) < 1e-6 && std::fabs(s.net - 5.1 / 50) < 1e-6);
+    // Enough for every order: nothing changes.
+    CHECK(fit(btc, 20000).weights == btc);
+}
+
+#include "small_vector.inc"
+
+TEST(small_orders_match_python) {
+    const auto check = [](const auto& book) {
+        std::map<std::string, double> prices;
+        std::map<std::string, Instrument> ins;
+        echo::Targets whole;
+        const auto name = [](const SmallBook& c) { return c.coin == 0 ? std::string("BTCUSDT") : c.coin == 1 ? std::string("ETHUSDT") : "C" + std::to_string(c.coin) + "USDT"; };
+        for (const SmallBook& c : book) {
+            prices[name(c)] = c.price;
+            Instrument& i = ins[name(c)];
+            i.minNotional = 5;
+            i.minOrderQty = 0;
+            i.qtyStep = c.coin == 0 ? 0.001 : c.coin == 1 ? 0.01 : 0;
+            whole.weights[name(c)] = c.want;
+        }
+        int held = 0, off = 0;
+        for (const auto& [money, at] : {std::pair{60.0, &SmallBook::at60}, std::pair{100.0, &SmallBook::at100}, std::pair{200.0, &SmallBook::at200}}) {
+            echo::Targets t = whole;
+            flow::fitSmallOrders(t, money, prices, ins, flow::Params{}, true);
+            for (const SmallBook& c : book) {
+                const auto it = t.weights.find(name(c));
+                held += it != t.weights.end();
+                off += std::fabs((it == t.weights.end() ? 0 : it->second) - c.*at) > 1e-6;
+            }
+        }
+        CHECK(held > 100 && off == 0);
+    };
+    check(kSmallBook0);
+    check(kSmallBook1);
+}
+
 TEST(flow_short_guard) {
     auto paper = std::make_shared<PaperBroker>("", 10000);
     Config cfg;
@@ -6414,6 +6480,11 @@ TEST(learned_matches_python) {
     const learned::Decision p = learned::decide(m, without, learnedSynthBook(), {});
     CHECK(near(p.weights, kPlainWeights));
     CHECK(std::fabs(p.risk - kRisk[1]) < 1e-3);
+    // Ten times as much expected in the first 20 days, when it does not know its own risk yet: the limits hold then too.
+    learned::Forecasts loud = f;
+    for (auto& coin : loud.full)
+        for (size_t t = 0; t < 480; ++t) coin[t] *= 10;
+    CHECK(near(learned::decide(m, loud, learnedSynthBook(), {}).weights, kLoudWeights));
     // The readings.
     const auto x = learned::readingsNow(m);
     CHECK(x.size() == kLearnedCoins && x[4].empty() && x[26].size() == learned::kReadings);
@@ -6426,11 +6497,11 @@ TEST(learned_matches_python) {
             if (!same) printf("    %s of %s: %g, not %g\n", learned::readingName(i), m.coins[j].base.c_str(), static_cast<double>(x[j][i]), want[i]);
         }
     }
-    // Twice the risk with twice the caps: twice the positions. Half of it: half of them, under the same caps.
+    // Every level is the same book in another size, its caps too.
     const learned::Limits twice = learned::limitsFor(0.8), half = learned::limitsFor(0.2);
-    CHECK(twice.maxGross == 10 && twice.maxWeight == 0.5 && twice.maxShort == 0.1 && half.maxGross == 5 && half.maxWeight == 0.25 && half.maxShort == 0.05);
-    const learned::Decision d2 = learned::decide(m, f, learnedSynthBook(), twice);
-    for (size_t j = 0; j < kLearnedCoins; ++j) CHECK(std::fabs(d2.weights[j] - 2 * d.weights[j]) < 1e-9);
+    CHECK(twice.maxGross == 10 && twice.maxWeight == 0.5 && twice.maxShort == 0.1 && half.maxGross == 2.5 && half.maxWeight == 0.125 && half.maxShort == 0.025);
+    const learned::Decision d2 = learned::decide(m, f, learnedSynthBook(), twice), d3 = learned::decide(m, f, learnedSynthBook(), half);
+    for (size_t j = 0; j < kLearnedCoins; ++j) CHECK(std::fabs(d2.weights[j] - 2 * d.weights[j]) < 1e-9 && std::fabs(2 * d3.weights[j] - d.weights[j]) < 1e-9);
     // Nothing without Bitcoin, or with data of another length.
     learned::Memory memory;
     learned::Market bad = m;

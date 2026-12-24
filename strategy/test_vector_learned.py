@@ -1,6 +1,6 @@
 """A made-up market for the C++ tests of the learned engine (tests/test_main.cpp builds the same one): writes what strategy/appengine3.py makes of it.
 usage: UNI=all test_vector_learned.py > ../tests/learned_vector.inc      (needs data/full_model.bin and data/plain_model.bin, see learn3.py)"""
-import os; os.environ.setdefault("UNI", "all")
+import os, sys; os.environ.setdefault("UNI", "all")
 import numpy as np, pandas as pd, appengine3 as A, learn3 as L3, rounds.z9 as Z9
 def exact(x, y, k, least=None, cor=Z9.cor, T=Z9.T):      # correlations in full precision, as the app has them: with prices that hardly move they are lost in the rounding otherwise
     Z9.T = lambda v, k: (lambda s: s - np.vstack([np.zeros((k, v.shape[1])), s[:-k]]))(np.cumsum(np.asarray(v, float), 0)); o = cor(x.astype(float), y.astype(float), k, least); Z9.T = T; return o
@@ -21,5 +21,5 @@ if __name__ == "__main__":
     for s in np.array_split(np.arange(lo - 1, n), 4): X, names, hi, ci = A.readings(W, s); assert list(names) == F["names"]; P.append((X, hi, ci)); full[hi, ci] = L3.predict(F, X, hi); plain[hi, ci] = L3.predict(Q, X[:, A.plain(names)], hi)
     X, hi, ci = (np.concatenate(x) for x in zip(*P)); L = L3.looks(F, X, hi, full[hi, ci], plain[hi, ci])
     show = lambda name, x: print(f"constexpr double {name}[] = {{\n" + "\n".join("    " + " ".join(("kNaN," if v != v else f"{v:.9g},") for v in x[k:k + 10]) for k in range(0, len(x), 10)) + "\n};"); last = hi == n - 1; at = {c: r for r, c in zip(X[last], ci[last])}
-    print("// Written by strategy/test_vector_learned.py: what the Python makes of learnedSynthMarket()."); D = A.decide(W, full, book(W)); E = A.decide(W, plain, book(W)); g = D["side"]
-    show("kFull", full[-1]); show("kPlain", plain[-1]); show("kFull9", full[n - 1 - 900]); show("kWeights", D["weights"]); show("kPlainWeights", E["weights"]); show("kVol", g["vol"][-1]); gross = np.abs(D["path"]).sum(1); show("kCrowd", [L["used"], L["known"], L["like"], len(L["odd"])]); show("kRisk", [D["risk"], E["risk"], *gross[[0, 1, 200, 700, -2, -1]]]); [show(f"kReadings{j}", at[j]) for j in (0, 7, 8, 21, 23)]
+    print("// Written by strategy/test_vector_learned.py: what the Python makes of learnedSynthMarket()."); D = A.decide(W, full, book(W)); E = A.decide(W, plain, book(W)); g = D["side"]; loud = full.copy(); loud[lo - 1:lo + 479] *= 10; Z, free = A.decide(W, loud, book(W)), A.decide(W, loud, book(W), first=0.); print("positions after a loud start:", np.abs(Z["weights"]).sum(), "without limits in it:", np.abs(free["weights"]).sum(), "otherwise", np.abs(D["weights"]).sum(), file=sys.stderr)
+    show("kFull", full[-1]); show("kPlain", plain[-1]); show("kFull9", full[n - 1 - 900]); show("kWeights", D["weights"]); show("kPlainWeights", E["weights"]); show("kLoudWeights", Z["weights"]); show("kVol", g["vol"][-1]); gross = np.abs(D["path"]).sum(1); show("kCrowd", [L["used"], L["known"], L["like"], len(L["odd"])]); show("kRisk", [D["risk"], E["risk"], *gross[[0, 1, 200, 700, -2, -1]]]); [show(f"kReadings{j}", at[j]) for j in (0, 7, 8, 21, 23)]

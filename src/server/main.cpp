@@ -21,6 +21,9 @@
 #include <string>
 #include <thread>
 #include <vector>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 #include "bybit/rest.hpp"
 #include "core/log.hpp"
@@ -133,6 +136,9 @@ void printPairing(const std::string& data, const Options& opt) {
 }  // namespace
 
 int main(int argc, char** argv) {
+#ifdef __GLIBC__
+    mallopt(M_ARENA_MAX, 2);  // else each thread keeps free memory of its own, and a small VPS has 1 GB
+#endif
     Options opt;
     std::vector<std::string> args(argv, argv + argc);
     for (int i = 1; i < argc; ++i) {

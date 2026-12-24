@@ -137,7 +137,7 @@ private fun Pairing(state: AppState) {
 
     found?.let { (cfg, info) ->
         val tradingHere = state.trading
-        val tooOld = ServerVersion.older(info.version, ServerVersion.ENGINES)
+        val tooOld = ServerVersion.older(info.version, ServerVersion.HOURLY)
         var move by remember { mutableStateOf(!tooOld) }
         var working by remember { mutableStateOf(false) }
         AlertDialog(
@@ -152,7 +152,7 @@ private fun Pairing(state: AppState) {
                         valueColor = if (info.exchange == "ok") Palette.Up else Palette.Warn)
                     if (info.trading) KeyValue("The server is", info.summary.ifEmpty { "trading" }, valueColor = Palette.Warn)
                     Text("Only connect to a server you set up yourself.", color = Palette.Warn, style = MaterialTheme.typography.bodySmall)
-                    if (tooOld) Text("This server is older than ${ServerVersion.ENGINES}: it does not have all of the strategy. Update it first " +
+                    if (tooOld) Text("This server is older than ${ServerVersion.HOURLY}: it trades an earlier version of the strategy. Update it first " +
                         "(${ServerVersion.UPDATE_COMMAND}), then pair again to move your setup.", color = Palette.Warn,
                         style = MaterialTheme.typography.bodySmall)
                     else SwitchRow("Move this phone's setup there", move, { move = it },

@@ -35,6 +35,14 @@ static void put(std::ofstream& o, const std::vector<T>& v) { o.write(reinterpret
 template <class T>
 static void put(std::ofstream& o, const T& v) { o.write(reinterpret_cast<const char*>(&v), sizeof v); }
 
+// The most memory it had in use so far, in MB. Not getrusage(): that also counts what the program that started it had.
+static long most() {
+    std::ifstream f("/proc/self/status");
+    for (std::string l; std::getline(f, l);)
+        if (l.rfind("VmHWM:", 0) == 0) return std::atol(l.c_str() + 6) / 1024;
+    return 0;
+}
+
 static int live(int argc, char** argv) {
     const std::string url = argv[2], out = argv[3];
     const bybit::Rest rest(url);
@@ -60,8 +68,8 @@ static int live(int argc, char** argv) {
                 put(o, c.top), put(o, c.member), put(o, c.adv), put(o, c.listed);
             }
         }
-        std::printf("%s: %zu targets, %d eligible, %d failed %s, %s, read in %.0f s with %zu new forecasts, decided in %.1f s\n", argv[a], t.weights.size(), t.eligible, d.failed, (d.error + t.error).c_str(), t.note.c_str(), took,
-                    d.forecasts ? d.forecasts->made : 0, clock_() - began);
+        std::printf("%s: %zu targets, %d eligible, %d failed %s, %s, read in %.0f s with %zu new forecasts, decided in %.1f s, at most %ld MB of memory so far\n", argv[a], t.weights.size(), t.eligible, d.failed, (d.error + t.error).c_str(), t.note.c_str(), took,
+                    d.forecasts ? d.forecasts->made : 0, clock_() - began, most());
         std::fflush(stdout);
     }
     return 0;
@@ -154,7 +162,7 @@ static int window(char** argv) {
         for (const auto& d : f->days) {
             put(c, static_cast<uint32_t>(d.coin.size()));
             for (const size_t j : d.coin) put(c, static_cast<uint32_t>(j));
-            put(c, d.c);
+            put(c, *d.c);
         }
     }
     Forecasts g = *f;

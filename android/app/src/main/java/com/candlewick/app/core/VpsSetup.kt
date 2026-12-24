@@ -23,7 +23,6 @@ object VpsSetup {
         val exchange: String,
         val trading: Boolean,
         val summary: String,
-        val comparing: Boolean = false,
     )
 
     suspend fun check(cfg: VpsConfig): Pair<ServerInfo?, String> = withContext(Dispatchers.IO) {
@@ -34,7 +33,7 @@ object VpsSetup {
         if (h.optString("app") != "candlewick-server") return@withContext null to "${cfg.label} is not a Candlewick server"
         val ev = c.get("/v1/events?since=-1&wait=0", 20)
         val s = ServerSummary.parse(if (ev.ok) ev.json().optJSONObject("summary") else null)
-        ServerInfo(h.optString("version"), h.optString("exchange"), s.trading, s.line(), s.comparing) to ""
+        ServerInfo(h.optString("version"), h.optString("exchange"), s.trading, s.line()) to ""
     }
 
     /**
@@ -42,21 +41,19 @@ object VpsSetup {
      * trading as it hands over; if the server cannot take it, trading carries on here.
      */
     suspend fun moveToServer(cfg: VpsConfig, replace: Boolean, serverVersion: String = ""): String = withContext(Dispatchers.IO) {
-        // An older server does not have the strategy, refuses the files of its paper comparison, or would trade an earlier version of it.
-        if (ServerVersion.older(serverVersion, ServerVersion.ENGINES))
-            return@withContext "The server runs $serverVersion. Update it to ${ServerVersion.ENGINES} or later, then move your setup."
+        // An older server does not have the strategy, or would trade an earlier version of it.
+        if (ServerVersion.older(serverVersion, ServerVersion.HOURLY))
+            return@withContext "The server runs $serverVersion. Update it to ${ServerVersion.HOURLY} or later, then move your setup."
         val export = Repo.call("exportSetup")
         if (export.has("error")) return@withContext "This phone could not pack its setup: ${export.optString("error")}"
         val body = JSONObject().put("files", export.getJSONObject("files")).put("replace", replace)
         val r = RemoteClient(cfg).post("/v1/import", body.toString(), timeoutSec = 120)
         if (r.ok) return@withContext ""
         val error = if (r.status == 409) "The server is trading right now" else r.error
-        val trading = export.optBoolean("trading")
-        val comparing = export.optBoolean("compare")
-        if (!trading && !comparing) return@withContext error
+        if (!export.optBoolean("trading")) return@withContext error
         suspend fun tradeHereAgain(): String {
-            Repo.call("resumeTrading", "env" to export.optInt("env"), "strategy" to trading, "compare" to comparing)
-            return error + if (trading) ". Trading carries on on this phone." else ". The paper comparison carries on on this phone."
+            Repo.call("resumeTrading", "env" to export.optInt("env"), "strategy" to true)
+            return "$error. Trading carries on on this phone."
         }
         // The request never left the phone, or the server said no: trading goes on here as before.
         if (r.status != 0 || r.error.startsWith("Cannot reach") || r.error.startsWith("Cannot find")) return@withContext tradeHereAgain()
@@ -65,7 +62,7 @@ object VpsSetup {
         repeat(5) {
             delay(2_500)
             val (info, _) = check(cfg)
-            if (info != null) return@withContext if (if (trading) info.trading else info.comparing) "" else tradeHereAgain()
+            if (info != null) return@withContext if (info.trading) "" else tradeHereAgain()
         }
         "The server did not answer, so trading is paused on this phone. Open Settings > Run on my VPS to try again."
     }
@@ -81,6 +78,7 @@ object VpsSetup {
             // Only the engine's own files, inside the app's storage.
             if (!f.path.startsWith(root.path + File.separator) || !(rel.startsWith("config/candlewick/") || rel.startsWith("data/candlewick/")))
                 continue
+            if (rel.startsWith("data/candlewick/compare_")) continue  // the paper comparison of a server before 0.25.0
             f.parentFile?.mkdirs()
             val tmp = File(f.path + ".tmp")
             tmp.writeText(files.getString(rel))
@@ -90,8 +88,8 @@ object VpsSetup {
             }
         }
         // What was not trading on the server does not start here either.
-        for (keep in listOf("data/candlewick/flow_keep_running.json", "data/candlewick/compare_keep_running.json"))
-            if (!files.has(keep)) File(root, keep).delete()
+        val keep = "data/candlewick/flow_keep_running.json"
+        if (!files.has(keep)) File(root, keep).delete()
         ""
     }
 

@@ -352,15 +352,17 @@ struct Likeness {
 constexpr double kDayFade = 120, kDayFloor = 0.05;
 constexpr size_t kDayHours = 60 * 24;
 
-struct Moves {  // of a coin, hour by hour
-    Vec live, z;
-    explicit Moves(const Coin& k, const Vec& vol) : live(k.close.size(), 0.0), z(live.size(), 0.0) {
+struct Moves {  // of a coin, hour by hour from `from` on
+    size_t from;
+    std::vector<char> live;
+    Vec z;
+    Moves(const Coin& k, const Vec& vol, size_t since) : from(since), live(k.close.size() - from, 0), z(live.size(), 0.0) {
         const Vec c = closes(k, 9);
-        for (size_t i = 1; i < z.size(); ++i) {
+        for (size_t i = std::max<size_t>(from, 1); i < c.size(); ++i) {
             const double x = std::log(c[i] / c[i - 1]) / (vol[i - 1] / std::sqrt(24.0));
             if (std::isnan(k.close[i]) || !std::isfinite(x)) continue;
-            live[i] = 1;
-            z[i] = std::clamp(x, -5.0, 5.0);
+            live[i - from] = 1;
+            z[i - from] = std::clamp(x, -5.0, 5.0);
         }
     }
 };
@@ -579,18 +581,19 @@ std::shared_ptr<const Forecasts> forecasts(const Market& m, const Engines& engin
     std::vector<size_t> todo;
     std::vector<std::vector<std::string>> names(days);
     std::vector<char> needed(N, 0);
-    std::vector<Vec> close(N);
-    for (size_t j = 0; j < N; ++j) close[j] = closes(m.coins[j], 6);
-    for (size_t d = 0; d < days; ++d) {
-        const size_t t = row0 + d * 24;
-        for (size_t j = 0; j < N; ++j) {
-            const Coin& k = m.coins[j];
+    for (size_t j = 0; j < N; ++j) {
+        const Coin& k = m.coins[j];
+        const Vec close = closes(k, 6);
+        for (size_t d = 0; d < days; ++d) {
+            const size_t t = row0 + d * 24;
             bool any = false;
-            for (size_t i = t; i < std::min(t + 24, n) && !any; ++i) any = in(k.member, i / 24) && ok(close[j][i]);
+            for (size_t i = t; i < std::min(t + 24, n) && !any; ++i) any = in(k.member, i / 24) && ok(close[i]);
             if (!any) continue;
             out->days[d].coin.push_back(j);
             names[d].push_back(k.base);
         }
+    }
+    for (size_t d = 0; d < days; ++d) {
         const auto it = memory.days_.find(hour0 / 24 + static_cast<long>(d));
         if (it != memory.days_.end() && it->second.coins == names[d]) {
             out->days[d].c = it->second.c;
@@ -600,22 +603,24 @@ std::shared_ptr<const Forecasts> forecasts(const Market& m, const Engines& engin
         for (const size_t j : out->days[d].coin) needed[j] = 1;
     }
     if (!todo.empty()) {
+        const auto since = [&](size_t d) { return std::max(row0 + d * 24, kDayHours) - kDayHours; };  // the first hour its correlations look at
         std::vector<std::unique_ptr<Moves>> moves(N);
         together(N, [&](size_t j) {
-            if (needed[j]) moves[j] = std::make_unique<Moves>(m.coins[j], volatility(barReturns(m.coins[j]), n));
+            if (needed[j]) moves[j] = std::make_unique<Moves>(m.coins[j], volatility(barReturns(m.coins[j]), n), since(todo.front()));
         }, cancel);
         if (stop()) return nullptr;
-        std::atomic<size_t> done{0};
         together(todo.size(), [&](size_t q) {
             Together& day = out->days[todo[q]];
             const size_t t = row0 + todo[q] * 24, c = day.coin.size();
+            std::vector<float> all(c * c, 0.f);
             if (c > 4) {
                 Pairs pairs(c, kDayFade);
                 Vec z(c), live(c);
-                for (size_t i = t > kDayHours ? t - kDayHours : 0; i <= t; ++i) {
+                for (size_t i = since(todo[q]); i <= t; ++i) {
                     for (size_t a = 0; a < c; ++a) {
-                        z[a] = moves[day.coin[a]]->z[i];
-                        live[a] = moves[day.coin[a]]->live[i];
+                        const Moves& k = *moves[day.coin[a]];
+                        z[a] = k.z[i - k.from];
+                        live[a] = k.live[i - k.from];
                     }
                     pairs.add(z.data(), live.data());
                 }
@@ -623,11 +628,9 @@ std::shared_ptr<const Forecasts> forecasts(const Market& m, const Engines& engin
                 for (size_t a = 0; a < c; ++a) act[a] = a;
                 Vec x = Mended::matrix(correlations(pairs, act), c, kDayFloor);
                 for (size_t a = 0; a < c; ++a) x[a * c + a] = 0;
-                day.c.assign(x.begin(), x.end());
-            } else {
-                day.c.assign(c * c, 0.f);
+                all.assign(x.begin(), x.end());
             }
-            ++done;
+            day.c = std::make_shared<const std::vector<float>>(std::move(all));
         }, cancel);
         if (stop()) return nullptr;
         for (const size_t d : todo) memory.days_[hour0 / 24 + static_cast<long>(d)] = {names[d], out->days[d].c};
@@ -642,12 +645,13 @@ std::shared_ptr<const Forecasts> forecasts(const Market& m, const Engines& engin
 
 Limits limitsFor(double targetVol) {
     Limits l;
-    // Above its normal risk the caps grow with it. With fixed caps more risk only bends the positions out of shape.
-    const double grow = std::max(1.0, targetVol / l.targetVol);
+    // The caps move with it, so every level is the same book in another size. With fixed caps more risk only bends it
+    // out of shape, and at half the risk one short could still cost as much as at the normal one (strategy/rounds/z58.py).
+    const double size = targetVol / l.targetVol;
     l.targetVol = targetVol;
-    l.maxGross *= grow;
-    l.maxWeight *= grow;
-    l.maxShort *= grow;
+    l.maxGross *= size;
+    l.maxWeight *= size;
+    l.maxShort *= size;
     return l;
 }
 
@@ -657,6 +661,7 @@ constexpr double kFee = 5.5e-4;                    // as tested: strategy/rounds
 constexpr double kBook = 0.2, kHurdle = 1.4, kRisk = 20, kCommon = 0.7;
 constexpr double kUsual = 0.65, kLeast = 0.4, kMost = 2.0, kHold = 24;  // expected Sharpe ratio of a day at its usual risk; least and most risk; hours to half the weight
 constexpr double kBookVol = 0.40;                  // the daily book's own volatility
+constexpr double kFirst = 1.75;                    // the tested book's usual size for its yearly volatility: 0.7 at 40%
 
 // The volatility of a book's own profit, one 4-hour bar at a time: pandas ewm(halflife 30 days).std().
 struct Spread {
@@ -827,12 +832,14 @@ Decision decide(const Market& m, const Forecasts& f, const std::vector<std::vect
                 }
             const size_t C = coin.size(), D = now.coin.size();
             c.assign(C * C, 0.0);
-            for (size_t i = 0; i < D; ++i) std::copy(now.c.begin() + static_cast<long>(i * D), now.c.begin() + static_cast<long>((i + 1) * D), c.begin() + static_cast<long>(i * C));
+            for (size_t i = 0; i < D; ++i) std::copy(now.c->begin() + static_cast<long>(i * D), now.c->begin() + static_cast<long>((i + 1) * D), c.begin() + static_cast<long>(i * C));
             for (Vec* x : {&a, &b, &cw, &cy, &u, &hope, &start}) x->assign(C, 0.0);
         }
         const size_t C = coin.size();
         double k = k0 * risk;
-        const double most = k > 0 ? 1 / k : 1e9, shorts = lim.maxShort * std::sqrt(100.0 / std::max(count, 1));
+        // Its own risk is known after 20 days. Without limits until then, one coin jumping in those days would make the
+        // book look riskier, and keep it smaller, for weeks (strategy/rounds/z65.py).
+        const double most = 1 / (k > 0 ? k : kFirst * lim.targetVol * risk), shorts = lim.maxShort * std::sqrt(100.0 / std::max(count, 1));
         for (size_t i = 0; i < C; ++i) {
             a[i] = w[coin[i]] * side[coin[i]].vol[t];
             b[i] = want[coin[i]] * side[coin[i]].vol[t];

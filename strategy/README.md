@@ -3,7 +3,7 @@
 **Thesis**: coins whose funding is high and whose price is weak in its range underperform coins with the opposite, because
 leveraged longs overpay to hold them; a slower trend sleeve covers the regimes where that spread is quiet.
 
-This is one part of what the Android app and its server trade (`src/auto/flow.*`). The larger part since 0.24.0 is [two learned engines, with limit orders](#both-engines-together-with-limit-orders) (`src/auto/learned.*`).
+This is a fifth of what the Android app and its server trade (`src/auto/flow.*`). The larger part since 0.25.0 is [a learned engine that decides every hour](#the-engine-in-the-app-since-0250) (`src/auto/learned.*`).
 
 ## Rules
 - **Universe**: Bybit's most traded USDT perps (30-day median turnover >= $10M, 30+ days old). No stocks, metals or stablecoins.
@@ -110,7 +110,7 @@ By month, this version:
 | Worst month | -10% | **-22%** | -33% | -43% |
 
 ### The learned engine
-The tenth search (`PROTOCOL10.md`) passed its one test and is in the app since 0.23.0, on unless you switch it off. Six small sets of boosted trees forecast what each of the 100 most traded coins makes beyond the market over the next 12, 24 and 48 hours,
+The tenth search (`PROTOCOL10.md`) passed its one test and was in the app from 0.23.0 to 0.24.0. Six small sets of boosted trees forecast what each of the 100 most traded coins makes beyond the market over the next 12, 24 and 48 hours,
 from 51 readings of hourly candles, funding and the premium. A position moves only when the forecast pays for the trade. Half of the risk is in it, half in the daily book, together sized to 40% volatility with the same limits, and traded every 4 hours.
 
 | Average month / worst fall | 2024 | 2025-01..2026-11 | 2025-26 at 2x costs | $200 account, 2025-26 |
@@ -142,7 +142,7 @@ About a third of the gain is the orders, two thirds the extra trading. Single tr
 
 ### Both engines together, with limit orders
 A thirteenth search (`PROTOCOL13.md`) looked again, at the lower costs, at ideas earlier searches had dropped as too expensive. Deciding every hour adds next to nothing. The mean of both engines' forecasts, traded through one optimiser together with the daily book, adds a lot: 27.7% a month on 2021-2023 against 17.8%.
-**It passed its one test** (p 0.002; 0.025 was asked, because the second engine had been tried on these years before). In the app since 0.24.0.
+**It passed its one test** (p 0.002; 0.025 was asked, because the second engine had been tried on these years before). This was the app 0.24.0.
 
 | Average month / worst fall / worst month | 2024 | 2025-01..2026-11 | $200 account, 2025-26 |
 |---|---|---|---|
@@ -154,7 +154,7 @@ It stays ahead with every order at market, at twice the cost, 4 or 12 hours late
 **Accounts of about 100 dollars**: Bybit's smallest order is 5 dollars and a coin sold short may be 5% of the account, so under 102 dollars the app (0.23.0) holds no shorts at all and bets on rising prices. On 2021-2023 an account kept at 100 dollars fell by 61% that way, against 17% with the mended rule
 (one smallest order of a coin may be sold short up to 10% of the account; orders are rounded up from a quarter of the smallest). In the app since 0.24.0.
 
-**The numbers the app shows** (`rounds/y5.py`), decided as the app does it, a limit order filled only when the price went 2 bps past it, the mended rule for small orders:
+**The numbers 0.24.0 showed** (`rounds/y5.py`), decided as the app did it, a limit order filled only when the price went 2 bps past it, the mended rule for small orders:
 
 | 2025-01..2026-11, without / with the short guard | Low | Medium | **Normal** | High | Max |
 |---|---|---|---|---|---|
@@ -165,20 +165,39 @@ It stays ahead with every order at market, at twice the cost, 4 or 12 hours late
 
 20 of 23 months won at every level. An account that stays at $200: 13.1%, -24%; at $1,000: 15.1%, -21%. The daily book alone with limit orders: 5.4%, -26%.
 
+### The engine in the app since 0.25.0
 A fourteenth search (`PROTOCOL14.md`: more coins, 211 readings, decisions every hour) **did not pass** its one test: 15.3% a month against the app's 15.1% in 2025-26, with a deeper fall. A fifteenth (`PROTOCOL15.md`) took 2024 as a year to choose on, and **passed**:
 
 | 2025-01..2026-11 | Sharpe | A month | Worst month | Worst fall |
 |---|---|---|---|---|
 | The app 0.24.0 | 4.15 | 15.1% | -8% | -20% |
-| The fifteenth search's candidate | 6.79 | 24.5% | 0% | -13% |
+| **The fifteenth search's candidate, the app 0.25.0** | **6.79** | **24.5%** | **0%** | **-13%** |
 
-It decides every hour on some 250 coins over $1.5M a day, with models fitted anew every month and a risk that follows what the book expects to earn. **It is not in the app yet.** From June to November 2026 it made no more than the app (10% a month both).
+It decides every hour on some 250 coins over $1.5M a day, half trees and half networks on 211 readings, with a model of sudden jumps, a fifth of the daily book, and a risk that follows what the book expects to earn. No stops, no short guard.
+
+| 2025-01..2026-11 (`rounds/z58.py`, `rounds/z63.py`) | Low | Medium | **Normal** | High | Max | $200 | $100 |
+|---|---|---|---|---|---|---|---|
+| Average month (compounded) | 11.8% | 18.1% | **24.5%** | 38.2% | 52.5% | 21.1% | 14.7% |
+| 2026 only | 9.0% | 13.6% | **18.3%** | 27.8% | 37.9% | 16.5% | 12.9% |
+| Worst month | 0% | 0% | **0%** | -1% | -1% | -7% | -14% |
+| Worst fall | -7% | -10% | **-13%** | -19% | -25% | -21% | -35% |
+| Worst day | -4% | -6% | **-8%** | -13% | -18% | -20% | -33% |
+
+**It gets old** (`rounds/z62.py`). The backtest learned anew every month; the app's models learned up to 22 December 2026 and stay as they are until the next version. The same months decided by older models:
+
+| Models | A month | Sharpe | Worst fall | Worst month |
+|---|---|---|---|---|
+| Of the month before | 24.6% | 6.8 | -13% | 0% |
+| 3 months older | 20.0% | 5.5 | -15% | -3% |
+| 6 months older | 19.5% | 5.3 | -17% | -2% |
+| 12 months older | 14.5% | 4.0 | -24% | -10% |
+
+Reasons for doubt: the seventh test on these two years; how limit orders fill on Bybit is not known from here; it made less every year (71%, 42%, 30%, 18% a month in 2021-23, 2024, 2025, 2026), and from June to November 2026 no more than 0.24.0 (10% a month both).
 
 ### The short guard in the app
-With the learned engines on, the guard's numbers are in the table above. What follows is the daily book alone, with market orders.
+The learned engine has none. What follows is the daily book alone, with market orders.
 
-The sixth search's short cut failed the test for luck, so it is in the app as a switch, off by default, with a paper comparison of the
-book with and without it. At each full hour a short that is up more than 2 of its daily volatilities since the daily rebalance is closed at
+The sixth search's short cut failed the test for luck, so it is in the app as a switch for the daily book, off by default. At each full hour a short that is up more than 2 of its daily volatilities since the daily rebalance is closed at
 market, until the next rebalance. `guard_months.py`, closed at once at twice the usual cost:
 
 | 2025-01..2026-11, without / with | Low | **Normal** | High | Max |
@@ -223,6 +242,6 @@ python3 bybit_final.py valid; python3 bybit_final.py holdout
 python3 bybit_checks.py causal; python3 bybit_checks.py window; python3 bybit_checks.py accounts 200 2000
 python3 export_cpp.py && python3 parity.py 3
 ```
-The learned engine: `relearn.py` (its readings), `learn.py` (fit, write, embed in the app), `rounds/v8.py` (the test), `appengine.py` and `rounds/x7.py` (from 200 days of candles, as the app does it), `rounds/x9.py` (the C++ port against it),
-`rounds/x10.py` (the numbers of 0.23.0). The second one: `second.py` and `second_fit.py` (its readings and fits), `learn2.py` (fit, write, embed), `limits.py` (limit orders minute by minute), `rounds/y2.py` (the test), `appengine2.py` and `rounds/y3.py` (from 200 days, as the app does it), `rounds/y4.py` with `y4.cpp` (the C++ port against it),
-`rounds/y5.py` (the app's numbers), `rounds/x11.py` with `x11.cpp` (the app's own download and decision on the real past, against the backtest). The arguments of each step are at the top of its file.
+The learned engine in the app since 0.25.0 (`PROTOCOL14.md`, `PROTOCOL15.md`): `relearn.py`, `second.py`, `rounds/w4.py`, `rounds/z7.py` and `rounds/z9.py` (its readings), `rounds/z21.py`, `rounds/z40.py` and `rounds/z10.py` (its models, month by month), `rounds/z36.py` (the optimiser),
+`limits.py` (limit orders minute by minute), `rounds/z41.py` (the test), `rounds/z58.py`, `rounds/z62.py` and `rounds/z63.py` (risk levels, older models, small accounts), `appengine3.py` (as the app does it), `learn3.py` (fit to date, write, embed in the app), `test_vector_learned.py` and `rounds/z61.py` with `z61.cpp` (the C++ against it, and the app's own download and decision on the real past).
+Those of 0.23.0 and 0.24.0: `learn.py`, `rounds/v8.py`, `appengine.py`, `rounds/x7.py`, `rounds/x9.py`, `rounds/x10.py`; `second_fit.py`, `learn2.py`, `rounds/y2.py`, `appengine2.py`, `rounds/y3.py`, `rounds/y5.py`. The arguments of each step are at the top of its file.

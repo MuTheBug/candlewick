@@ -14,8 +14,19 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#if defined(__ANDROID__) || defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 namespace cw {
+
+void giveBackMemory() {
+#if defined(__ANDROID__)
+    mallopt(M_PURGE, 0);
+#elif defined(__GLIBC__)
+    malloc_trim(0);
+#endif
+}
 
 double nowSeconds() {
     using namespace std::chrono;

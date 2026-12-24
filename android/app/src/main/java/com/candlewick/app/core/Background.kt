@@ -26,14 +26,14 @@ object Background {
     private const val KEEPALIVE_MS = 15 * 60 * 1000L
 
     /**
-     * True while the service must run: trading (or the paper comparison) here that the user has not
-     * stopped (the engine writes flow_keep_running.json and compare_keep_running.json), or a VPS this phone listens to for updates and alerts.
+     * True while the service must run: trading here that the user has not stopped (the engine writes
+     * flow_keep_running.json), or a VPS this phone listens to for updates and alerts.
      */
     fun wanted(context: Context) = Vps.active(context) || KEEP_RUNNING.any { File(context.filesDir, "data/candlewick/$it").exists() }
 
-    /** The strategy or its paper comparison is on; or, right after an update, an old one was (the engine then says it was removed). */
-    private val KEEP_RUNNING = listOf("flow_keep_running.json", "compare_keep_running.json", "keep_running.json", "odds_keep_running.json",
-        "gainers_keep_running.json", "echo_keep_running.json")
+    /** The strategy is on; or, right after an update, an old one was (the engine then says it was removed). */
+    private val KEEP_RUNNING = listOf("flow_keep_running.json", "keep_running.json", "odds_keep_running.json", "gainers_keep_running.json",
+        "echo_keep_running.json")
 
     fun ignoringBatteryOptimizations(context: Context): Boolean =
         (context.getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(context.packageName)

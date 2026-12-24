@@ -56,10 +56,7 @@ class TradingService : Service() {
         if (Repo.remote) return startRemote(intent)
         if (intent?.action == ACTION_STOP) {
             // The user ends trading: the engine forgets to resume it. The strategy's positions stay open.
-            Repo.launch {
-                Repo.call("compareStop")
-                Repo.pauseTrading()
-            }
+            Repo.launch { Repo.pauseTrading() }
             Background.cancelKeepAlive(this)
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -87,8 +84,7 @@ class TradingService : Service() {
             scope.launch {
                 while (isActive) {
                     val s = Repo.state.value
-                    comparingOnly = s.comparing && !s.trading
-                    val text = if (comparingOnly) "The strategy with and without its short guard" else if (!s.strategyRunning) "Starting..." else
+                    val text = if (!s.strategyRunning) "Starting..." else
                         "Strategy on ${s.env.short} · ${s.strategyOpen} position${if (s.strategyOpen == 1) "" else "s"}" +
                             if (s.strategyValue > 0) " · its money ${s.strategyValue.price(2)}" else ""
                     getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, build(text))
@@ -221,21 +217,19 @@ class TradingService : Service() {
         super.onDestroy()
     }
 
-    @Volatile private var comparingOnly = false
-
     private fun build(text: String): Notification {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 1, Intent(this, TradingService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(if (comparingOnly) "Candlewick is comparing on paper" else "Candlewick is trading")
+            .setContentTitle("Candlewick is trading")
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text + "\nRuns until you press Stop."))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(open)
-            .addAction(0, if (comparingOnly) "Stop comparing" else "Stop trading", stop)
+            .addAction(0, "Stop trading", stop)
             .setColor(0xFF569CFF.toInt())
             .build()
     }

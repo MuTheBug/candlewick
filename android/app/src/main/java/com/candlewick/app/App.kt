@@ -24,12 +24,12 @@ class App : Application() {
         }
         // Trading was on when the app last ran: the engine resumes it, the service keeps it alive.
         if (Background.wanted(this)) Background.startService(this)
-        // Keep a foreground service while something trades (or is compared on paper), so Android does not stop it in the background.
+        // Keep a foreground service while something trades, so Android does not stop it in the background.
         // It ends only when the user stops trading (the engine then forgets to resume it).
         Repo.launch {
-            Repo.state.filter { it.ready }.map { it.busy }.distinctUntilChanged()
-                .collect { busy ->
-                    if (busy) {
+            Repo.state.filter { it.ready }.map { it.trading }.distinctUntilChanged()
+                .collect { trading ->
+                    if (trading) {
                         Background.startService(this@App)
                     } else {
                         stopService(Intent(this@App, TradingService::class.java))

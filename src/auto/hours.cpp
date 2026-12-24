@@ -204,6 +204,12 @@ std::string notClosedYet(const bybit::Rest& rest, double at) {
 
 // ---- What is known, and its files.
 
+// Exactly as long as needed. resize() alone doubles the room of a vector that grows by an hour, and there are thousands.
+static void toLength(std::vector<float>& x, size_t n) {
+    if (n > x.capacity()) x.reserve(n);
+    x.resize(n, static_cast<float>(kNaN));
+}
+
 void Cache::slide(long to, long until) {
     for (auto& [symbol, k] : coins) {
         const auto x = columns(k.hours);
@@ -215,7 +221,7 @@ void Cache::slide(long to, long until) {
             const size_t n = lengthOf(c, until - to), gone = lengthOf(c, by);
             if (!fits || gone >= x[c]->size()) x[c]->clear();
             else x[c]->erase(x[c]->begin(), x[c]->begin() + static_cast<long>(gone));
-            x[c]->resize(n, static_cast<float>(kNaN));
+            toLength(*x[c], n);
         }
         if (!fits) k.candles = k.funding = k.premium = k.crowd = 0;
         if (k.candles < to) k.top = false;  // it was not followed for a while: what was missed may have been higher
@@ -300,7 +306,7 @@ bool Cache::read(const std::string& path, const std::string& host, bool rest) {
         k.hours.top = get(float{});
         const auto x = columns(k.hours);
         for (size_t c = 0; c < x.size(); ++c) {
-            x[c]->resize(lengthOf(c, end - first), static_cast<float>(kNaN));
+            toLength(*x[c], lengthOf(c, end - first));
             const size_t a = get(uint32_t{}), count = get(uint32_t{});
             if (!f || a > x[c]->size() || count > x[c]->size() - a) return false;
             f.read(reinterpret_cast<char*>(x[c]->data() + a), static_cast<std::streamsize>(count * sizeof(float)));
@@ -310,7 +316,7 @@ bool Cache::read(const std::string& path, const std::string& host, bool rest) {
     // Whoever is only in one of the files gets the window all the same.
     for (auto& [symbol, k] : coins) {
         const auto x = columns(k.hours);
-        for (size_t c = 0; c < x.size(); ++c) x[c]->resize(lengthOf(c, end - first), static_cast<float>(kNaN));
+        for (size_t c = 0; c < x.size(); ++c) toLength(*x[c], lengthOf(c, end - first));
     }
     return true;
 }

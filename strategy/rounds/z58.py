@@ -1,19 +1,21 @@
 # fifteenth search, beside the one test: the frozen candidate with small accounts (Bybit's smallest order is 5 USDT), at other levels of risk, and followed every 5 minutes inside the hours. After the test for 2025-26.
-# usage: UNI=all [DATA=data/new] z58.py dry|test small [MONEY ...] | levels | path
+# usage: UNI=all [DATA=data/new] z58.py early|dry|test small [MONEY ...] | levels [Low ...] | path      (early: 2021-07..2023, dry: 2024, test: 2025-26; Low=: below Normal risk the limits shrink with it too, as in the app)
 import os, sys, time; os.environ.setdefault("UNI", "all")
 import numpy as np, pandas as pd, limits as L, engine2 as E2, rounds.z20 as Z20, rounds.z33 as Z, rounds.z36 as Y, rounds.z41 as T
 C = T.FROZEN
-def say(tag, d): print(f"{tag:34s} " + " | ".join("%s %+.1f%% Sharpe %.2f fall %.0f%% worst month %+.0f%%" % (y, *(v * s for v, s in zip(Z.stats(x), (100, 1, 100, 100)))) for y, x in PARTS(d)), flush=True)
-def PARTS(d): return [("2024", d["2024-01-01":"2024-12-31"])] if DRY else [("2025-01..2026-11", d["2025-01-01":"2026-11-30"])]
+def say(tag, d): print(f"{tag:34s} " + " | ".join("%s %+.1f%% Sharpe %.2f fall %.1f%% worst month %+.1f%%" % (y, *(v * s for v, s in zip(Z.stats(x), (100, 1, 100, 100)))) + f" worst day {x.min():.1%}, months " + " ".join(f"{v * 100:.1f}" for v in (1 + x).groupby(x.index.strftime("%Y-%m")).prod() - 1) for y, x in PARTS(d)), flush=True)
+def PARTS(d): return [("2021-07..2023", d)] if sys.argv[1] == "early" else [("2024", d["2024-01-01":"2024-12-31"])] if DRY else [("2025-01..2026-11", d["2025-01-01":"2026-11-30"])]
 if __name__ == "__main__":
-    t0 = time.time(); DRY = sys.argv[1] == "dry"; assert DRY or os.path.exists(f"{Z.D}/z41_test.pkl"), "first the test"; X = Z.load(2 if DRY else 3); G = X["G"]; p = Z.forecast(X, C["mix"]); W = np.nan_to_num(Y.trade(X, p, **C["set"])); a, b = (int(np.searchsorted(G["t"], pd.Timestamp(X[q]))) for q in "AB"); b = min(b, G["n"])
+    t0 = time.time(); DRY = sys.argv[1] != "test"; assert DRY or os.path.exists(f"{Z.D}/z41_test.pkl"), "first the test"; X = Z.load({"early": 1, "dry": 2, "test": 3}[sys.argv[1]]); G = X["G"]; p = Z.forecast(X, C["mix"]); W = np.nan_to_num(Y.trade(X, p, **C["set"])); a, b = (int(np.searchsorted(G["t"], pd.Timestamp(X[q]))) for q in "AB"); b = min(b, G["n"])
     if sys.argv[2] == "small":
         for m in map(float, sys.argv[3:] or ("200", "1000", "5000")):
             for r in ("limit", "2 bps through"): d, held, turn, num = L.small(G, W, *X["P"][r], m, X["A"], X["B"], step=1, **L.RULE["mended"]); say(f"${m:,.0f}" + (", 2 bps through" if r != "limit" else f" ({held:.0f} coins, {num:.0f} orders an hour)"), d)
     if sys.argv[2] == "levels":
         for n, k in (("Low", .5), ("Medium", .75), ("Normal", 1.), ("High", 1.5), ("Max", 2.)):
-            s = {**C["set"], "target": .4 * k, **({"mg": 5 * k, "wide": .25 * k, "short": .05 * k} if k > 1 else {})}; w = Y.trade(X, p, **s)
-            for r in ("limit", "2 bps through"): net, _, _ = L.run(G, w, *X["P"][r], .2, 1); say(f"{n}, x{k:g}" + (", 2 bps through" if r != "limit" else f", gross {np.abs(w[a:b]).sum(1).mean():.1f}"), E2.day(G, net, X["A"], X["B"]))
+          if sys.argv[3:] and n not in [q.strip("=") for q in sys.argv[3:]]: continue
+          for even in [q.endswith("=") for q in sys.argv[3:] if q.strip("=") == n] or [False]:
+            s = {**C["set"], "target": .4 * k, **({"mg": 5 * k, "wide": .25 * k, "short": .05 * k} if k > 1 or even else {})}; w = Y.trade(X, p, **s)
+            for r in ("limit", "2 bps through"): net, _, _ = L.run(G, w, *X["P"][r], .2, 1); say(f"{n}{'=' * even}, x{k:g}" + (", 2 bps through" if r != "limit" else f", gross {np.abs(w[a:b]).sum(1).mean():.1f}"), E2.day(G, net, X["A"], X["B"]))
     if sys.argv[2] == "path":      # the worst 5 minutes inside the hours
         net, each, pos = T.held(G, W, *X["P"]["limit"]); eq = np.cumprod(1 + net); worst = []
         for m in pd.period_range(X["A"], pd.Timestamp(X["B"]) - pd.Timedelta(days=1), freq="M"):

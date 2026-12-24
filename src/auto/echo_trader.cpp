@@ -23,6 +23,10 @@ constexpr double kFee = PaperBroker::kTakerFee;     // its fee estimate at marke
 constexpr double kWaited = PaperBroker::kMakerFee;  // and for a limit order that waited in the book
 constexpr size_t kListed = 40;                      // the daily rebalance lists its orders one by one when there are no more
 
+struct Tidy {  // made before a decision's market data, which takes hundreds of MB once an hour: hands them back when that is gone
+    ~Tidy() { giveBackMemory(); }
+};
+
 json insJson(const Instrument& i) {
     return {{"base", i.base},         {"quote", i.quote},           {"tickSizeStr", i.tickSizeStr},
             {"qtyStepStr", i.qtyStepStr}, {"tickSize", i.tickSize}, {"qtyStep", i.qtyStep},
@@ -828,6 +832,7 @@ bool EchoTrader::rebalance() {
         return st_.settings;
     }();
     setPhase("downloading the markets' " + book_.data);
+    const Tidy tidy;
     EchoMarketData d = book_.download(rest_, set, &stop_, [this](int done, int total) {
         setPhase("downloading the markets' " + book_.data + ": " + percent(done, total));
     });
@@ -1516,6 +1521,7 @@ void EchoPreview::start(std::string marketRest, EchoSettings settings, double mo
     }
     th_ = std::thread([this, marketRest = std::move(marketRest), settings, money, book = std::move(book)] {
         bybit::Rest rest(marketRest);
+        const Tidy tidy;
         EchoMarketData d = book.download(rest, settings, &cancel_, [this, &book](int done, int total) {
             progress_ = total > 0 ? static_cast<float>(done) / static_cast<float>(total) : 0.f;
             std::lock_guard lock(mu_);

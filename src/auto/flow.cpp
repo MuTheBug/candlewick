@@ -368,39 +368,80 @@ double smallestOrder(const Instrument& ins, double price) {
     return qty * price;
 }
 
+namespace {
+struct Order {
+    std::string symbol;
+    double want, least, got;  // USDT, + long: what the strategy wants of it, Bybit's smallest order, what it gets
+    bool may;                 // one smallest order is within its cap
+};
+
+// What is too small on one side goes to the largest of it, one smallest order each.
+void poolSmall(std::vector<Order>& orders, double side) {
+    std::vector<Order*> small;
+    double left = 0;
+    for (Order& o : orders) {
+        if (o.want * side <= 0 || std::fabs(o.want) >= o.least) continue;
+        small.push_back(&o);
+        left += std::fabs(o.want);
+    }
+    std::stable_sort(small.begin(), small.end(), [](const Order* a, const Order* b) { return std::fabs(a->want) > std::fabs(b->want); });
+    for (Order* o : small) {
+        if (std::fabs(o->want) < kSmallFrom * o->least || !o->may) continue;
+        if (left < 0.5 * o->least) break;
+        o->got = side * o->least;
+        left -= o->least;
+    }
+}
+
+// The rest of the difference between long and short, when one side had more to round away than the other.
+void evenSides(std::vector<Order>& orders) {
+    double gap = 0;  // USDT it should be longer
+    for (const Order& o : orders) gap += o.want - o.got;
+    const auto bySize = [&](auto&& take, bool largestFirst) {
+        std::vector<Order*> k;
+        for (Order& o : orders)
+            if (take(o)) k.push_back(&o);
+        std::stable_sort(k.begin(), k.end(), [&](const Order* a, const Order* b) {
+            return largestFirst ? std::fabs(a->want) > std::fabs(b->want) : std::fabs(a->want) < std::fabs(b->want);
+        });
+        return k;
+    };
+    // First one order more on the side that is short of its share...
+    for (Order* o : bySize([&, up = gap > 0](const Order& x) { return x.got == 0 && x.may && (up ? x.want > 0 : x.want < 0); }, true)) {
+        if (std::fabs(gap) < 0.5 * o->least || std::fabs(o->want) < kSmallEven * o->least) break;
+        o->got = o->want > 0 ? o->least : -o->least;
+        gap -= o->got;
+    }
+    // ...then the smallest of the side that has too much go.
+    for (Order* o : bySize([&, up = gap > 0](const Order& x) { return (up ? x.got < 0 : x.got > 0) && std::fabs(x.got) <= x.least * 1.001; }, false)) {
+        if (std::fabs(gap) < 0.5 * o->least) break;
+        gap += o->got;
+        o->got = 0;
+    }
+}
+}  // namespace
+
 void fitSmallOrders(echo::Targets& t, double money, const std::map<std::string, double>& prices,
-                    const std::map<std::string, Instrument>& instruments, const Params& prm) {
+                    const std::map<std::string, Instrument>& instruments, const Params& prm, bool even) {
     if (!(money > 0) || !t.error.empty()) return;
-    for (const double side : {1.0, -1.0}) {
-        struct Small {
-            std::string symbol;
-            double target, order;
-        };
-        std::vector<Small> small;
-        double left = 0;
-        for (const auto& [sym, w] : t.weights) {
-            const auto px = prices.find(sym);
-            const auto ins = instruments.find(sym);
-            if (w * side <= 0 || px == prices.end() || ins == instruments.end()) continue;
-            const double order = smallestOrder(ins->second, px->second), target = std::fabs(w) * money;
-            if (order <= 0 || target >= order) continue;
-            small.push_back({sym, target, order});
-            left += target;
-        }
-        std::stable_sort(small.begin(), small.end(), [](const Small& a, const Small& b) { return a.target > b.target; });
-        bool full = false;
-        for (const auto& s : small) {
-            const bool major = s.symbol == "BTCUSDT" || s.symbol == "ETHUSDT";
-            const double cap = (side > 0 || major ? prm.maxWeight : std::max(prm.maxShort, kSmallShort)) * money;
-            const bool fits = s.target >= kSmallFrom * s.order && s.order <= cap * 1.001;
-            if (fits && !full) full = left < 0.5 * s.order;
-            if (fits && !full) {
-                t.weights[s.symbol] = side * s.order * (1 + 1e-9) / money;  // so that rounding down keeps it whole
-                left -= s.order;
-            } else {
-                t.weights.erase(s.symbol);
-            }
-        }
+    std::vector<Order> orders;
+    for (const auto& [sym, w] : t.weights) {
+        const auto px = prices.find(sym);
+        const auto ins = instruments.find(sym);
+        if (w == 0 || px == prices.end() || ins == instruments.end()) continue;
+        const double least = smallestOrder(ins->second, px->second), want = w * money;
+        if (least <= 0) continue;
+        const bool major = sym == "BTCUSDT" || sym == "ETHUSDT";
+        const double cap = (w > 0 || major ? prm.maxWeight : std::max(prm.maxShort, kSmallShort)) * money;
+        orders.push_back({sym, want, least, std::fabs(want) >= least ? want : 0, least <= cap * 1.001});
+    }
+    if (std::all_of(orders.begin(), orders.end(), [](const Order& o) { return o.got == o.want; })) return;
+    poolSmall(orders, 1);
+    poolSmall(orders, -1);
+    if (even) evenSides(orders);
+    for (const Order& o : orders) {
+        if (o.got == 0) t.weights.erase(o.symbol);
+        else if (o.got != o.want) t.weights[o.symbol] = o.got * (1 + 1e-9) / money;  // so that rounding down keeps it whole
     }
     t.gross = t.net = 0;
     t.longs = t.shorts = 0;

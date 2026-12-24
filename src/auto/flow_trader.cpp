@@ -385,7 +385,7 @@ BookStrategy book() {
             return t;
         }
         t = s.learned ? mixTargets(d, paramsFrom(s), skip) : computeTargets(*p, d.symbols, paramsFrom(s), skip);
-        fitSmallOrders(t, money, d.prices, d.instruments, paramsFrom(s));
+        fitSmallOrders(t, money, d.prices, d.instruments, paramsFrom(s), s.learned);
         return t;
     };
     return b;

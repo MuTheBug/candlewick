@@ -142,8 +142,8 @@ struct Crowd {
 
 // How the coins moved together in the days before 00:00 UTC of one day: between those looked at then.
 struct Together {
-    std::vector<size_t> coin;  // of the market
-    std::vector<float> c;      // coin.size() squared, zero on the diagonal
+    std::vector<size_t> coin;                     // of the market
+    std::shared_ptr<const std::vector<float>> c;  // coin.size() squared, zero on the diagonal; Memory keeps the same ones
 };
 
 // The forecasts of every decision worked out again: hourly, from 00:00 UTC kBack days before today to now.
@@ -173,7 +173,7 @@ private:
     };
     struct Day {
         std::vector<std::string> coins;
-        std::vector<float> c;
+        std::shared_ptr<const std::vector<float>> c;
     };
     void load();
     void save() const;
@@ -198,7 +198,7 @@ struct Limits {
     double maxWeight = 0.25;   // cap on one coin
     double maxShort = 0.05;    // cap on a short in a coin other than BTC and ETH when 100 coins are traded; it shrinks with the root of their number
 };
-// The same at another risk: above the normal one the caps grow with it.
+// The same at another risk: the caps move with it.
 Limits limitsFor(double targetVol);
 
 struct Decision {
