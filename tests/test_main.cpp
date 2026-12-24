@@ -7496,6 +7496,10 @@ TEST(echo_trader_locks_profit) {
         CHECK(et.testRebalance(d2));
         const EchoStatus st = et.status();
         CHECK(st.locked == 0 && std::fabs(st.trading - st.value) < 1e-9 && st.trading > 220);
+        // It compounds: the next positions are sized on the budget and the profit together.
+        double gross = 0;
+        for (const auto& h : st.holdings) gross += std::fabs(h.qty * d2.prices.at(h.symbol));
+        CHECK(gross > st.targets.gross * st.trading * 0.95 && gross < st.targets.gross * st.trading * 1.05);
     }
     {
         // With a Funding wallet: what it set aside leaves the account; its money and what it trades stay.
