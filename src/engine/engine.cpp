@@ -570,8 +570,11 @@ json Engine::strategyJson() const {
                 {"lockToFunding", e.lockToFunding},
                 {"shortGuard", e.shortGuard},
                 {"learned", e.learned}}}};
-    // The end of the data the learned engine was fitted on.
-    if (const auto engines = learned::Engines::builtin()) o["learnedTo"] = engines.full->learnedTo();
+    // The end of the data the learned engine was fitted on; from there on it learns by itself.
+    if (const auto engines = learned::Engines::builtin()) {
+        o["learnedTo"] = engines.full->learnedTo();
+        o["learns"] = true;
+    }
     json holdings = json::array();
     if (st) {
         const double money = st->value;

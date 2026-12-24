@@ -126,6 +126,8 @@ closes them when you say so. 0.22.0 adds the strategy's short guard and its resu
 learned engines and limit orders. 0.25.0 puts one better engine in their place, which trades some 250 coins every hour, and drops the paper
 comparison. A strategy that is running takes that up after the update: it first downloads eight months of hourly data for a few minutes
 (about 75 MB on disk), then trades much of its book once. A server older than 0.25.0 cannot take your setup over from the app.
+0.26.0 lets the engine learn on from what every coin did since: update a server on 0.25.0 too, its models would only get older. A strategy that is
+running goes on; the first time it makes the forecasts of the last 60 days anew, a minute or a few.
 On older servers, newer charts and indicators offer the update command instead.
 
 `git pull` updates the branch your copy was cloned from. If the server's code came from

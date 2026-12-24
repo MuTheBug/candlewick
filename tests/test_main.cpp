@@ -6373,10 +6373,13 @@ constexpr double kLearnedAt = 1758171600;  // 2025-09-18 05:00 UTC: flowSynthPan
 constexpr size_t kLearnedCoins = std::size(kFull);
 
 // The made-up market of strategy/test_vector_learned.py: gaps, a late listing, coins that come and go among the most traded.
-learned::Market learnedSynthMarket(double at = kLearnedAt) {
+// Its first hour is always the same, whenever that is; with `one`, the market is that of kLearnedAt, seen at another time.
+learned::Market learnedSynthMarket(double at = kLearnedAt, bool one = false) {
     learned::Market m;
+    m.at = kLearnedAt;
+    const long origin = m.first();
     m.at = at;
-    const long first = m.first(), n = static_cast<long>(m.hours());
+    const long first = m.first(), n = static_cast<long>(m.hours()), since = one ? first - origin : 0;
     const float none = static_cast<float>(kNaN);
     for (int j = 0; j < static_cast<int>(kLearnedCoins); ++j) {
         learned::Coin c;
@@ -6384,29 +6387,30 @@ learned::Market learnedSynthMarket(double at = kLearnedAt) {
         std::snprintf(name, sizeof name, "C%02d", j);
         c.base = j == 0 ? "BTC" : j == 1 ? "ETH" : name;
         for (long h = 0; h < n; ++h) {
-            const double i = static_cast<double>(h);
+            const long u = h + since;
+            const double i = static_cast<double>(u);
             const double px = std::exp(std::log(100.0) + 0.00002 * ((j % 7) - 3) * i +
                                        0.03 * (std::sin(0.0131 * i * (1 + 0.1 * j)) + 0.5 * std::sin(0.37 * i + j) + 0.4 * std::sin(1.9 * i * (1 + 0.01 * j) + 2 * j)) +
                                        (0.5 + 0.05 * j) * (0.02 * std::sin(0.05 * i) + 0.05 * std::sin(0.004 * i)));
-            const bool early = j == 23 && h < 3000, off = early || (j == 7 && h % 311 < 3) || (j == 9 && h >= 4000 && h < 4010);
+            const bool early = j == 23 && u < 3000, off = early || (j == 7 && u % 311 < 3) || (j == 9 && u >= 4000 && u < 4010);
             c.close.push_back(off ? none : static_cast<float>(px));
             c.high.push_back(off ? none : static_cast<float>(px * (1.002 + 0.002 * std::sin(i + j))));
             c.low.push_back(off ? none : static_cast<float>(px * (0.998 - 0.002 * std::cos(2 * i + j))));
             c.turnover.push_back(off ? none : static_cast<float>(1e6 * (1 + 0.5 * std::sin(0.13 * i + j)) * (1 + j / 10.0) * std::exp(0.3 * std::sin(2.3 * i + j))));
             c.funding.push_back((first + h + 1) % 8 == 0 && !early ? static_cast<float>(1e-4 * (1 + std::sin(0.01 * i + j))) : 0.f);
-            const bool gone = (j == 5 && h % 97 < 2) || (j == 8 && h >= 4200 && h < 4300) || j == 21 || h < n - learned::kCrowdHours;
+            const bool gone = (j == 5 && u % 97 < 2) || (j == 8 && u >= 4200 && u < 4300) || j == 21 || h < n - learned::kCrowdHours;
             c.interest.push_back(gone ? none : static_cast<float>(1e4 * (1 + j) * std::exp(0.2 * std::sin(0.0047 * i * (1 + 0.03 * j) + j) + 0.05 * std::sin(0.05 * i * (1 + 0.02 * j) + 3 * j) +
                                                                                             0.02 * std::sin(1.1 * i * (1 + 0.05 * j) + 2 * j))));
             c.accounts.push_back(gone ? none : static_cast<float>(std::exp(0.6 + 0.3 * std::sin(5 * j) + 0.12 * std::sin(0.0021 * i * (1 + 0.05 * j) + j) + 0.15 * std::sin(0.02 * i * (1 + 0.03 * j) + j) +
                                                                          0.03 * std::sin(0.7 * i * (1 + 0.02 * j) + j) + 0.2 * std::sin(0.003 * i))));
         }
-        for (long g = 0; g < n / learned::kBar; ++g) c.premium.push_back(static_cast<float>(2e-4 * std::sin(0.02 * static_cast<double>(g) + j)));
-        for (long k = 0; k < (n + 23) / 24; ++k) {
+        for (long g = 0; g < n / learned::kBar; ++g) c.premium.push_back(static_cast<float>(2e-4 * std::sin(0.02 * static_cast<double>(g + since / learned::kBar) + j)));
+        for (long k = since / 24; k < since / 24 + (n + 23) / 24; ++k) {
             c.member.push_back((j % 5 != 4 || k % 50 < 35) && !(j == 23 && k < 140) && !(j == 17 && k % 40 < 5));
             c.adv.push_back((j == 26 ? 1.2e6 : 2e7 * (1 + j / 10.0)) * (1 + 0.2 * std::sin(0.1 * static_cast<double>(k) + j)));
         }
         c.top = j % 3 == 1 ? 130.f + static_cast<float>(j) : 0.f;
-        c.listed = (static_cast<double>(first) + (j == 23 ? 3000 : -700.0 * j - 5000)) * 3600;
+        c.listed = (static_cast<double>(first - since) + (j == 23 ? 3000 : -700.0 * j - 5000)) * 3600;
         m.coins.push_back(std::move(c));
     }
     return m;
@@ -6566,6 +6570,75 @@ TEST(learned_remembers_its_forecasts) {
     std::remove(path.c_str());
 }
 
+// The models as if they had been fitted on the data to kTaughtTo, 20 days before the decision.
+learned::Engines taughtEngines() {
+    const auto e = learned::Engines::builtin();
+    return {e.full->dated(kTaughtTo), e.plain->dated(kTaughtTo)};
+}
+
+// It learns from what became of the coins (strategy/learn3.py, learning): as the Python does.
+TEST(learned_learns_as_it_goes) {
+    const learned::Market m = learnedSynthMarket();
+    const learned::Engines e = taughtEngines();
+    learned::Memory memory;
+    const auto f = learned::forecasts(m, e, memory);
+    const learned::Forecasts& still = learnedSynthForecasts();
+    CHECK(f && f->full.size() == kLearnedCoins);
+    if (!f) return;
+    const size_t rows = learned::decisions(m), taught = static_cast<size_t>((kLearnedAt - kTaughtTo) / 3600);
+    double off = 0, moved = 0;
+    for (size_t j = 0; j < kLearnedCoins; ++j) {
+        const auto by = [&](double got, double want) {
+            CHECK(std::isnan(got) == std::isnan(want));
+            if (!std::isnan(want)) off = std::max(off, std::fabs(got - want));
+        };
+        by(f->full[j].back(), kTaughtFull[j]);
+        by(f->plain[j].back(), kTaughtPlain[j]);
+        by(f->full[j][rows - 201], kTaughtFull200[j]);
+        if (!std::isnan(kFull[j])) moved = std::max(moved, std::fabs(kTaughtFull[j] - kFull[j]));
+        // Before the end of the fit they are what they were.
+        CHECK(std::equal(f->full[j].begin(), f->full[j].end() - static_cast<long>(taught) - 1, still.full[j].begin(), [](float a, float b) { return a == b || (std::isnan(a) && std::isnan(b)); }));
+    }
+    printf("    learned forecasts off by %.2g at most, learning moved them by up to %.2g\n", off, moved);
+    CHECK(moved > 0.05 && off < 1e-3);
+    CHECK(f->steps == taught / 4 + 1 && still.steps == 0 && memory.mind(true).at == static_cast<long>(kLearnedAt / 3600) && memory.mind(false).sound());
+}
+
+// Hour by hour, with pauses, restarts and hours whose data was not whole: it learns the same as all at once.
+TEST(learned_learns_the_same_in_pieces) {
+    const learned::Engines e = taughtEngines();
+    const std::string path = dataDir() + "/mind_test.bin";
+    std::remove(path.c_str());
+    const long end = static_cast<long>(kLearnedAt / 3600);
+    std::shared_ptr<const learned::Forecasts> f;
+    const auto market = [](long back) { return learnedSynthMarket(kLearnedAt - static_cast<double>(back) * 3600, true); };
+    {
+        learned::Memory memory(path);
+        for (const long back : {60, 31, 30}) f = learned::forecasts(market(back), e, memory);
+        CHECK(f && f->made == 1 && memory.mind(true).at == end - 30);
+    }
+    learned::Memory memory(path);
+    // The prices of the last six hours are wrong: what it learns from them is not kept.
+    learned::Market gap = market(20);
+    for (size_t j = 2; j < 20; ++j)
+        for (size_t k = 1; k < 7; ++k) gap.coins[j].close[gap.coins[j].close.size() - k] = 90;
+    CHECK(learned::forecasts(gap, e, memory, {}, false) && memory.mind(true).at == end - 26 && memory.mind(false).at == end - 26);
+    // Cancelled: as if nothing had been.
+    const std::atomic<bool> cancelled{true};
+    CHECK(!learned::forecasts(learnedSynthMarket(), e, memory, {}, true, &cancelled) && memory.mind(true).at == end - 26);
+    for (const long back : {19, 18, 3, 2, 1, 0}) f = learned::forecasts(market(back), e, memory);
+    CHECK(f && f->made == 1 && f->steps == static_cast<uint32_t>((kLearnedAt - kTaughtTo) / 3600) / 4 + 1);
+    double off = 0;
+    for (size_t j = 0; j < kLearnedCoins; ++j)
+        if (!std::isnan(kTaughtFull[j])) off = std::max({off, std::fabs(f->full[j].back() - kTaughtFull[j]), std::fabs(f->plain[j].back() - kTaughtPlain[j])});
+    printf("    in pieces off by %.2g at most\n", off);
+    CHECK(off < 3e-3);
+    // Other models, or numbers that were damaged: they start as they were fitted.
+    learned::Memory other(path);
+    CHECK(!learned::forecasts(learnedSynthMarket(), learned::Engines::builtin(), other, {}, true, &cancelled) && other.mind(true).steps == 0 && other.size() == 0);
+    std::remove(path.c_str());
+}
+
 // Open interest that is missing, or means something else than what the engine learned from: it decides without it.
 TEST(learned_leaves_odd_open_interest_out) {
     learned::Market m = learnedSynthMarket();
@@ -6604,8 +6677,10 @@ struct ModelFile {
     float knot = 1;                      // the second value of the first reading's shape
     uint8_t own = 2;                     // the reading seen by its place: this one, and the last two
     uint32_t looks = 0;
+    uint8_t hours = 8;                   // the trees forecast
+    float unit = 2;                      // of the networks' first output
     std::string bytes() const {
-        std::string b = "CWLEARN3";
+        std::string b = "CWLEARN4";
         auto put = [&](auto v) { b.append(reinterpret_cast<const char*>(&v), sizeof v); };
         put(int64_t{1700000000});
         put(static_cast<uint32_t>(names.size()));
@@ -6613,8 +6688,9 @@ struct ModelFile {
             put(static_cast<uint8_t>(n.size()));
             b += n;
         }
-        put(uint32_t{1});  // one group of trees, times 2
+        put(uint32_t{1});  // one group of trees, times 2; they forecast 8 hours
         put(2.0);
+        put(hours);
         put(uint32_t{1});
         put(uint8_t{3});  // the second reading <= 0.5 ? 10 : (the first <= 1 ? 20 : 30)
         const auto node = [&](int input, double f, int left, int right, float threshold) {
@@ -6632,6 +6708,13 @@ struct ModelFile {
         put(static_cast<uint32_t>(names.size() - 1));
         put(uint32_t{1});
         put(uint32_t{1});
+        put(uint32_t{2});  // two outputs, over 8 and 24 hours, the first one in units of 2 usual sizes: a quarter and a half of them count
+        put(uint8_t{8});
+        put(unit);
+        put(0.25);
+        put(uint8_t{24});
+        put(1.f);
+        put(0.5);
         put(uint8_t{0});
         put(uint32_t{2});
         for (float x : {0.f, knot, -1.f, 1.f}) put(x);
@@ -6641,8 +6724,7 @@ struct ModelFile {
         put(1.f);  // itself
         put(3.f);  // and three times the mean of the field
         put(0.f);
-        put(4.f);
-        put(0.25f);
+        for (float x : {4.f, 4.f, 0.25f, 0.25f}) put(x);
         put(looks);
         for (uint32_t i = 0; i < looks; ++i) {
             put(static_cast<uint8_t>(i));
@@ -6732,6 +6814,87 @@ TEST(learned_model_file) {
     f = {};
     f.own = 4;  // a reading it does not have
     CHECK(!read(f));
+    f = {};
+    f.hours = 25;  // further ahead than lessons are kept for
+    CHECK(!read(f));
+    f = {};
+    f.unit = 0;
+    CHECK(!read(f));
+}
+
+// One lesson of each kind by hand.
+TEST(learned_lessons) {
+    const auto m = learned::Models::parse(ModelFile{}.bytes());
+    CHECK(m && m->lessons() == std::vector<int>{8} && m->outcomes() == std::vector<int>({8, 24}) && m->fitted().at == 1700000000 / 3600 - 1);
+    if (!m) return;
+    const float nan = static_cast<float>(kNaN);
+    // Twelve coins: four come to each leaf (10, 20, 30); what became of the last one is not known.
+    std::vector<std::vector<float>> x(12, std::vector<float>(learned::kReadings, 0.5f));
+    learned::Models::Rows rows;
+    std::vector<float> became;
+    for (size_t i = 0; i < 12; ++i) {
+        x[i][3] = i < 4 ? 0.f : 1.f;
+        x[i][0] = i < 8 ? 0.2f : 1.5f;
+        x[i][5] = static_cast<float>(i);
+        x[i][9] = static_cast<float>(i % 5);
+        rows.push_back(x[i].data());
+        became.push_back(i == 11 ? nan : static_cast<float>(i));
+    }
+    learned::Mind mind = m->fitted();
+    m->teachTrees(12, rows, became, mind);  // none of its trees looks that far ahead
+    CHECK(mind.leaves == m->fitted().leaves);
+    m->teachTrees(8, rows, became, mind);
+    // Errors: 0-10 .. 3-10, 4-20 .. 7-20, 8-30 .. 10-30; their mean is -14.09. Less that mean the leaves' coins are off by 22.36, -1.64 and -20.73 together.
+    double mean = 0, sum[3] = {0, 0, 0}, squares = 0;
+    const int leaf[11] = {0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2};
+    for (int i = 0; i < 11; ++i) mean += (i - 10.0 * (leaf[i] + 1)) / 11;
+    for (int i = 0; i < 11; ++i) {
+        const double e = i - 10.0 * (leaf[i] + 1) - mean;
+        sum[leaf[i]] += e;
+        squares += e * e;
+    }
+    CHECK(squares > 0 && mind.leaves.size() == 3);
+    for (size_t k = 0; k < 3; ++k) CHECK(std::fabs(mind.leaves[k] - (m->fitted().leaves[k] + 1e-5 * sum[k])) < 2e-6 && mind.leaves[k] != m->fitted().leaves[k]);
+    // Too few coins whose outcome is known: no lesson.
+    learned::Mind same = m->fitted();
+    std::vector<float> few = became;
+    few[0] = few[1] = nan;
+    m->teachTrees(8, rows, few, same);
+    CHECK(same.leaves == m->fitted().leaves);
+
+    // The networks: every weight moves against its gradient, all of them the same way in the first step (Adam), a hundredth of the full one.
+    const std::vector<std::vector<float>> y = {became, std::vector<float>(12, 1.f)};
+    const auto loss = [&](const learned::Mind& w) {  // with one output at a time: the sum of the two is what counts in networks()
+        double all = 0;
+        for (size_t o = 0; o < 2; ++o) {
+            learned::Mind one = w;  // the other output silenced
+            one.weights[one.weights.size() - 4 + (1 - o)] = 0;
+            one.weights[one.weights.size() - 2 + (1 - o)] = 0;
+            const auto out = m->networks(rows, one);
+            for (size_t i = 0; i < 12; ++i)
+                if (std::isfinite(y[o][i])) all += std::pow(out[i] / (o == 0 ? 0.25 * 2 : 0.5) - y[o][i] / (o == 0 ? 2 : 1), 2);
+        }
+        return all / 23;
+    };
+    learned::Mind taught = m->fitted();
+    m->teachNetworks(rows, y, taught);
+    CHECK(taught.steps == 1 && taught.leaves == m->fitted().leaves && taught.sound());
+    for (size_t i = 0; i < taught.weights.size(); ++i) {
+        learned::Mind up = m->fitted(), down = up;
+        up.weights[i] += 0.01f;
+        down.weights[i] -= 0.01f;
+        const double gradient = (loss(up) - loss(down)) / 0.02;
+        CHECK(std::fabs(taught.slope[i] - 0.1 * gradient) < 2e-3 * std::max(1.0, std::fabs(gradient)));
+        const double step = taught.weights[i] - m->fitted().weights[i];
+        if (std::fabs(gradient) > 1e-3) CHECK(std::fabs(step + std::copysign(1e-6, gradient)) < 3e-7);
+    }
+    for (int i = 0; i < 200; ++i) m->teachNetworks(rows, y, taught);
+    CHECK(taught.steps == 201 && loss(taught) < loss(m->fitted()));
+    few = std::vector<float>(12, nan);
+    m->teachNetworks(rows, {few, few}, taught);
+    CHECK(taught.steps == 201);
+    taught.weights[3] = nan;
+    CHECK(!taught.sound());
 }
 
 // How the coins move together: correlations that do not fit together are mended, and solved for as they are after it.

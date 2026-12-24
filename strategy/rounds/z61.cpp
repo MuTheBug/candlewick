@@ -92,7 +92,8 @@ static std::vector<T> col(size_t n) {
     return v;
 }
 
-static int window(char** argv) {
+// `window FILE OUT [FULL PLAIN]`: with other models than the app's, from files of learn3.py.
+static int window(int argc, char** argv) {
     {
         std::ifstream f(argv[2], std::ios::binary);
         all.assign(std::istreambuf_iterator<char>(f), {});
@@ -137,9 +138,28 @@ static int window(char** argv) {
         }
     }
     std::printf("readings of 9 hours: %.2f s\n", -lap());
-    const Engines e = Engines::builtin();
+    const auto models = [](const char* path) {
+        std::ifstream f(path, std::ios::binary);
+        return Models::parse(std::string(std::istreambuf_iterator<char>(f), {}));
+    };
+    const Engines e = argc > 5 ? Engines{models(argv[4]), models(argv[5])} : Engines::builtin();
     if (!e) return 1;
     std::remove((out + ".mem").c_str());
+    {   // hour by hour, as it runs
+        Memory memory;
+        for (size_t back = 5; back-- > 0;) {
+            Market then = m;
+            then.at -= static_cast<double>(back) * 3600;
+            for (Coin& k : then.coins) {
+                for (auto* x : {&k.close, &k.high, &k.low, &k.turnover, &k.funding, &k.interest, &k.accounts}) x->resize(n - back);
+                k.premium.resize((n - back) / kBar);
+            }
+            lap();
+            const auto f = forecasts(then, e, memory, "host");
+            if (!f) return 1;
+            std::printf("%zu hours before: %.2f s, %zu made, %u lessons of the networks\n", back, -lap(), f->made, f->steps);
+        }
+    }
     Memory memory(out + ".mem");
     const auto f = forecasts(m, e, memory, "host");
     std::printf("forecasts: %.2f s, %zu made, open interest used %d, known %.3f, alike %.3f, %d odd\n", -lap(), f->made, f->crowd.used, f->crowd.known, f->crowd.alike, f->crowd.odd);
@@ -183,7 +203,7 @@ static int window(char** argv) {
 
 int main(int argc, char** argv) {
     if (argc > 4 && std::strcmp(argv[1], "live") == 0) return live(argc, argv);
-    if (argc == 4 && std::strcmp(argv[1], "window") == 0) return window(argv);
+    if ((argc == 4 || argc == 6) && std::strcmp(argv[1], "window") == 0) return window(argc, argv);
     std::printf("usage: z61 live URL OUT AT... | window FILE OUT\n");
     return 2;
 }

@@ -3,8 +3,8 @@
 import os, sys, time; os.environ.setdefault("UNI", "all")
 import numpy as np, pandas as pd, numba as nb, second_fit as SF, rounds.z10 as Z10, rounds.a11 as A11
 @nb.njit(cache=True)
-def online(L, ti, y, ok, v0, eta, cap, common, back, h, start, every, rho):      # L [tree, row]; rows in the order of the hours; learns from the rows of hours t with (t + 1) % every == 0, h + 2 hours later; back: share of the way back to v0 every hour; rho: how far each lesson would have moved the forecasts it is about, as a share of their errors
-    n = L.shape[1]; T = L.shape[0]; K = v0.shape[1]; v = v0.copy(); f = np.zeros(n); a = start; j = start; last = ti[start]; G = np.zeros((T, K)); e = np.zeros(4096); m = 0
+def online(L, ti, y, ok, v0, eta, cap, common, back, h, start, every, rho, now=False):      # L [tree, row]; rows in the order of the hours; learns from the rows of hours t with (t + 1) % every == 0, h + 2 hours later; back: share of the way back to v0 every hour; rho: how far each lesson would have moved the forecasts it is about, as a share of their errors; now: the errors are those the leaves would make as they are by now, not those of the forecasts as they were made (the app: nothing to keep but the leaves)
+    n = L.shape[1]; T = L.shape[0]; K = v0.shape[1]; v = v0.copy(); f = np.zeros(n); a = start; j = start; last = ti[start]; G = np.zeros((T, K)); e = np.zeros(4096); u = np.zeros(4096); m = 0
     while a < n:
         b = a
         while b < n and ti[b] == ti[a]: b += 1
@@ -12,12 +12,18 @@ def online(L, ti, y, ok, v0, eta, cap, common, back, h, start, every, rho):     
             q = j
             while q < a and ti[q] == ti[j]: q += 1
             if (ti[j] + 1) % every == 0:
+                for i in range(j, q):      # what the errors are measured against; f itself stays: it is what was known at the time
+                    u[i - j] = f[i]
+                    if now:
+                        z = 0.
+                        for t in range(T): z += v[t, L[t, i]]
+                        u[i - j] = z
                 c = 0; s = 0.
                 for i in range(j, q):
-                    if ok[i]: s += y[i] - f[i]; c += 1
+                    if ok[i]: s += y[i] - u[i - j]; c += 1
                 if c > 9:
                     s = (1 - common) * s / c; ee = 0.
-                    for i in range(j, q): e[i - j] = y[i] - f[i] - s if ok[i] else 0.; ee += e[i - j] ** 2
+                    for i in range(j, q): e[i - j] = y[i] - u[i - j] - s if ok[i] else 0.; ee += e[i - j] ** 2
                     G[:] = 0.
                     for t in range(T):
                         for i in range(j, q): G[t, L[t, i]] += e[i - j]

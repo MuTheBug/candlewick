@@ -105,29 +105,32 @@ private class Risk(val label: String, val vol: Double, val learned: Tested, val 
 }
 
 private val RISKS = listOf(
-    Risk("Low", 0.20, Tested(11.8, 0.1, 7, 4), Guarded(Tested(2.9, -11.0, 14, 7), Tested(3.3, -4.0, 8, 3))),
-    Risk("Medium", 0.30, Tested(18.1, 0.0, 10, 6), Guarded(Tested(4.2, -17.0, 20, 10), Tested(4.9, -5.0, 12, 5))),
-    Risk("Normal", 0.40, Tested(24.5, -0.4, 13, 8), Guarded(Tested(5.4, -22.0, 26, 14), Tested(6.4, -8.0, 16, 7))),
-    Risk("High", 0.60, Tested(38.2, -0.5, 19, 13), Guarded(Tested(8.1, -32.0, 37, 20), Tested(9.5, -10.0, 22, 10))),
-    Risk("Max", 0.80, Tested(52.5, -1.0, 25, 18), Guarded(Tested(10.2, -42.0, 48, 27), Tested(12.2, -14.0, 29, 14))))
+    Risk("Low", 0.20, Tested(11.6, -2.46, 6, 5), Guarded(Tested(2.9, -11.0, 14, 7), Tested(3.3, -4.0, 8, 3))),
+    Risk("Medium", 0.30, Tested(17.9, -3.7, 8, 7), Guarded(Tested(4.2, -17.0, 20, 10), Tested(4.9, -5.0, 12, 5))),
+    Risk("Normal", 0.40, Tested(24.1, -5.0, 11, 10), Guarded(Tested(5.4, -22.0, 26, 14), Tested(6.4, -8.0, 16, 7))),
+    Risk("High", 0.60, Tested(37.7, -7.49, 18, 15), Guarded(Tested(8.1, -32.0, 37, 20), Tested(9.5, -10.0, 22, 10))),
+    Risk("Max", 0.80, Tested(52.1, -10.6, 23, 20), Guarded(Tested(10.2, -42.0, 48, 27), Tested(12.2, -14.0, 29, 14))))
 
 /** The backtest at Normal risk month by month, January 2025 to November 2026, percent: one column, or the daily book's two; and what else to know, each a line. */
 private class Backtest(val columns: List<Pair<String, List<Double>>>, val also: List<Pair<String, String>>)
 
 private val WITH_ENGINE = Backtest(
-    listOf("" to listOf(21.3, 15.3, 34.7, 32.4, 72.1, 39.7, 25.8, 17.1, 30.1, 34.9, 15.5, 35.8, 49.1, 32.9, 9.2, 33.4, 24.2, 3.2, 23.3, 7.9, 12.6, -0.4, 15.0)),
-    listOf("With models 3-6 months old" to "20% a month · fall -17%", "With models 12 months old" to "14% a month · fall -24%",  // strategy/rounds/z62.py
-        "On a \$100 account" to "15% a month · fall -35%", "On a \$200 account" to "21% a month · fall -21%",  // strategy/rounds/z63.py
-        "Years it was built on" to "2021-23 71% a month, 2024 42%"))
+    listOf("" to listOf(17.9, 20.6, 31.5, 37.7, 72.1, 37.1, 36.9, 35.4, 31.1, 30.4, 4.0, 32.7, 27.7, 19.9, 18.1, 30.1, 26.2, 4.5, 43.6, 8.0, 8.0, -5.0, 9.4)),
+    // One set of models for all 23 months, learning as it goes: what the app does (strategy/rounds/a22.py).
+    listOf("If it did not learn" to "13% a month · fall -21%", "New models monthly" to "24.5% a month · fall -13%",
+        "On a \$100 account" to "21% a month · fall -40%", "On a \$200 account" to "23% a month · fall -22%",
+        "Years it was built on" to "2022 58% a month, 2023-24 42%"))
 private val DAILY_ONLY = Backtest(
     listOf("Without guard" to listOf(19.5, 1.9, -2.5, 1.3, 8.5, 6.5, 23.6, 2.4, -8.0, 14.4, 10.4, 10.5, 0.1, -2.0, 6.4, -1.6, 16.2, -5.1, 4.9, 59.7, 2.3, -2.0, -21.9),
         "With guard" to listOf(14.7, 1.6, -2.4, 2.1, 10.0, 6.7, 19.4, 2.9, 0.7, 10.7, 9.6, 13.0, 1.3, -2.0, 5.5, -0.9, 14.6, -7.6, 3.9, 62.0, 3.9, -2.3, -3.9)),
     listOf("On a \$200 account" to "5.4% a month · fall -25%", "Years it was built on" to "about 8% a month"))
-private const val SMALL_WITH = "\$100 made about 15% a month in the backtest and lost 33% in one day, \$200 made 21%, \$1,000 24%."
+private const val SMALL_WITH = "\$100 made about 21% a month in the backtest and lost 34% in one day, \$200 made 23%, \$1,000 23%."
 private const val SMALL_WITHOUT = "\$200 made about 5% a month in the backtest, no less than \$2,000."
 
-/** From this age of its models on, the app says so: in the backtest they made a fifth less at 3 to 6 months, two fifths less at 12. */
+/** From this age of its models on, the app says so. Those that learn as they go were good for two years in the backtest, longer was not tried;
+ *  those of a server before 0.26.0, which do not learn, made a fifth less at 3 to 6 months, two fifths less at 12. */
 private const val OLD_MODELS = 120 * 86400.0
+private const val OLD_LEARNERS = 730 * 86400.0
 
 /** The average month of these, compounded. */
 private fun average(months: List<Double>) = (Math.pow(months.fold(1.0) { a, m -> a * (1 + m / 100) }, 1.0 / months.size) - 1) * 100
@@ -532,16 +535,18 @@ private fun LearnedPanel(e: JSONObject) {
     val on = learned(e)
     val risk = riskOf(e) ?: RISKS[2]
     val to = e.optDouble("learnedTo", 0.0)
-    val old = to > 0 && System.currentTimeMillis() / 1000.0 - to > OLD_MODELS
+    val learns = e.optBoolean("learns", false)
+    val old = to > 0 && System.currentTimeMillis() / 1000.0 - to > if (learns) OLD_LEARNERS else OLD_MODELS
     Panel(Modifier.testTag("strategyLearned")) {
         SwitchRow("Learned engine", on, { Repo.send("strategySettings", "learned" to it) },
             "Models that learned from the past of every coin forecast the next hours of a few hundred coins, every hour.",
             Modifier.testTag("learnedSwitch"))
         Text("Backtest at ${risk.label} risk: ${risk.learned.month.fixed(1)}% a month on average with it, ${risk.daily.of(shortGuard(e)).month.fixed(1)}% " +
-            "without. Off, it rebalances once a day at 01:00 UTC." + (if (to > 0) " It learned from prices up to ${to.time("d MMM yyyy")}." else ""),
+            "without. Off, it rebalances once a day at 01:00 UTC." + (if (to > 0) " It learned from prices up to ${to.time("d MMM yyyy")}" + (if (learns) " and learns on from what every coin does since." else ".") else ""),
             color = Palette.Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
-        if (old) Text("That is over four months ago. The backtest learned anew every month: with models 3 to 6 months old it made a fifth less, " +
-            "12 months old two fifths less. Look for a newer version of the app.", color = Palette.Warn,
+        if (old) Text(if (learns) "That is over two years ago. How well it does after so long was not tested: look for a newer version of the app."
+            else "That is over four months ago, and your VPS does not learn from what came since: in the backtest that cost a fifth of the profit after " +
+                "3 to 6 months, two fifths after 12. Update the server.", color = Palette.Warn,
             style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
         val note = e.optJSONObject("status")?.optString("note").orEmpty()
         if (on && note.isNotEmpty()) Text(if (note.startsWith("open interest used")) "Bybit's open interest looks like what it learned from: used."

@@ -175,7 +175,7 @@ A fourteenth search (`PROTOCOL14.md`: more coins, 211 readings, decisions every 
 
 It decides every hour on some 250 coins over $1.5M a day, half trees and half networks on 211 readings, with a model of sudden jumps, a fifth of the daily book, and a risk that follows what the book expects to earn. No stops, no short guard.
 
-| 2025-01..2026-11 (`rounds/z58.py`, `rounds/z63.py`) | Low | Medium | **Normal** | High | Max | $200 | $100 |
+| 2025-01..2026-11, new models every month (`rounds/z58.py`, `rounds/z63.py`) | Low | Medium | **Normal** | High | Max | $200 | $100 |
 |---|---|---|---|---|---|---|---|
 | Average month (compounded) | 11.8% | 18.1% | **24.5%** | 38.2% | 52.5% | 21.1% | 14.7% |
 | 2026 only | 9.0% | 13.6% | **18.3%** | 27.8% | 37.9% | 16.5% | 12.9% |
@@ -183,14 +183,25 @@ It decides every hour on some 250 coins over $1.5M a day, half trees and half ne
 | Worst fall | -7% | -10% | **-13%** | -19% | -25% | -21% | -35% |
 | Worst day | -4% | -6% | **-8%** | -13% | -18% | -20% | -33% |
 
-**It gets old** (`rounds/z62.py`). The backtest learned anew every month; the app's models learned up to 22 December 2026 and stay as they are until the next version. The same months decided by older models:
+**It learns on, since 0.26.0** (`PROTOCOL16.md`). The backtest above had new models every month; the app has those of one day, and models that stay as they are get old. The sixteenth search found nothing more profitable than 0.25.0 with new models, but a way to keep it that good: every fourth hour, once it is known what the coins did, the trees' leaves and the networks move a small step towards it. One test on the same months, **passed**:
 
-| Models | A month | Sharpe | Worst fall | Worst month |
+| 2025-01..2026-11, Normal | A month | Sharpe | Worst fall | June to November 2026 |
 |---|---|---|---|---|
-| Of the month before | 24.6% | 6.8 | -13% | 0% |
-| 3 months older | 20.0% | 5.5 | -15% | -3% |
-| 6 months older | 19.5% | 5.3 | -17% | -2% |
-| 12 months older | 14.5% | 4.0 | -24% | -10% |
+| New models every month | 24.5% | 6.8 | -13% | 10.0% |
+| Models of each January, as they are | 16.7% | 4.7 | -22% | 6.4% |
+| Models of each January, learning | 25.6% | 7.2 | -12% | 10.8% |
+| Models of January 2025 for both years, as they are | 12.6% | 3.5 | -21% | 8.5% |
+| **Models of January 2025 for both years, learning** | **23.5%** | **6.9** | **-12%** | **9.7%** |
+
+The app's own numbers are those of the last kind, with the rule as the app has it (`rounds/a22.py`):
+
+| 2025-01..2026-11 | Low | Medium | **Normal** | High | Max | $200 | $100 |
+|---|---|---|---|---|---|---|---|
+| Average month (compounded) | 11.6% | 17.9% | **24.1%** | 37.7% | 52.1% | 22.6% | 20.7% |
+| 2026 only | 8.1% | 12.3% | **16.6%** | 25.4% | 34.3% | 14.8% | 17.1% |
+| Worst month | -2% | -4% | **-5%** | -7% | -11% | -12% | -16% |
+| Worst fall | -6% | -8% | **-11%** | -18% | -23% | -22% | -40% |
+| Worst day | -5% | -7% | **-10%** | -15% | -20% | -20% | -34% |
 
 Reasons for doubt: the seventh test on these two years; how limit orders fill on Bybit is not known from here; it made less every year (71%, 42%, 30%, 18% a month in 2021-23, 2024, 2025, 2026), and from June to November 2026 no more than 0.24.0 (10% a month both).
 
@@ -243,5 +254,5 @@ python3 bybit_checks.py causal; python3 bybit_checks.py window; python3 bybit_ch
 python3 export_cpp.py && python3 parity.py 3
 ```
 The learned engine in the app since 0.25.0 (`PROTOCOL14.md`, `PROTOCOL15.md`): `relearn.py`, `second.py`, `rounds/w4.py`, `rounds/z7.py` and `rounds/z9.py` (its readings), `rounds/z21.py`, `rounds/z40.py` and `rounds/z10.py` (its models, month by month), `rounds/z36.py` (the optimiser),
-`limits.py` (limit orders minute by minute), `rounds/z41.py` (the test), `rounds/z58.py`, `rounds/z62.py` and `rounds/z63.py` (risk levels, older models, small accounts), `appengine3.py` (as the app does it), `learn3.py` (fit to date, write, embed in the app), `test_vector_learned.py` and `rounds/z61.py` with `z61.cpp` (the C++ against it, and the app's own download and decision on the real past).
+`limits.py` (limit orders minute by minute), `rounds/z41.py` (the test), `rounds/z58.py`, `rounds/z62.py` and `rounds/z63.py` (risk levels, older models, small accounts), `rounds/a13.py`, `rounds/a19.py`, `rounds/a20.py` and `rounds/a22.py` (learning as it goes: the forecasts, the test, outcomes from closes, the app's numbers), `appengine3.py` (as the app does it), `learn3.py` (fit to date, write, embed in the app), `test_vector_learned.py` and `rounds/z61.py` with `z61.cpp` (the C++ against it, and the app's own download and decision on the real past).
 Those of 0.23.0 and 0.24.0: `learn.py`, `rounds/v8.py`, `appengine.py`, `rounds/x7.py`, `rounds/x9.py`, `rounds/x10.py`; `second_fit.py`, `learn2.py`, `rounds/y2.py`, `appengine2.py`, `rounds/y3.py`, `rounds/y5.py`. The arguments of each step are at the top of its file.

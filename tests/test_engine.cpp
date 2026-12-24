@@ -116,7 +116,7 @@ int main(int argc, char** argv) {
         CHECK(all > 0 && maker > 0.3 * all && now["orders"].empty());
         // The learned engine trades every hour, on hours and forecasts it keeps.
         const double next = s["status"].value("nextRebalance", 0.0), wait = next - cw::nowSeconds();
-        CHECK(s["settings"].value("learned", false) && s.value("learnedTo", 0.0) > 1.79e9 && std::fmod(next, 3600) == 60 && wait > -5 && wait < 3665);
+        CHECK(s["settings"].value("learned", false) && s.value("learnedTo", 0.0) > 1.79e9 && s.value("learns", false) && std::fmod(next, 3600) == 60 && wait > -5 && wait < 3665);
         CHECK(s["status"].value("asof", "").find(" UTC") != std::string::npos && s["status"].value("eligible", 0) >= 8);
         CHECK(s["status"].value("note", "").find("open interest ") == 0);
         CHECK(cw::readFile(data + "hours_cache.bin").value_or("").size() > 1000000 && cw::readFile(data + "forecasts.bin").value_or("").size() > 100000);

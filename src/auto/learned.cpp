@@ -1,6 +1,7 @@
 #include "auto/learned.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -322,13 +323,47 @@ std::vector<std::vector<float>> readingsNow(const Market& m) {
 
 namespace {
 
-constexpr char kMagic[] = "CWMADE01";
+constexpr char kMagic[] = "CWMADE02";
 constexpr size_t kChunk = 96;    // hours worked out at a time, to stay small
 constexpr long kSettled = 6;     // hours after which a coin's missing hours are taken as they are
 // Open interest and accounts still look like the numbers learned from: this much of them known, the forecasts this much
 // alike, this many readings odd (strategy/learn3.py, looks).
 constexpr double kKnown = 0.8, kAlike = 0.7;
 constexpr int kOdd = 3;
+
+// ---- Learning as it goes (strategy/learn3.py, learning).
+constexpr long kEvery = 4;    // it learns from the coins looked at in every fourth hour:
+constexpr long kLate = 2;     // the trees so many hours after the end of what they forecast,
+constexpr long kBehind = 28;  // the networks, which forecast up to a day, so many hours after the forecast
+constexpr size_t kGap = 72;   // hours for which a coin's last price stands in when there is none
+
+// What became of the coins looked at in hour i in the hours after it, from close to close: their moves beyond the market, less
+// the funding they paid, in usual sizes. NaN where that is not known.
+std::vector<float> became(const Market& m, const Table::Hour& h, size_t i, int hours) {
+    const auto reading = [](const char* name) { return static_cast<size_t>(std::find_if(kNames.begin(), kNames.end(), [&](const char* s) { return !std::strcmp(s, name); }) - kNames.begin()); };
+    static const size_t beta = reading("beta"), volatility = reading("volatility");
+    const size_t end = i + static_cast<size_t>(hours);
+    Vec y(h.coin.size(), kNaN);
+    double sum = 0, n = 0;
+    for (size_t q = 0; q < y.size(); ++q) {
+        const Coin& k = m.coins[h.coin[q]];
+        if (std::isnan(k.close[i]) || end >= k.close.size()) continue;
+        size_t last = end;
+        while (std::isnan(k.close[last]) && end - last < kGap) --last;  // hour i has one
+        y[q] = static_cast<double>(k.close[last]) / k.close[i] - 1;
+        for (size_t t = i + 1; t <= end; ++t)
+            if (ok(k.funding[t])) y[q] -= k.funding[t];
+        if (!ok(y[q])) continue;
+        sum += y[q];
+        ++n;
+    }
+    std::vector<float> out(y.size());
+    for (size_t q = 0; q < y.size(); ++q) {
+        const double b = h.row[q][beta], usual = std::exp(static_cast<double>(h.row[q][volatility])) * std::sqrt(static_cast<double>(hours));
+        out[q] = static_cast<float>(std::clamp((y[q] - (ok(b) ? b : 1.0) * sum / n) / usual, -4.0, 4.0));
+    }
+    return out;
+}
 
 // Pearson's correlation, added up piece by piece.
 struct Likeness {
@@ -394,8 +429,10 @@ uint16_t Memory::number(const std::string& base) {
     return it->second;
 }
 
-void Memory::load() {
+void Memory::load(const Engines& engines) {
     loaded_ = true;
+    const std::array<const Models*, 2> models = {engines.full.get(), engines.plain.get()};
+    for (size_t k = 0; k < 2; ++k) minds_[k] = models[k]->fitted();
     if (path_.empty()) return;
     const auto bytes = readFile(path_);
     if (!bytes) return;
@@ -448,10 +485,17 @@ void Memory::load() {
         column(x.width, looks);
         for (const uint16_t c : x.coin) fine = fine && c < names_.size();
     }
+    for (Mind& x : minds_) {
+        x.at = static_cast<long>(get(int64_t{}));
+        x.steps = get(uint32_t{});
+        column(x.leaves, x.leaves.size());
+        for (auto* v : {&x.weights, &x.slope, &x.size}) column(*v, v->size());
+    }
     if (get(uint32_t{}) != 0x40045 || !fine || at != b.size()) {
         made_.clear();
         names_.clear();
         numbers_.clear();
+        for (size_t k = 0; k < 2; ++k) minds_[k] = models[k]->fitted();
     }
 }
 
@@ -479,6 +523,11 @@ void Memory::save() const {
         column(x.middle);
         column(x.width);
     }
+    for (const Mind& x : minds_) {
+        put(static_cast<int64_t>(x.at));
+        put(x.steps);
+        for (const auto* v : {&x.leaves, &x.weights, &x.slope, &x.size}) column(*v);
+    }
     put(static_cast<uint32_t>(0x40045));  // written whole
     if (!writeFile(path_, out)) logWarn("could not save " + path_);
 }
@@ -493,7 +542,7 @@ std::shared_ptr<const Forecasts> forecasts(const Market& m, const Engines& engin
     if (!memory.loaded_ || memory.of_ != of) {
         memory = Memory(memory.path_);
         memory.of_ = of;
-        memory.load();
+        memory.load(engines);
     }
     memory.made_.erase(memory.made_.begin(), memory.made_.lower_bound(hour0));
     memory.made_.erase(memory.made_.upper_bound(hour0 + static_cast<long>(rows) - 1), memory.made_.end());
@@ -501,25 +550,75 @@ std::shared_ptr<const Forecasts> forecasts(const Market& m, const Engines& engin
 
     auto out = std::make_shared<Forecasts>();
     // The hours it has no forecasts for.
+    const auto hourOf = [&](size_t i) { return m.first() + static_cast<long>(i) + 1; };  // of the decision after the i-th hour
     std::vector<size_t> missing;
     for (size_t g = 0; g < rows; ++g)
         if (!memory.made_.count(hour0 + static_cast<long>(g))) missing.push_back(row0 + g);
     out->made = missing.size();
-    std::vector<long> passing;  // made while the data was not whole: not kept
+    // What is made while the data is not whole is not kept, nor what is learned then: both are made again next time.
+    const auto passing = [&](size_t i) { return !whole && hourOf(i) > hour0 + static_cast<long>(rows) - 1 - kSettled; };
+    struct Forget {
+        std::map<long, Memory::Made>& made;
+        std::vector<long> hours;
+        ~Forget() {
+            for (const long hour : hours) made.erase(hour);
+        }
+    } forget{memory.made_, {}};
+    const std::array<const Models*, 2> models = {engines.full.get(), engines.plain.get()};
+    std::array<Mind, 2> minds = memory.minds_;
     if (!missing.empty()) {
         const Tide tide(m);
         for (size_t a = 0; a < missing.size();) {
             size_t b = a + 1;
-            while (b < missing.size() && missing[b] < missing[a] + kChunk) ++b;
-            const Table t = readings(m, tide, missing[a], missing[b - 1] + 1, cancel);
+            while (b < missing.size() && missing[b] < missing[a] + kChunk && passing(missing[b]) == passing(missing[a])) ++b;
+            // The lessons of these hours are about coins looked at up to kBehind hours before.
+            const long last = hourOf(missing[b - 1]);
+            const auto next = [&](const Mind& x) { return std::max(x.at + 1, hour0); };  // the first hour whose lessons it has not had
+            size_t from = missing[a];
+            for (const Mind& x : minds)
+                if (next(x) <= last) from = std::min(from, static_cast<size_t>(next(x) - kBehind - m.first() - 1));
+            const Table t = readings(m, tide, from, missing[b - 1] + 1, cancel);
             if (stop()) return nullptr;
+            const auto at = [&](long hour) { return static_cast<size_t>(hour - m.first() - 1); };
+            // The trees and the networks of both sets of models, each hour by hour: first what it learns then, then what it says.
+            std::array<std::vector<Vec>, 4> said;
+            together(4, [&](size_t q) {
+                const Models& model = *models[q / 2];
+                Mind& mind = minds[q / 2];
+                const bool trees = q % 2 == 0;
+                long hour = next(mind);
+                for (size_t i = a; i < b && !stop(); ++i) {
+                    for (; hour <= hourOf(missing[i]); ++hour) {
+                        if (trees) {
+                            for (const int h : model.lessons())
+                                if (const long of = hour - h - kLate; of % kEvery == 0) model.teachTrees(h, t.hours[at(of) - t.from].row, became(m, t.hours[at(of) - t.from], at(of), h), mind);
+                        } else if (const long of = hour - kBehind; of % kEvery == 0) {
+                            std::vector<std::vector<float>> y;
+                            for (const int h : model.outcomes()) y.push_back(became(m, t.hours[at(of) - t.from], at(of), h));
+                            model.teachNetworks(t.hours[at(of) - t.from].row, y, mind);
+                        }
+                    }
+                    const auto& row = t.hours[missing[i] - t.from].row;
+                    said[q].push_back(trees ? model.trees(row, mind) : model.networks(row, mind));
+                }
+            }, cancel);
+            if (stop()) return nullptr;
+            for (size_t k = 0; k < 2; ++k) {
+                minds[k].at = std::max(minds[k].at, last);
+                if (!minds[k].sound()) {  // it cannot be, but then rather without what was learned
+                    logWarn("the learned engine starts again from its models as they were fitted");
+                    minds[k] = models[k]->fitted();
+                    minds[k].at = last;
+                }
+            }
             std::vector<Memory::Made> made(b - a);
             together(b - a, [&](size_t q) {
                 const Table::Hour& h = t.hours[missing[a + q] - t.from];
                 Memory::Made& x = made[q];
-                const auto y = engines.full->forecast(h.row), z = engines.plain->forecast(h.row);
-                x.full.assign(y.begin(), y.end());
-                x.plain.assign(z.begin(), z.end());
+                for (size_t r = 0; r < h.row.size(); ++r) {
+                    x.full.push_back(static_cast<float>(said[0][q][r] + said[1][q][r]));
+                    x.plain.push_back(static_cast<float>(said[2][q][r] + said[3][q][r]));
+                }
                 engines.full->look(h.row, x.middle, x.width);
                 static const size_t oi = static_cast<size_t>(std::find_if(kNames.begin(), kNames.end(), [](const char* s) { return !std::strcmp(s, "open interest 1h"); }) - kNames.begin());
                 static const size_t ls = static_cast<size_t>(std::find_if(kNames.begin(), kNames.end(), [](const char* s) { return !std::strcmp(s, "accounts long"); }) - kNames.begin());
@@ -529,15 +628,17 @@ std::shared_ptr<const Forecasts> forecasts(const Market& m, const Engines& engin
             }, cancel);
             if (stop()) return nullptr;
             for (size_t q = 0; q < made.size(); ++q) {
-                const long hour = m.first() + static_cast<long>(missing[a + q]) + 1;
+                const long hour = hourOf(missing[a + q]);
                 for (const size_t j : t.hours[missing[a + q] - t.from].coin) made[q].coin.push_back(memory.number(m.coins[j].base));
-                if (!whole && hour > hour0 + static_cast<long>(rows) - 1 - kSettled) passing.push_back(hour);
+                if (passing(missing[a + q])) forget.hours.push_back(hour);
                 memory.made_[hour] = std::move(made[q]);
             }
+            if (!passing(missing[a])) memory.minds_ = minds;
             a = b;
             if (progress) progress(static_cast<double>(a) / static_cast<double>(missing.size()) * 0.9);
         }
     }
+    out->steps = minds[0].steps;
 
     // The forecasts as columns of the market, and what open interest and accounts look like.
     std::vector<long> column(memory.names_.size(), -1);
@@ -635,7 +736,7 @@ std::shared_ptr<const Forecasts> forecasts(const Market& m, const Engines& engin
         if (stop()) return nullptr;
         for (const size_t d : todo) memory.days_[hour0 / 24 + static_cast<long>(d)] = {names[d], out->days[d].c};
     }
-    for (const long hour : passing) memory.made_.erase(hour);
+    for (const long hour : forget.hours) memory.made_.erase(hour);
     if (!missing.empty()) memory.save();
     if (progress) progress(1);
     return out;

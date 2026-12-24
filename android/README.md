@@ -55,6 +55,7 @@ say which, and how much:
 - **The learned engine** (new in 0.25.0, in place of the two of 0.24.0) forecasts how each coin that trades over $1.5 million a day,
   400 of them at most, will do against the market over the next 8 to 24 hours. Decision trees, small neural networks and a model of
   sudden jumps learned that from years of hourly prices, funding, premium, open interest and the share of accounts that are long.
+  Since 0.26.0 the trees and the networks **learn on** in the app and on the server: every fourth hour from what each coin did since.
 - **The daily book** ranks the most traded coins once a day by funding, momentum, distance from their highs and lows,
   volatility and where they close in their range, and adds a trend part. It has a fifth of the say.
 
@@ -86,38 +87,45 @@ What the backtest showed, after fees, slippage and funding:
 
 | January 2025 to November 2026 | Average month | Average month in 2026 | Months with a gain | Worst month | Worst fall | Worst day |
 |---|---|---|---|---|---|---|
-| Low | 11.8% | 9.0% | 23 of 23 | 0% | -7% | -4% |
-| Medium | 18.1% | 13.6% | 22 of 23 | 0% | -10% | -6% |
-| **Normal** | **24.5%** | **18.3%** | **22 of 23** | **0%** | **-13%** | **-8%** |
-| High | 38.2% | 27.8% | 22 of 23 | -1% | -19% | -13% |
-| Max | 52.5% | 37.9% | 22 of 23 | -1% | -25% | -18% |
-| Normal, $200 account | 21.1% | 16.5% | 20 of 23 | -7% | -21% | -20% |
-| Normal, $100 account | 14.7% | 12.9% | 17 of 23 | -14% | -35% | -33% |
+| Low | 11.6% | 8.1% | 22 of 23 | -2% | -6% | -5% |
+| Medium | 17.9% | 12.3% | 22 of 23 | -4% | -8% | -7% |
+| **Normal** | **24.1%** | **16.6%** | **22 of 23** | **-5%** | **-11%** | **-10%** |
+| High | 37.7% | 25.4% | 22 of 23 | -7% | -18% | -15% |
+| Max | 52.1% | 34.3% | 22 of 23 | -11% | -23% | -20% |
+| Normal, $200 account | 22.6% | 14.8% | 21 of 23 | -12% | -22% | -20% |
+| Normal, $100 account | 20.7% | 17.1% | 19 of 23 | -16% | -40% | -34% |
 | Normal without the learned engine | 5.4% | 3.7% | 16 of 23 | -22% | -26% | -14% |
+
+This is one set of models, those of January 2025, for all 23 months, learning as it goes: what the app does.
 
 Month by month at Normal risk, in percent:
 
 | | Jan | Feb | Mar | Apr | May | Jun | Jul | Aug | Sep | Oct | Nov | Dec |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 2025 | 21 | 15 | 35 | 32 | 72 | 40 | 26 | 17 | 30 | 35 | 16 | 36 |
-| 2026 | 49 | 33 | 9 | 33 | 24 | 3 | 23 | 8 | 13 | 0 | 15 | |
+| 2025 | 18 | 21 | 32 | 38 | 72 | 37 | 37 | 35 | 31 | 30 | 4 | 33 |
+| 2026 | 28 | 20 | 18 | 30 | 26 | 5 | 44 | 8 | 8 | -5 | 9 | |
 
 High and Max are not a better strategy, only bigger positions.
 
-**It gets old.** In the backtest the engine learned anew every month. With models three to six months old the same months made 20% on average
-instead of 24.5%, with models a year old 14.5%. The models in the app learned from prices up to 22 December 2026; the Strategy tab says so,
-and warns when they are over four months old. A newer version of the app brings newer ones.
+**It learns on.** Models that stay as they are get old: over the same months those of January 2025 made 12.6% a month, with a fall of -21%.
+Learning as they go they made 24.1%, about what new models every month make (24.5%, -13%). The models in the app are fitted to prices up to
+22 December 2026 and learn from there on; a pause of up to 60 days is caught up. That keeps the engine as good as new, it does not make it
+better than that. The Strategy tab warns when the models are over two years old (longer was not tested), and when a VPS with a server older than
+0.26.0, which does not learn, has models over four months old.
 
 Do not take any of that as a promise. The prices are Binance's history standing in for Bybit's; how limit orders fill on Bybit is
 not known (here one counts as filled only when the price went past it); this was the fifteenth idea tried and the seventh tested on these
-two years, so part of its lead may be luck; and it made less every year (71% a month in 2021-23, which it was built on, 42% in 2024, 30% in
-2025, 18% in 2026). From June to November 2026 it made 10% a month, no more than the version before it. The research, with its doubts, is
+two years, so part of its lead may be luck; and it made less every year (58% a month in 2022 and 42% in 2023 and 2024, which it was built on,
+31% in 2025, 17% in 2026). From June to November 2026 it made 10% a month, no more than version 0.24.0. The research, with its doubts, is
 in [strategy/](../strategy/README.md).
 
 **Without the learned engine** the daily book has a **short guard** (off until you switch it on): once an hour it closes a short that rose more
 than twice the coin's normal daily move since the daily rebalance; that coin stays out until the next one. In 2025-26 it raised the average
 month from 5.4% to 6.4% and the worst from -22% to -8%, but the rule was picked after looking at those years, and on prices from December 2017 to
 June 2020, which it was not picked on, it did not help.
+
+**Updating from 0.25.0**: a strategy that is running goes on, and there is nothing to set. The first time it makes its forecasts of the last 60 days
+anew, which takes a minute or a few. The book hardly changes: the models are the same, and have only begun to learn.
 
 **Updating from 0.24 or older**: a strategy that is running takes up the new engine at its next full hour, which trades much of the book once.
 Switch the engine off in the Strategy tab if you do not want it. The paper comparison of the short guard is gone. A VPS needs its server updated
@@ -584,7 +592,7 @@ Isolated-margin accounts are read from the USDT balance, the only margin there.
 shows the command that updates it (`cd candlewick && git pull && sudo sh server/install.sh`), with a
 copy button. Until then, charts the server does not have yet (Compass needs 0.6.0, Odds 0.7.0) say "update VPS" in
 the chart menu instead of switching to another chart. The strategy needs server 0.21.0; its short guard and
-results by month need 0.22.0, limit orders 0.24.0, the engine that trades every hour 0.25.0: a server from before it goes on with its older engines, and the app says so. A server older than 0.21.0 still runs the old strategies: the Strategy tab can stop them there, and your setup moves only once the server is updated.
+results by month need 0.22.0, limit orders 0.24.0, the engine that trades every hour 0.25.0, models that learn on 0.26.0: a server from before goes on as it was, and the app says so. A server older than 0.21.0 still runs the old strategies: the Strategy tab can stop them there, and your setup moves only once the server is updated.
 
 ## Install
 

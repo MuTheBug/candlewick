@@ -1,9 +1,12 @@
-// The learned engine: the larger part of the strategy (strategy/PROTOCOL15.md). Every hour nine models forecast what each
+// The learned engine: the larger part of the strategy (strategy/PROTOCOL15.md, PROTOCOL16.md). Every hour nine models forecast what each
 // coin with a turnover of $1M a day or more will do beyond the market over the next day: four of boosted trees, one more
 // for what lies beyond four usual moves, and four small networks that see every coin among the others. They look at 211
 // readings of a coin: its moves, turnover, funding, premium and volatility, what its peers do, what Bitcoin does, its open
 // interest and how many accounts are long. They were fitted in Python on the past of every coin (strategy/learn3.py) and
 // come with the app as plain numbers.
+//
+// They learn as they go: when it is known what became of the coins they looked at, every leaf that spoke and every weight of the
+// networks moves a little towards what would have been right (Mind). Without it they lose a third of their profit within a year.
 //
 // They learned open interest and accounts from Binance's numbers. Bybit's are held against those; when they do not look
 // alike, a second set of models that was fitted without them takes its place.
@@ -12,8 +15,8 @@
 // a position moves only when what is expected of it pays for the trade, and the whole takes more risk when more is
 // expected for it.
 //
-// A port of strategy/appengine3.py; tests check it against the Python. Forecasts once made are kept (Memory). Everything
-// else is worked out anew at each decision, from 60 days before.
+// A port of strategy/appengine3.py; tests check it against the Python. Forecasts once made are kept, and what was learned (Memory).
+// Everything else is worked out anew at each decision, from 60 days before.
 #pragma once
 
 #include <array>
@@ -36,6 +39,7 @@ inline constexpr double kTraded = 1.5e6;  // to be traded, this much
 inline constexpr int kMinAge = 14;      // days listed before it looks at a coin
 inline constexpr int kCrowdHours = 3600;  // the hours of open interest and accounts it looks back on: 150 days
 inline constexpr size_t kReadings = 211;  // what the models see of a coin
+inline constexpr int kLongest = 24;       // hours the models that learn look ahead at most
 
 // One coin's hours, oldest first; the last one closed at the decision. NaN where nothing is known.
 struct Coin {
@@ -67,18 +71,29 @@ public:
         int8_t left, right;    // a node, or ~leaf
         float threshold;
     };
-    double sum(uint32_t first, uint32_t last, const float* x) const;
+    // The leaf a row comes to in one tree: its number among the leaves of all trees.
+    uint32_t leaf(uint32_t tree, const float* x) const;
     uint32_t size() const { return static_cast<uint32_t>(trees_.size()); }
-    // One more, from its bytes; false when it cannot be. `reading`: which of the readings each of its inputs is.
-    bool add(const std::string& bytes, size_t& at, size_t end, const std::vector<uint8_t>& reading);
+    // One more, from its bytes; false when it cannot be. `reading`: which of the readings each of its inputs is. What its
+    // leaves say goes to the end of `leaves`.
+    bool add(const std::string& bytes, size_t& at, size_t end, const std::vector<uint8_t>& reading, std::vector<float>& leaves);
 
 private:
     struct Tree {
         uint32_t node, leaf, leaves;
     };
     std::vector<Node> nodes_;
-    std::vector<float> leaves_;
     std::vector<Tree> trees_;
+};
+
+// What learning changes in a set of models.
+struct Mind {
+    long at = 0;                     // the hour (since 1970) up to which it has learned
+    std::vector<float> leaves;       // what the leaves say, tree by tree
+    std::vector<float> weights;      // of the networks, one after the other
+    std::vector<float> slope, size;  // of each weight: its usual gradient, and the usual square of that (Adam)
+    uint32_t steps = 0;              // the networks have made
+    bool sound() const;              // no number has gone astray
 };
 
 // Five models of trees and four networks. Read from numbers written by strategy/learn3.py.
@@ -87,12 +102,22 @@ public:
     static std::shared_ptr<const Models> parse(const std::string& bytes);  // null when damaged or made for other readings
     static std::shared_ptr<const Models> full();   // of all readings
     static std::shared_ptr<const Models> plain();  // of those without open interest and accounts
-    // For all coins looked at in one hour (the networks see each among the others): a day's move beyond the market, in
-    // daily volatilities of the coin. rows: kReadings numbers each.
-    std::vector<double> forecast(const std::vector<const float*>& rows) const;
+    using Rows = std::vector<const float*>;          // of all coins looked at in one hour, kReadings numbers each
+    // A day's move of each beyond the market, in daily volatilities of the coin: what the trees say of it and what the
+    // networks say, which see each coin among the others. The two together are the forecast.
+    std::vector<double> trees(const Rows& rows, const Mind& mind) const;
+    std::vector<double> networks(const Rows& rows, const Mind& mind) const;
+    std::vector<double> forecast(const Rows& rows) const;  // as they were fitted
+    // One hour's lesson. `became`: what became of its coins, in usual sizes, NaN where it is not known.
+    void teachTrees(int hours, const Rows& rows, const std::vector<float>& became, Mind& mind) const;  // those that forecast so many hours
+    void teachNetworks(const Rows& rows, const std::vector<std::vector<float>>& became, Mind& mind) const;  // one for each of outcomes()
+    const Mind& fitted() const { return fitted_; }
+    std::vector<int> lessons() const;   // the hours over which the trees that learn forecast
+    std::vector<int> outcomes() const;  // and those over which the networks do
+    std::shared_ptr<const Models> dated(double to) const;  // for the tests: the same as if they had been fitted on the data to another time
     // How open interest and accounts look in one hour, each of their readings put in its usual shape: the middle of the
     // coins and how far they are spread (10-90%), NaN with fewer than 5 coins.
-    void look(const std::vector<const float*>& rows, std::vector<float>& middle, std::vector<float>& width) const;
+    void look(const Rows& rows, std::vector<float>& middle, std::vector<float>& width) const;
     // How many of them differ (means over many hours) from what they were in every quarter since 2022.
     int odd(const std::vector<double>& middle, const std::vector<double>& width) const;
     size_t readings() const { return reading_.size(); }
@@ -103,23 +128,38 @@ public:
 private:
     struct Group {
         double weight;
+        int hours;  // it forecasts; 0: it does not learn
         uint32_t first, last;
+    };
+    struct Output {  // of the networks
+        int hours;
+        float unit;  // it was fitted in: so many usual sizes
+        double weight;
     };
     struct Shape {  // values on the way to a normal shape
         uint8_t reading;
         std::vector<float> x, y;
         double at(double v) const;
     };
-    struct Net {
-        std::vector<float> a, ab, b, bb, c, cb;  // weights [from][to] and what is added, layer by layer
+    template <class T>
+    struct Net {  // where the weights [from][to] of one network are and what is added, layer by layer
+        T *a, *ab, *b, *bb, *c, *cb;
     };
+    struct Pass;   // the numbers between the layers
+    void begin();  // nothing learned yet
+    template <class T>
+    Net<T> net(T* all, size_t which) const;
+    size_t netSize() const;
+    std::vector<float> seen(const Rows& rows) const;
+    void run(const Net<const float>& n, const std::vector<float>& seen, size_t rows, Pass& pass) const;
     std::vector<uint8_t> reading_;  // which of the readings each input is
     Trees trees_;
     std::vector<Group> groups_;
     std::vector<Shape> same_;       // readings that are the same for all coins of an hour: seen in their usual shape,
     std::vector<uint8_t> own_;      // the others by their place among the coins of the hour
-    std::vector<Net> nets_;
-    size_t h1_ = 0, h2_ = 0;
+    std::vector<Output> outputs_;
+    size_t nets_ = 0, h1_ = 0, h2_ = 0;
+    Mind fitted_;
     std::vector<Shape> look_;       // the readings of open interest and accounts
     std::vector<float> usual_;      // of these, by quarter: the lowest middles, the highest, the narrowest spreads, the widest
     double learnedTo_ = 0;
@@ -152,15 +192,18 @@ struct Forecasts {
     Crowd crowd;
     std::vector<Together> days;                   // from each 00:00 on
     size_t made = 0;                              // decisions forecast this time, the others were remembered
+    uint32_t steps = 0;                           // so many times the networks have learned since they were fitted
 };
 inline size_t decisions(const Market& m) { return m.hours() - static_cast<size_t>((kDays - kBack) * 24) + 1; }
 
-// What it keeps from one decision to the next: forecasts, as they were made at the time, and each day's correlations.
+// What it keeps from one decision to the next: forecasts, as they were made at the time, what the models have learned, and each
+// day's correlations.
 class Memory {
 public:
-    // `path`: where the forecasts are kept while the app does not run; empty: nowhere.
+    // `path`: where forecasts and models are kept while the app does not run; empty: nowhere.
     explicit Memory(std::string path = {}) : path_(std::move(path)) {}
     size_t size() const { return made_.size(); }
+    const Mind& mind(bool full) const { return minds_[full ? 0 : 1]; }
 
 private:
     friend std::shared_ptr<const Forecasts> forecasts(const Market&, const Engines&, Memory&, const std::string&, bool, const std::atomic<bool>*,
@@ -175,7 +218,7 @@ private:
         std::vector<std::string> coins;
         std::shared_ptr<const std::vector<float>> c;
     };
-    void load();
+    void load(const Engines& engines);
     void save() const;
     uint16_t number(const std::string& base);
 
@@ -184,6 +227,7 @@ private:
     std::vector<std::string> names_;
     std::map<std::string, uint16_t> numbers_;
     std::map<long, Made> made_;           // by the hour of the decision, since 1970
+    std::array<Mind, 2> minds_;           // of the models with open interest and accounts, and of those without: as of the last hour in made_
     std::map<long, Day> days_;
 };
 

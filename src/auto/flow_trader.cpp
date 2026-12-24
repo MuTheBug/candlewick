@@ -23,7 +23,8 @@ constexpr double kDay = 86400, kHour = 3600, kBar = 14400;
 constexpr char kMagic[] = "CWFLOW1";
 
 std::string cachePath() { return dataDir() + "/flow_cache.bin"; }
-std::string forecastsPath() { return dataDir() + "/forecasts.bin"; }
+// What the engine learned from the real market stays there while someone looks at the testnet, which has prices of its own.
+std::string forecastsPath(const std::string& host) { return dataDir() + (host.find("testnet") == std::string::npos ? "/forecasts.bin" : "/forecasts_testnet.bin"); }
 
 void put(std::string& out, const void* p, size_t n) { out.append(static_cast<const char*>(p), n); }
 template <class T>
@@ -252,7 +253,7 @@ EchoMarketData download(const bybit::Rest& rest, const Params& prm, bool learned
         // The forecasts of the last 60 days are kept: only those of new hours are made.
         static std::string where;
         static std::unique_ptr<learned::Memory> memory;
-        if (!memory || where != forecastsPath()) memory = std::make_unique<learned::Memory>(where = forecastsPath());
+        if (const std::string path = forecastsPath(rest.baseUrl()); !memory || where != path) memory = std::make_unique<learned::Memory>(where = path);
         d.forecasts = learned::forecasts(*d.hours, learned::Engines::builtin(), *memory, rest.baseUrl(), h.whole(), cancel, [&](double x) { tell(x, 750, 1000); });
         if (cancel && cancel->load()) {
             d.error = "cancelled";
@@ -327,7 +328,7 @@ echo::Targets mixTargets(const EchoMarketData& d, const Params& prm, const std::
     out.scale = x.risk;
     const learned::Crowd& crowd = d.forecasts->crowd;
     out.note = std::string(crowd.used ? "open interest used" : "open interest left out, Bybit's does not look like what the engine learned from") + " (known for " +
-               fmt(crowd.known * 100, 0) + "%, alike " + fmt(crowd.alike, 2) + ", " + std::to_string(crowd.odd) + " odd)";
+               fmt(crowd.known * 100, 0) + "%, alike " + fmt(crowd.alike, 2) + ", " + std::to_string(crowd.odd) + " odd)" + (d.forecasts->steps ? ", " + std::to_string(d.forecasts->steps) + " lessons learned" : "");
     out.asofTime = m.at;
     out.asof = fmtTime(m.at, false, false) + " UTC";
     if (out.weights.empty()) out.error = "no positions came out of the data";

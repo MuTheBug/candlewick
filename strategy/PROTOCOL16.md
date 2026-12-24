@@ -78,3 +78,35 @@ On 2024 the same script gives (a) 41.5% against 41.9% (9.69 against 10.04; more 
 - 1 to 21 December 2026, not part of the test: new models every month +6.0%; (a) -6.1% as they are, +4.0% learning; (b) -8.3%, +3.1%.
 
 So an app that learns is as good after one or two years as one that gets new models every month; one that does not learn loses a third to a half of its profit and falls almost twice as deep. **It says nothing about a better strategy**: with new models, 0.25.0 is what it was.
+
+## As the app does it (0.26.0)
+An app knows less than the test: it sees hourly candles, and it should not have to keep what it said weeks ago. So, decided on 2022-24:
+- **Outcomes from the closes of full hours** (`rounds/a20.py`) instead of prices two minutes after them: .987 to .997 alike. Gaps of up to 72 hours are filled.
+- **Errors against what the leaves say now**, not against what they said then: nothing has to be kept but the leaves.
+- Lessons start where the fit ended (22 December 2026). After a pause up to 60 days are caught up; at least 10 coins with a known outcome, or no lesson.
+
+| `rounds/a13.py`, `a19.py` with the app's rule (2 bps through in brackets) | a month | Sharpe | worst fall |
+|---|---|---|---|
+| 2022-24, each January's models learning, as tested | 47.1% (43.8%) | 10.68 | -8% |
+| 2022-24, the app's rule | 47.0% (43.6%) | 10.78 | -11% |
+| 2025-26, each January's models learning, as tested | 25.6% (24.5%) | 7.21 | -12% |
+| 2025-26, the app's rule | 25.6% (24.5%) | 7.21 | -11% |
+
+A mistake on the way: the first run of the app's rule overwrote forecasts already given with those made after the lesson, so it knew part of the outcome (50.6% and 29.3% a month). It was found because it was too good. The tested version never had it.
+
+**What the app shows** (`rounds/a22.py`): the hardest case, one set of models from January 2025 for all 23 months, learning by the app's rule.
+
+| 2025-01..2026-11 | Low | Medium | **Normal** | High | Max | $1,000 | $200 | $100 |
+|---|---|---|---|---|---|---|---|---|
+| Average month (compounded) | 11.6% | 17.9% | **24.1%** | 37.7% | 52.1% | 23.3% | 22.6% | 20.7% |
+| 2026 only | 8.1% | 12.3% | **16.6%** | 25.4% | 34.3% | 15.1% | 14.8% | 17.1% |
+| Months with a gain, of 23 | 22 | 22 | **22** | 22 | 22 | 22 | 21 | 19 |
+| Worst month | -2% | -4% | **-5%** | -7% | -11% | -6% | -12% | -16% |
+| Worst fall | -6% | -8% | **-11%** | -18% | -23% | -12% | -22% | -40% |
+| Worst day | -5% | -7% | **-10%** | -15% | -20% | -10% | -20% | -34% |
+
+Normal with 2 bps through: 23.0% a month, -12%.
+
+**The app against the backtest**: its lessons give what the Python gives (`test_vector_learned.py`, differences below 2e-4 of a usual move). On the coins and hours of 60 real days (to 28 February 2026, 563 coins, models of January 2026) its learned forecasts are .9992 alike with the research's, .9999 in the last ten days; without learning only .78.
+
+**Its two sets of models** (`rounds/a21.py`). The app has a second set without open interest and accounts, for when Bybit's do not look like Binance's: it goes by it when the forecasts of the two, over 60 days, are less than .7 alike. Both learn. The models of January 2025, in 12 stretches of 60 days until November 2026: .89 to .94 alike learning, .78 to .91 as they were fitted, so learning does not set that off. Worth over 12 hours, on average: with open interest .0415 learning and .0297 as fitted, without .0384 and .0312.
