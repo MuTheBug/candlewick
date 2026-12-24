@@ -1,7 +1,7 @@
 # fifteenth search: THE ONE TEST, 2025-01..2026-11, December to the 21st beside it. Run once, after the candidate is frozen in PROTOCOL15.md. usage: UNI=all DATA=data/new z41.py test | UNI=all z41.py dry (the same script on 2024, to check it)
 import os, sys, time; os.environ.setdefault("UNI", "all")
 import numpy as np, pandas as pd, limits as L, engine2 as E2, rounds.w21 as T, rounds.z33 as Z, rounds.z36 as Y
-FROZEN = dict(mix=None, set=None)      # filled in when frozen
+FROZEN = dict(mix="qm_y8+qn_y8+qm_y12+qn_y12+4*n:y8,y12,y24~1*qj_x24", set=dict(least=1.5e6, top=400, short=.05, by=.5, wide=.25, a=1., S0=.65, hs=24., lo=.4, hi=2., days=30., share=.2, kap=1.4, lam=.7, target=.4, mg=5.))      # frozen on 24 December 2026
 BASE = dict(mix="qm_y8+qn_y8+qm_y12+qn_y12+qm_y24+qm_e24+qmplace_net0+qmplace_net1", set=dict(least=3e6, by=0., a=0.))      # the fourteenth search's candidate without its stop
 APP = f"{os.path.dirname(os.path.dirname(os.path.abspath(__file__)))}/data/y2_test.pkl"
 def held(G, W, cb, cs):      # each coin's profit after costs, every hour
