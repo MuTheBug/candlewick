@@ -216,6 +216,17 @@ int main(int argc, char** argv) {
         json s = op("strategyStatus");
         const size_t held = s["holdings"].size();
         CHECK(held >= 4 && s["settings"].value("budget", 0.0) == 1000 && s["settings"].value("on", false));
+        // The stake is still in; what its orders cost is counted; nothing is wrong.
+        CHECK(s["settings"].value("stakeOut", false) && s["status"].value("stakeFrom", 0.0) == 1000 && s["status"].value("stake", -1.0) == 0 &&
+              s["status"].value("stakeAt", -1.0) == 0);
+        const json costs = s["status"]["costs"];
+        CHECK(costs.value("value", 0.0) > 100 && std::fabs(costs.value("cost", 1e9)) < 0.01 * costs.value("value", 0.0) && costs.value("waited", -1.0) >= 0 &&
+              costs.value("waited", 1e9) <= costs.value("value", 0.0) && costs.value("days", 0) == 30 && costs.value("tested", 0.0) > 0);
+        std::printf("    its orders cost %.4f%% of %.0f USDT\n", 100 * costs.value("cost", 0.0) / costs.value("value", 0.0), costs.value("value", 0.0));
+        CHECK(s["status"].value("trouble", std::string("?")).empty() && op("state")["strategy"].value("trouble", std::string("?")).empty());
+        CHECK(!op("state")["account"]["key"].value("known", true));  // paper money has none
+        CHECK(op("strategySettings", {{"stakeOut", false}}).value("ok", false) && !op("strategyStatus")["settings"].value("stakeOut", true));
+        CHECK(op("strategySettings", {{"stakeOut", true}}).value("ok", false) && op("strategyStatus")["settings"].value("stakeOut", false));
         // Handed over to a server and back.
         const json x = op("exportSetup");
         CHECK(x.value("trading", false) && x["files"].contains("data/candlewick/flow_keep_running.json") &&
@@ -249,7 +260,11 @@ int main(int argc, char** argv) {
         CHECK(s["holdings"].empty() && s["status"]["stopped"].value("at", 0.0) > 0 && s["status"]["stopped"].value("value", 0.0) < line && !s.value("keepRunning", true) &&
               !s["settings"].value("on", true));
         CHECK(op("state")["positions"].size() == 2);  // yours stay
-        CHECK(op("alerts")["items"].dump().find("emergency stop: its money is") != std::string::npos);
+        int rings = 0;
+        const json alerts = op("alerts")["items"];
+        for (const auto& a : alerts)
+            if (a.value("text", std::string()).find("emergency stop: its money is") != std::string::npos) rings += a.value("loud", false) ? 1 : 100;
+        CHECK(rings == 1);  // the phone rings for it, once
         std::printf("    emergency stop: %.2f, then %.2f (its line %.2f)\n", money, s["status"]["stopped"].value("value", 0.0), line);
         // As if the app had been cut off right after it closed the last position.
         Engine::get().shutdown();

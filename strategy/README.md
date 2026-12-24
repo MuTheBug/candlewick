@@ -209,6 +209,15 @@ Reasons for doubt: the seventh test on these two years; how limit orders fill on
 A **hedge guard** and an **emergency stop**, both on: `SAFEGUARDS.md`. When Bybit closes shorts by force in a crash, the same share of the longs is closed at once; and when its money stays 40% below its high for five
 minutes, everything is closed. Neither changes the numbers above: the backtest has no forced closes, and a $200 account never fell 40%.
 
+### Smaller coins: tested, not taken
+The forecasts fade least where little is traded, and in 2026 only some 200 coins are over the app's floor of $1.5M a day. The seventeenth search (`PROTOCOL17.md`) tried a floor of $0.5M once, by rules written first. **It failed one of four
+conditions, by a hair**: the coins nobody had looked at ($0.5M to $1M) earned money, but luck could explain it with p .052 where .05 was asked. The whole book would have made 32% instead of 17% a month in 2026, 30% instead of 31% in 2025, and
+less in the first three weeks of December 2026. The floor stays.
+
+### What 0.28.0 adds
+**Taking the stake out** once the trading money has doubled, and **an alarm** for a server or a key that fails: `SAFEGUARDS.md`. The app also shows **what its orders cost**. In the backtest that is 5.7 to 6.1 bps of each dollar traded with fees, by year,
+level and size of the account, and 6.7 to 7.2 when the price has to go 2 bps through a limit order (`rounds/c3.py cost`). At Max every 1 bp more takes 1.5 to 2.5 points off a month.
+
 ### The short guard in the app
 The learned engine has none. What follows is the daily book alone, with market orders.
 
@@ -259,5 +268,6 @@ python3 export_cpp.py && python3 parity.py 3
 ```
 The learned engine in the app since 0.25.0 (`PROTOCOL14.md`, `PROTOCOL15.md`): `relearn.py`, `second.py`, `rounds/w4.py`, `rounds/z7.py` and `rounds/z9.py` (its readings), `rounds/z21.py`, `rounds/z40.py` and `rounds/z10.py` (its models, month by month), `rounds/z36.py` (the optimiser),
 `limits.py` (limit orders minute by minute), `rounds/z41.py` (the test), `rounds/z58.py`, `rounds/z62.py` and `rounds/z63.py` (risk levels, older models, small accounts), `rounds/a13.py`, `rounds/a19.py`, `rounds/a20.py` and `rounds/a22.py` (learning as it goes: the forecasts, the test, outcomes from closes, the app's numbers), `appengine3.py` (as the app does it), `learn3.py` (fit to date, write, embed in the app), `test_vector_learned.py` and `rounds/z61.py` with `z61.cpp` (the C++ against it, and the app's own download and decision on the real past).
-The safeguards (`SAFEGUARDS.md`): `rounds/b1.py` (positions and minutes of the crash hours), `rounds/b2.py` (hedge guard), `rounds/b3.py` (emergency stop).
+The safeguards (`SAFEGUARDS.md`): `rounds/b1.py` (positions and minutes of the crash hours), `rounds/b2.py` (hedge guard), `rounds/b3.py` (emergency stop), `rounds/c3.py` (stake, positions left alone, what orders cost).
+The smaller coins (`PROTOCOL17.md`): `rounds/c1.py` (forecasts with a lower floor), `rounds/c2.py` (the test).
 Those of 0.23.0 and 0.24.0: `learn.py`, `rounds/v8.py`, `appengine.py`, `rounds/x7.py`, `rounds/x9.py`, `rounds/x10.py`; `second_fit.py`, `learn2.py`, `rounds/y2.py`, `appengine2.py`, `rounds/y3.py`, `rounds/y5.py`. The arguments of each step are at the top of its file.

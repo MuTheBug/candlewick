@@ -4,7 +4,7 @@ import os, numpy as np, pandas as pd, numba as nb, tails as TL, old as O, fetch_
 D, T0, FEE = TL.D, TL.T0, 5.5e-4; np.seterr(all="ignore")
 UNI = os.environ.get("UNI", ""); TAG = f"_{UNI}" if UNI else ""      # which coins: the app's 100 most traded over $10M a day, or "wide": 200 over $3M
 def load(end): return TL.load(end, *TL.UNIS[UNI])
-KEEP = "_all" if UNI == "all" else ""      # the minute numbers of the widest set are kept apart
+KEEP = f"_{UNI}" if UNI in ("all", "small") else ""      # the minute numbers of the widest set are kept apart
 def minutes(G, fields, back=0):      # [hour, coin] arrays of fields of the minute files; NaN where there is none. Kept in data/g2_<field>_<hours>.npy
     n = G["n"]; o = {}; miss = []
     for f in fields:

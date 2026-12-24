@@ -7,6 +7,9 @@
 
 namespace cw::flow {
 
+// What its orders cost in the backtest beside the price at which each first one went out, fees included: 5.7 to 6.1e-4 by year, level and account (strategy/rounds/c3.py).
+inline constexpr double kTestedCost = 6e-4;
+
 // 4-hour candles of every market and funding of the liquid ones, 300 days; with `learned` also what the learned
 // engine reads (auto/hours.hpp) and what it forecasts from it. What is closed is kept in dataDir()/flow_cache.bin and
 // hours_cache.bin, the forecasts in forecasts.bin, so only the first download is big. One at a time: a second caller

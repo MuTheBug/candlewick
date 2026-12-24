@@ -113,7 +113,8 @@ fun AppRoot(initialTab: Tab? = null, beforeTrading: (start: () -> Unit) -> Unit 
                                     Tab.Strategy -> Icons.Rounded.SmartToy
                                 }
                                 val dot = (t == Tab.Strategy && state.trading) || (t == Tab.Trade && state.positions.isNotEmpty())
-                                BadgedBox(badge = { if (dot) Badge(containerColor = if (t == Tab.Trade) Palette.Accent else Palette.Up) }) {
+                                val color = if (t == Tab.Trade) Palette.Accent else if (state.strategyTrouble.isNotEmpty()) Palette.Down else Palette.Up
+                                BadgedBox(badge = { if (dot) Badge(containerColor = color) }) {
                                     Icon(icon, t.label)
                                 }
                             },

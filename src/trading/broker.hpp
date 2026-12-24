@@ -70,6 +70,14 @@ struct Account {
     std::string nonMarginCoins;  // those coins, largest first: "BTC, ETH"
     std::string marginMode;      // REGULAR_MARGIN, ISOLATED_MARGIN or PORTFOLIO_MARGIN ("": not known)
     std::string error;     // last refresh error, empty when fine
+    bool refused = false;  // that error is about the API key: Bybit does not take it (any more)
+    // Bybit: the API key itself, looked at a few times a day.
+    struct Key {
+        bool known = false;
+        double expires = 0;     // unix seconds; 0: it does not (Bybit ends those that are not tied to an IP address)
+        bool tied = false;      // to IP addresses
+        bool trades = true, transfers = true;  // may trade; may move USDT to the Funding wallet
+    } key;
 };
 
 struct OrderRequest {

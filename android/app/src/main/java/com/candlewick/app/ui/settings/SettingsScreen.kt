@@ -29,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.candlewick.app.BuildConfig
 import com.candlewick.app.core.AppState
@@ -223,6 +224,7 @@ fun SettingsScreen(state: AppState, onClose: () -> Unit) {
             item {
                 val context = androidx.compose.ui.platform.LocalContext.current
                 var unrestricted by remember { mutableStateOf(com.candlewick.app.core.Background.ignoringBatteryOptimizations(context)) }
+                var heard by remember { mutableStateOf<Boolean?>(null) }
                 val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
                 androidx.compose.runtime.DisposableEffect(lifecycle) {
                     // Re-check when coming back from Android's settings.
@@ -237,11 +239,13 @@ fun SettingsScreen(state: AppState, onClose: () -> Unit) {
                     if (Repo.remote) {
                         Text("Alerts from your VPS", style = MaterialTheme.typography.titleMedium)
                         Text("Trading runs on your server. This phone keeps one light connection to it and shows its trades and " +
-                            "problems as notifications, also when the app is closed.", color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
+                            "problems as notifications, also when the app is closed. It rings like an alarm clock when the server is silent for five " +
+                            "minutes, or cannot trade.", color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
                     } else {
                         Text("Background trading", style = MaterialTheme.typography.titleMedium)
                         Text("Trading keeps running when you close the app, and starts again by itself after the phone restarts or " +
-                            "Android stops the app, until you press Stop.", color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
+                            "Android stops the app, until you press Stop. The phone rings like an alarm clock when the strategy cannot trade.",
+                            color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
                     }
                     Spacer(Modifier.height(10.dp))
                     Text(if (unrestricted) "Battery restrictions: off" else if (Repo.remote) "Battery restrictions: on (alerts may arrive late)"
@@ -253,6 +257,10 @@ fun SettingsScreen(state: AppState, onClose: () -> Unit) {
                             (context as? android.app.Activity)?.let { com.candlewick.app.core.Background.askToIgnoreBatteryOptimizations(it) }
                         }, Modifier.fillMaxWidth())
                     }
+                    Spacer(Modifier.height(8.dp))
+                    GhostButton("Hear the alarm", { heard = com.candlewick.app.service.AlertNotifier.testAlarm(context) }, Modifier.fillMaxWidth().testTag("hearAlarm"))
+                    if (heard == false) Text("Android keeps Candlewick from ringing: allow its notifications, and the one called Alarm, in Android's settings.",
+                        color = Palette.Warn, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
                     Text("Some phones (Xiaomi, Huawei, Oppo, Vivo, Samsung with battery saver) also need Candlewick allowed to " +
                         "\"Autostart\" or set to \"Unrestricted\" in their own battery settings.", color = Palette.Faint,
                         style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))

@@ -316,7 +316,7 @@ Response Server::sync(const Request& r) {
     if (haveEvents >= 0) {
         json items = json::array();
         for (const auto& it : feed::since(haveEvents, 50))
-            items.push_back({{"seq", it.seq}, {"time", it.time}, {"kind", it.kind}, {"text", it.text}});
+            items.push_back({{"seq", it.seq}, {"time", it.time}, {"kind", it.kind}, {"text", it.text}, {"loud", it.loud}});
         meta["events"] = items;
     }
     std::string metaText = meta.dump(-1, ' ', false, json::error_handler_t::replace);
@@ -373,7 +373,7 @@ Response Server::events(const Request& r) {
     // server's list was reset, so the phone starts again from here.
     if (since >= 0 && since <= feed::lastSeq())
         for (const auto& it : feed::waitAfter(since, static_cast<int>(wait * 1000), 50))
-            items.push_back({{"seq", it.seq}, {"time", it.time}, {"kind", it.kind}, {"text", it.text}});
+            items.push_back({{"seq", it.seq}, {"time", it.time}, {"kind", it.kind}, {"text", it.text}, {"loud", it.loud}});
     json out = {{"seq", feed::lastSeq()}, {"items", items}, {"time", nowSeconds()}};
     out["summary"] = json::parse(summaryJson());
     return jsonResponse(200, out);

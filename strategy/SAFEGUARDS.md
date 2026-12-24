@@ -1,4 +1,4 @@
-# The two safeguards (0.27.0)
+# The safeguards: hedge guard and emergency stop (0.27.0), stake and alarm (0.28.0)
 
 The book holds as much long as short, so a crash hurts it little: what the longs lose the shorts win. Two things can still ruin an account.
 
@@ -6,7 +6,8 @@ The book holds as much long as short, so a crash hurts it little: what the longs
    fall with nothing against them. On 10 October 2025 several exchanges did.
 2. **A long run of losses**, for which no backtest is a guarantee.
 
-Both are on from 0.27.0 on, also in a strategy that was running before, and each can be switched off in the Strategy tab.
+The hedge guard and the emergency stop are for these two. Both are on from 0.27.0 on, also in a strategy that was running before, and each can be switched off in the Strategy tab. Against what neither can stop, 0.28.0 takes the stake out,
+and it calls its owner when it cannot do its work.
 
 ## Hedge guard
 **Rule.** When the exchange closes 5% or more of one side by force, the same share of every position on the other side is closed at market, at once, the largest
@@ -33,7 +34,7 @@ of 1.00 at the end of the hour, in the worst minute of all, and the share of the
 
 ## Emergency stop
 **Rule.** When its money has been 40% below its high (or 30%, 50%, or off) for five minutes, everything is closed at market and the strategy stops until it is started by
-hand. It then measures from what it has. A high counts when it has lasted five minutes too, so that a jump of a minute is neither a high nor a fall. More
+hand. It then measures from what it has, and only the money it trades with: what was set aside does not count (since 0.28.0). A high counts when it has lasted five minutes too, so that a jump of a minute is neither a high nor a fall. More
 or less budget moves the high by the same percentage. It does not give up until everything is closed.
 
 **Why 40%** (`rounds/b3.py`). Hour by hour from July 2021 to November 2026, how often it would have acted:
@@ -51,6 +52,33 @@ or less budget moves the high by the same percentage. It does not give up until 
   cost next to nothing (at worst a tenth: $100 at Low).
 - **Five minutes**: inside the crash hours the account at Max was down up to 19% for a minute, but no more than 15% for five in a row.
 - It is for a slow loss. A crash with the hedge gone is over sooner than five minutes: that is the hedge guard's.
+
+## Taking the stake out
+**Rule.** Once its trading money is twice what was put in, what was put in is set aside and never traded again. On a real account it moves to the Funding wallet, if the API key may (Account Transfer). The strategy goes on with what it made. It
+happens once; money added later has to double again. On until it is switched off.
+
+**What it costs** (`rounds/c3.py stake`). $200 at Max, every day of the past as a start, hour by hour:
+
+| | July 2021 to 2024 | 2025 to November 2026 | 2026 only |
+|---|---|---|---|
+| Days until the stake is out, the middle of all starts | 26 | 44 | 57 |
+| It is out after 60 / 91 / 182 days | 98% / 100% / 100% | 61% / 92% / 100% | 39% / 82% / 100% |
+| After 182 days, all left in (middle of all starts) | $27,153 | $2,261 | $1,481 |
+| After 182 days, the $200 that are safe and the rest | $14,457 | $1,202 | $885 |
+
+- Half of the trading money leaves, so half of what it would have gone on to make does too. **This is an insurance, not a way to more profit.** In the backtest nobody needed it: after half a year no start was under $200 either way.
+- It is for what no backtest holds: a crash with the hedge gone while nobody is there, forecasts that stop working, an exchange that fails.
+- Until it is out, all of the stake is at risk. In 2026 that took two months in the middle, and after 30 days one start in six was under $200.
+
+## The alarm
+Its positions have no stops, so somebody has to be there. What they did at Max when left alone, with the server or the key dead, from every seventh hour of January 2025 to November 2026 (`rounds/c3.py left`; at Normal about half of it): after a day one in a hundred
+had lost 9%, the worst 27%; after three days 21% and 46%; after a week 28%, and ten of 2,373 had lost everything. So the phone rings like an alarm clock:
+- when the server has not answered for five minutes while the phone itself is online (and again every hour), but only while it trades or holds positions. Asleep, the phone looks about every quarter of an hour;
+- when Bybit does not accept the key, the account cannot be read for ten minutes, no order goes through, a rebalance is 90 minutes late or the disk is full. A key that is not tied to an IP address ends after three months, which it says 14, 7, 3 and
+  1 days before;
+- when the emergency stop acted.
+
+A phone that is off, or without internet, cannot ring. Nor can it when Android keeps the app from it: the app says so.
 
 ## What they cannot do
 - Act when the app or the server is off, or when Bybit does not answer.

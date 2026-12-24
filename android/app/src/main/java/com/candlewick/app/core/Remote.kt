@@ -391,29 +391,32 @@ object RemoteLink {
         }
     }
 
+    /** The answer to a poll for alerts, or the error. [alive]: the server spoke, if only to refuse. */
+    class Events(val json: JSONObject?, val error: String, val alive: Boolean)
+
     /** One long poll for alerts (the service runs this all the time). */
-    fun events(since: Long, waitSec: Int): Pair<JSONObject?, String> {
-        val c = client ?: return null to "not connected"
+    fun events(since: Long, waitSec: Int): Events {
+        val c = client ?: return Events(null, "not connected", false)
         val r = c.get("/v1/events?since=$since&wait=$waitSec", waitSec + 30L)
         if (!r.ok) {
             markOffline(r.error)
-            return null to r.error
+            return Events(null, r.error, r.status > 0)
         }
         noteContact(c)
-        return r.json() to ""
+        return Events(r.json(), "", true)
     }
 
     /** Items of an /v1/events answer, or of the engine's `alerts` op. */
     fun items(j: JSONObject?): List<Alert> {
         val arr: JSONArray = j?.optJSONArray("items") ?: return emptyList()
         return (0 until arr.length()).mapNotNull { i ->
-            arr.optJSONObject(i)?.let { Alert(it.optLong("seq"), it.optDouble("time"), it.optInt("kind"), it.optString("text")) }
+            arr.optJSONObject(i)?.let { Alert(it.optLong("seq"), it.optDouble("time"), it.optInt("kind"), it.optString("text"), it.optBoolean("loud")) }
         }
     }
 }
 
-/** A trading alert: 0 a trade, 1 a problem, 2 the daily summary. */
-data class Alert(val seq: Long, val time: Double, val kind: Int, val text: String)
+/** A trading alert: 0 a trade, 1 a problem, 2 the daily summary. [loud]: it cannot wait, nobody trades or looks after the positions. */
+data class Alert(val seq: Long, val time: Double, val kind: Int, val text: String, val loud: Boolean = false)
 
 /** The one-line status the server sends with its alerts (for the ongoing notification). */
 data class ServerSummary(
@@ -426,11 +429,16 @@ data class ServerSummary(
     val equity: Double = 0.0,
     val positions: Int = 0,
     val marketError: String = "",
+    val trouble: String = "",  // what keeps the strategy from its work
 ) {
     val trading get() = running || keepRunning || oldTrading
 
+    /** Something is lost when the server is: it trades, or positions are open. */
+    val atStake get() = trading || open > 0 || positions > 0
+
     fun line(): String {
         val what = when {
+            trouble.isNotEmpty() -> "Needs you: $trouble"
             running -> "Strategy on ${env.short} · $open position${if (open == 1) "" else "s"}" +
                 if (value > 0) " · its money ${value.price(2)}" else ""
             keepRunning -> "Strategy on ${env.short} (starting)"
@@ -455,6 +463,7 @@ data class ServerSummary(
                 equity = s.optDouble("equity", 0.0),
                 positions = s.optInt("positions"),
                 marketError = s.optString("marketError"),
+                trouble = st.optString("trouble"),
             )
         }
     }

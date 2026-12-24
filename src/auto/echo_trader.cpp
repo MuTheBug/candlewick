@@ -133,6 +133,18 @@ std::string clockUtc(double t) { return fmtTime(t, false).substr(11) + " UTC"; }
 // The short guard is the daily book's: the learned engine sizes its shorts anew every hour.
 bool guards(const EchoSettings& s) { return s.shortGuard && !s.learned; }
 
+// More or less money to trade with. What it has made so far, and how far it is below its high, stays as it was.
+void changeBudget(EchoStatus& st, double inAccount, double was, double now) {
+    const double by = now - was, trading = inAccount - std::max(0.0, st.locked - st.lockedOut);
+    if (trading > 0) st.stopHigh *= std::max(0.0, trading + by) / trading;
+    st.cash += by;
+    st.highValue = std::max(0.0, st.highValue + by);
+    if (st.lockMark > 0) st.lockMark = std::max(0.0, st.lockMark + by);
+    // With the first stake out, new money has to double what it trades with then.
+    st.stakeFrom = by > 0 && st.locked >= was - 0.01 ? trading + by : std::max(10.0, st.stakeFrom + by);
+    st.moves.push_back({nowSeconds(), by});
+}
+
 // The last known close of a coin (close.ffill().iloc[-1]).
 double lastClose(const std::vector<Candle>& bars) { return bars.empty() ? 0.0 : bars.back().c; }
 
@@ -315,7 +327,7 @@ void EchoTrader::start() {
             loop();
         } catch (const std::exception& e) {
             log(std::string("stopped by an error: ") + e.what());
-            alert(1, book_.name + " stopped by an error: " + e.what());
+            alert(1, book_.name + " stopped by an error: " + e.what() + ". Its positions stay as they are: start it again", true);
         }
         running_ = false;
         setPhase("stopped");
@@ -349,7 +361,7 @@ EchoStatus EchoTrader::status() const {
     s.running = running_;
     s.value = totalLocked();
     s.trading = tradingLocked();
-    s.stopLine = st_.settings.stopAt > 0 ? st_.stopHigh * (1 - st_.settings.stopAt) : 0;
+    s.stopLine = st_.settings.stopAt > 0 ? st_.locked + st_.stopHigh * (1 - st_.settings.stopAt) : 0;
     s.holdings.clear();
     for (const auto& [sym, h] : holdings_) s.holdings.push_back(h);
     s.nextRebalance = nextRebalanceAt();
@@ -370,8 +382,8 @@ void EchoTrader::log(const std::string& text) {
     if (sink_) sink_(line);
 }
 
-void EchoTrader::alert(int kind, const std::string& text) {
-    feed::publish(kind, std::string("[") + envLabel(st_.env) + "] " + text);
+void EchoTrader::alert(int kind, const std::string& text, bool loud) {
+    feed::publish(kind, std::string("[") + envLabel(st_.env) + "] " + text, loud);
     if (!notify_ || !notify_->enabled()) return;
     const auto& a = cfg_.alerts;
     if ((kind == 0 && !a.trades) || (kind == 1 && !a.problems) || (kind == 2 && !a.daily)) return;
@@ -399,6 +411,30 @@ double EchoTrader::totalLocked() const { return valueLocked() + st_.lockedOut; }
 
 double EchoTrader::tradingLocked() const { return valueLocked() - std::max(0.0, st_.locked - st_.lockedOut); }
 
+void EchoTrader::setAsideLocked(double usdt) {
+    const double trading = tradingLocked();
+    st_.locked += usdt;
+    st_.lockMark = trading - usdt;
+    st_.lastLocked = usdt;
+    st_.lastLockAt = nowSeconds();
+    st_.stopHigh *= (trading - usdt) / trading;  // as many percent below its high as before
+    below_ = above_ = {};
+    dirty_ = true;
+}
+
+std::string EchoTrader::takeStakeLocked(const EchoSettings& set) {
+    if (!(st_.stakeFrom > 0)) st_.stakeFrom = set.budget;
+    const double trading = tradingLocked();
+    if (!set.stakeOut || trading < 2 * st_.stakeFrom) return "";
+    const double take = std::floor(std::min(set.budget - st_.locked, trading - st_.stakeFrom) * 100 + 1e-6) / 100;  // whole cents
+    if (take < 1) return "";  // set aside already, as profit
+    setAsideLocked(take);
+    st_.stake += take;
+    st_.stakeAt = st_.lastLockAt;
+    return "its trading money has doubled to " + usd(trading) + ", so your stake of " + usd(take) + " is set aside and never traded again. It goes on with the " +
+           usd(trading - take) + " it made";
+}
+
 std::string EchoTrader::lockProfitLocked(const EchoSettings& set) {
     if (!(st_.lockMark > 0)) st_.lockMark = set.budget;
     if (!(set.lockShare > 0)) return "";
@@ -408,29 +444,38 @@ std::string EchoTrader::lockProfitLocked(const EchoSettings& set) {
     const double share = std::min(1.0, set.lockShare);
     const double take = std::floor((trading - mark) * share * 100 + 1e-9) / 100;  // whole cents
     if (take < 0.01) return "";
-    st_.locked += take;
-    st_.lockMark = trading - take;
-    st_.lastLocked = take;
-    st_.lastLockAt = nowSeconds();
-    dirty_ = true;
+    setAsideLocked(take);
     return "set aside " + usd(take) + " of new profit (" + (share >= 1 ? std::string("all of it") : fmt(share * 100, 0) + "%") +
            " above its mark " + usd(mark) + "); set aside so far " + usd(st_.locked) + ", never traded again. It now trades " +
            usd(tradingLocked());
 }
 
-void EchoTrader::moveLockedOut(const EchoSettings& set) {
-    if (!set.lockToFunding) return;
-    double pending = 0;
+void EchoTrader::moveLockedOut(const EchoSettings& set, bool again) {
+    double pending = 0, here = 0, stake = 0;
     {
         std::lock_guard lock(mu_);
-        pending = std::floor((st_.locked - st_.lockedOut) * 100 + 1e-6) / 100;
+        pending = std::floor(((set.lockToFunding ? st_.locked : std::min(st_.locked, st_.stake)) - st_.lockedOut) * 100 + 1e-6) / 100;
+        here = valueLocked();
+        stake = st_.stake;
     }
-    if (pending < 1.0) return;  // at least 1 USDT a move
-    ActionResult r = broker_->moveToFunding(pending);
+    const bool paper = broker_->env() == TradeEnv::Paper || broker_->env() == TradeEnv::Demo;  // no Funding wallet
+    if (pending < 1.0 || (notMoved_ && (!again || paper))) return;  // at least 1 USDT a move
+    // Did you move it yourself? Then the account is that much short, and what it trades with stays.
+    const Account a = broker_->account();
+    const bool gone = !paper && a.valid && std::fabs(a.equity - (here - pending)) < 0.1 * pending;
+    ActionResult r;
+    if (gone) r.ok = true;
+    else if (paper || (a.valid && a.equity > here - pending / 2)) r = broker_->moveToFunding(pending);
+    else r.message = "the account holds only " + usd(a.equity);
     if (!r.ok) {
         log("the " + usd(pending) + " it set aside stays in this account, still never traded: " + r.message);
+        if (stake > 0 && !notMoved_ && !paper)
+            alert(1, book_.name + " could not move your stake to the Funding wallet: " + r.message + ". It is never traded again, but it still backs the positions. Move " +
+                         usd(pending) + " yourself in the Bybit app (Assets, Transfer), or allow the API key to do it (Account Transfer)");
+        notMoved_ = true;
         return;
     }
+    notMoved_ = false;
     {
         std::lock_guard lock(mu_);
         st_.lockedOut += pending;
@@ -438,8 +483,32 @@ void EchoTrader::moveLockedOut(const EchoSettings& set) {
         dirty_ = true;
     }
     saveState();  // at once: a restart must never move the same money twice
-    log("moved the " + usd(pending) + " it set aside to the Funding wallet (moved so far " + usd(status().lockedOut) + ")");
-    alert(0, book_.name + " moved " + usd(pending) + " of profit to the Funding wallet");
+    log(gone ? "the " + usd(pending) + " it set aside is no longer in the account: you have moved it"
+             : "moved the " + usd(pending) + " it set aside to the Funding wallet (moved so far " + usd(status().lockedOut) + ")");
+    if (!gone) alert(0, book_.name + " moved " + usd(pending) + (stake > 0 ? " to the Funding wallet: your stake is out" : " of profit to the Funding wallet"));
+}
+
+EchoStatus::Costs costsSince(const EchoStatus& st, double from) {
+    EchoStatus::Costs all;
+    for (auto it = st.costs.lower_bound(static_cast<long>(std::floor(from / kDay))); it != st.costs.end(); ++it) {
+        all.value += it->second.value;
+        all.cost += it->second.cost;
+        all.waited += it->second.waited;
+    }
+    return all;
+}
+
+void EchoTrader::countCostsLocked(const std::vector<std::string>& turn) {
+    const long today = static_cast<long>(std::floor(nowSeconds() / kDay));
+    for (const auto& symbol : turn) {
+        const Working& w = working_.at(symbol);
+        if (!(w.done > 0) || !(w.first > 0)) continue;
+        auto& c = st_.costs[today];
+        c.value += w.value;
+        c.cost += (w.buy ? 1 : -1) * (w.value - w.done * w.first) + w.fees;
+        c.waited += w.waited;
+    }
+    st_.costs.erase(st_.costs.begin(), st_.costs.lower_bound(today - kCostDays + 1));
 }
 
 BookStrategy::Times EchoTrader::times(const EchoSettings& s) const {
@@ -476,13 +545,8 @@ void EchoTrader::applyRequests() {
         const double was = st_.settings.budget;
         if (s->budget != was) {
             // Its money moves by the change; the positions follow at the next rebalance.
-            const double had = totalLocked();
-            if (had > 0) st_.stopHigh *= std::max(0.0, had + s->budget - was) / had;  // as many percent below its high as before
+            changeBudget(st_, valueLocked(), was, s->budget);
             below_ = above_ = {};
-            st_.cash += s->budget - was;
-            st_.highValue = std::max(0.0, st_.highValue + s->budget - was);
-            if (st_.lockMark > 0) st_.lockMark = std::max(0.0, st_.lockMark + s->budget - was);
-            st_.moves.push_back({nowSeconds(), s->budget - was});
             note = "budget changed from " + usd(was) + " to " + usd(s->budget) + "; its money is now " + usd(totalLocked()) +
                    ", positions follow at the next rebalance";
         }
@@ -495,6 +559,12 @@ void EchoTrader::applyRequests() {
                                   (s->lockToFunding ? ", and moved to the Funding wallet on a real Bybit account" : "");
             note += (note.empty() ? "" : "; ") + l;
         }
+        if (s->stakeOut != st_.settings.stakeOut)
+            note += std::string(note.empty() ? "" : "; ") + (!s->stakeOut ? std::string("the stake stays in")
+                                                             : st_.locked >= s->budget - 0.01
+                                                                 ? "stake out on: that much is set aside already"
+                                                                 : "stake out on: once it trades with " + usd(2 * (st_.stakeFrom > 0 ? st_.stakeFrom : s->budget)) + ", your " + usd(s->budget - st_.locked) +
+                                                                       " are set aside and never traded again");
         if (s->shortGuard != st_.settings.shortGuard)
             note += std::string(note.empty() ? "" : "; ") + (s->shortGuard ? "short guard on: checked every hour, a short up more than " + fmt(kGuardJump, 0) +
                         "x its daily volatility since the daily rebalance is closed until the next daily one" : std::string("short guard off"));
@@ -676,7 +746,10 @@ void EchoTrader::syncHoldings(bool refresh) {
         }
         const double v = totalLocked();
         st_.highValue = std::max(st_.highValue, v);
-        if (a.error.empty()) syncedAt_ = nowSeconds();
+        if (a.error.empty()) {
+            syncedAt_ = nowSeconds();
+            readAt_ = monoSeconds();
+        }
     }
     for (const auto& n : notes) {
         log(n);
@@ -684,6 +757,99 @@ void EchoTrader::syncHoldings(bool refresh) {
     }
     publishClaims();
     checkStop();
+    checkHealth();
+}
+
+// ---------------------------------------------------------------------------
+// Can it do its work?
+// ---------------------------------------------------------------------------
+
+// What does not mend itself is said aloud, again every three hours while it lasts, and once more when it is over. A few minutes
+// without the exchange are usual; positions of several times its money that nobody looks after for longer are not.
+void EchoTrader::checkHealth() {
+    if (!(readAt_ > 0)) return;  // not under way yet
+    const double now = monoSeconds();
+    std::string text, key;
+    bool over = false, lastDay = false;
+    {
+        std::lock_guard lock(mu_);
+        const Account& a = st_.account;
+        const size_t held = holdings_.size();
+        const std::string left = held == 0 ? "" : held == 1 ? "; its position stays as it is" : "; its " + std::to_string(held) + " positions stay as they are";
+        const bool behind = !st_.closing && times(st_.settings).slot(nowSeconds()) > lastSlot_ && nowSeconds() >= resumeAt_;
+        int what = 0;
+        double since = 0;
+        const auto is = [&](int n, double from, double minutes) {
+            if (what || !(from > 0) || now - from < minutes * minute_) return false;
+            what = n;
+            since = from;
+            return true;
+        };
+        if (!a.error.empty() && is(1, readAt_, a.refused ? 2 : 10))
+            text = a.refused ? "Bybit does not accept its API key (" + a.error + "): it can neither trade nor close anything" + left +
+                                   ". Check the key on Bybit, under API, or make a new one and put it into the app's settings"
+                             : "it cannot read its Bybit account (" + a.error + ")" + left;
+        else if (is(2, unsavedSince_, 1))
+            text = "it cannot save what it holds. Is the disk full? Make room: after a restart it would not know its latest positions";
+        else if (idleTimes_ > 1 && (idleCoins_.empty() || idleCoins_.size() > 2) && is(3, idleSince_, 0))
+            text = "it cannot trade: " + idleWhy_ + left;
+        else if (behind && is(4, lateSince_, 90))
+            text = "it could not rebalance" + (lateWhy_.empty() ? "" : ": " + lateWhy_) + left;
+        if (!behind || (what && what != 4)) lateSince_ = 0;  // for another reason: it catches up when that is over
+        else if (!(lateSince_ > 0)) lateSince_ = now;
+        if (what) {
+            if (what != trouble_) st_.trouble.since = nowSeconds() - (now - since);
+            st_.trouble.text = text;
+            if (what == trouble_ && now - troubleTold_ < 180 * minute_) text.clear();
+            else {
+                troubleTold_ = now;
+                text += " (for " + durationText((now - since) * 60 / minute_) + " now)";
+            }
+        } else if (trouble_) {
+            over = true;
+            text = "it works again, after " + durationText(nowSeconds() - st_.trouble.since);
+            st_.trouble = {};
+        }
+        trouble_ = what;
+        // Bybit ends a key that is not tied to an IP address after three months.
+        if (const double ends = a.key.expires, days = (ends - nowSeconds()) / kDay; a.key.known && ends > 0)
+            for (const int d : {1, 3, 7, 14}) {
+                if (days > d) continue;
+                if (keyEnds_ == ends && keyDays_ <= d) break;  // it has said that
+                key = "its API key ends " + (days < 1 ? std::string("within a day") : "on " + fmtTime(ends, false).substr(0, 10) + ", in " + fmt(std::floor(days), 0) + (days < 2 ? " day" : " days")) +
+                      "; then it can neither trade nor close anything. Renew it on Bybit, under API. A key tied to an IP address, such as your server's, does not end";
+                lastDay = d == 1;
+                keyEnds_ = ends;
+                keyDays_ = d;
+                dirty_ = true;
+                break;
+            }
+    }
+    if (!text.empty()) {
+        log(text);
+        alert(1, book_.name + ": " + text, !over);
+    }
+    if (!key.empty()) {
+        log(key);
+        alert(1, book_.name + ": " + key, lastDay);
+    }
+}
+
+bool EchoTrader::putOff(const std::string& why) {
+    lateWhy_ = why;
+    log("rebalance put off: " + why + "; trying again in 5 min");
+    return false;
+}
+
+void EchoTrader::idle(const std::string& why) {
+    if (why.empty()) {
+        idleTimes_ = 0;
+        idleSince_ = 0;
+        idleCoins_.clear();
+    } else if (idleTimes_++ == 0) {
+        idleSince_ = monoSeconds();
+    }
+    idleWhy_ = why;
 }
 
 // ---------------------------------------------------------------------------
@@ -935,6 +1101,7 @@ void EchoTrader::guardHedge() {
 }
 
 void EchoTrader::lookAfter() {
+    checkHealth();
     watch();  // before the prices: a slow answer about those must not hold the hedge guard up
     if (guardRequest_ && monoSeconds() >= guardTryAt_) guardHedge();
     pollPrices();
@@ -948,7 +1115,7 @@ void EchoTrader::lookAfter() {
 // From its high, unless it is so far below that already that it would act at once: when it is switched on or set closer, or
 // started again after it acted. Then from what its money is now.
 void EchoTrader::measureStopLocked() {
-    const double v = totalLocked(), at = st_.settings.stopAt;
+    const double v = tradingLocked(), at = st_.settings.stopAt;
     if (!(st_.stopHigh > 0) || (at > 0 && v <= st_.stopHigh * (1 - at))) st_.stopHigh = v;
     below_ = above_ = {};
     dirty_ = true;
@@ -960,7 +1127,7 @@ void EchoTrader::checkStop() {
     {
         std::lock_guard lock(mu_);
         if (st_.closing || !st_.account.error.empty()) return;  // no news: neither for nor against it
-        const double at = st_.settings.stopAt, v = totalLocked(), now = monoSeconds();
+        const double at = st_.settings.stopAt, v = tradingLocked(), now = monoSeconds();
         // In a wild hour its money can jump for a minute, up as well as down: neither counts until it has lasted.
         if (v > st_.stopHigh) {
             aboveLeast_ = above_.looks == 0 ? v : std::min(aboveLeast_, v);
@@ -978,14 +1145,14 @@ void EchoTrader::checkStop() {
         }
         if (!below_.look(now, stopWait_)) return;
         st_.stopped = {nowSeconds(), v, st_.stopHigh};
-        text = "emergency stop: its money is " + usd(v) + ", " + fmt((1 - v / st_.stopHigh) * 100, 0) + "% below its high of " + usd(st_.stopHigh) +
+        text = std::string("emergency stop: its ") + (st_.locked > 0 ? "trading " : "") + "money is " + usd(v) + ", " + fmt((1 - v / st_.stopHigh) * 100, 0) + "% below its high of " + usd(st_.stopHigh) +
                ". It closes everything and stops, until you start it again";
         dirty_ = true;
         emergency_ = true;
         closeRequest_ = true;
     }
     log(text);
-    alert(1, book_.name + " " + text);
+    alert(1, book_.name + " " + text, true);
     saveState();
 }
 
@@ -1108,6 +1275,7 @@ ActionResult EchoTrader::send(const EchoSettings& set, const std::string& symbol
     lastSent_ = monoSeconds();
     w.error = r.ok ? std::string() : r.message;
     w.placed = !w.market;  // even when the answer was lost on the way
+    if (!(w.first > 0)) w.first = quotes_[symbol].last;
     w.missing = 0;
     if (!r.id.empty()) w.ids.insert(r.id);
     return r;
@@ -1228,8 +1396,7 @@ bool EchoTrader::rebalance() {
     if (stop_ || closeRequest_) return false;
     if (st_.hedge.at != acted) return false;  // the hedge guard did, meanwhile
     if (!d.error.empty()) {
-        log("rebalance put off: " + d.error + "; trying again in 5 min");
-        return false;
+        return putOff(d.error);
     }
     if (guardRequest_) {  // cuts it could not finish until now: every position is worked out anew
         std::lock_guard lock(mu_);
@@ -1237,9 +1404,7 @@ bool EchoTrader::rebalance() {
     }
     const int total = static_cast<int>(d.symbols.size());
     if (total > 0 && d.failed * 10 > total) {
-        log("rebalance put off: the " + book_.data + " of " + std::to_string(d.failed) + " of " + std::to_string(total) +
-            " markets could not be downloaded; trying again in 5 min");
-        return false;
+        return putOff("the " + book_.data + " of " + std::to_string(d.failed) + " of " + std::to_string(total) + " markets could not be downloaded");
     }
     return rebalanceWith(d);
 }
@@ -1254,8 +1419,7 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
     if (guardRequest_) return false;
     if (!working_.empty() || !ownOrders().empty()) {  // of a rebalance that was cut off
         if (!releaseOrders(10)) {
-            log("rebalance put off: " + broker_->account().error + " (its open orders have to be cancelled first); trying again in 5 min");
-            return false;
+            return putOff(broker_->account().error + " (its open orders have to be cancelled first)");
         }
         working_.clear();
     }
@@ -1276,15 +1440,20 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
         alert(1, book_.name + ": " + text);
     }
     double money = 0;
-    std::string lockNote;
+    std::string lockNote, stakeNote;
     {
         std::lock_guard lock(mu_);
         for (auto& [sym, h] : holdings_)
             if (d.prices.count(sym)) h.mark = d.prices.at(sym);
         if (daily) lockNote = lockProfitLocked(set);  // new profit set aside first: it is never sized on
+        stakeNote = takeStakeLocked(set);
         money = tradingLocked();
     }
     if (!lockNote.empty()) log(lockNote);
+    if (!stakeNote.empty()) {
+        log(stakeNote);
+        alert(0, book_.name + ": " + stakeNote);
+    }
     double sized = money;
     std::string cut;
     if (acct.valid && acct.equity < sized) {
@@ -1292,8 +1461,9 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
         cut = "; the account has only " + usd(acct.equity) + ", so it trades that";
     }
     if (!(sized >= 10)) {
-        log("rebalance skipped: " + std::string(acct.valid ? "its money is " + usd(sized) : "no account balance yet") +
-            " (it needs at least 10 USDT)");
+        const std::string why = (acct.valid ? "its money is " + usd(sized) : "no account balance yet") + " (it needs at least 10 USDT)";
+        log("rebalance skipped: " + why);
+        idle(why);
         std::lock_guard lock(mu_);
         lastSlot_ = std::max(lastSlot_, slot);
         return true;
@@ -1313,8 +1483,7 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
         if (!mine.count(sym) && (foreign.count(sym) || (claims_ && claims_->heldByOther(book_.role, sym)))) skip.insert(base);
     echo::Targets t = book_.targets(d, set, skip, sized);
     if (!t.error.empty()) {
-        log("rebalance put off: " + t.error + "; trying again in 5 min");
-        return false;
+        return putOff(t.error);
     }
     {
         std::lock_guard lock(mu_);
@@ -1380,6 +1549,10 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
     publishClaims();
     saveState();  // with what it is about to trade: after a restart it knows its orders and the positions they opened
     const bool finished = trade(set, turn);
+    {
+        std::lock_guard lock(mu_);
+        countCostsLocked(turn);
+    }
 
     int failed = 0, filled = 0;
     double value = 0, waited = 0;
@@ -1402,7 +1575,7 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
     if (!finished) {
         // Asked to stop or to close, or the exchange does not answer. It counts as not done: it is made again, from
         // the start, when the strategy is started again or in 5 minutes.
-        const std::string error = broker_->account().error;
+        std::string error = broker_->account().error;
         if (halted() && error.empty() && ownOrders().empty()) working_.clear();
         {
             std::lock_guard lock(mu_);
@@ -1411,11 +1584,19 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
         }
         publishClaims();
         saveState();
+        if (error.empty()) error = "an order could not be cancelled";
+        if (!halted()) lateWhy_ = error;
         log((guardRequest_ ? "the hedge guard cut a rebalance short, " : "stopped in the middle of a rebalance, ") + std::to_string(filled) + " of " +
-            std::to_string(orders.size()) + " orders filled" + (halted() ? "" : ": " + (error.empty() ? std::string("an order could not be cancelled") : error) + "; trying again in 5 min"));
+            std::to_string(orders.size()) + " orders filled" + (halted() ? "" : ": " + error + "; trying again in 5 min"));
         std::erase_if(lines, [](const std::string& l) { return l.rfind("bought", 0) != 0 && l.rfind("sold", 0) != 0; });
         logOrders(lines, true);
         return false;
+    }
+    if (orders.empty() ? idleCoins_.empty() : value > 0 || failed < static_cast<int>(orders.size())) {
+        idle("");
+    } else if (!orders.empty()) {  // turned down, all of them
+        for (const auto& o : orders) idleCoins_.insert(o.symbol);
+        idle("none of its orders went through (" + working_.at(orders.front().symbol).error + ")");
     }
     std::erase_if(working_, [](const auto& x) { return x.second.left <= 0 || !x.second.market; });
     {
@@ -1441,7 +1622,7 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
     publishClaims();
     saveState();
 
-    moveLockedOut(set);
+    moveLockedOut(set, daily);
     const EchoStatus done = status();
     const double v = done.value;
     const double budget = set.budget;
@@ -1521,7 +1702,7 @@ void EchoTrader::closeEverything() {
         if (failed == 0) break;
         if (!emergency_ && (round == 11 || (round > 1 && static_cast<size_t>(refused) == list.size()))) break;
         if (emergency_ && (round == 20 || (round > 0 && round % 240 == 0)))  // after a minute, then once an hour
-            alert(1, book_.name + " emergency stop: " + std::to_string(failed) + " of its positions could not be closed yet; it goes on trying");
+            alert(1, book_.name + " emergency stop: " + std::to_string(failed) + " of its positions could not be closed yet; it goes on trying", true);
         if (emergency_) saveState();
     }
     if (failed > 0 && stop_) return;  // it goes on when it is started again
@@ -1630,7 +1811,9 @@ void EchoTrader::saveState() {
         json working = json::object();
         for (const auto& [sym, w] : working_)
             working[sym] = {{"buy", w.buy}, {"reduceOnly", w.reduceOnly}, {"qty", w.qty}, {"left", w.left}, {"price", w.price}, {"market", w.market}, {"ids", w.ids},
-                            {"done", w.done}, {"value", w.value}, {"fees", w.fees}, {"target", w.target}, {"ref", w.ref}, {"vol", w.vol}, {"ins", insJson(w.ins)}};
+                            {"done", w.done}, {"value", w.value}, {"fees", w.fees}, {"first", w.first}, {"target", w.target}, {"ref", w.ref}, {"vol", w.vol}, {"ins", insJson(w.ins)}};
+        json costs = json::array();
+        for (const auto& [day, c] : st_.costs) costs.push_back({day, c.value, c.cost, c.waited});
         json lines = json::array();
         for (size_t i = st_.log.size() > 150 ? st_.log.size() - 150 : 0; i < st_.log.size(); ++i) lines.push_back(st_.log[i]);
         j = {{"version", 1},
@@ -1642,6 +1825,10 @@ void EchoTrader::saveState() {
              {"lockMark", st_.lockMark},
              {"lastLocked", st_.lastLocked},
              {"lastLockAt", st_.lastLockAt},
+             {"stakeFrom", st_.stakeFrom},
+             {"stake", st_.stake},
+             {"stakeAt", st_.stakeAt},
+             {"costs", costs},
              {"fundingPaid", st_.fundingPaid},
              {"feesPaid", st_.feesPaid},
              {"startedAt", st_.startedAt},
@@ -1658,6 +1845,7 @@ void EchoTrader::saveState() {
              {"cuts", st_.cuts},
              {"hedge", {{"at", st_.hedge.at}, {"shorts", st_.hedge.shorts}, {"forced", st_.hedge.forced}, {"share", st_.hedge.share}, {"cut", st_.hedge.cut}, {"times", st_.hedge.times}}},
              {"stopHigh", st_.stopHigh},
+             {"stopOf", "trading"},  // before 0.28.0 of all its money
              {"stopped", {{"at", st_.stopped.at}, {"value", st_.stopped.value}, {"high", st_.stopped.high}}},
              {"closing", st_.closing || closeRequest_},
              {"emergency", emergency_.load()},
@@ -1666,12 +1854,15 @@ void EchoTrader::saveState() {
              {"forced", {forced_[0], forced_[1]}},
              {"resumeAt", resumeAt_},
              {"syncedAt", syncedAt_},
+             {"keyEnds", keyEnds_},
+             {"keyDays", keyDays_},
              {"forcedSeen", forcedSeen_},
              {"log", lines}};
         dirty_ = false;
     }
-    writeFile(statePath(st_.env, book_.file), j.dump(1));
     lastSave_ = monoSeconds();
+    if (writeFile(statePath(st_.env, book_.file), j.dump(1))) unsavedSince_ = 0;
+    else if (dirty_ = true; !(unsavedSince_ > 0)) unsavedSince_ = lastSave_;
 }
 
 namespace {
@@ -1686,6 +1877,13 @@ void parseState(const json& j, EchoStatus& st, std::map<std::string, EchoHolding
     st.lockMark = j.value("lockMark", budget);
     st.lastLocked = j.value("lastLocked", 0.0);
     st.lastLockAt = j.value("lastLockAt", 0.0);
+    st.stake = std::clamp(j.value("stake", 0.0), 0.0, st.locked);
+    st.stakeAt = j.value("stakeAt", 0.0);
+    st.costs.clear();
+    if (j.contains("costs") && j["costs"].is_array())
+        for (const auto& c : j["costs"])
+            if (c.is_array() && c.size() == 4 && std::all_of(c.begin(), c.end(), [](const json& x) { return x.is_number(); }))
+                st.costs[c[0].get<long>()] = {c[1].get<double>(), c[2].get<double>(), c[3].get<double>()};
     st.fundingPaid = j.value("fundingPaid", 0.0);
     st.feesPaid = j.value("feesPaid", 0.0);
     st.startedAt = j.value("startedAt", nowSeconds());
@@ -1738,6 +1936,7 @@ void parseState(const json& j, EchoStatus& st, std::map<std::string, EchoHolding
     if (const json g = j.value("hedge", json::object()); g.is_object())
         st.hedge = {g.value("at", 0.0), g.value("shorts", true), g.value("forced", 0.0), g.value("share", 0.0), g.value("cut", 0.0), g.value("times", 0)};
     st.stopHigh = j.value("stopHigh", 0.0);
+    if (!j.contains("stopOf")) st.stopHigh = std::max(0.0, st.stopHigh - st.locked);
     if (const json x = j.value("stopped", json::object()); x.is_object()) st.stopped = {x.value("at", 0.0), x.value("value", 0.0), x.value("high", 0.0)};
     st.log.clear();
     if (j.contains("log") && j["log"].is_array())
@@ -1745,14 +1944,11 @@ void parseState(const json& j, EchoStatus& st, std::map<std::string, EchoHolding
             if (l.is_string()) st.log.push_back(l.get<std::string>());
     // A budget changed while it was off: its money moves by the change.
     const double was = j.value("budget", budget);
+    st.stakeFrom = j.value("stakeFrom", was);
     if (was != budget) {
-        double had = st.cash + st.lockedOut;
-        for (const auto& [sym, h] : holdings) had += h.qty * priceOf(h);
-        if (had > 0) st.stopHigh *= std::max(0.0, had + budget - was) / had;
-        st.cash += budget - was;
-        st.highValue = std::max(0.0, st.highValue + budget - was);
-        st.lockMark = std::max(0.0, st.lockMark + budget - was);
-        st.moves.push_back({nowSeconds(), budget - was});
+        double here = st.cash;
+        for (const auto& [sym, h] : holdings) here += h.qty * priceOf(h);
+        changeBudget(st, here, was, budget);
     }
 }
 
@@ -1862,7 +2058,7 @@ std::optional<EchoStatus> EchoTrader::savedStatus(TradeEnv env, const EchoSettin
     }
     st.value = inAccount + st.lockedOut;
     st.trading = inAccount - std::max(0.0, st.locked - st.lockedOut);
-    st.stopLine = settings.stopAt > 0 ? st.stopHigh * (1 - settings.stopAt) : 0;
+    st.stopLine = settings.stopAt > 0 ? st.locked + st.stopHigh * (1 - settings.stopAt) : 0;
     return st;
 }
 
@@ -1878,6 +2074,7 @@ void EchoTrader::loadState() {
         st_.highValue = budget;
         st_.stopHigh = budget;
         st_.lockMark = budget;
+        st_.stakeFrom = budget;
         st_.startedAt = nowSeconds();
         return;
     }
@@ -1900,6 +2097,7 @@ void EchoTrader::loadState() {
             w.done = x.value("done", 0.0);
             w.value = x.value("value", 0.0);
             w.fees = x.value("fees", 0.0);
+            w.first = x.value("first", 0.0);
             w.target = x.value("target", 0.0);
             w.ref = x.value("ref", 0.0);
             w.vol = x.value("vol", 0.0);
@@ -1913,6 +2111,8 @@ void EchoTrader::loadState() {
         guardRequest_ = j.value("guard", false) || std::any_of(holdings_.begin(), holdings_.end(), [](const auto& h) { return h.second.cutTo >= 0; });
         if (!st_.settings.hedgeGuard) endGuardLocked();  // switched off meanwhile
         resumeAt_ = j.value("resumeAt", 0.0);
+        keyEnds_ = j.value("keyEnds", 0.0);
+        keyDays_ = j.value("keyDays", 0);
         forcedSeen_.clear();
         for (const auto& id : j.value("forcedSeen", std::vector<std::string>{})) forcedSeen_.push_back(id);
         if (const double at = j.value("syncedAt", 0.0); at > 0) forcedSince_ = at - 600;
@@ -1924,7 +2124,7 @@ void EchoTrader::loadState() {
             st_.stopHigh = 0;
             measureStop_ = true;
         } else if (!(st_.stopHigh > 0)) {  // saved before 0.27.0
-            st_.stopHigh = st_.highValue;
+            st_.stopHigh = std::max(0.0, st_.highValue - st_.locked);
             measureStop_ = true;
         }
         const double was = j.value("budget", budget);
@@ -1937,6 +2137,7 @@ void EchoTrader::loadState() {
         st_.highValue = budget;
         st_.stopHigh = budget;
         st_.lockMark = budget;
+        st_.stakeFrom = budget;
         st_.startedAt = nowSeconds();
     }
 }
@@ -1945,6 +2146,7 @@ void EchoTrader::loop() {
     setPhase("starting");
     loadState();
     pollPrices(true);
+    readAt_ = monoSeconds();
     syncHoldings();
     // Cut off in the middle of a rebalance: its orders are cancelled, and what they filled is counted.
     if (!guardRequest_ && (!working_.empty() || !ownOrders().empty()) && releaseOrders(5)) working_.clear();

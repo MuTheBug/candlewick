@@ -18,11 +18,12 @@ struct Item {
     double time = 0;   // unix seconds
     int kind = 0;      // 0 a trade, 1 a problem or a status change, 2 the daily summary
     std::string text;
+    bool loud = false; // it needs the user now: nobody trades, or looks after the positions
 };
 
 // Keeps the last items in this file and continues numbering from it.
 void setStore(const std::string& path);
-void publish(int kind, const std::string& text);
+void publish(int kind, const std::string& text, bool loud = false);
 // Items after `seq` (oldest first, at most `max`).
 std::vector<Item> since(int64_t seq, size_t max = 100);
 // Like since(), but waits up to `timeoutMs` for something new.

@@ -484,6 +484,7 @@ void Engine::setStrategySettings(const json& a) {
     if (a.contains("lockShare") && a["lockShare"].is_number())
         e.lockShare = std::clamp(a["lockShare"].get<double>(), 0.0, 1.0);
     if (a.contains("lockToFunding") && a["lockToFunding"].is_boolean()) e.lockToFunding = a["lockToFunding"].get<bool>();
+    if (a.contains("stakeOut") && a["stakeOut"].is_boolean()) e.stakeOut = a["stakeOut"].get<bool>();
     if (a.contains("shortGuard") && a["shortGuard"].is_boolean()) e.shortGuard = a["shortGuard"].get<bool>();
     if (a.contains("learned") && a["learned"].is_boolean()) e.learned = a["learned"].get<bool>();
     // The two safeguards; the emergency stop as a share of the high (0: off).
@@ -588,7 +589,8 @@ json Engine::strategyJson() const {
                 {"shortGuard", e.shortGuard},
                 {"learned", e.learned},
                 {"hedgeGuard", e.hedgeGuard},
-                {"stopAt", e.stopAt}}}};
+                {"stopAt", e.stopAt},
+                {"stakeOut", e.stakeOut}}}};
     // The end of the data the learned engine was fitted on; from there on it learns by itself.
     if (const auto engines = learned::Engines::builtin()) {
         o["learnedTo"] = engines.full->learnedTo();
@@ -621,7 +623,10 @@ json Engine::strategyJson() const {
             for (const auto& [sym, x] : w) targets.push_back({{"symbol", sym}, {"weight", x}});
         }
         const double budget = st->settings.budget;
+        const auto costs = costsSince(*st, nowSeconds() - 29 * 86400.0);
         o["status"] = {{"phase", st->phase},
+                       {"trouble", st->trouble.text},
+                       {"troubleSince", st->trouble.since},
                        {"closing", st->closing},
                        {"value", money},
                        {"trading", trading},
@@ -630,6 +635,10 @@ json Engine::strategyJson() const {
                        {"lockMark", st->lockMark > 0 ? st->lockMark : budget},
                        {"lastLocked", st->lastLocked},
                        {"lastLockAt", st->lastLockAt},
+                       {"stakeFrom", st->stakeFrom > 0 ? st->stakeFrom : budget},
+                       {"stake", st->stake},
+                       {"stakeAt", st->stakeAt},
+                       {"costs", {{"value", costs.value}, {"cost", costs.cost}, {"waited", costs.waited}, {"days", 30}, {"tested", flow::kTestedCost}}},
                        {"cash", st->cash},
                        {"budget", budget},
                        {"pnl", money - budget},
@@ -1153,7 +1162,7 @@ json Engine::handle(const json& req) {
         // Trades, problems and daily summaries after `since` (the phone shows them as notifications).
         json items = json::array();
         for (const auto& it : feed::since(req.value("since", static_cast<int64_t>(0)), 50))
-            items.push_back({{"seq", it.seq}, {"time", it.time}, {"kind", it.kind}, {"text", it.text}});
+            items.push_back({{"seq", it.seq}, {"time", it.time}, {"kind", it.kind}, {"text", it.text}, {"loud", it.loud}});
         return {{"seq", feed::lastSeq()}, {"items", items}};
     }
     if (op == "log") {
@@ -1228,7 +1237,9 @@ json Engine::state() {
         {"account", {{"valid", a.valid}, {"equity", a.equity}, {"available", a.available}, {"wallet", a.wallet},
                      {"upnl", a.upnl}, {"funding", a.funding}, {"error", a.error}, {"im", a.initialMargin},
                      {"locked", a.locked}, {"nonMargin", a.nonMargin}, {"nonMarginCoins", a.nonMarginCoins},
-                     {"marginMode", a.marginMode}, {"heldTitle", held.title}, {"heldText", held.text}}},
+                     {"marginMode", a.marginMode}, {"heldTitle", held.title}, {"heldText", held.text},
+                     {"key", {{"known", a.key.known}, {"expires", a.key.expires}, {"tied", a.key.tied},
+                              {"trades", a.key.trades}, {"transfers", a.key.transfers}}}}},
         {"positions", positions},
         {"orders", orders},
         {"fills", fills},
@@ -1252,7 +1263,8 @@ json Engine::state() {
     if (strategy_ && strategy_->running()) {
         EchoStatus st = strategy_->status();
         s["strategy"] = {{"running", true}, {"keepRunning", strategyOn_}, {"phase", st.phase}, {"open", st.holdings.size()},
-                     {"value", st.value}, {"budget", st.settings.budget}, {"locked", st.locked}};
+                     {"value", st.value}, {"budget", st.settings.budget}, {"locked", st.locked},
+                     {"trouble", st.trouble.text}, {"troubleSince", st.trouble.since}};
     }
     return s;
 }

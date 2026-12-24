@@ -4,6 +4,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -23,6 +24,7 @@
 #include "auto/echo_trader.hpp"
 #include "auto/flow_trader.hpp"
 #include "core/util.hpp"
+#include "notify/feed.hpp"
 #include "trading/bybit_broker.hpp"
 #include "trading/paper_broker.hpp"
 
@@ -61,6 +63,11 @@ struct FakeBybit {
     bool oldPositions = false;                              // the positions are answered as they were when this was set
     std::map<std::string, std::pair<double, double>> was;
     size_t unlisted = 0;                                    // the newest fills that are not listed yet
+    int refuseKey = 0, refuseOrders = 0, refuseTransfer = 0;  // the code with which it turns the key, orders or transfers down
+    json keyInfo = json::object();
+    double fund = 0;                                        // in the Funding wallet
+    bool loseTransfer = false;                              // the answer about a transfer gets lost
+    std::set<std::string> transfers;                        // their ids
     std::vector<std::pair<double, Ord>> later;
     std::atomic<bool> down{false};
     int fd = -1, port = 0;
@@ -119,7 +126,8 @@ struct FakeBybit {
             settle();
             json out = {{"retCode", 0}, {"retMsg", "OK"}, {"result", json::object()}};
             bool lost = false;
-            if (post) answerPost(path, json::parse(req.substr(req.find("\r\n\r\n") + 4)), out, lost);
+            if (refuseKey && path.rfind("/v5/market", 0) != 0) refuse(out, refuseKey, "Your api key has expired.");
+            else if (post) answerPost(path, json::parse(req.substr(req.find("\r\n\r\n") + 4)), out, lost);
             else answerGet(path, q, out);
             if (lost) return;  // the connection breaks: whoever asked never learns that it worked
             body = out.dump();
@@ -200,6 +208,11 @@ struct FakeBybit {
             r = {{"list", list}};
         }
         if (path == "/v5/account/info") r = {{"marginMode", marginMode}};
+        if (path == "/v5/user/query-api") r = keyInfo;
+        if (path == "/v5/asset/transfer/query-inter-transfer-list") {
+            r = {{"list", json::array()}};
+            if (transfers.count(q.at("transferId"))) r["list"].push_back({{"transferId", q.at("transferId")}, {"status", "SUCCESS"}});
+        }
         if (path == "/v5/account/wallet-balance") {
             double v = cash;
             for (const auto& [s, p] : held) v += p.first * last[s];
@@ -230,6 +243,17 @@ struct FakeBybit {
         posts.push_back({path, b});
         const std::string symbol = b.value("symbol", "");
         if (path == "/v5/position/set-leverage") return;
+        if (path == "/v5/asset/transfer/inter-transfer") {
+            if (refuseTransfer) return refuse(out, refuseTransfer, "Permission denied, please check your API key permissions.");
+            CHECK(b.value("fromAccountType", "") == "UNIFIED" && b.value("toAccountType", "") == "FUND" && b.value("coin", "") == "USDT");
+            const double usdt = std::stod(b.value("amount", "0"));
+            cash -= usdt;
+            fund += usdt;
+            transfers.insert(b.value("transferId", ""));
+            lost = loseTransfer;
+            return;
+        }
+        if (path == "/v5/order/create" && refuseOrders) return refuse(out, refuseOrders, "ab not enough for new order");
         if (path == "/v5/order/create") {
             Ord o{"o" + std::to_string(next++), b.value("orderLinkId", ""), symbol, b.value("side", "") == "Buy", b.value("reduceOnly", false), b.value("timeInForce", "") == "PostOnly", 0,
                   std::stod(b.value("qty", "0")), 0};
@@ -1287,6 +1311,233 @@ static void emergency_stop_line() {
     }
 }
 
+// What keeps it from its work is said aloud: when it has lasted, again while it lasts, and when it is over.
+static void alarm() {
+    Setup s(12);
+    auto tr = s.trader({0, 0.15, 0.03});
+    tr->testStopWait(1);     // it looks at the account ten times as often as it can
+    tr->testMinute(0.05);    // ten minutes are half a second, 90 are 4.5
+    int64_t seq = feed::lastSeq();
+    const auto count = [&](const std::string& text, bool loud) {
+        const auto all = feed::since(seq, 500);
+        return std::count_if(all.begin(), all.end(), [&](const feed::Item& x) { return x.loud == loud && x.kind == 1 && x.text.find(text) != std::string::npos; });
+    };
+    const auto trouble = [&](const std::string& text) { return until(20, [&] { return tr->status().trouble.text.find(text) != std::string::npos; }); };
+    const auto over = [&] {
+        CHECK(until(20, [&] { return tr->status().trouble.text.empty() && count("it works again, after", false) == 1; }));
+        CHECK(tr->status().trouble.since == 0);
+        seq = feed::lastSeq();
+    };
+    tr->start();
+    CHECK(until(10, [&] { return tr->status().lastRebalance > 0; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    CHECK(tr->status().trouble.text.empty() && count("", true) == 0);
+    // The key has expired.
+    s.ex->refuseKey = 33004;
+    CHECK(trouble("Bybit does not accept its API key (wallet: retCode 33004"));
+    EchoStatus st = tr->status();
+    CHECK(st.trouble.text.find("its 12 positions stay as they are") != std::string::npos && nowSeconds() - st.trouble.since < 20 && st.holdings.size() == 12);
+    CHECK(until(3, [&] { return count("does not accept its API key", true) == 1; }));
+    CHECK(until(25, [&] { return count("does not accept its API key", true) == 2; }));  // again after three hours
+    CHECK(count("", true) == 2 && tr->status().trouble.since == st.trouble.since);
+    s.ex->refuseKey = 0;
+    over();
+    // Bybit cannot be reached.
+    s.ex->down = true;
+    CHECK(trouble("it cannot read its Bybit account"));
+    CHECK(until(3, [&] { return count("it cannot read its Bybit account", true) == 1; }));
+    s.ex->down = false;
+    over();
+    // The disk is full.
+    const std::string block = s.path + ".tmp";
+    ::mkdir(block.c_str(), 0700);
+    tr->rebalanceNow();
+    CHECK(trouble("it cannot save what it holds"));
+    CHECK(until(3, [&] { return count("it cannot save what it holds", true) == 1; }));
+    ::rmdir(block.c_str());
+    tr->rebalanceNow();
+    over();
+    // All orders of two rebalances are turned down: once is nothing yet.
+    s.ex->refuseOrders = 110007;
+    const double was = tr->status().lastRebalance;
+    {
+        std::lock_guard lock(s.ex->mu);
+        for (auto& [base, w] : s.told.weights) w *= 1.5;
+    }
+    tr->rebalanceNow();
+    CHECK(until(20, [&] { return tr->status().lastRebalance > was; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    CHECK(tr->status().trouble.text.empty() && tr->status().lastFailed == 12);
+    tr->rebalanceNow();
+    CHECK(trouble("it cannot trade: none of its orders went through (retCode 110007"));
+    s.ex->refuseOrders = 0;
+    tr->rebalanceNow();
+    over();
+    s.holdsAll(0.01);
+    // Nothing comes of a rebalance.
+    s.told.fails = true;
+    tr->testNextDay();
+    CHECK(trouble("it could not rebalance: no data today; its 12 positions stay as they are"));
+    CHECK(until(3, [&] { return count("it could not rebalance: no data today", true) == 1; }));
+    s.told.fails = false;
+    tr->rebalanceNow();
+    over();
+    tr->stop(false);
+    s.agrees(*tr, 10000);
+}
+
+// The end of the API key is said in time, once for each step.
+static void key_ends() {
+    const auto in = [](double days) { return fmtTime(nowSeconds() + days * 86400, false, true).replace(10, 1, "T") + "Z"; };
+    const auto info = [](const std::string& ends, const json& ips) {
+        return json{{"id", "1"}, {"readOnly", 0}, {"permissions", {{"ContractTrade", {"Order", "Position"}}, {"Wallet", {"AccountTransfer"}}}}, {"ips", ips}, {"deadlineDay", 9}, {"expiredAt", ends}};
+    };
+    const Account::Key k = parseKeyInfo(info("2027-03-24T07:20:55Z", {"*"}));
+    CHECK(k.known && k.trades && k.transfers && !k.tied && k.expires == 1805872855);
+    const Account::Key tied = parseKeyInfo(info("1970-01-01T00:00:00Z", {"203.0.113.7"}));
+    CHECK(tied.known && tied.tied && tied.expires == 0);
+    json reads = info("1970-01-01T00:00:00Z", {"203.0.113.7"});
+    reads["readOnly"] = 1;
+    CHECK(!parseKeyInfo(reads).trades && !parseKeyInfo(reads).transfers && !parseKeyInfo(json::object()).known);
+    Setup s(4);
+    const auto said = [&](const std::string& ends, const json& ips, const std::string& when, bool loud) {
+        s.ex->keyInfo = info(ends, ips);
+        s.broker = std::make_shared<BybitBroker>(TradeEnv::Demo, bybit::ApiKeys{"k", "s"}, s.ex->url());  // looks at the key at once
+        auto tr = s.trader({0, 0.15, 0.03});
+        const int64_t seq = feed::lastSeq();
+        tr->start();
+        CHECK(until(10, [&] { return tr->status().lastRebalance > 0 && tr->status().account.key.known; }));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1300));
+        tr->stop(false);
+        int n = 0;
+        for (const auto& x : feed::since(seq, 100)) {
+            if (x.text.find("its API key ends") == std::string::npos) continue;
+            CHECK(x.loud == loud && x.text.find(when) != std::string::npos);
+            ++n;
+        }
+        return n;
+    };
+    const std::string soon = in(9.5);
+    CHECK(said(in(20), json::array(), "", false) == 0);
+    CHECK(said(soon, json::array(), ", in 9 days; then it can neither trade nor close anything", false) == 1);
+    CHECK(said(soon, json::array(), "", false) == 0);  // it has said that
+    CHECK(said(in(6.5), json::array(), ", in 6 days", false) == 1);
+    CHECK(said(in(0.5), json::array(), "within a day", true) == 1);
+    CHECK(said("1970-01-01T00:00:00Z", {"203.0.113.7"}, "", false) == 0);
+}
+
+// Its money has doubled: the stake goes to the Funding wallet, and it trades on with the rest.
+static void stake_out() {
+    enum How { Fine, LostAnswer, NotAllowed, ByHand };
+    for (const How how : {Fine, LostAnswer, NotAllowed, ByHand}) {
+        Setup s(12);
+        s.path = EchoTrader::statePath(TradeEnv::Testnet, "flow");  // the demo account has no Funding wallet
+        std::remove(s.path.c_str());
+        s.broker = std::make_shared<BybitBroker>(TradeEnv::Testnet, bybit::ApiKeys{"k", "s"}, s.ex->url());
+        s.broker->setPace(0.0005);
+        s.ex->loseTransfer = how == LostAnswer;
+        if (how == NotAllowed || how == ByHand) s.ex->refuseTransfer = 10005;
+        for (auto& [base, w] : s.told.weights) w = 0.25;  // 3 times its money, long only
+        s.cfg.flow.stakeOut = true;
+        s.cfg.flow.stopAt = 0.4;
+        auto tr = s.trader({0, 0.15, 0.03});
+        const auto rise = [&](double by) {
+            std::lock_guard lock(s.ex->mu);
+            for (auto& [sym, px] : s.told.prices) s.ex->move(sym, px * (1 + by)), px = s.ex->last[sym];
+        };
+        const int64_t seq = feed::lastSeq();
+        const auto told = [&](const std::string& text, int kind) {
+            const auto all = feed::since(seq, 500);
+            return std::count_if(all.begin(), all.end(), [&](const feed::Item& x) { return x.kind == kind && x.text.find(text) != std::string::npos; });
+        };
+        tr->testLoad();
+        CHECK(tr->testRebalance(s.told.data()));
+        rise(0.3);
+        CHECK(tr->testRebalance(s.told.data()));
+        EchoStatus st = tr->status();
+        CHECK(st.value > 1850 && st.value < 1999 && st.locked == 0 && st.stakeFrom == 1000);
+        rise(0.05);
+        tr->testSync();
+        st = tr->status();
+        const double before = st.value, high = st.stopHigh;
+        CHECK(before > 2050 && before < 2300);
+        const size_t posts = s.ex->posts.size();
+        CHECK(tr->testRebalance(s.told.data()));
+        st = tr->status();
+        const bool out = how == Fine || how == LostAnswer;
+        CHECK(st.locked == 1000 && st.stake == 1000 && st.stakeAt > 0 && st.lockedOut == (out ? 1000 : 0) && s.ex->fund == (out ? 1000 : 0));
+        CHECK(std::fabs(st.value - before) < 3 && std::fabs(st.trading - (before - 1000)) < 3);
+        CHECK(std::fabs(st.stopHigh / (before - 1000) - high / before) < 1e-9 && std::fabs(st.stopLine - (1000 + 0.6 * st.stopHigh)) < 1e-9);
+        double gross = 0;
+        for (const auto& h : st.holdings) gross += h.qty * s.ex->last[h.symbol];
+        CHECK(std::fabs(gross / st.trading - 3) < 0.05);
+        CHECK(told("its trading money has doubled", 0) == 1 && told("your stake is out", 0) == (out ? 1 : 0) && told("could not move your stake", 1) == (out ? 0 : 1));
+        CHECK(std::count_if(s.ex->posts.begin() + static_cast<long>(posts), s.ex->posts.end(), [](const auto& p) { return p.first == "/v5/asset/transfer/inter-transfer"; }) == 1);
+        s.agrees(*tr, 10000);
+        // Once is enough, on the same day and on the next.
+        if (how == ByHand) {
+            std::lock_guard lock(s.ex->mu);
+            s.ex->cash -= 9000 + 1000;  // the account holds nothing but its money, and you move the stake yourself
+        }
+        CHECK(tr->testRebalance(s.told.data()));
+        tr->testNextDay();
+        CHECK(tr->testRebalance(s.told.data()));
+        st = tr->status();
+        CHECK(st.locked == 1000 && st.lockedOut == (how == NotAllowed ? 0 : 1000) && s.ex->fund == (out ? 1000 : 0));
+        CHECK(told("could not move your stake", 1) == (out ? 0 : 1) && told("its trading money has doubled", 0) == 1);
+        // Saved, and more money put in: it has to double what it trades with then.
+        tr->testSave();
+        const auto saved = EchoTrader::savedStatus(TradeEnv::Testnet, s.cfg.flow, "flow");
+        CHECK(saved && saved->stake == 1000 && std::fabs(saved->stopLine - st.stopLine) < 1e-6 && std::fabs(saved->trading - st.trading) < 1e-6);
+        EchoSettings more = s.cfg.flow;
+        more.budget = 1500;
+        tr->testApplySettings(more);
+        CHECK(std::fabs(tr->status().stakeFrom - (st.trading + 500)) < 1e-6 && std::fabs(tr->status().trading - (st.trading + 500)) < 1e-6);
+        CHECK(std::fabs(tr->status().trading / tr->status().stopHigh - st.trading / st.stopHigh) < 1e-9);
+        const auto later = EchoTrader::savedStatus(TradeEnv::Testnet, more, "flow");  // changed while it was off
+        CHECK(later && std::fabs(later->stakeFrom - tr->status().stakeFrom) < 1e-6 && std::fabs(later->stopLine - tr->status().stopLine) < 1e-6);
+    }
+    std::remove(EchoTrader::statePath(TradeEnv::Testnet, "flow").c_str());
+}
+
+// What its orders cost beside the price at which they went out.
+static void costs() {
+    for (const bool waited : {false, true}) {
+        Setup s(12);
+        for (auto& [base, w] : s.told.weights) w = 0.1;  // all of them bought
+        auto tr = s.trader(kFast);
+        tr->testLoad();
+        if (waited)  // the price comes to the limit orders once they are there
+            s.ex->onPrices = [](FakeBybit& x) {
+                for (const auto& o : std::vector<FakeBybit::Ord>(x.open)) x.move(o.symbol, o.price - kTick);
+            };
+        CHECK(tr->testRebalance(s.told.data()));
+        const EchoStatus st = tr->status();
+        CHECK(st.costs.size() == 1 && st.holdings.size() == 12);
+        const auto c = costsSince(st, nowSeconds());
+        double value = 0, better = 0;
+        for (const auto& f : s.ex->fills) {
+            const double qty = std::stod(f.value("execQty", "0")), px = std::stod(f.value("execPrice", "0"));
+            value += qty * px;
+            better += qty * (s.told.prices[f.value("symbol", "")] - px);
+        }
+        CHECK(std::fabs(c.value - value) < 1e-6 && std::fabs(c.cost - (s.ex->fees - better)) < 1e-6 && std::fabs(c.waited - (waited ? value : 0)) < 1e-6);
+        CHECK(waited ? better > 0 && c.cost < value * kMaker : std::fabs(c.cost - value * kTaker) < 1e-6);
+        tr->testSave();
+        const auto saved = EchoTrader::savedStatus(TradeEnv::Demo, s.cfg.flow, "flow");
+        CHECK(saved && std::fabs(costsSince(*saved, 0).cost - c.cost) < 1e-9 && costsSince(*saved, nowSeconds() + 86400).value == 0);
+        // Of old days nothing is kept.
+        json j = json::parse(*readFile(s.path));
+        const long today = j["costs"][0][0].get<long>();
+        j["costs"] = {{today - 200, 5, 1, 0}, {today - 89, 7, 1, 0}, {today, 3, 1, 0}};
+        writeFile(s.path, j.dump());
+        tr = s.trader(kFast);
+        tr->testLoad();
+        tr->testRebalance(s.told.data());
+        CHECK(tr->status().costs.size() == 2 && tr->status().costs.begin()->second.value == 7);
+    }
+}
+
 static void on_paper() {
     const std::string path = EchoTrader::statePath(TradeEnv::Paper, "flow");
     {
@@ -1364,7 +1615,8 @@ int main(int argc, char** argv) {
                                                                  {"stopped_and_started", stopped_and_started}, {"cut_off", cut_off}, {"by_hand", by_hand}, {"many_positions", many_positions}, {"cut_evenly", cut_evenly}, {"hedge_guard", hedge_guard},
                                                                  {"hedge_guard_stays_out", hedge_guard_stays_out}, {"hedge_guard_in_a_rebalance", hedge_guard_in_a_rebalance},
                                                                  {"hedge_guard_cut_off", hedge_guard_cut_off}, {"hedge_guard_and_the_next_rebalance", hedge_guard_and_the_next_rebalance},
-                                                                 {"emergency_stop", emergency_stop}, {"emergency_stop_line", emergency_stop_line}, {"paused_while_closing", paused_while_closing}, {"isolated_margin", isolated_margin}, {"on_paper", on_paper}};
+                                                                 {"emergency_stop", emergency_stop}, {"emergency_stop_line", emergency_stop_line}, {"paused_while_closing", paused_while_closing}, {"isolated_margin", isolated_margin}, {"on_paper", on_paper},
+                                                                 {"alarm", alarm}, {"key_ends", key_ends}, {"stake_out", stake_out}, {"costs", costs}};
     for (const auto& [name, f] : all) {
         if (argc > 1 && name != argv[1]) continue;
         const int before = g_failed;

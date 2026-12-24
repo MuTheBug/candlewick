@@ -5595,7 +5595,7 @@ TEST(alert_feed_keeps_order_and_survives_a_restart) {
     feed::setStore(path);
     const int64_t s0 = feed::lastSeq();
     feed::publish(0, "BTCUSDT: bought");
-    feed::publish(1, "stopped");
+    feed::publish(1, "stopped", true);
     feed::publish(2, "daily summary");
     auto items = feed::since(s0);
     CHECK(items.size() == 3);
@@ -5603,6 +5603,7 @@ TEST(alert_feed_keeps_order_and_survives_a_restart) {
         CHECK(items[0].seq == s0 + 1 && items[2].seq == s0 + 3);
         CHECK(items[0].kind == 0 && items[0].text == "BTCUSDT: bought");
         CHECK(items[2].kind == 2);
+        CHECK(!items[0].loud && items[1].loud && !items[2].loud);
         CHECK(items[0].time > 1.7e9);
     }
     CHECK(feed::since(s0 + 2).size() == 1);
@@ -5628,6 +5629,7 @@ TEST(alert_feed_keeps_order_and_survives_a_restart) {
     feed::setStore(path);
     CHECK(feed::lastSeq() == last);
     CHECK(feed::since(s0).size() == 4);
+    CHECK(!feed::since(s0)[0].loud && feed::since(s0)[1].loud);
     // Only the newest items are kept.
     for (int i = 0; i < 260; ++i) feed::publish(0, "trade " + std::to_string(i));
     auto newest = feed::since(0, 1000);
@@ -6346,6 +6348,23 @@ TEST(safeguard_settings) {
     CHECK(found);
     writeFile(configDir() + "/config.json", j.dump());
     CHECK(loadConfig().flow.hedgeGuard && loadConfig().flow.stopAt == 0.40 && !loadConfig().echo.hedgeGuard && loadConfig().echo.stopAt == 0);
+    saveConfig(Config{});
+}
+
+TEST(stake_out_setting) {
+    Config cfg;
+    CHECK(cfg.flow.stakeOut && !cfg.echo.stakeOut);  // on unless switched off
+    cfg.flow.stakeOut = false;
+    saveConfig(cfg);
+    CHECK(!loadConfig().flow.stakeOut);
+    // A file of a version without it: on.
+    json j = json::parse(serializeConfig(cfg));
+    int found = 0;
+    for (auto& [key, book] : j.items())
+        if (book.is_object()) found += static_cast<int>(book.erase("stakeOut"));
+    CHECK(found > 0);
+    writeFile(configDir() + "/config.json", j.dump());
+    CHECK(loadConfig().flow.stakeOut && !loadConfig().echo.stakeOut);
     saveConfig(Config{});
 }
 

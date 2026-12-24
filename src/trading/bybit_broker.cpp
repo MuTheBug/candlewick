@@ -158,6 +158,37 @@ bool forcedExecution(const std::string& execType, const std::string& createType)
            createType == "CreateByTakeOver_PassThrough";
 }
 
+bool keyRefused(const bybit::Result& r) {
+    if (r.ok) return false;
+    // Invalid key, wrong signature, no permission, another IP address, expired.
+    for (const int code : {10003, 10004, 10005, 10010, 33004})
+        if (r.retCode == code) return true;
+    return r.error.rfind("HTTP 401", 0) == 0 || r.error.rfind("API key/secret not set", 0) == 0;
+}
+
+Account::Key parseKeyInfo(const json& r) {
+    Account::Key k;
+    if (!r.is_object() || !r.contains("permissions")) return k;
+    k.known = true;
+    // "*" and "" stand for any address.
+    for (const auto& ip : r.value("ips", json::array())) k.tied |= ip.is_string() && !ip.get<std::string>().empty() && ip.get<std::string>() != "*";
+    // "2026-03-24T07:20:55Z"; in 1970 for one that does not end.
+    std::tm t{};
+    if (std::sscanf(str(r, "expiredAt").c_str(), "%d-%d-%dT%d:%d:%d", &t.tm_year, &t.tm_mon, &t.tm_mday, &t.tm_hour, &t.tm_min, &t.tm_sec) == 6 && t.tm_year > 1970) {
+        t.tm_year -= 1900;
+        t.tm_mon -= 1;
+        k.expires = static_cast<double>(timegm(&t));
+    }
+    const auto may = [&](const char* group, const char* what) {
+        const json p = r["permissions"].is_object() ? r["permissions"].value(group, json::array()) : json::array();
+        return std::any_of(p.begin(), p.end(), [&](const json& x) { return x.is_string() && x.get<std::string>() == what; });
+    };
+    const bool writes = num(r, "readOnly") == 0;
+    k.trades = writes && (may("ContractTrade", "Order") || may("Derivatives", "DerivativesTrade"));
+    k.transfers = writes && may("Wallet", "AccountTransfer");
+    return k;
+}
+
 double parseFundingUsdt(const json& result, std::string* amount) {
     auto bal = result.value("balance", json::array());
     if (bal.is_object()) bal = json::array({bal});  // the one-coin query answers with an object
@@ -232,7 +263,15 @@ void BybitBroker::refresh() {
         acct = parseWalletBalance(w.result, marginMode_);
     } else {
         error = "wallet: " + w.describe();
+        acct.refused = keyRefused(w);
     }
+    // Is the key about to end, and what may it do? A failure says nothing and stops nothing: it is asked again.
+    if (w.ok && monoSeconds() > nextKeyCheck_) {
+        const auto k = rest_.privateGet("/v5/user/query-api");
+        if (k.ok) key_ = parseKeyInfo(k.result);
+        nextKeyCheck_ = monoSeconds() + (k.ok ? 4 * 3600 : 1800);
+    }
+    acct.key = key_;
     // An empty trading account: is the money in the Funding wallet? Bybit puts deposits there, and
     // it cannot trade. Demo trading has no Funding wallet. Checked at most once a minute.
     double fundingNow;
@@ -259,7 +298,7 @@ void BybitBroker::refresh() {
         auto o = rest_.privateGet("/v5/order/realtime", q);
         if (!o.ok) {
             ordersOk = false;
-            if (error.empty()) error = "orders: " + o.describe();
+            if (error.empty()) error = "orders: " + o.describe(), acct.refused = keyRefused(o);
             break;
         }
         const json list = o.result.value("list", json::array());
@@ -294,7 +333,7 @@ void BybitBroker::refresh() {
         auto p = rest_.privateGet("/v5/position/list", q);
         if (!p.ok) {
             positionsOk = false;
-            if (error.empty()) error = "positions: " + p.describe();
+            if (error.empty()) error = "positions: " + p.describe(), acct.refused = keyRefused(p);
             return;
         }
         const json list = p.result.value("list", json::array());
@@ -593,9 +632,19 @@ ActionResult BybitBroker::moveToFunding(double usdt) {
     if (!(cents >= 0.01)) return {false, "", "nothing to move"};
     char amt[32];
     std::snprintf(amt, sizeof(amt), "%.2f", cents);
-    json body = {{"transferId", uuid4()}, {"coin", "USDT"}, {"amount", std::string(amt)},
+    const std::string id = uuid4();
+    json body = {{"transferId", id}, {"coin", "USDT"}, {"amount", std::string(amt)},
                  {"fromAccountType", "UNIFIED"}, {"toAccountType", "FUND"}};
     auto r = rest_.privatePost("/v5/asset/transfer/inter-transfer", body);
+    // No answer: was it done? The same money must not go twice.
+    for (int i = 0; i < 5 && !r.ok && r.retCode == -1; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300 * (i + 1)));
+        const auto q = rest_.privateGet("/v5/asset/transfer/query-inter-transfer-list", {{"transferId", id}});
+        if (!q.ok || !q.result.contains("list")) continue;
+        const json list = q.result["list"];
+        r.ok = list.is_array() && !list.empty() && str(list[0], "status") != "FAILED";
+        break;
+    }
     if (!r.ok) {
         std::string m = "the transfer failed (" + r.describe() + ")";
         if (r.retCode == 10005 || r.retCode == 10003 || r.retCode == 10004)
@@ -605,7 +654,7 @@ ActionResult BybitBroker::moveToFunding(double usdt) {
     logTrade("[" + std::string(envLabel(env_)) + "] moved " + amt + " USDT from Unified Trading to Funding");
     lastFundingCheck_ = -1e9;
     refresh();
-    return {true, str(r.result, "transferId"), "Moved " + std::string(amt) + " USDT to your Funding wallet"};
+    return {true, id, "Moved " + std::string(amt) + " USDT to your Funding wallet"};
 }
 
 }  // namespace cw

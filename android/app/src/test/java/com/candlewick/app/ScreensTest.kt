@@ -303,6 +303,20 @@ class ScreensTest {
         compose.onNode(hasScrollAction()).performScrollToNode(hasText("Background trading"))
         settle(1500)
         compose.onRoot().captureRoboImage("screens/13_settings_background.png")
+        // The alarm, to know it when it rings; and why it cannot, when Android does not let it.
+        compose.onNode(hasScrollAction()).performScrollToNode(hasTestTag("hearAlarm"))
+        settle(500)
+        compose.onNodeWithTag("hearAlarm").performClick()
+        settle(1000)
+        compose.onAllNodesWithText("Android keeps Candlewick from ringing", substring = true).assertCountEquals(1)
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+        org.robolectric.Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        compose.onNodeWithTag("hearAlarm").performClick()
+        settle(1000)
+        compose.onAllNodesWithText("Android keeps Candlewick from ringing", substring = true).assertCountEquals(0)
+        val nm = app.getSystemService(android.app.NotificationManager::class.java)
+        assertEquals(1, org.robolectric.Shadows.shadowOf(nm).allNotifications.count { it.channelId == "alerts_alarm" })
+        nm.cancelAll()
     }
 
     @Test
@@ -615,7 +629,7 @@ class ScreensTest {
     fun a41_strategy() {
         var held = emptyList<String>()
         call("strategySettings", "budget" to 2000.0, "targetVol" to 0.4, "lockShare" to 0.0, "shortGuard" to false, "learned" to true, "hedgeGuard" to true,
-            "stopAt" to 0.4)
+            "stopAt" to 0.4, "stakeOut" to true)
         try {
             // Four tabs, one strategy.
             assertEquals(listOf("Markets", "Chart", "Trade", "Strategy"), Tab.entries.map { it.label })
@@ -759,6 +773,24 @@ class ScreensTest {
             settle(2500)
             assertEquals(1200.0, st.optDouble("stopLine"), 1.0)
             compose.onAllNodesWithText("Acts at \$1,2", substring = true).onFirst().assertExists()
+            // What its orders cost so far, next to the backtest's.
+            compose.onNode(hasScrollAction()).performScrollToKey("costs")
+            settle(1000)
+            compose.onAllNodesWithText("What its orders cost").onFirst().assertExists()
+            compose.onAllNodesWithText("6.0¢").onFirst().assertExists()
+            compose.onAllNodesWithText("than the backtest counted", substring = true).onFirst().assertExists()
+            compose.onRoot().captureRoboImage("screens/68_strategy_costs.png")
+            // The stake goes out once its trading money has doubled.
+            compose.onNode(hasScrollAction()).performScrollToKey("stake")
+            settle(1000)
+            compose.onAllNodesWithText("Goes out at \$4,000; it trades with \$", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("what you put in is set aside and is never traded again", substring = true).onFirst().assertExists()
+            compose.onNodeWithTag("stakeSwitch").performClick()
+            assertTrue(waitFor(20_000) { !call("strategyStatus").getJSONObject("settings").optBoolean("stakeOut", true) })
+            settle(2500)
+            compose.onAllNodesWithText("Off: what you put in stays at risk.").onFirst().assertExists()
+            compose.onNodeWithTag("stakeSwitch").performClick()
+            assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").optBoolean("stakeOut") })
             // Profit lock.
             compose.onNode(hasScrollAction()).performScrollToKey("lock")
             settle(1000)
@@ -911,6 +943,70 @@ class ScreensTest {
         settle(1000)
         compose.onNodeWithTag("emergencyStopped").assertDoesNotExist()
         compose.onAllNodesWithText("RUNNING").onFirst().assertExists()
+    }
+
+    @Test
+    fun a54_it_needs_you() {
+        // A real account whose key Bybit no longer accepts; its stake is out, but could not be moved.
+        val now = System.currentTimeMillis() / 1000.0
+        val s = Repo.state.value.copy(env = com.candlewick.app.core.TradeEnv.Live, account = com.candlewick.app.core.Account(true, 412.0, 200.0,
+            key = com.candlewick.app.core.ApiKey(known = true, expires = now + 5.5 * 86400, tied = false, trades = true, transfers = false)))
+        fun json(trouble: String, stakeOut: Boolean = true) = org.json.JSONObject().put("running", true).put("holdings", org.json.JSONArray())
+            .put("settings", org.json.JSONObject().put("budget", 200.0).put("targetVol", 0.8).put("learned", true).put("hedgeGuard", true).put("stopAt", 0.4)
+                .apply { if (stakeOut) put("stakeOut", true) })
+            .put("status", org.json.JSONObject().put("value", 412.0).put("trading", 212.0).put("budget", 200.0).put("pnl", 212.0).put("pnlPct", 106.0).put("highValue", 415.0)
+                .put("phase", "waiting").put("locked", 200.0).put("lockedOut", 0.0)
+                .apply { if (stakeOut) {
+                    put("trouble", trouble).put("troubleSince", now - 1200)
+                    put("stake", 200.0).put("stakeAt", now - 3 * 86400).put("stakeFrom", 200.0)
+                    put("costs", org.json.JSONObject().put("value", 24_000.0).put("cost", 21.6).put("waited", 21_600.0).put("days", 30).put("tested", 6e-4))
+                } })
+        val status = androidx.compose.runtime.mutableStateOf(json("Bybit does not accept its API key (retCode 10003: API key is invalid.): it can neither trade nor " +
+            "close anything; its 23 positions stay as they are. Check the key on Bybit, under API, or make a new one and put it into the app's settings"))
+        compose.setContent {
+            CandlewickTheme {
+                androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides
+                    com.candlewick.app.ui.theme.Palette.Text) {
+                    com.candlewick.app.ui.strategy.StrategyScreen(s, status = { status.value })
+                }
+            }
+        }
+        settle(2500)
+        compose.onAllNodesWithText("It needs you").onFirst().assertExists()
+        compose.onAllNodesWithText("NEEDS YOU").onFirst().assertExists()
+        compose.onAllNodesWithText("RUNNING").assertCountEquals(0)
+        compose.onAllNodesWithText("Bybit does not accept its API key", substring = true).onFirst().assertExists()
+        compose.onRoot().captureRoboImage("screens/69_strategy_needs_you.png")
+        // Dearer than the backtest: 9 cents instead of 6 for each $100.
+        compose.onNode(hasScrollAction()).performScrollToKey("costs")
+        settle(1000)
+        compose.onAllNodesWithText("9.0¢").onFirst().assertExists()
+        compose.onAllNodesWithText("90%").onFirst().assertExists()
+        compose.onAllNodesWithText("\$21.60 on \$24,000 traded, fees and worse prices together. That is \$7.20 more than", substring = true).onFirst().assertExists()
+        compose.onRoot().captureRoboImage("screens/70_strategy_costs_more.png")
+        compose.onNode(hasScrollAction()).performScrollToKey("stake")
+        settle(1000)
+        compose.onAllNodesWithText("Your \$200 went out on", substring = true).onFirst().assertExists()
+        compose.onNodeWithTag("stakeHint").assertExists()
+        compose.onAllNodesWithText("It is still in the trading account: move \$200 to Funding", substring = true).onFirst().assertExists()
+        compose.onNode(hasScrollAction()).performScrollToKey("key")
+        settle(1000)
+        compose.onAllNodesWithText("Renew it on Bybit, under API.", substring = true).onFirst().assertExists()
+        compose.onRoot().captureRoboImage("screens/71_strategy_stake_key.png")
+        // Over; and a server that knows none of it.
+        status.value = json("")
+        settle(2500)
+        compose.onNode(hasScrollAction()).performScrollToKey("header")
+        settle(1000)
+        compose.onAllNodesWithText("It needs you").assertCountEquals(0)
+        compose.onAllNodesWithText("RUNNING").onFirst().assertExists()
+        status.value = json("", stakeOut = false)
+        settle(2500)
+        compose.onNode(hasScrollAction()).performScrollToKey("stake")
+        settle(1000)
+        compose.onAllNodesWithText("Needs 0.28.0 on your VPS.").onFirst().assertExists()
+        compose.onNodeWithTag("stakeSwitch").assertDoesNotExist()
+        compose.onNodeWithTag("strategyCosts").assertDoesNotExist()
     }
 
     @Test

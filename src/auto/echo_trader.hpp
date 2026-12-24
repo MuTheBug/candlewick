@@ -16,6 +16,9 @@
 // that share of its trading money above its mark is set aside and never traded again; the
 // mark starts at the budget and rises by what is kept. With lockToFunding on a real Bybit
 // account, what is set aside also moves to the Funding wallet, out of reach of any order.
+//
+// Stake out (EchoSettings::stakeOut): at the first rebalance at which its trading money has doubled, the budget is set
+// aside in the same way, and moved to the Funding wallet. It trades on with what it made.
 // It holds only coins no other trader holds and leaves positions it did not open alone.
 // Positions have no stops: the book is rebalanced daily, as in echobot's backtest.
 //
@@ -23,7 +26,10 @@
 // winning shorts by force to cover other traders' losses, and the longs then fall with nothing against them. It is
 // seen within seconds; the same share of every position on the other side is closed at market at once, its open
 // orders are cancelled, and nothing is opened before the next full hour. Emergency stop (EchoSettings::stopAt): when
-// its money stays so far below its high for five minutes, it closes everything and stops until it is started again.
+// its trading money stays so far below its high for five minutes, it closes everything and stops until it is started again.
+//
+// It watches itself (checkHealth): a key Bybit no longer accepts, an account it cannot read, a rebalance that does not come
+// about, a full disk. Its positions are then on their own, so the phone rings.
 //
 // The Flow strategy (auto/flow_trader.hpp) trades through the same class with its own data, targets and
 // times: with its learned engine it rebalances every hour. The first rebalance of a UTC day is then the
@@ -147,6 +153,9 @@ struct EchoStatus {
     double lockMark = 0;       // trading money above this is new profit (starts at the budget)
     double lastLocked = 0;     // the last amount set aside, and when (unix seconds)
     double lastLockAt = 0;
+    double stakeFrom = 0;      // the stake goes out when its trading money is twice this (starts at the budget)
+    double stake = 0;          // of what it set aside: the stake, and when
+    double stakeAt = 0;
     double highValue = 0;
     double fundingPaid = 0;    // estimated, Bybit accounts only
     double feesPaid = 0;       // estimated
@@ -170,11 +179,22 @@ struct EchoStatus {
         double cut = 0;       // USDT closed of the other side
         int times = 0;        // how often it acted
     } hedge;
-    double stopHigh = 0;      // what the emergency stop measures a fall from
-    double stopLine = 0;      // where it acts (0: off)
+    double stopHigh = 0;      // what the emergency stop measures a fall from: a high of its trading money
+    double stopLine = 0;      // where it acts, of all its money (0: off)
     struct Stopped {          // it did, and everything is closed (at 0: it did not)
         double at = 0, value = 0, high = 0;
     } stopped;
+    // What its orders cost beside the price at which each first one went out: fees included, below 0 when it gained.
+    struct Costs {
+        double value = 0, cost = 0;  // USDT traded, and what that cost
+        double waited = 0;           // of `value`: its limit orders
+    };
+    std::map<long, Costs> costs;     // by day since 1970, the last kCostDays
+    // What keeps it from trading or from looking after its positions, and since when (unix seconds): it needs you.
+    struct Trouble {
+        std::string text;     // "": nothing does
+        double since = 0;
+    } trouble;
     std::deque<std::string> log;
     Account account;
     bool closing = false;
@@ -188,6 +208,8 @@ struct MonthResult {
     double pct = 0;           // compounded
 };
 std::vector<MonthResult> monthlyResults(const EchoStatus& st, double now);
+inline constexpr long kCostDays = 90;
+EchoStatus::Costs costsSince(const EchoStatus& st, double from);  // the days from that one on (unix seconds)
 // Its money after each rebalance of the last 30 days; of older days the first, lowest and highest. At most
 // kMaxHistory entries, about two years: then the oldest go.
 inline constexpr size_t kMaxHistory = 3000;
@@ -249,6 +271,7 @@ public:
     }
     void testLastSlot(double t) { lastSlot_ = t; }
     double testLastSlot() const { return lastSlot_; }
+    void testMinute(double seconds) { minute_ = seconds; }  // of the times after which it says that something is wrong
     void testApplySettings(const EchoSettings& s) {
         setSettings(s);
         applyRequests();
@@ -258,7 +281,7 @@ private:
     void loop();
     void log(const std::string& text);
     void logOrders(const std::vector<std::string>& lines, bool each);
-    void alert(int kind, const std::string& text);
+    void alert(int kind, const std::string& text, bool loud = false);  // loud: the phone rings
     void setPhase(const std::string& p);
     bool sleepFor(double seconds);
     void applyRequests();
@@ -274,17 +297,23 @@ private:
     void endGuardLocked();                // forgets what it has not done: everything is worked out anew
     void checkStop();                     // the emergency stop
     void measureStopLocked();             // where it measures from, when it starts or its settings change
+    void checkHealth();                   // can it still trade and look after its positions? It says so when not
     double valueLocked() const;        // cash + positions at their marks
     double totalLocked() const;        // its money: valueLocked() + what it moved to Funding
     double tradingLocked() const;      // what it trades with: valueLocked() less what it set aside and still holds
+    void setAsideLocked(double usdt);
     std::string lockProfitLocked(const EchoSettings& set);  // sets aside new profit; a note for the log
-    void moveLockedOut(const EchoSettings& set);            // to the Funding wallet, when asked
+    std::string takeStakeLocked(const EchoSettings& set);   // and the stake
+    void moveLockedOut(const EchoSettings& set, bool again);  // to the Funding wallet, when asked. again: what it could not move
+    void countCostsLocked(const std::vector<std::string>& turn);
     BookStrategy::Times times(const EchoSettings& s) const;
     std::string timesText(const EchoSettings& s) const;  // "every hour"
     int leverage(const EchoSettings& s) const;
     bool due() const;
     double nextRebalanceAt() const;
     bool rebalance();                  // downloads, then rebalanceWith
+    bool putOff(const std::string& why);  // says so; false
+    void idle(const std::string& why);    // could it trade at this rebalance? ("": yes)
     bool rebalanceWith(const EchoMarketData& d);
     bool halted() const { return stop_ || closeRequest_ || guardRequest_; }
     // An order of the rebalance under way: what is left of it, and what of it is in its money already.
@@ -296,6 +325,7 @@ private:
         bool market = false;
         std::set<std::string> ids;   // its orders on the exchange
         double done = 0, value = 0, fees = 0, waited = 0;  // counted: coins, USDT, fees, and the USDT its limits brought
+        double first = 0;            // the last price when its first order went out
         double target = 0, ref = 0, vol = 0;               // of the position it opens (EchoHolding)
         std::string reason, error;
         bool placed = false;         // a limit order of it went out, and was not seen gone
@@ -378,6 +408,21 @@ private:
     };
     std::map<std::string, Quote> quotes_;
     double lastSent_ = -1e9;                        // when its last order went out (monotonic seconds)
+    // What checkHealth() goes by. Monotonic seconds, 0: it is not so.
+    double minute_ = 60;
+    double readAt_ = 0;                             // its last good look at the account
+    double unsavedSince_ = 0;                       // its state could not be written since then
+    double idleSince_ = 0;                          // it could trade nothing at a rebalance since then,
+    int idleTimes_ = 0;                             // so many times in a row,
+    std::string idleWhy_;                           // for this,
+    std::set<std::string> idleCoins_;               // and the exchange turned down orders in these
+    bool notMoved_ = false;                         // the last move to the Funding wallet did not work
+    double lateSince_ = 0;                          // a rebalance is due since then,
+    std::string lateWhy_;                           // and was put off for this
+    int trouble_ = 0;                               // which of them it is, 0: none
+    double troubleTold_ = 0;                        // when it last said so
+    double keyEnds_ = 0;                            // it has said that the API key ends then (unix seconds),
+    int keyDays_ = 0;                               // when so many days or fewer were left
     double slot_ = -1;                              // the slot of the rebalance under way, guarded by mu_
 };
 

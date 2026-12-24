@@ -80,6 +80,11 @@ problems and daily summaries as notifications, even when the app is closed.
 If the phone is off, or Android stops the app, the server keeps trading. The alerts
 wait on the server (the last 200 are kept) and arrive when the phone is back.
 
+The phone **rings like an alarm clock** when the server has not answered for five minutes
+while the phone itself is online, or when the strategy cannot do its work (Bybit does not
+accept the API key, no order goes through, the disk is full). `sudo reboot`, or a restart at your
+provider, usually brings a silent server back; the strategy carries on by itself.
+
 For alerts that reach you anywhere, also set up **Telegram alerts** in the app's
 Settings. The server then sends them to Telegram itself.
 
@@ -101,7 +106,10 @@ Settings. The server then sends them to Telegram itself.
 - **Wrong tokens are blocked.** After 30 wrong tokens from one address in 15
   minutes, that address is blocked.
 - **Bind your Bybit API key to the VPS's IP address**, in Bybit's API key settings.
-  A stolen key then cannot be used anywhere else. Never enable withdrawals on a key.
+  A stolen key then cannot be used anywhere else, and the key does not end: one without
+  an address ends after three months. Never enable withdrawals on a key. **Account
+  Transfer** is a different permission: it only moves money between your own Bybit wallets,
+  and the strategy needs it to take your stake out.
 - **Your data is private to the service.** The server's files, including the API
   keys, are readable only by the `candlewick` user. The service runs with
   systemd's sandboxing: it cannot write outside its data folder.
@@ -130,6 +138,8 @@ comparison. A strategy that is running takes that up after the update: it first 
 running goes on; the first time it makes the forecasts of the last 60 days anew, a minute or a few.
 0.27.0 adds two safeguards against a total loss, both on: the hedge guard closes longs when Bybit closes shorts by force, and the emergency stop closes
 everything when the strategy's money stays 40% below its high. A strategy that is running takes them up after the update.
+0.28.0 says aloud when it cannot do its work, takes your stake out once its trading money has doubled (on until you switch it off), and counts what its
+orders cost.
 On older servers, newer charts and indicators offer the update command instead.
 
 `git pull` updates the branch your copy was cloned from. If the server's code came from

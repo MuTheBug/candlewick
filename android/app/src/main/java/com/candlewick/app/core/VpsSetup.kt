@@ -96,6 +96,7 @@ object VpsSetup {
     /** From now on everything runs on [cfg]; the app restarts so this phone's engine stays off. */
     fun useServer(activity: Activity, cfg: VpsConfig) {
         Repo.shutdownLocal()
+        ServerAlarm.forget(activity)
         Vps.save(activity, cfg)
         restart(activity)
     }
@@ -103,6 +104,7 @@ object VpsSetup {
     /** Back to running everything on this phone; the app restarts so the engine starts here. */
     fun usePhone(activity: Activity) {
         Vps.clear(activity)
+        ServerAlarm.forget(activity)
         restart(activity)
     }
 

@@ -80,12 +80,21 @@ How to use it:
 - **Pause** keeps its positions open; its waiting orders are cancelled; **Stop and close its positions** closes them.
 - **Month by month**: what it made in each calendar month (UTC), in USDT and percent. A changed budget is not counted as
   profit.
+- **Take my stake out** (new in 0.28.0, on until you switch it off): once its trading money has doubled, what you put in is set aside and never traded
+  again; on a real account it moves to your Funding wallet. It goes on with what it made. That is an insurance and costs growth: started on any
+  day of 2026, $200 at Max had become $885 after half a year in the backtest (the middle of all start days), $1,481 with everything left in. The API key needs Bybit's **Account Transfer** permission for the
+  move. Without it your stake is set aside all the same, but stays in the trading account until you move it in the Bybit app.
 - **Lock profit** sets new profit aside each day (Off, Half or All), and can move it to the Funding wallet.
+- **What its orders cost** (new in 0.28.0): fees and worse prices together of the last 30 days, for each $100 traded, next to the 6 cents the backtest
+  counted. Watch it in the first weeks: when it stays higher, live results will stay below the backtest's.
+- **When it needs you** (new in 0.28.0), the Strategy tab says why in red and **the phone rings like an alarm clock**: Bybit does not accept the API key, the
+  account cannot be read for ten minutes, no order goes through, a rebalance is 90 minutes late, the disk is full, or the emergency stop acted. More under
+  [The alarm](#the-alarm).
 - **Hedge guard** (new in 0.27.0, on until you switch it off): in a crash Bybit may close winning shorts by force to cover other traders' losses. The
   app and the server look every three seconds; the same share of every long is then closed at market at once, so that the longs do not fall
   alone, and nothing is opened before the next full hour that is ten minutes away or more.
 - **Emergency stop** (new in 0.27.0; off, 30%, 40% or 50%, 40% until you change it): when its money has been that far below its high for five minutes,
-  everything is closed and the strategy stays off until you start it. It then measures from what it has.
+  everything is closed and the strategy stays off until you start it. It then measures from what it has. Money that was set aside does not count.
 - **No stops.** Its positions have no stop-loss on Bybit, and nothing guards or rebalances them while the app or the server is off. The two safeguards make a
   total loss less likely, not impossible: a crash can be faster than any order. How they were chosen is in [strategy/SAFEGUARDS.md](../strategy/SAFEGUARDS.md).
 
@@ -130,8 +139,8 @@ than twice the coin's normal daily move since the daily rebalance; that coin sta
 month from 5.4% to 6.4% and the worst from -22% to -8%, but the rule was picked after looking at those years, and on prices from December 2017 to
 June 2020, which it was not picked on, it did not help.
 
-**Updating from 0.26.0**: a strategy that is running goes on, with both safeguards on. The emergency stop measures from the highest its money has been, or
-from now if it is more than 40% below that already. A VPS needs its server updated too: until then it trades without them.
+**Updating from 0.27.0**: a strategy that is running goes on, and takes your stake out once its trading money has doubled, unless you switch that off. A VPS
+needs its server updated too.
 
 **Updating from 0.25.0**: a strategy that is running goes on, and there is nothing to set. The first time it makes its forecasts of the last 60 days
 anew, which takes a minute or a few. The book hardly changes: the models are the same, and have only begun to learn.
@@ -601,7 +610,7 @@ Isolated-margin accounts are read from the USDT balance, the only margin there.
 shows the command that updates it (`cd candlewick && git pull && sudo sh server/install.sh`), with a
 copy button. Until then, charts the server does not have yet (Compass needs 0.6.0, Odds 0.7.0) say "update VPS" in
 the chart menu instead of switching to another chart. The strategy needs server 0.21.0; its short guard and
-results by month need 0.22.0, limit orders 0.24.0, the engine that trades every hour 0.25.0, models that learn on 0.26.0, the hedge guard and the emergency stop 0.27.0: a server from before goes on as it was, and the app says so. A server older than 0.21.0 still runs the old strategies: the Strategy tab can stop them there, and your setup moves only once the server is updated.
+results by month need 0.22.0, limit orders 0.24.0, the engine that trades every hour 0.25.0, models that learn on 0.26.0, the hedge guard and the emergency stop 0.27.0, taking the stake out, the cost of its orders and its own alarm 0.28.0: a server from before goes on as it was, and the app says so. A server older than 0.21.0 still runs the old strategies: the Strategy tab can stop them there, and your setup moves only once the server is updated.
 
 ## Install
 
@@ -646,6 +655,22 @@ problems and daily summaries reach you as notifications even with the app closed
 trades, that notification has a **Stop trading on the VPS** button. If the phone is off, the server
 keeps trading and the alerts wait for it (the last 200). For alerts that reach you anywhere, also
 set up Telegram alerts: the server then sends them itself.
+
+### The alarm
+
+When the server trades and is gone, your positions are on their own. So the phone **rings like an alarm clock, also when it is silent**, when the server
+has not answered for five minutes while the phone is online itself (it asks Bybit's public clock, to be sure), and again every hour. While the phone
+sleeps it looks about every quarter of an hour, so the alarm can come up to half an hour late. It says when the server answers again.
+**Settings > Hear the alarm** plays it, and says so when Android does not let it ring.
+
+- **The server does not answer**: try another network first, some block the server's port. If it stays silent, restart it at your provider; if that takes
+  long, close the positions in the Bybit app.
+- **Bybit does not accept the API key**: make a new one on Bybit, under API, and put it into the app's Settings. A key that is not tied to an IP address
+  ends after three months; the app and the server say so 14, 7, 3 and 1 days before. Tie it to your VPS's address: then it does not end, and nobody
+  else can use it.
+- With the strategy on the phone itself, a phone without internet does not ring.
+
+A server that is gone cannot send its Telegram alerts either; only the phone notices that.
 
 **Change address** (in the same place) is for a server whose address changed. **Run on this
 phone** goes back, and can bring the server's setup and trading with it. The pairing code holds the

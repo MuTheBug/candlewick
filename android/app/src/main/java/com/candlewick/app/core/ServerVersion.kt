@@ -31,6 +31,9 @@ object ServerVersion {
     /** The first server with the strategy's hedge guard and emergency stop. */
     const val SAFEGUARDS = "0.27.0"
 
+    /** The first server that takes the stake out, counts what its orders cost, and says when something is wrong. */
+    const val STAKE = "0.28.0"
+
     val app: String get() = BuildConfig.VERSION_NAME
 
     /** Dotted versions compared number by number: 0.5.0 < 0.6.0 < 0.10.0; missing parts count as 0. */

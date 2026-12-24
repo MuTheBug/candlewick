@@ -80,7 +80,14 @@ private:
     double lastFundingCheck_ = -1e9; // monotonic seconds
     std::string marginMode_;         // from /v5/account/info ("" until known)
     double lastModeCheck_ = -1e9;    // monotonic seconds
+    Account::Key key_;               // from /v5/user/query-api
+    double nextKeyCheck_ = -1e9;     // monotonic seconds
 };
+
+// /v5/user/query-api result -> what the app needs to know of the key.
+Account::Key parseKeyInfo(const bybit::json& result);
+// Does this answer say that Bybit does not take the API key: none, wrong, expired, not allowed, or from another IP address?
+bool keyRefused(const bybit::Result& answer);
 
 // Bybit's execType and createType of an execution: did it close the position by itself, by auto-deleveraging or
 // liquidation, and not on an order of the account's owner?

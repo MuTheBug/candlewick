@@ -32,7 +32,7 @@ State& st() {
 void saveLocked(State& s) {
     if (s.store.empty()) return;
     nlohmann::json arr = nlohmann::json::array();
-    for (const auto& it : s.items) arr.push_back({{"seq", it.seq}, {"time", it.time}, {"kind", it.kind}, {"text", it.text}});
+    for (const auto& it : s.items) arr.push_back({{"seq", it.seq}, {"time", it.time}, {"kind", it.kind}, {"text", it.text}, {"loud", it.loud}});
     writeFile(s.store, nlohmann::json{{"seq", s.seq}, {"items", arr}}.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
 }
 
@@ -62,6 +62,7 @@ void setStore(const std::string& path) {
             it.time = x.value("time", 0.0);
             it.kind = x.value("kind", 1);
             it.text = x.value("text", std::string());
+            it.loud = x.value("loud", false);
             if (it.seq > 0 && !it.text.empty()) s.items.push_back(std::move(it));
         }
         while (s.items.size() > kKeep) s.items.pop_front();
@@ -70,7 +71,7 @@ void setStore(const std::string& path) {
     }
 }
 
-void publish(int kind, const std::string& text) {
+void publish(int kind, const std::string& text, bool loud) {
     State& s = st();
     std::function<void()> listener;
     {
@@ -80,6 +81,7 @@ void publish(int kind, const std::string& text) {
         it.time = nowSeconds();
         it.kind = kind;
         it.text = text;
+        it.loud = loud;
         s.items.push_back(std::move(it));
         while (s.items.size() > kKeep) s.items.pop_front();
         saveLocked(s);

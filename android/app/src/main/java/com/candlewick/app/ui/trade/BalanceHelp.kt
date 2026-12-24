@@ -84,6 +84,8 @@ private fun accountError(e: String, name: String, remote: Boolean): BalanceProbl
         has("retCode 10004", "error sign") -> "The secret does not match the key. Paste both again." to BalanceFix.Keys
         has("retCode 10005", "permission denied") -> "The key may not read the account. Give it Read-Write for " +
             "Unified Trading (Orders and Positions)." to BalanceFix.Keys
+        has("retCode 33004") -> "The key has ended: Bybit ends keys that are not tied to an IP address after three months. Make a new one on Bybit, " +
+            "under API" + (if (remote) ", tied to your VPS's address." else ".") to BalanceFix.Keys
         has("retCode 10010", "unmatched ip") -> "The key only works from certain IP addresses, and $where is not one. " +
             "In Bybit, API, edit the key: add the address of $where or remove the IP limit." to BalanceFix.Keys
         has("retCode 10002", "timestamp", "recv_window") -> "The clock on $where is wrong. Turn on automatic date " +

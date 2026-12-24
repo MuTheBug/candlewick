@@ -192,6 +192,9 @@ struct EchoSettings {
     // 0 is off, 0.5 sets aside half of each new profit, 1 all of it (it then trades the budget).
     double lockShare = 0;
     bool lockToFunding = false;  // on a real Bybit account, also move what it sets aside to the Funding wallet
+    // The stake out: once its trading money has doubled, what you put in (the budget) is set aside, and moved to the
+    // Funding wallet on a real Bybit account. From then on it trades with profit only.
+    bool stakeOut = false;
     // The learned engine (the Flow strategy; auto/learned.hpp) beside the daily book, rebalanced every hour.
     // Without it the daily book trades alone, once a day.
     bool learned = false;
@@ -218,6 +221,7 @@ inline EchoSettings flowDefaults() {
     s.learned = true;
     s.hedgeGuard = true;
     s.stopAt = 0.40;
+    s.stakeOut = true;
     return s;
 }
 

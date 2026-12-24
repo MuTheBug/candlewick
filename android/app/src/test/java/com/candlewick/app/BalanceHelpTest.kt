@@ -92,6 +92,8 @@ class BalanceHelpTest {
         assertTrue(!ServerVersion.older("0.21.0", ServerVersion.STRATEGY))
         assertTrue(ServerVersion.older("0.26.0", ServerVersion.SAFEGUARDS))
         assertTrue(!ServerVersion.older("0.27.0", ServerVersion.SAFEGUARDS))
+        assertTrue(ServerVersion.older("0.27.0", ServerVersion.STAKE))
+        assertTrue(!ServerVersion.older(ServerVersion.app, ServerVersion.STAKE))  // this version has it
     }
 
     @Test
@@ -115,6 +117,9 @@ class BalanceHelpTest {
         assertEquals(BalanceFix.Keys, ip?.fix)
         assertTrue(ip!!.text.contains("VPS"))
         assertTrue(ip.detail.startsWith("retCode 10010"))
+        val ended = balanceProblem(st(TradeEnv.Live, Account(error = "wallet: retCode 33004: Your api key has expired.")), remote = true)
+        assertEquals(BalanceFix.Keys, ended?.fix)
+        assertTrue(ended!!.text.contains("after three months") && ended.text.contains("tied to your VPS's address"))
         val wrongEnv = balanceProblem(st(TradeEnv.Demo, Account(error = "wallet: retCode 10003: API key is invalid.")))
         assertTrue(wrongEnv!!.text.contains("Demo keys are made inside Demo trading"))
         val blocked = balanceProblem(st(TradeEnv.Live, Account(error = "wallet: HTTP 403: unexpected response (access denied - Bybit blocks some regions/IPs)")))

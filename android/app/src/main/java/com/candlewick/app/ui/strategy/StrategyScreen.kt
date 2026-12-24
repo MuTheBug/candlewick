@@ -50,6 +50,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.candlewick.app.core.ApiKey
 import com.candlewick.app.core.AppState
 import com.candlewick.app.core.Repo
 import com.candlewick.app.core.ServerVersion
@@ -194,10 +195,12 @@ fun StrategyScreen(state: AppState, beforeTrading: (() -> Unit) -> Unit = { it()
             return@LazyColumn
         }
         if (state.oldPositions.isNotEmpty()) item(key = "oldPositions") { OldPositionsPanel(state) }
+        if (trouble(e).isNotEmpty()) item(key = "trouble") { TroublePanel(trouble(e), e?.optJSONObject("status")?.optDouble("troubleSince", 0.0) ?: 0.0) }
         item(key = "status") { StatusPanel(e, state, beforeTrading) }
         e?.let { cur ->
             val months = cur.optJSONObject("status")?.optJSONArray("months").objects()
             if (months.isNotEmpty()) item(key = "months") { MonthsPanel(cur.getJSONObject("status"), months) }
+            cur.optJSONObject("status")?.optJSONObject("costs")?.takeIf { it.optDouble("value", 0.0) > 0 }?.let { item(key = "costs") { CostsPanel(it) } }
             item(key = "risk") { RiskPanel(cur) }
             // A server from before the hourly engine is asked to update by the next panel already.
             if (!Repo.remote || !ServerVersion.older(serverVersion, ServerVersion.HOURLY)) item(key = "safety") {
@@ -217,7 +220,10 @@ fun StrategyScreen(state: AppState, beforeTrading: (() -> Unit) -> Unit = { it()
                 } else LearnedPanel(cur)
             }
             if (!learned(cur)) item(key = "guard") { GuardPanel(cur) }
+            if (!Repo.remote || !ServerVersion.older(serverVersion, ServerVersion.HOURLY)) item(key = "stake") { StakePanel(cur, state, serverVersion) }
             item(key = "lock") { LockPanel(cur, state) }
+            val advice = keyAdvice(state.account.key, Repo.vps?.host, System.currentTimeMillis() / 1000.0)
+            if (state.env == TradeEnv.Live && advice != null) item(key = "key") { KeyPanel(advice) }
         }
         item(key = "measured") { MeasuredPanel(e) }
         val st = e?.optJSONObject("status")
@@ -324,6 +330,65 @@ private fun OldServerPanel(state: AppState, version: String) {
         "Stop them", { Repo.launch { Repo.pauseTrading() } }, { confirm = false }, color = Palette.Down)
 }
 
+/** What keeps it from trading or from looking after its positions ("": nothing). */
+private fun trouble(e: JSONObject?) = if (e?.optBoolean("running") == true) e.optJSONObject("status")?.optString("trouble").orEmpty() else ""
+
+/** The phone has rung for it. */
+@Composable
+private fun TroublePanel(text: String, since: Double) {
+    Panel(Modifier.testTag("strategyTrouble")) {
+        Text("It needs you", style = MaterialTheme.typography.titleMedium, color = Palette.Down)
+        Text(text.replaceFirstChar { it.uppercase() } + "." + (if (since > 0) " Since ${since.time("d MMM, HH:mm")}." else ""),
+            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+    }
+}
+
+/** What to do about the API key; null: nothing. */
+internal class KeyAdvice(val text: String, val soon: Boolean)
+
+internal fun keyAdvice(key: ApiKey, vps: String?, now: Double): KeyAdvice? {
+    if (!key.known) return null
+    val days = (key.expires - now) / 86400
+    val ends = key.expires > 0 && days < 14
+    val address = vps?.takeIf { Regex("[0-9.]+").matches(it) }?.let { ", $it" } ?: ""
+    val tie = "tie it to your VPS's IP address$address: then nobody else can use it, and it does not end."
+    return when {
+        ends -> KeyAdvice((if (days < 0) "It has ended" else "It ends on ${key.expires.time("d MMM yyyy")}") + ": without it the strategy can neither trade nor close " +
+            "anything. Renew it on Bybit, under API" + (if (vps != null && !key.tied) ", and $tie" else "."), true)
+        vps != null && !key.tied -> KeyAdvice("It works from anywhere" + (if (key.expires > 0) " and ends on ${key.expires.time("d MMM yyyy")}" else "") +
+            ". On Bybit, under API, $tie", false)
+        else -> null
+    }
+}
+
+@Composable
+private fun KeyPanel(advice: KeyAdvice) {
+    Panel(Modifier.testTag("strategyKey")) {
+        Text("Your Bybit API key", style = MaterialTheme.typography.titleMedium)
+        Text(advice.text, color = if (advice.soon) Palette.Warn else Palette.Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+    }
+}
+
+/** What its orders cost, fees and worse prices together, next to what the backtest counted with. */
+@Composable
+private fun CostsPanel(c: JSONObject) {
+    val value = c.optDouble("value")
+    val cost = c.optDouble("cost", 0.0)
+    val tested = c.optDouble("tested", 0.0)
+    val more = cost - tested * value
+    fun cents(share: Double) = (share * 1e4).fixed(1) + "¢"
+    Panel(Modifier.testTag("strategyCosts")) {
+        Text("What its orders cost", style = MaterialTheme.typography.titleMedium)
+        Row(Modifier.padding(top = 10.dp)) {
+            Stat("Per $100 traded", cents(cost / value), Modifier.weight(1.1f), color = if (cost > 1.5 * tested * value) Palette.Warn else Palette.Text)
+            Stat("In the backtest", cents(tested), Modifier.weight(1f))
+            Stat("Limit orders", "${(c.optDouble("waited", 0.0) / value * 100).fixed(0)}%", Modifier.weight(0.9f))
+        }
+        Text("The last ${c.optInt("days", 30)} days: ${usd(cost)} on ${usd(value)} traded, fees and worse prices together. That is ${usd(abs(more))} " +
+            (if (more > 0) "more" else "less") + " than the backtest counted.", color = Palette.Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+    }
+}
+
 /** What the removed strategies left open: nobody manages these positions any more. */
 @Composable
 private fun OldPositionsPanel(state: AppState) {
@@ -377,6 +442,7 @@ private fun StatusPanel(e: JSONObject?, state: AppState, beforeTrading: (() -> U
         Row(verticalAlignment = Alignment.CenterVertically) {
             when {
                 closing -> Pill("CLOSING", Palette.Warn)
+                trouble(e).isNotEmpty() -> Pill("NEEDS YOU", Palette.Down, filled = true)
                 running -> Pill("RUNNING", Palette.Up, filled = true)
                 held > 0 -> Pill("PAUSED · $held OPEN", Palette.Warn)
                 stopped != null -> Pill("EMERGENCY STOP", Palette.Down, filled = true)
@@ -672,6 +738,44 @@ private fun GuardPanel(e: JSONObject) {
         val cut = e.optJSONObject("status")?.optJSONObject("cut")
         if (on && cut != null && cut.length() > 0) Text("Closed since the last daily rebalance: " + cut.keys().asSequence().joinToString(),
             color = Palette.Warn, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+    }
+}
+
+/** What you put in goes out once its trading money has doubled; it goes on with what it made. */
+@Composable
+private fun StakePanel(e: JSONObject, state: AppState, serverVersion: String) {
+    val set = e.optJSONObject("settings")
+    val st = e.optJSONObject("status")
+    val funding = state.env == TradeEnv.Live || state.env == TradeEnv.Testnet
+    Panel(Modifier.testTag("strategyStake")) {
+        if (set?.has("stakeOut") != true) {
+            Text("Take my stake out", style = MaterialTheme.typography.titleMedium)
+            Text("Needs ${ServerVersion.STAKE} on your VPS.", color = Palette.Warn, style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 4.dp))
+            com.candlewick.app.ui.settings.UpdateServer(serverVersion)
+            return@Panel
+        }
+        val on = set.optBoolean("stakeOut")
+        SwitchRow("Take my stake out", on, { Repo.send("strategySettings", "stakeOut" to it) },
+            "Once its trading money has doubled, what you put in " + (if (funding) "moves to your Funding wallet" else "is set aside") +
+                " and is never traded again. It goes on with what it made.", Modifier.testTag("stakeSwitch"))
+        val budget = set.optDouble("budget", 1000.0)
+        val locked = st?.optDouble("locked", 0.0) ?: 0.0
+        val stake = st?.optDouble("stake", 0.0) ?: 0.0
+        val here = funding && (st?.optDouble("lockedOut", 0.0) ?: 0.0) < minOf(stake, locked) - 0.01
+        val from = st?.optDouble("stakeFrom", 0.0)?.takeIf { it > 0 } ?: budget
+        val text = when {
+            stake > 0 && budget - locked < 1 -> "Your ${usd(stake)} went out on ${st!!.optDouble("stakeAt").time("d MMM yyyy")}: from here on only profit is at risk."
+            budget - locked < 1 -> "As much as you put in is set aside already."
+            on -> "Goes out at ${usd(2 * from)}" + (if (st != null) "; it trades with ${usd(st.optDouble("trading", st.optDouble("value")))} now." else ".")
+            else -> "Off: what you put in stays at risk."
+        }
+        Text(text, color = if (on || stake > 0) Palette.Text else Palette.Warn, style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(top = 4.dp).testTag("stakeState"))
+        val key = state.account.key
+        if (here || (on && funding && key.known && !key.transfers)) Text((if (here) "It is still in the trading account: move ${usd(minOf(stake, locked))} " +
+            "to Funding in the Bybit app (Assets, Transfer), or allow" else "Allow") + " your API key to do it: on Bybit, under API, Account Transfer.",
+            color = Palette.Warn, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp).testTag("stakeHint"))
     }
 }
 

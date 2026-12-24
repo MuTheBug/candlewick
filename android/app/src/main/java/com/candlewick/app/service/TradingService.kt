@@ -17,9 +17,12 @@ import androidx.core.app.ServiceCompat
 import com.candlewick.app.MainActivity
 import com.candlewick.app.R
 import com.candlewick.app.core.Background
+import com.candlewick.app.core.RemoteClient
 import com.candlewick.app.core.RemoteLink
 import com.candlewick.app.core.Repo
+import com.candlewick.app.core.ServerAlarm
 import com.candlewick.app.core.ServerSummary
+import com.candlewick.app.core.ServerWatch
 import com.candlewick.app.core.price
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -84,7 +87,7 @@ class TradingService : Service() {
             scope.launch {
                 while (isActive) {
                     val s = Repo.state.value
-                    val text = if (!s.strategyRunning) "Starting..." else
+                    val text = if (!s.strategyRunning) "Starting..." else if (s.strategyTrouble.isNotEmpty()) "Needs you: ${s.strategyTrouble}" else
                         "Strategy on ${s.env.short} · ${s.strategyOpen} position${if (s.strategyOpen == 1) "" else "s"}" +
                             if (s.strategyValue > 0) " · its money ${s.strategyValue.price(2)}" else ""
                     getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, build(text))
@@ -106,6 +109,7 @@ class TradingService : Service() {
                 return START_NOT_STICKY
             }
         Background.scheduleKeepAlive(this)
+        Background.scheduleWatch(this)
         if (intent?.action == ACTION_STOP) {
             // Stop trading on the server; the phone keeps listening for its updates.
             Repo.launch { Repo.pauseTrading() }
@@ -126,10 +130,22 @@ class TradingService : Service() {
         var since = AlertNotifier.lastSeen(this, "vps")
         var backoff = 2_000L
         while (scope.isActive) {
-            val (j, err) = RemoteLink.events(since, 45)
+            val answer = RemoteLink.events(since, 45)
+            val j = answer.json
             if (j == null) {
-                remoteText = "Offline: $err. Retrying; your VPS keeps trading meanwhile."
-                refreshRemote()
+                val err = answer.error
+                if (answer.alive) {  // it runs, but does not let this phone in, or is just starting
+                    connected = false
+                    ServerAlarm.answered(this, null)
+                    remoteText = err
+                    refreshRemote()
+                } else if (err != RemoteClient.CANCELED) {
+                    connected = false
+                    val online = ServerAlarm.silent(this, err)
+                    if (online == ServerWatch.Online.No) remoteText = "This phone is offline. Your VPS does not need it to trade."
+                    else if (online != ServerWatch.Online.Asleep) remoteText = "No answer from your VPS: $err. Trying again."
+                    refreshRemote()
+                }
                 withTimeoutOrNull(backoff) { wake.receive() }
                 backoff = (backoff * 2).coerceAtMost(60_000)
                 continue
@@ -142,12 +158,15 @@ class TradingService : Service() {
             AlertNotifier.setLastSeen(this, "vps", since)
             val summary = ServerSummary.parse(j.optJSONObject("summary"))
             summaryTrading = summary.trading
+            connected = true
+            ServerAlarm.answered(this, summary.atStake)
             remoteText = summary.line() + if (summary.marketError.isNotEmpty()) "\nMarket data: ${summary.marketError}" else ""
             refreshRemote()
         }
     }
 
     @Volatile private var summaryTrading = false
+    @Volatile private var connected = false
 
     private fun refreshRemote() {
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildRemote())
@@ -159,7 +178,7 @@ class TradingService : Service() {
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Candlewick on your VPS")
             .setContentText(remoteText)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(remoteText + "\nThe server keeps running even if this phone is off."))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(remoteText + if (connected) "\nIt goes on when this phone is off." else ""))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)

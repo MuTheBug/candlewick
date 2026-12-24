@@ -63,6 +63,18 @@ object Background {
             alarmIntent(context))
     }
 
+    /**
+     * The next look at the VPS. In deep sleep the service's connection to it sleeps too, and a server that is gone wakes nobody:
+     * this alarm does, also then. Sooner when the last look found it silent.
+     */
+    fun scheduleWatch(context: Context) {
+        val am = context.getSystemService(AlarmManager::class.java) ?: return
+        val wait = if (ServerAlarm.counting(context)) KEEPALIVE_MS / 3 else KEEPALIVE_MS
+        am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + wait,
+            PendingIntent.getBroadcast(context, 2, Intent(context, KeepAliveReceiver::class.java).setAction(KeepAliveReceiver.WATCH),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+    }
+
     /** A one-off wake-up soon, used when the app's task is swiped away. */
     fun scheduleSoon(context: Context, delayMs: Long = 5_000) {
         val am = context.getSystemService(AlarmManager::class.java) ?: return
