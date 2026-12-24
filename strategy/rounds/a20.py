@@ -1,0 +1,10 @@
+# sixteenth search: lessons as the app can know them. The outcomes the models were fitted on start at the price two minutes after the hour; the app keeps hourly candles only. Here the outcomes of the lessons are made from the closes of the hours (rows of every fourth hour), to see whether the models learn as well from them.
+# usage: UNI=all [DATA=data/new END=2026-12-22] a20.py      -> data/a20_<END>.npz: y8, y12, y24 as in second.py, but from closes; m8, ...: the same from two minutes after the hour, made again (must be the table's)
+import os, sys, time; os.environ.setdefault("UNI", "all")
+import numpy as np, pandas as pd, second as S2, tails as TL, engine2 as E2, second_fit as SF, rounds.z10 as Z10
+if __name__ == "__main__":
+    t = time.time(); END = Z10.END; Z, X = SF.table(END); ti, ci = Z["ti"], Z["ci"]; names = [str(n) for n in Z["names"]]; be = np.concatenate([np.asarray(X[a:a + 200000, names.index("beta")]) for a in range(0, len(ti), 200000)]).astype(np.float64); G = TL.base(E2.load(END)); assert list(G["syms"]) == list(Z["syms"]); print("read", round(time.time() - t), "s", flush=True); c = pd.DataFrame(G["c"]).ffill(limit=72).values.astype(np.float64); live = np.isfinite(G["c"]); O = {}
+    for p, q in (("y", np.where(live, c, np.nan)), ("m", S2.fills(G))):
+        for H in (8, 12, 24): y = S2.ahead(q if p == "m" else c, G["fund"], H); y = np.where(live, y, np.nan) if p == "y" else y; mk = np.nanmean(np.where(G["U"], y, np.nan), 1); O[f"{p}{H}"] = (y[ti, ci] - np.nan_to_num(be, nan=1.) * mk[ti]).astype(np.float32)
+    for H in (8, 12, 24): d = O[f"m{H}"] - Z[f"y{H}"]; a = np.isfinite(O[f"y{H}"]) & np.isfinite(Z[f"y{H}"]); print(H, "hours: made again, largest difference", np.nanmax(np.abs(d)), "| from closes: known for", round(np.isfinite(O[f"y{H}"]).mean(), 4), "against", round(np.isfinite(Z[f"y{H}"]).mean(), 4), "| alike", round(np.corrcoef(O[f"y{H}"][a], Z[f"y{H}"][a])[0, 1], 4), flush=True)
+    np.savez(f"{SF.D}/a20_{END}.npz", **{k: v for k, v in O.items() if k[0] == "y"}); print(round(time.time() - t), "s")

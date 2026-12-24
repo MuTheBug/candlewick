@@ -60,3 +60,21 @@ The app 0.25.0, unchanged but for this: **its models learn as they go** (`rounds
 - more from June to November 2026, in (a) and in (b).
 
 On 2024 the same script gives (a) 41.5% against 41.9% (9.69 against 10.04; more at the same worst fall), (b) 35.9% against 25.5% (9.20 against 7.18, p .012).
+
+## Result: passed (24 December 2026)
+`a19.py test`, run once. 2025-01..2026-11, limit orders a tick through; 2 bps through in brackets.
+
+| | a month | Sharpe | worst fall | Jan-Jun 2025 | Jul-Dec 2025 | Jan-May 2026 | Jun-Nov 2026 |
+|---|---|---|---|---|---|---|---|
+| new models every month (what 0.25.0 was tested with) | 24.5% (23.4%) | 6.79 | -13% | 35.2% | 26.1% | 29.4% | 10.0% |
+| (a) models of each January, as they are | 16.7% (15.6%) | 4.66 | -22% | 29.4% | 9.6% | 24.6% | 6.4% |
+| **(a) models of each January, learning** | **25.6% (24.5%)** | 7.21 | -12% | 36.1% | 27.5% | 30.4% | 10.8% |
+| (b) models of January 2025 for both years, as they are | 12.6% (11.4%) | 3.51 | -21% | 29.4% | 9.6% | 3.2% | 8.5% |
+| **(b) models of January 2025 for both years, learning** | **23.5% (22.5%)** | 6.87 | -12% | 36.1% | 27.5% | 22.2% | 9.7% |
+
+- (b) at the others' worst fall 46.7% against 12.6% a month (43.9% against 11.4%); gain in Sharpe +3.36, luck p .0002 (both ways of counting costs). Holds.
+- (a) at the others' worst fall 52.7% against 16.7% (50.6% against 15.6%); gain in Sharpe +2.56, p < .0002. Holds.
+- June to November 2026: 10.8% against 6.4%, 9.7% against 8.5%. Holds.
+- 1 to 21 December 2026, not part of the test: new models every month +6.0%; (a) -6.1% as they are, +4.0% learning; (b) -8.3%, +3.1%.
+
+So an app that learns is as good after one or two years as one that gets new models every month; one that does not learn loses a third to a half of its profit and falls almost twice as deep. **It says nothing about a better strategy**: with new models, 0.25.0 is what it was.
