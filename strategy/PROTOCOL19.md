@@ -61,6 +61,8 @@ The rules at the top were for forecasts with the hourly gap; that is dropped. Wh
 - **T2, coins nobody has seen**: the book of the app at Normal with a floor of $0.3M and 600 coins. The positions in coins for which the seventeenth search had no forecast at that hour (under $0.5M, or not among its 400) must earn money on their own, with the price 2 bps through: above zero, p <= .05 (20-day blocks). If not, part 3 is left out. The floor stays $0.5M even if the coins below it do well.
 - **T3, the parts that are left together**, $200 at Max against the app: more a month with both costs in 2026 and from June to November 2026, in 2025 at most 3 points less; worst fall at most 5 points deeper; luck of the faster growth p <= .05.
 
-A pass of T3 proves little by itself, since two of the parts were chosen knowing these years. T1 and T2 are the new ones. 1 to 21 December 2026 is reported only. Reported beside it: $100, $500, $1,000.
+A pass of T3 proves little by itself, since two of the parts were chosen knowing these years. T1 and T2 are the new ones. 1 to 21 December 2026 is reported only. Reported beside it, and nothing is chosen by them: $100, $500, $1,000; and $200 with half again the risk under the same cap (the user wants the most risk there is; on the choosing years 286.1%, -28% | 160.4%, -22%).
+
+The script: `rounds/e6.py T1`, `T2`, `T3 PARTS`; it refuses to run a test twice.
 
 ## Log of the second half
