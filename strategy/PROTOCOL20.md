@@ -30,3 +30,36 @@ All of the drop is in the longs. It is not one month (June to November -1.0, +1.
 8. It must work from what the app has: its own forecasts and Bybit's prices of the last 60 days, or a record it keeps itself.
 
 ## Log
+All on 25 December 2026. Average month at Max, large account, 2021-07..2023-12 | 2024. 24 variants at profits, the app itself counted each time.
+
+1. **First look** (`rounds/g1.py`). Of what the forecasts promise, .71 comes true for the longs and .65 for the shorts. The months differ hardly more than by luck: +-.31 against +-.27 for the longs (chi2 52 for 41), +-.34 against +-.30 for the shorts (53 for 41). The longs never stopped in these years: the worst three months in a row were still at .3. Their record says nothing about their next weeks (correlation -.05 to +.11, t under 1, half-lives of 15 to 120 days, 5 to 30 days ahead); the shorts' a little about the next 30 days (+.24 to +.29, t 1.6 to 1.9). So there is nothing here to earn from while all is well: the rule can only be an insurance.
+2. **The longs made worthless** (`rounds/g2.py`; from July 2022 | May 2024 on, three drawings each): +33.3% | +33.7% a month instead of +138.8% | +102.9% from then on, worst fall -33% | -21%.
+3. **What a rule could save that knew it at once**: to stop trusting the longs and nothing else makes it worse, +24.2% | +20.5%: the whole book shrinks to half. With what the longs lose given to the shorts (longs x0, shorts x2) +42.6% | +46.7%, 12% | 22% of what was lost; x.25 and x1.75 +44.1% | +44.8%; x.5 and x1.5 +43.7% | +42.2%. More is not there: the shorts are at their limits, and half of the 10 times the account goes to the longs that hedge them. With less risk, so that the 10 times are seldom reached (as in 2026), 18% | 29%.
+4. **Rules that have to see it in the record** (trust = came true / promised, over the usual .7; what one side loses the other gets):
+
+| | as it was: a month (at the same worst fall, relative) | longs worthless: a month | saved |
+|---|---|---|---|
+| no rule | +218.8% \| +129.3% | +33.3% \| +33.7% | |
+| both sides, half-life 30 days, 30 days of record to weigh as much as the usual | +219.3% (-2.6%) \| +130.5% (-3.8%) | +39.6% \| +40.0% | 8% \| 11% |
+| the same, 60 days | +219.6% (-2.5%) \| +130.2% (-5.9%) | +39.7% \| +39.1% | 8% \| 9% |
+| the same, 120 days | +219.2% (+2.4%) \| +129.1% (-5.4%) | +39.6% \| +36.6% | 8% \| 5% |
+| 60 days, 60 to weigh as much | +219.1% (-1.0%) \| +128.6% (-2.2%) | +38.8% \| +37.3% | 7% \| 6% |
+| only the longs, 60 days, 30 to weigh as much | +216.8% (-6.4%) \| +129.2% (-0.1%) | +41.2% \| +36.5% | 10% \| 5% |
+| only the longs, only under .6 of the usual, 20 days | +218.2% (-5.5%) \| +128.8% (-0.3%) | +40.3% \| +40.2% | 9% \| 11% |
+| the same, 30 days | +218.7% (-0.5%) \| +129.3% (-0.0%) | +40.3% \| +37.7% | 9% \| 7% |
+| the same, 60 days | +218.7% (-0.0%) \| +129.3% (-0.0%) | +38.7% \| +35.4% | 7% \| 3% |
+| under .4, 60 days | +218.8% (-0.0%) \| +129.3% (-0.0%) | +36.7% \| +34.3% | 4% \| 1% |
+| under .8, 30 days | +218.5% (-5.5%) \| +128.6% (-0.3%) | +42.6% \| +40.2% | 12% \| 11% |
+| both sides, under .6, 30 days | +219.4% (-0.4%) \| +129.6% (+0.9%) | +39.6% \| +37.7% | 8% \| 7% |
+| both sides, under .8, 30 days | +219.6% (-3.9%) \| +129.4% (+0.8%) | +41.7% \| +40.3% | 10% \| 11% |
+| **only the longs, under .6, 30 days, from the last 60 days alone** | **+219.1% (-0.7%) \| +128.7% (-0.3%)** | **+40.1% \| +40.1%** | **8% \| 11%** |
+| the last 30 days, each alike | +214.7% (-7.7%) \| +127.9% (-0.7%) | +40.1% \| +37.9% | 8% \| 7% |
+| the last 45 days, each alike | +217.2% (-5.3%) \| +128.9% (-0.2%) | +39.5% \| +41.3% | 8% \| 13% |
+
+5. **With the app's kind of models** (`rounds/g4.py`; those of each January, learning as they go): .59 | .75 of the longs' promises come true, .56 | .78 of the shorts'. The rule in bold rests there too: +135.1% | +130.2% a month against +136.3% | +130.4%.
+
+**Rule 5 changed, before anything was looked at in 2025-26.** It asked that a quarter of the loss be saved. That was written without knowing how much can be saved at all: item 3 says 12% to 22%, for a rule that knows at once. In its place: at least a third of what such a rule saves. The bold one saves 67% | 50% of it, and it is the one that saves most among those that cost at most 2%. The user has asked for the test, and nothing in rule 7 is changed. What to expect of it: an insurance that costs nothing and, when the longs are worthless, makes +40% a month out of +33%.
+
+**The candidate** (frozen): the app 0.29.0, but every hour each forecast above the neutral line is multiplied by k and each below it by 2 - k, then all are made neutral again. k = 2 t / (1 + t), t = min(1, r / (.6 x .7)), r = what came true of the longs' promises / what was promised, over the bets of the last 60 days whose day is over (one every 4 hours, weights halved every 30 days), at least 0. The test: `rounds/g3.py test`, which refuses to run twice; dry on 2024 it gives the tested book to a tenth of a point.
+
+## The test
