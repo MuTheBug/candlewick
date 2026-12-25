@@ -66,3 +66,41 @@ A pass of T3 proves little by itself, since two of the parts were chosen knowing
 The script: `rounds/e6.py T1`, `T2`, `T3 PARTS`; it refuses to run a test twice.
 
 ## Log of the second half
+All on 25 December 2026. Each test was run once, in this order: T2, T1, T3.
+
+**T2, coins nobody has seen: not passed.** 43 such coins a day in 2025, 91 in 2026. With the price 2 bps through they made +0.033% a day at Normal (Sharpe .51, luck p .21): those from $0.3M to $0.5M nothing (-0.001%, p .52), those over $0.5M +0.035% (Sharpe 1.29, p .032). The line was drawn for both together, so **part 3 is left out and the floor stays at $1.5M**. What can be said beside the rule: from $0.5M on the coins earned in both looks at them (the seventeenth search's coins under $1M: p .025 at costs as they are), under $0.5M there is nothing.
+
+**T1, the price on every dollar held, $5,000 at Max: passed.** With eta 0 the script gives the app's positions to the last digit.
+
+| a month, limit orders (2 bps through) | 2025-01..2026-11 | 2025 | 2026 | Jun-Nov 2026 | Sharpe | worst fall |
+|---|---|---|---|---|---|---|
+| the app | 52.2% (49.1%) | 69.2% | 35.6% | 21.8% | 6.98 | -24% |
+| **with the price** | **58.9% (55.5%)** | 83.0% | 36.1% | 21.9% | 6.98 | -24% |
+
+Luck of the faster growth p .0016 (.0018). It holds less than before (7.05 times the account instead of 7.24). Nearly all of the gain is in 2025: in 2026 the forecasts are weak, the strategy takes less risk by itself, and the cap is seldom reached.
+
+**T3, both parts, $200 at Max: passed.**
+
+| a month, limit orders (2 bps through) | 2025-01..2026-11 | 2025 | 2026 | Jun-Nov 2026 | Sharpe | worst fall | 1-21 Dec |
+|---|---|---|---|---|---|---|---|
+| the app | 43.2% (40.2%) | 55.8% | 30.6% | 17.3% | 5.51 | -26% (-28%) | -2.1% |
+| **with both** | **54.8% (50.8%)** | 77.3% | 33.4% | 20.6% | 6.33 | -27% (-28%) | +3.8% |
+| *with both, half again the risk under the same cap (for information)* | *75.0% (69.3%)* | *103.7%* | *48.2%* | *28.6%* | *6.25* | *-33% (-38%)* | *+11.1%* |
+
+Luck of the faster growth p .0010 (.0018). Beside it: $100 56.2% against 52.2% (worst fall -47% against -41%, p .12), $500 57.6% against 50.2% (p .003), $1,000 59.2% against 52.1% (p .001).
+
+By month, $200 at Max, limit orders, percent:
+
+| | Jan | Feb | Mar | Apr | May | Jun | Jul | Aug | Sep | Oct | Nov | Dec |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2025, the app | 13 | 7 | 91 | 104 | 140 | 62 | 73 | 64 | 70 | 46 | -8 | 71 |
+| 2025, with both | 26 | 20 | 91 | 128 | 227 | 91 | 111 | 123 | 80 | 86 | -10 | 66 |
+| 2026, the app | 55 | 31 | 25 | 75 | 64 | -2 | 82 | 22 | 11 | -9 | 18 | |
+| 2026, with both | 60 | 37 | 30 | 66 | 64 | 3 | 97 | 28 | 14 | -11 | 16 | |
+
+**What the limit orders really cost** (`rounds/e7.py`; found on the way, nothing chosen by it). Binance published the best bid and ask with their sizes from May 2023 to March 2024. The app's orders were followed through them, with all orders that lie in front at the same price counted as in front:
+- the app's own trades (1,134 on 240 coin-days): 3.6 | 4.4 bps from the middle of the book, fee included, if it goes by prices a second old, 4.5 | 5.6 if they are five seconds old (May to October 2023 | November 2023 to March 2024);
+- 101,368 orders both ways every ten minutes on 357 coin-days: 4.1 | 4.0 bps; 99% fill as limit orders, after 75 seconds on average. The simulator charges 5.8 to 6.1 for such orders: **it is about 2 bps a trade too strict**, at least on Binance.
+- Other places for the order (at the best price, a tick better than it where there is room; moved every 5, 15, 30 or 60 seconds) save .0 to .2 bps and fill sooner (26 to 60 seconds). Not worth a change by itself.
+
+**Reasons for doubt.** The tenth to twelfth test on the same months; the parts were chosen on 2021-24, where they helped more (+23% to +28% relative) than in 2026 (+3 points a month); prices are Binance's; and in 2026 the forecasts are worth half of what they were. What the user can expect from parts 1 and 2 in a year like 2026 is a little more, not a different result; what changes a year like 2026 is more risk.
