@@ -243,6 +243,19 @@ The app's own numbers (`rounds/f1.py months`, `small` and `stop`), models of Jan
 Reasons for doubt: nearly all of what the price adds is in 2025; in 2026 the forecasts are weak, the book is smaller by itself and seldom at the cap. Since it holds more of its best positions, it falls deeper when they fail together: in the crash of 11 May 2022 -38% instead of -29%. And two of the parts were chosen
 knowing these years for small accounts.
 
+### Since June 2026 the longs earn no more than the average coin
+What the longs and the shorts made a day against the average coin of the hour, after costs, at Extreme on a large account:
+
+| | longs | shorts | a month |
+|---|---|---|---|
+| January to June 2025 | +2.15% | +0.83% | +123% |
+| July to December 2025 | +1.76% | +0.95% | +102% |
+| January to May 2026 | +1.17% | +0.81% | +85% |
+| June to November 2026 | **+0.05%** | +0.90% | +32% |
+
+It is not the age of the models (new ones every month do no better), only in part the smaller number of coins, and hardly luck alone (1% to 3% of the draws). The twentieth search (`PROTOCOL20.md`) tried the obvious: trust the longs less when little of what is forecast for them comes true, and put it behind the shorts.
+Its rule noticed, but **failed its one test**: from June to November 2026 21% instead of 19% a month for $200 at Max, 27% instead of 28% at Extreme. The shorts are at their limits, and the longs are needed as their hedge. It is not in the app. While the longs stay like this, June to November 2026 is what to expect.
+
 ### The short guard in the app
 The learned engine has none. What follows is the daily book alone, with market orders.
 

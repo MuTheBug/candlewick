@@ -63,3 +63,19 @@ All on 25 December 2026. Average month at Max, large account, 2021-07..2023-12 |
 **The candidate** (frozen): the app 0.29.0, but every hour each forecast above the neutral line is multiplied by k and each below it by 2 - k, then all are made neutral again. k = 2 t / (1 + t), t = min(1, r / (.6 x .7)), r = what came true of the longs' promises / what was promised, over the bets of the last 60 days whose day is over (one every 4 hours, weights halved every 30 days), at least 0. The test: `rounds/g3.py test`, which refuses to run twice; dry on 2024 it gives the tested book to a tenth of a point.
 
 ## The test
+**Run once, on 25 December 2026: not passed.** The rule did what it was made for: its trust in the longs was 1.00 until October 2025, .94 to 1.00 until May 2026, then .85, .65, .57, .24, .20, .26 from June to November. It did not earn enough by it.
+
+| a month, limit orders (2 bps through) | 2025-01..2026-11 | 2025 | 2026 | Jun-Nov 2026 | worst fall | luck p | 1-21 Dec |
+|---|---|---|---|---|---|---|---|
+| Max, $5,000, the app | 58.3% (54.9%) | 83.4% | 34.9% | 20.6% (19.0%) | -24% (-24%) | | +5.1% |
+| **with the trust** | 59.4% (55.7%) | 83.5% | 36.7% | 24.5% (22.1%) | -24% (-26%) | .20 (.24) | +7.2% |
+| Extreme, $5,000, the app | 81.9% (77.7%) | 112.2% | 53.7% | 32.2% (29.9%) | -30% (-31%) | | +8.2% |
+| **with the trust** | 81.6% (77.0%) | 112.5% | 53.1% | 32.5% (29.4%) | -30% (-32%) | .54 (.63) | +9.4% |
+| Max, $200, the app | 53.1% (50.2%) | 76.4% | 31.1% | 18.7% (17.5%) | -26% (-26%) | | -1.5% |
+| **with the trust** | 53.9% (50.3%) | 76.4% | 32.6% | 21.4% (19.9%) | -26% (-28%) | .23 (.49) | +4.5% |
+| Extreme, $200, the app | 74.0% (69.0%) | 106.0% | 44.8% | 28.1% (25.5%) | -35% (-37%) | | +5.3% |
+| **with the trust** | 73.1% (67.7%) | 105.3% | 43.7% | 27.2% (25.4%) | -33% (-36%) | .63 (.68) | +4.2% |
+
+- At Max it made 2 to 4 points a month more from June to November 2026, within luck; at Extreme nothing, $200 a point less. From July to 21 December 2026, while it was at work: Max 20.5% against 24.0% (p .15) and $200 17.6% against 22.8% (p .08), Extreme 31.9% against 32.9% (p .44) and $200 29.0% against 27.2% (p .59).
+- Why so little: the shorts are held to a share of the account each, and at Extreme they are there already; the longs have to stay as their hedge whether they are trusted or not.
+- **Not taken, the app stays as it is.** What is left of the search is the finding: since June 2026 the profit is the shorts' alone, and no way was found to put more behind them. While that lasts, June to November 2026 is what to expect, not the average since 2025.
