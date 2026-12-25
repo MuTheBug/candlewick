@@ -1,5 +1,6 @@
 # seventeenth search (PROTOCOL17.md): the app's forecasts with a lower floor of turnover: the readings of the app's own window (appengine3.py) for every coin over the floor, the models of January 2025 learning by the app's rule (learn3.py learning), month by month to December 2026.
 # usage: UNI=small DATA=data/new END=2026-12-22 c1.py FLOOR [MONTHS] [PROCS]      FLOOR in millions of dollars a day: 1 (the app: 400 coins), .5 or .3 (600 coins)      -> data/c1_<FLOOR>.npz: forecasts [hour, coin] from 2025-01-01 on
+# the runs of the seventeenth search (data/c1_.5.npz) had a slip here: 400 coins at most under the lower floor too (found and mended on 25 December 2026, nineteenth search)
 import os, sys, time, pickle, gc, ctypes; os.environ.setdefault("UNI", "small")
 import numpy as np, pandas as pd, numba as nb, tails as TL, relearn as RL, second_fit as SF, learn as L, learn3 as L3, rounds.w4 as W4, appengine3 as A, rounds.a13 as A13, rounds.a21 as A21
 END, FROM = "2026-12-22", "2025-01-01"; HOLD = 30      # hours of the month before that a month begins with: their outcomes are still to come
@@ -68,7 +69,7 @@ def month(a):      # the readings of one month's hours and those before it, as t
     np.savez(f + ".tmp.npz", X=X, hr=(hr + W["first"]).astype(np.int64), ci=W["keep"][ci].astype(np.int32), first=lo, names=np.array(names), **{f"y{h}": Y[h].astype(np.float32) for h in Y}); os.replace(f + ".tmp.npz", f); sh = X.shape; del G, W, X, Y; gc.collect(); ctypes.CDLL("libc.so.6").malloc_trim(0); return m, sh, round(time.time() - t)
 def run(floor, months, procs, tag):
     from multiprocessing import get_context
-    global _G, _P, _W, _OUT; t = time.time(); top = 400 if floor >= 1 else 600; _G = TL.load(END, 600, 14, 3e5); _G["U0"] = _G["U"]; _P = RL.premium(_G); _W = W4.crowd_data(_G); _OUT = f"/dev/shm/c1_{tag}"; os.makedirs(_OUT, exist_ok=True); F = models(); print("data", _G["U"].shape, round(time.time() - t), "s", flush=True); w = np.array([(24 / h) ** .5 / len(L3.OUT) * .5 / len(F["nets"]) * s for h, s in zip(L3.OUT, F["sd"])])
+    global _G, _P, _W, _OUT; t = time.time(); top = 400 if floor >= 1e6 else 600; _G = TL.load(END, 600, 14, 3e5); _G["U0"] = _G["U"]; _P = RL.premium(_G); _W = W4.crowd_data(_G); _OUT = f"/dev/shm/c1_{tag}"; os.makedirs(_OUT, exist_ok=True); F = models(); print("data", _G["U"].shape, round(time.time() - t), "s", flush=True); w = np.array([(24 / h) ** .5 / len(L3.OUT) * .5 / len(F["nets"]) * s for h, s in zip(L3.OUT, F["sd"])])
     V = [np.zeros((len(M), 256)) for _, _, M in F["models"]]
     for v, (_, _, M) in zip(V, F["models"]):
         for q, (_, lv) in enumerate(M): v[q, :len(lv)] = lv
