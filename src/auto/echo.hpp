@@ -102,7 +102,7 @@ struct PlannedOrder {
     double qty = 0;
     bool reduceOnly = false;
     double notional = 0;
-    std::string reason;  // "open", "close", "trim" or "adjust"
+    std::string reason;  // "open", "close", "trim" or "adjust"; "fill up": flow::fillSides
 };
 
 // The orders that move `positions` (symbol -> signed qty) to `weights` x `equity`:

@@ -337,10 +337,12 @@ echo::Targets mixTargets(const EchoMarketData& d, const Params& prm, const std::
 
 Params paramsFrom(const EchoSettings& s) {
     Params p;
-    // Above its normal risk the caps grow with it (strategy/risk_levels.py). With fixed caps more risk
+    // The level above Max is the learned engine's: it was never tried with the daily book alone.
+    const double vol = std::min(s.targetVol, s.learned ? learned::kMostVol : learned::kMaxVol);
+    // Above its normal risk the caps grow with it, up to Max (strategy/risk_levels.py). With fixed caps more risk
     // only bends the book out of shape: a deeper fall for hardly more profit.
-    const double grow = std::max(1.0, s.targetVol / p.targetVol);
-    p.targetVol = s.targetVol;
+    const double grow = std::max(1.0, std::min(vol, learned::kMaxVol) / p.targetVol);
+    p.targetVol = vol;
     p.maxGross = s.maxGross * grow;
     p.maxWeight *= grow;
     p.maxShort *= grow;
@@ -388,6 +390,10 @@ BookStrategy book() {
         t = s.learned ? mixTargets(d, paramsFrom(s), skip) : computeTargets(*p, d.symbols, paramsFrom(s), skip);
         fitSmallOrders(t, money, d.prices, d.instruments, paramsFrom(s), s.learned);
         return t;
+    };
+    b.more = [](std::vector<echo::PlannedOrder>& orders, const EchoSettings& s, const BookStrategy::Numbers& weights, double money, const BookStrategy::Numbers& positions,
+                const BookStrategy::Numbers& prices, const std::map<std::string, Instrument>& instruments) {
+        if (s.learned && s.targetVol > learned::kMaxVol - 1e-6 && money <= kFillUpTo) fillSides(orders, weights, money, positions, prices, instruments);
     };
     return b;
 }

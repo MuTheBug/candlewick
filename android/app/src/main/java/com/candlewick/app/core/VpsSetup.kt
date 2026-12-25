@@ -44,6 +44,9 @@ object VpsSetup {
         // An older server does not have the strategy, or would trade an earlier version of it.
         if (ServerVersion.older(serverVersion, ServerVersion.HOURLY))
             return@withContext "The server runs $serverVersion. Update it to ${ServerVersion.HOURLY} or later, then move your setup."
+        val vol = Repo.call("strategyStatus").optJSONObject("settings")?.optDouble("targetVol", 0.0) ?: 0.0
+        if (vol > 0.801 && ServerVersion.older(serverVersion, ServerVersion.EXTREME))
+            return@withContext "The server runs $serverVersion, which does not know the risk Extreme. Update it to ${ServerVersion.EXTREME} or later, then move your setup."
         val export = Repo.call("exportSetup")
         if (export.has("error")) return@withContext "This phone could not pack its setup: ${export.optString("error")}"
         val body = JSONObject().put("files", export.getJSONObject("files")).put("replace", replace)

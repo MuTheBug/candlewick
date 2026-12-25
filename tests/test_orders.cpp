@@ -1538,6 +1538,56 @@ static void costs() {
     }
 }
 
+// A small account at Max: what a side misses in parts of orders is traded by whole smallest ones, together with the rest.
+static void fills_up() {
+    for (const auto& [vol, budget] : {std::pair{0.6, 200.0}, std::pair{0.8, 200.0}, std::pair{1.2, 200.0}, std::pair{0.8, 600.0}}) {
+        Setup s(6);  // C12 and C15 are sold short
+        s.cfg.flow.budget = budget;
+        s.cfg.flow.learned = true;
+        s.cfg.flow.targetVol = vol;
+        const auto want = [&, money = budget](double usdt) {
+            for (auto& [base, w] : s.told.weights) w = std::copysign(usdt / money, w);
+        };
+        s.ex->onPrices = [](FakeBybit& x) {  // the price comes to every limit order
+            for (const auto& o : std::vector<FakeBybit::Ord>(x.open)) x.move(o.symbol, o.price + (o.buy ? -kTick : kTick));
+        };
+        auto tr = s.trader(kFast);
+        tr->testLoad();
+        want(6);
+        CHECK(tr->testRebalance(s.told.data()) && tr->status().holdings.size() == 6 && tr->status().lastOrders.size() == 6);
+        // 3.50 more of each: for none of them a whole order. The longs miss 14, so three of them get one; the shorts 7, so one does.
+        s.told.prices = s.ex->last;
+        want(9.5);
+        const auto before = [&] {
+            std::map<std::string, double> m;
+            for (const auto& [base, w] : s.told.weights) m[base] = s.ex->size(base + "USDT");
+            return m;
+        }();
+        const size_t fills = s.ex->fills.size();
+        CHECK(tr->testRebalance(s.told.data()));
+        EchoStatus st = tr->status();
+        int longs = 0, shorts = 0;
+        for (const auto& [base, w] : s.told.weights) {
+            const double more = (s.ex->size(base + "USDT") - before.at(base)) * (w > 0 ? 1 : -1), order = flow::smallestOrder(coin(base), s.told.prices[base + "USDT"]) / s.told.prices[base + "USDT"];
+            CHECK(more == 0 || std::fabs(more - order) < 1e-9);
+            (w > 0 ? longs : shorts) += more > 0;
+        }
+        if (vol < 0.7 || budget > 500) {  // under Max, and with more money, it waits for whole orders
+            CHECK(st.lastOrders.empty() && longs + shorts == 0 && s.ex->fills.size() == fills);
+            continue;
+        }
+        CHECK(longs == 3 && shorts == 1 && st.lastOrders.size() == 4 && st.lastFailed == 0);
+        for (const auto& o : st.lastOrders) CHECK(o.reason == "fill up" && !o.reduceOnly && o.notional > 5);
+        const auto number = [](const json& f, const char* k) { return std::stod(f.value(k, "0")); };
+        for (size_t i = 0; i < s.ex->fills.size() - fills; ++i)  // the newest come first: all of them as limit orders
+            CHECK(std::fabs(number(s.ex->fills[i], "execFee") / (number(s.ex->fills[i], "execQty") * number(s.ex->fills[i], "execPrice")) - kMaker) < 1e-9);
+        CHECK(std::any_of(st.log.begin(), st.log.end(), [](const std::string& l) { return l.find("(fill up, 5.") != std::string::npos; }));
+        // Each side has its share now: nothing more to do.
+        s.told.prices = s.ex->last;
+        CHECK(tr->testRebalance(s.told.data()) && tr->status().lastOrders.empty());
+    }
+}
+
 static void on_paper() {
     const std::string path = EchoTrader::statePath(TradeEnv::Paper, "flow");
     {
@@ -1616,7 +1666,7 @@ int main(int argc, char** argv) {
                                                                  {"hedge_guard_stays_out", hedge_guard_stays_out}, {"hedge_guard_in_a_rebalance", hedge_guard_in_a_rebalance},
                                                                  {"hedge_guard_cut_off", hedge_guard_cut_off}, {"hedge_guard_and_the_next_rebalance", hedge_guard_and_the_next_rebalance},
                                                                  {"emergency_stop", emergency_stop}, {"emergency_stop_line", emergency_stop_line}, {"paused_while_closing", paused_while_closing}, {"isolated_margin", isolated_margin}, {"on_paper", on_paper},
-                                                                 {"alarm", alarm}, {"key_ends", key_ends}, {"stake_out", stake_out}, {"costs", costs}};
+                                                                 {"alarm", alarm}, {"key_ends", key_ends}, {"stake_out", stake_out}, {"costs", costs}, {"fills_up", fills_up}};
     for (const auto& [name, f] : all) {
         if (argc > 1 && name != argv[1]) continue;
         const int before = g_failed;

@@ -195,7 +195,7 @@ It decides every hour on some 250 coins over $1.5M a day, half trees and half ne
 
 The app's own numbers are those of the last kind, with the rule as the app has it (`rounds/a22.py`):
 
-| 2025-01..2026-11 | Low | Medium | **Normal** | High | Max | $200 | $100 |
+| 2025-01..2026-11 | Low | Medium | **Normal** | High | Max until 0.28.0 | $200 | $100 |
 |---|---|---|---|---|---|---|---|
 | Average month (compounded) | 11.6% | 17.9% | **24.1%** | 37.7% | 52.1% | 22.6% | 20.7% |
 | 2026 only | 8.1% | 12.3% | **16.6%** | 25.4% | 34.3% | 14.8% | 17.1% |
@@ -217,6 +217,31 @@ less in the first three weeks of December 2026. The floor stays.
 ### What 0.28.0 adds
 **Taking the stake out** once the trading money has doubled, and **an alarm** for a server or a key that fails: `SAFEGUARDS.md`. The app also shows **what its orders cost**. In the backtest that is 5.7 to 6.1 bps of each dollar traded with fees, by year,
 level and size of the account, and 6.7 to 7.2 when the price has to go 2 bps through a limit order (`rounds/c3.py cost`). At Max every 1 bp more takes 1.5 to 2.5 points off a month.
+
+### What 0.29.0 adds: a better Max, and Extreme above it
+The eighteenth search (`PROTOCOL18.md`) found a better way with the small orders of a small account, but it missed one of its five conditions, for $100, by a hair. The nineteenth (`PROTOCOL19.md`) looked for more at Max, and **two of its three parts passed their one test**:
+1. **A price on every dollar held.** At Max the book wants more than the 10 times its money it may hold for a part of the time. Until 0.28.0 all positions were then cut alike. Now a price rises by 2% an hour as long as the book wants more, and falls when it does not; the optimiser weighs it like a cost of holding, so the best positions stay and the weakest go.
+2. **Each side filled up by whole smallest orders.** An account of $200 cannot trade less than $5 of a coin. What long or short misses that way is made up by one smallest order each in the coins that miss the most, up to $500 of trading money, where it was measured to help.
+
+The third, coins from $0.5M a day, failed, so the floor stays at $1.5M.
+
+**Extreme** is Max with half again the risk (120% yearly volatility) under the same caps. It was asked for, and tested for information only. Without the learned engine Max stays the most.
+
+The app's own numbers (`rounds/f1.py months`, `small` and `stop`), models of January 2025 for all months, learning:
+
+| 2025-01..2026-11 | Max until 0.28.0 | **Max** | **Extreme** | Max, $200 | Max, $100 | Extreme, $200 | Extreme, $100 |
+|---|---|---|---|---|---|---|---|
+| Average month (compounded) | 52.1% | **58.6%** | **82.3%** | 53.1% | 53.8% | 74.0% | 76.0% |
+| The same, price 2 bps through a limit order | 49.4% | 55.2% | 77.6% | | | | |
+| 2026 only | 34.3% | **35.0%** | **53.9%** | 31.1% | 32.2% | 44.8% | 51.0% |
+| June to November 2026 | 20.6% | **20.7%** | **32.3%** | 18.7% | 21.0% | 28.1% | 36.1% |
+| Worst month | -11% | **-11%** | **-18%** | -13% | -25% | -25% | -22% |
+| Worst fall | -23% | **-24%** | **-30%** | -26% | -42% | -35% | -41% |
+| Worst day | -20% | **-20%** | **-19%** | -21% | -24% | -23% | -27% |
+| Deepest fall hour by hour since July 2021 | -29% | **-38%** | **-52%** | -38% | -43% | -52% | -52% |
+
+Reasons for doubt: nearly all of what the price adds is in 2025; in 2026 the forecasts are weak, the book is smaller by itself and seldom at the cap. Since it holds more of its best positions, it falls deeper when they fail together: in the crash of 11 May 2022 -38% instead of -29%. And two of the parts were chosen
+knowing these years for small accounts.
 
 ### The short guard in the app
 The learned engine has none. What follows is the daily book alone, with market orders.
@@ -249,7 +274,7 @@ Expect the holdout row or worse.
 
 ## Checks passed
 - Deleting 2025+ changes no earlier weight (largest difference 2e-16).
-- The C++ port gives the same weights as the Python version on real candles, to 1e-6, at 20%, 40%, 60% and 80% volatility.
+- The C++ port of the daily book gives the same weights as the Python version on real candles, to 1e-6, at 20%, 40%, 60% and 80% volatility.
 - 300 days of history is what the app downloads. With 250 days the book differs by 1.1%, with 200 days by 3.3%.
 
 ## The first version
@@ -270,4 +295,5 @@ The learned engine in the app since 0.25.0 (`PROTOCOL14.md`, `PROTOCOL15.md`): `
 `limits.py` (limit orders minute by minute), `rounds/z41.py` (the test), `rounds/z58.py`, `rounds/z62.py` and `rounds/z63.py` (risk levels, older models, small accounts), `rounds/a13.py`, `rounds/a19.py`, `rounds/a20.py` and `rounds/a22.py` (learning as it goes: the forecasts, the test, outcomes from closes, the app's numbers), `appengine3.py` (as the app does it), `learn3.py` (fit to date, write, embed in the app), `test_vector_learned.py` and `rounds/z61.py` with `z61.cpp` (the C++ against it, and the app's own download and decision on the real past).
 The safeguards (`SAFEGUARDS.md`): `rounds/b1.py` (positions and minutes of the crash hours), `rounds/b2.py` (hedge guard), `rounds/b3.py` (emergency stop), `rounds/c3.py` (stake, positions left alone, what orders cost).
 The smaller coins (`PROTOCOL17.md`): `rounds/c1.py` (forecasts with a lower floor), `rounds/c2.py` (the test).
+The better Max (`PROTOCOL18.md`, `PROTOCOL19.md`): `rounds/a3.py` (the price on every dollar held), `rounds/d1.py` (small accounts and the filling up), `rounds/e6.py` (the tests), `rounds/e8.py` (seven sizes), `rounds/f1.py` (as the app runs it, and Extreme).
 Those of 0.23.0 and 0.24.0: `learn.py`, `rounds/v8.py`, `appengine.py`, `rounds/x7.py`, `rounds/x9.py`, `rounds/x10.py`; `second_fit.py`, `learn2.py`, `rounds/y2.py`, `appengine2.py`, `rounds/y3.py`, `rounds/y5.py`. The arguments of each step are at the top of its file.

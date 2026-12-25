@@ -15,11 +15,12 @@ def cost():
     global _X; import rounds.c2 as C; from multiprocessing import get_context; _X = C.load(("1",))
     with get_context("fork").Pool(4) as P:
         for k, money, o in P.imap(_cost, [(k, m) for m in (200., 1000.) for k in (2., 1.)]): print({2.: "Max", 1.: "Normal"}[k], f"${money:.0f}", o, flush=True)
-def stake(money=200., days=(30, 60, 91, 182, 365)):
-    A = {}
-    for q in (1, 2, 3):
-        for n, m, h, _ in pickle.load(open(f"data/crash/stop_{q}.pkl", "rb")): A.setdefault(n, {}).setdefault(m, []).append(h)
-    for n in ("Max", "High", "Normal"):
+def stake(money=200., days=(30, 60, 91, 182, 365), A=None, names=("Max", "High", "Normal")):      # A: level -> size of the account -> its hourly returns in pieces, by default those of b3.py
+    if A is None:
+        A = {}
+        for q in (1, 2, 3):
+            for n, m, h, _ in pickle.load(open(f"data/crash/stop_{q}.pkl", "rb")): A.setdefault(n, {}).setdefault(m, []).append(h)
+    for n in names:
         S = np.array(sorted(A[n])); H = np.stack([pd.concat(A[n][m]).astype(float).values for m in S], 1); t = pd.concat(A[n][S[0]]).index
         for a, b in (("2021-07-01", "2025-01-01"), ("2025-01-01", "2026-12-01"), ("2026-01-01", "2026-12-01")):
             x = H[(t >= a) & (t < b)]; N = len(x) // 24; s0 = np.arange(N) * 24; v = np.full((2, N), money); out = np.zeros(N); when = np.full(N, np.nan); low = np.full((2, N), money); R = {}; ends = {}
@@ -31,11 +32,11 @@ def stake(money=200., days=(30, 60, 91, 182, 365)):
             print(f"\n{n}, starts {a} to {b}: stake out after {np.nanmedian(when):.0f} days in the middle, not by the end for {np.mean(~np.isfinite(when)):.0%} of the starts")
             for d in days:
                 if d in ends: e = np.array(ends[d], float); print(f"   after {d} days ({len(e)} starts): stake out in {e[:, 2].mean():.0%}; all left in, middle ${np.median(e[:, 0]):,.0f}, worst ${e[:, 0].min():,.0f} | stake out: ${np.median(e[:, 1]):,.0f}, worst ${e[:, 1].min():,.0f}; under $200: {np.mean(e[:, 0] < money):.0%} | {np.mean(e[:, 1] < money):.0%}")
-def left():
-    import rounds.c2 as C
-    X, p = C.load(("1",)); G = X["G"]; a, b = (int(np.searchsorted(G["t"], pd.Timestamp(x))) for x in ("2025-01-01", "2026-12-01")); raw = np.nan_to_num(G["r"][a:b]).astype(np.float64); z = np.zeros((1, raw.shape[1])); L = np.vstack([z, np.cumsum(np.log1p(np.clip(raw, -.99, None)), 0)]); F = np.vstack([z, np.cumsum(np.nan_to_num(G["pay"][a:b]).astype(np.float64), 0)])
-    for k, n in ((2., "Max"), (1., "Normal")):
-        W = C.weights(X, p["1"], 1.5e6, k)[a:b].astype(np.float64)
+def left(G=None, books=None):      # books: name -> positions of every hour of G, by default those of the app 0.28.0
+    if G is None: import rounds.c2 as C; X, p = C.load(("1",)); G = X["G"]; books = {n: C.weights(X, p["1"], 1.5e6, k) for k, n in ((2., "Max"), (1., "Normal"))}
+    a, b = (int(np.searchsorted(G["t"], pd.Timestamp(x))) for x in ("2025-01-01", "2026-12-01")); raw = np.nan_to_num(G["r"][a:b]).astype(np.float64); z = np.zeros((1, raw.shape[1])); L = np.vstack([z, np.cumsum(np.log1p(np.clip(raw, -.99, None)), 0)]); F = np.vstack([z, np.cumsum(np.nan_to_num(G["pay"][a:b]).astype(np.float64), 0)])
+    for n, W in books.items():
+        W = W[a:b].astype(np.float64)
         for H in (24, 72, 168):
             end = []; dead = 0
             for s in range(0, len(W) - H, 7):

@@ -34,6 +34,9 @@ object ServerVersion {
     /** The first server that takes the stake out, counts what its orders cost, and says when something is wrong. */
     const val STAKE = "0.28.0"
 
+    /** The first server with the better Max and the risk level above it. An older one would trade that level with positions far too big. */
+    const val EXTREME = "0.29.0"
+
     val app: String get() = BuildConfig.VERSION_NAME
 
     /** Dotted versions compared number by number: 0.5.0 < 0.6.0 < 0.10.0; missing parts count as 0. */

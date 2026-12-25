@@ -80,6 +80,17 @@ void fitSmallOrders(echo::Targets& t, double money, const std::map<std::string, 
 // The smallest order Bybit takes, in USDT: whole steps, with a little room for the price to move.
 double smallestOrder(const Instrument& ins, double price);
 
+// A small account changes a position it holds only once a whole smallest order is missing, so for most of the time each
+// side holds less than the strategy wants of it. This adds to the `orders` of a rebalance: on each side the coins it
+// holds already grow by one smallest order each, those that miss the most of one first and only where at least half of
+// one is missing, until less than half an order of the side's share is missing (strategy/rounds/d1.py, PROTOCOL19.md).
+// `positions`: symbol -> signed coins, before those orders. It is for the levels from Max on, where a small account
+// misses the most, and for up to kFillUpTo USDT: with more it makes no difference.
+inline constexpr double kFillFrom = 0.5, kFillUpTo = 500;
+void fillSides(std::vector<echo::PlannedOrder>& orders, const std::map<std::string, double>& weights, double money,
+               const std::map<std::string, double>& positions, const std::map<std::string, double>& prices,
+               const std::map<std::string, Instrument>& instruments);
+
 // One coin's closed days, from 4-hour candles and funding stamps.
 struct Days {
     std::map<long, std::vector<double>> rows;  // day number -> close, high, low, turnover, rv, 20:00 close, candles

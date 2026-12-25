@@ -15,13 +15,13 @@ def best(h, v, c, l, w0):      # the lowest of v w^2 / 2 - h w + c |w - w0| + l 
     ot = (H + l + c) / v
     return s * ot if ot < 0 else 0.
 @nb.njit(cache=True)
-def joint(mu, want, share, sg, cost, r, pay, ok, C, per, t0, lam, kap, g, capl, caps, target, mg, sweeps, a, S0, hs, lo, hi, days, eta, top):      # z36.joint (every hour, no `first`, no `b`) with the price: eta: how fast it moves (share of a usual forecast an hour, per 100% over the cap); top: its most, in usual forecasts
+def joint(mu, want, share, sg, cost, r, pay, ok, C, per, t0, lam, kap, g, capl, caps, target, mg, sweeps, a, S0, hs, lo, hi, days, eta, top, first=0., early=True):      # z36.joint (every hour, no `b`) with the price: eta: how fast it moves (share of a usual forecast an hour, per 100% over the cap); top: its most, in usual forecasts. For the app's replay of 60 days (rounds/f1.py), first: the scale the limits go by until its own past risk is known (0: no limits, as tested); early: the price moves by that scale meanwhile
     T, N = mu.shape; w = np.zeros(N); E = np.zeros((T, N), np.float32); st = np.zeros(6); al = 1 - np.exp(-np.log(2.) / (6 * days)); ann = np.sqrt(365. * 6); x1 = np.nan; x2 = np.nan; blk = 0.; on = False; w0 = np.zeros(N); e = np.zeros(N); u = np.zeros(N); m = np.zeros(N); K = np.zeros((T, 5)); As = 1 - np.exp(-np.log(2.) / hs); s1 = 0.; s0 = 0.; f = 1.; k0 = 0.; price = 0.; usual = 0.
     for t in range(t0, T):
         if (t + 1) % 4 == 0:
             if x2 == x2: E2._ewm(st, x2, al)
             x2 = x1; x1 = blk if on else np.nan; blk = 0.; on = False; v = E2._sd(st, 120) * ann; k0 = min(target / v, 1e3) if v == v and v > 0 else 0.
-        k = k0 * f; act = np.where(ok[t] | (w != 0))[0]; q = 1 / k if k > 0 else 1e9; c = C[(t - t0) // per]; tot = 0.; cnt = 0
+        k = k0 * f; act = np.where(ok[t] | (w != 0))[0]; q = 1 / k if k > 0 else 1 / (first * f) if first > 0 else 1e9; c = C[(t - t0) // per]; tot = 0.; cnt = 0
         for i in act:
             if not ok[t, i]: w[i] = 0.
             elif mu[t, i] != 0.: tot += abs(mu[t, i]); cnt += 1
@@ -49,6 +49,10 @@ def joint(mu, want, share, sg, cost, r, pay, ok, C, per, t0, lam, kap, g, capl, 
         k = k0 * f; gr = 0.
         for i in range(N): e[i] = min(max(w[i] * k, -caps[t, i]), capl[t, i]); gr += abs(e[i])
         if k > 0: price = min(max(price + eta * (gr / mg - 1), 0.), top)
+        elif first > 0 and early:
+            gv = 0.
+            for i in range(N): gv += abs(min(max(w[i] * first * f, -caps[t, i]), capl[t, i]))
+            price = min(max(price + eta * (gv / mg - 1), 0.), top)
         K[t, 3] = price; K[t, 4] = gr; h = min(1., mg / max(gr, 1e-9))
         for i in range(N): E[t, i] = e[i] * h
         for i in range(N):
@@ -67,7 +71,7 @@ def tick(X):      # the smallest step of each coin's price, in bps of it, by mon
                 if __import__("os").path.exists(f): o[k, i] = float(np.load(f)["tick"])
         X["tick"] = np.nan_to_num(o / G["pf"] * 1e4, nan=2.).astype(np.float32)
     return X["tick"]
-def trade(X, p, eta=0., top_=2., full=False, **k): E, K = joint(**ready(X, p, **k), eta=eta, top=top_); return (E.astype(float), K) if full else E.astype(float)
+def trade(X, p, eta=0., top_=2., full=False, first=0., early=True, **k): E, K = joint(**ready(X, p, **k), eta=eta, top=top_, first=first, early=early); return (E.astype(float), K) if full else E.astype(float)
 def _do(j):
     tag, k = j; R = []; add = []
     for q, X in Z._X.items():

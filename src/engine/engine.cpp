@@ -493,8 +493,9 @@ void Engine::setStrategySettings(const json& a) {
         const double at = a["stopAt"].get<double>();
         e.stopAt = at > 0 ? std::clamp(at, 0.1, 0.9) : 0;
     }
-    // How much it risks: the yearly volatility it aims at.
-    if (a.contains("targetVol") && a["targetVol"].is_number()) e.targetVol = std::clamp(a["targetVol"].get<double>(), 0.1, 0.8);
+    // How much it risks: the yearly volatility it aims at. The level above Max is the learned engine's alone.
+    if (a.contains("targetVol") && a["targetVol"].is_number()) e.targetVol = std::clamp(a["targetVol"].get<double>(), 0.1, learned::kMostVol);
+    if (!e.learned) e.targetVol = std::min(e.targetVol, learned::kMaxVol);
     if (e == was) return;
     saveConfig(cfg_);
     savedConfig_ = serializeConfig(cfg_);
@@ -576,6 +577,7 @@ json Engine::strategyJson() const {
                {{"on", e.on},
                 {"budget", e.budget},
                 {"targetVol", e.targetVol},
+                {"mostVol", e.learned ? learned::kMostVol : learned::kMaxVol},  // the app offers no level above it
                 {"topN", e.topN},
                 {"maxGross", e.maxGross},
                 {"leverage", flow::book().leverage(e)},

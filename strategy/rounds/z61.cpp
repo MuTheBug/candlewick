@@ -2,7 +2,7 @@
 // z61 live URL OUT AT...    the app's own download and decision at past moments, against the exchange z61.py replays: OUT/AT.json (its targets
 //                           and its daily book) and OUT/AT.bin (the hours it read); its caches stay in $XDG_DATA_HOME
 // z61 window FILE OUT       the engine on a window packed by z61.py: OUT.x (readings of some hours), OUT.p (forecasts of all), OUT.c (correlations),
-//                           OUT.w (positions from the forecasts in FILE), OUT.o (from its own)
+//                           OUT.w (positions from the forecasts in FILE), OUT.l (the same at Max and Extreme), OUT.o (from its own)
 // build: make build/z61
 #include <chrono>
 #include <cstdio>
@@ -150,6 +150,7 @@ static int window(int argc, char** argv) {
         for (size_t back = 5; back-- > 0;) {
             Market then = m;
             then.at -= static_cast<double>(back) * 3600;
+            if (then.first() != m.first()) continue;  // the day before: its window starts a day earlier
             for (Coin& k : then.coins) {
                 for (auto* x : {&k.close, &k.high, &k.low, &k.turnover, &k.funding, &k.interest, &k.accounts}) x->resize(n - back);
                 k.premium.resize((n - back) / kBar);
@@ -193,7 +194,16 @@ static int window(int argc, char** argv) {
     std::printf("decision: %.3f s, gross %.4f, risk %.4f, expected %.4f, %d forecasts\n", -lap(), d.gross.back(), d.risk, d.expected, d.forecasts);
     std::ofstream w(out + ".w", std::ios::binary), o(out + ".o", std::ios::binary);
     put(w, d.weights), put(w, d.gross);
-    const Decision own = decide(m, *f, book, Limits{}), twice = decide(m, *f, book, limitsFor(0.8));
+    std::ofstream l(out + ".l", std::ios::binary);
+    for (const double vol : {kMaxVol, kMostVol}) {
+        lap();
+        const Decision x = decide(m, g, book, limitsFor(vol));
+        std::printf("at %.1f: %.3f s, gross %.4f, risk %.4f, price %.4f\n", vol, -lap(), x.gross.back(), x.risk, x.price);
+        put(l, x.weights), put(l, x.gross), put(l, x.price);
+    }
+    Limits size = limitsFor(kMaxVol);
+    size.pricePace = 0;
+    const Decision own = decide(m, *f, book, Limits{}), twice = decide(m, *f, book, size);
     put(o, own.weights);
     double off = 0;
     for (size_t j = 0; j < N; ++j) off = std::max(off, std::fabs(twice.weights[j] - 2 * own.weights[j]));

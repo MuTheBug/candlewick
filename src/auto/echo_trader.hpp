@@ -115,6 +115,10 @@ struct BookStrategy {
     std::function<EchoMarketData(const bybit::Rest&, const EchoSettings&, const std::atomic<bool>*, const Progress&)> download;
     // `skip`: bases it must not hold; `money`: what it sizes on.
     std::function<echo::Targets(const EchoMarketData&, const EchoSettings&, std::set<std::string> skip, double money)> targets;
+    // Adds to the orders that take its positions (symbol -> signed coins) to the targets for its money; none: nothing.
+    using Numbers = std::map<std::string, double>;
+    std::function<void(std::vector<echo::PlannedOrder>& orders, const EchoSettings&, const Numbers& weights, double money, const Numbers& positions,
+                       const Numbers& prices, const std::map<std::string, Instrument>& instruments)> more;
     LimitRule limits;
 };
 BookStrategy echoBook();

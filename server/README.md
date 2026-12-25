@@ -140,6 +140,8 @@ running goes on; the first time it makes the forecasts of the last 60 days anew,
 everything when the strategy's money stays 40% below its high. A strategy that is running takes them up after the update.
 0.28.0 says aloud when it cannot do its work, takes your stake out once its trading money has doubled (on until you switch it off), and counts what its
 orders cost.
+0.29.0 brings a better Max and a risk level above it, Extreme. A strategy that is running at Max takes the better one up at its next full hour, which trades a
+part of the book once; Extreme only when you choose it.
 On older servers, newer charts and indicators offer the update command instead.
 
 `git pull` updates the branch your copy was cloned from. If the server's code came from

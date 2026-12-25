@@ -361,12 +361,14 @@ echo::Targets computeTargets(const Panel& p, const std::map<std::string, std::st
     return out;
 }
 
-double smallestOrder(const Instrument& ins, double price) {
-    if (!(price > 0)) return 0;
-    double qty = std::max(ins.minOrderQty, std::max(ins.minNotional, 5.0) * 1.02 / price);
-    if (ins.qtyStep > 0) qty = std::ceil(qty / ins.qtyStep - 1e-9) * ins.qtyStep;
-    return qty * price;
+namespace {
+double smallestQty(const Instrument& ins, double price) {
+    const double qty = std::max(ins.minOrderQty, std::max(ins.minNotional, 5.0) * 1.02 / price);
+    return ins.qtyStep > 0 ? std::ceil(qty / ins.qtyStep - 1e-9) * ins.qtyStep : qty;
 }
+}  // namespace
+
+double smallestOrder(const Instrument& ins, double price) { return price > 0 ? smallestQty(ins, price) * price : 0; }
 
 namespace {
 struct Order {
@@ -450,6 +452,49 @@ void fitSmallOrders(echo::Targets& t, double money, const std::map<std::string, 
         t.net += w;
         t.longs += w > 0;
         t.shorts += w < 0;
+    }
+}
+
+void fillSides(std::vector<echo::PlannedOrder>& orders, const std::map<std::string, double>& weights, double money,
+               const std::map<std::string, double>& positions, const std::map<std::string, double>& prices,
+               const std::map<std::string, Instrument>& instruments) {
+    std::map<std::string, double> then = positions;  // once these orders are filled
+    std::set<std::string> changed;
+    for (const auto& o : orders) {
+        then[o.symbol] += o.buy ? o.qty : -o.qty;
+        changed.insert(o.symbol);
+    }
+    struct Room {
+        std::string symbol;
+        double price, qty, missing;  // the smallest order in coins, and how many of them are missing
+    };
+    for (const double side : {1.0, -1.0}) {
+        double gap = 0;  // USDT the strategy wants of this side beyond what it will hold
+        for (const auto& [sym, qty] : then)
+            if (const auto px = prices.find(sym); px != prices.end() && qty * side > 0) gap -= std::fabs(qty) * px->second;
+        std::vector<Room> room;
+        for (const auto& [sym, w] : weights) {
+            const auto px = prices.find(sym);
+            const auto ins = instruments.find(sym);
+            const auto now = positions.find(sym);
+            if (w * side <= 0 || px == prices.end() || !(px->second > 0) || ins == instruments.end()) continue;
+            gap += std::fabs(w) * money;
+            if (now == positions.end() || now->second * side <= 0 || changed.count(sym)) continue;
+            const double qty = smallestQty(ins->second, px->second), missing = (std::fabs(w) * money / px->second - std::fabs(now->second)) / qty;
+            if (missing >= kFillFrom) room.push_back({sym, px->second, qty, missing});
+        }
+        std::stable_sort(room.begin(), room.end(), [](const Room& a, const Room& b) { return a.missing > b.missing; });
+        for (const Room& r : room) {
+            if (gap < 0.5 * r.qty * r.price) break;
+            gap -= r.qty * r.price;
+            echo::PlannedOrder o;
+            o.symbol = r.symbol;
+            o.buy = side > 0;
+            o.qty = r.qty;
+            o.notional = r.qty * r.price;
+            o.reason = "fill up";
+            orders.push_back(std::move(o));
+        }
     }
 }
 

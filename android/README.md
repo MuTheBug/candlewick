@@ -70,9 +70,13 @@ How to use it:
 
 - **Start**: set a budget, look at **Today's picks (no trading)**, then **Start**. It trades on the account you are on
   (Paper, Demo, Testnet or Live) and only touches its own positions and orders. A coin you already hold is left alone.
-- **Risk**: Low, Medium, Normal, High or Max, which size it to 20%, 30%, 40%, 60% or 80% yearly volatility. At Normal it has at most
-  5x its money in positions, 25% in one coin and 5% in one short (25% for Bitcoin and Ether; less than 5% when it trades more than
-  100 coins). The other levels are the same book in another size, limits included; the app asks before it uses High or Max.
+- **Risk**: Low, Medium, Normal, High, Max or Extreme (new in 0.29.0), which size it to 20%, 30%, 40%, 60%, 80% or 120% yearly volatility.
+  At Normal it has at most 5x its money in positions, 25% in one coin and 5% in one short (25% for Bitcoin and Ether; less than 5% when it
+  trades more than 100 coins). The other levels are the same book in another size, limits included, up to Max with 10x its money. **Extreme** takes
+  half again the risk of Max within the limits of Max, and needs the learned engine. The app asks before it uses High, Max or Extreme.
+- **The better Max** (new in 0.29.0, for Extreme too). When the book wants more than 10x its money, every dollar it holds gets a price, so that the
+  best positions stay and the weakest go, instead of all of them being cut alike. And with up to $500, what long or short misses because
+  Bybit's smallest order is too big is made up by whole smallest orders in the coins that miss the most.
 - **Learned engine** (on until you switch it off): off, only the daily book trades, once a day at 01:00 UTC. The first
   time it loads eight months of hourly data for some 500 coins, which takes a few minutes; after that only the new hours.
 - **Small budgets**: positions too small for Bybit's smallest order (5 USDT) are pooled into the largest of them, and long and short are
@@ -82,7 +86,7 @@ How to use it:
   profit.
 - **Take my stake out** (new in 0.28.0, on until you switch it off): once its trading money has doubled, what you put in is set aside and never traded
   again; on a real account it moves to your Funding wallet. It goes on with what it made. That is an insurance and costs growth: started on any
-  day of 2026, $200 at Max had become $885 after half a year in the backtest (the middle of all start days), $1,481 with everything left in. The API key needs Bybit's **Account Transfer** permission for the
+  day of 2026, $200 at Max had become $935 after half a year in the backtest (the middle of all start days), $1,530 with everything left in. The API key needs Bybit's **Account Transfer** permission for the
   move. Without it your stake is set aside all the same, but stays in the trading account until you move it in the Bybit app.
 - **Lock profit** sets new profit aside each day (Off, Half or All), and can move it to the Funding wallet.
 - **What its orders cost** (new in 0.28.0): fees and worse prices together of the last 30 days, for each $100 traded, next to the 6 cents the backtest
@@ -106,21 +110,34 @@ What the backtest showed, after fees, slippage and funding:
 | Medium | 17.9% | 12.3% | 22 of 23 | -4% | -8% | -7% |
 | **Normal** | **24.1%** | **16.6%** | **22 of 23** | **-5%** | **-11%** | **-10%** |
 | High | 37.7% | 25.4% | 22 of 23 | -7% | -18% | -15% |
-| Max | 52.1% | 34.3% | 22 of 23 | -11% | -23% | -20% |
+| Max | 58.6% | 35.0% | 22 of 23 | -11% | -24% | -20% |
+| **Extreme** | **82.3%** | **53.9%** | **22 of 23** | **-18%** | **-30%** | **-19%** |
 | Normal, $200 account | 22.6% | 14.8% | 21 of 23 | -12% | -22% | -20% |
 | Normal, $100 account | 20.7% | 17.1% | 19 of 23 | -16% | -40% | -34% |
+| Max, $200 account | 53.1% | 31.1% | 21 of 23 | -13% | -26% | -21% |
+| Max, $100 account | 53.8% | 32.2% | 22 of 23 | -25% | -42% | -24% |
+| Extreme, $200 account | 74.0% | 44.8% | 21 of 23 | -25% | -35% | -23% |
+| Extreme, $100 account | 76.0% | 51.0% | 21 of 23 | -22% | -41% | -27% |
 | Normal without the learned engine | 5.4% | 3.7% | 16 of 23 | -22% | -26% | -14% |
 
 This is one set of models, those of January 2025, for all 23 months, learning as it goes: what the app does.
 
-Month by month at Normal risk, in percent:
+Month by month, in percent:
 
 | | Jan | Feb | Mar | Apr | May | Jun | Jul | Aug | Sep | Oct | Nov | Dec |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 2025 | 18 | 21 | 32 | 38 | 72 | 37 | 37 | 35 | 31 | 30 | 4 | 33 |
-| 2026 | 28 | 20 | 18 | 30 | 26 | 5 | 44 | 8 | 8 | -5 | 9 | |
+| 2025, Normal | 18 | 21 | 32 | 38 | 72 | 37 | 37 | 35 | 31 | 30 | 4 | 33 |
+| 2026, Normal | 28 | 20 | 18 | 30 | 26 | 5 | 44 | 8 | 8 | -5 | 9 | |
+| 2025, Max | 46 | 43 | 71 | 123 | 230 | 98 | 116 | 114 | 80 | 86 | 5 | 76 |
+| 2026, Max | 65 | 47 | 39 | 63 | 58 | 6 | 104 | 16 | 16 | -11 | 19 | |
+| 2025, Extreme | 63 | 44 | 95 | 147 | 309 | 159 | 157 | 169 | 96 | 113 | 8 | 131 |
+| 2026, Extreme | 78 | 84 | 49 | 124 | 94 | 10 | 171 | 21 | 36 | -18 | 32 | |
 
-High and Max are not a better strategy, only bigger positions.
+More risk is not a better strategy, only bigger positions, and the months get smaller at every level: from June to November 2026 it made 10% a month
+at Normal, 21% at Max and 32% at Extreme.
+
+**Extreme can lose half.** Hour by hour since July 2021 the deepest fall was 15% at Normal, 22% at High, 38% at Max and 52% at Extreme, the last three
+in the crash of 11 May 2022. At Extreme the emergency stop at 40% would have closed everything there, hours before the money was back at its high.
 
 **It learns on.** Models that stay as they are get old: over the same months those of January 2025 made 12.6% a month, with a fall of -21%.
 Learning as they go they made 24.1%, about what new models every month make (24.5%, -13%). The models in the app are fitted to prices up to
@@ -129,15 +146,19 @@ better than that. The Strategy tab warns when the models are over two years old 
 0.26.0, which does not learn, has models over four months old.
 
 Do not take any of that as a promise. The prices are Binance's history standing in for Bybit's; how limit orders fill on Bybit is
-not known (here one counts as filled only when the price went past it); this was the fifteenth idea tried and the seventh tested on these
-two years, so part of its lead may be luck; and it made less every year (58% a month in 2022 and 42% in 2023 and 2024, which it was built on,
-31% in 2025, 17% in 2026). From June to November 2026 it made 10% a month, no more than version 0.24.0. The research, with its doubts, is
+not known (here one counts as filled only when the price went past it); it is the best of some twenty ideas, a dozen of them tested on these
+two years, so part of its lead may be luck; and it made less every year (at Normal 58% a month in 2022 and 42% in 2023 and 2024, which it was built on,
+31% in 2025, 17% in 2026). From June to November 2026 it made no more at Normal than version 0.24.0. The research, with its doubts, is
 in [strategy/](../strategy/README.md).
 
 **Without the learned engine** the daily book has a **short guard** (off until you switch it on): once an hour it closes a short that rose more
 than twice the coin's normal daily move since the daily rebalance; that coin stays out until the next one. In 2025-26 it raised the average
 month from 5.4% to 6.4% and the worst from -22% to -8%, but the rule was picked after looking at those years, and on prices from December 2017 to
 June 2020, which it was not picked on, it did not help.
+
+**Updating from 0.28.0**: a strategy that is running goes on. At Max it takes up the better Max at its next full hour, which trades a part of the book
+once. Extreme is used only when you choose it. A VPS needs its server updated too: until then Max goes on as it was there, and the app does not
+offer Extreme.
 
 **Updating from 0.27.0**: a strategy that is running goes on, and takes your stake out once its trading money has doubled, unless you switch that off. A VPS
 needs its server updated too.
@@ -610,7 +631,7 @@ Isolated-margin accounts are read from the USDT balance, the only margin there.
 shows the command that updates it (`cd candlewick && git pull && sudo sh server/install.sh`), with a
 copy button. Until then, charts the server does not have yet (Compass needs 0.6.0, Odds 0.7.0) say "update VPS" in
 the chart menu instead of switching to another chart. The strategy needs server 0.21.0; its short guard and
-results by month need 0.22.0, limit orders 0.24.0, the engine that trades every hour 0.25.0, models that learn on 0.26.0, the hedge guard and the emergency stop 0.27.0, taking the stake out, the cost of its orders and its own alarm 0.28.0: a server from before goes on as it was, and the app says so. A server older than 0.21.0 still runs the old strategies: the Strategy tab can stop them there, and your setup moves only once the server is updated.
+results by month need 0.22.0, limit orders 0.24.0, the engine that trades every hour 0.25.0, models that learn on 0.26.0, the hedge guard and the emergency stop 0.27.0, taking the stake out, the cost of its orders and its own alarm 0.28.0, the better Max and Extreme 0.29.0: a server from before goes on as it was, and the app says so. A server older than 0.21.0 still runs the old strategies: the Strategy tab can stop them there, and your setup moves only once the server is updated.
 
 ## Install
 

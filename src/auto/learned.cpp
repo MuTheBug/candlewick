@@ -748,7 +748,10 @@ Limits limitsFor(double targetVol) {
     Limits l;
     // The caps move with it, so every level is the same book in another size. With fixed caps more risk only bends it
     // out of shape, and at half the risk one short could still cost as much as at the normal one (strategy/rounds/z58.py).
-    const double size = targetVol / l.targetVol;
+    // They stop at Max: 10 times its money is as much as an account can carry through a crash. From there on they hold it
+    // back most of the time, and the price decides what has to go (strategy/PROTOCOL19.md, strategy/rounds/f1.py).
+    const double size = std::min(targetVol, kMaxVol) / l.targetVol;
+    l.pricePace = targetVol > kMaxVol - 1e-6 ? 0.02 : 0;
     l.targetVol = targetVol;
     l.maxGross *= size;
     l.maxWeight *= size;
@@ -763,6 +766,23 @@ constexpr double kBook = 0.2, kHurdle = 1.4, kRisk = 20, kCommon = 0.7;
 constexpr double kUsual = 0.65, kLeast = 0.4, kMost = 2.0, kHold = 24;  // expected Sharpe ratio of a day at its usual risk; least and most risk; hours to half the weight
 constexpr double kBookVol = 0.40;                  // the daily book's own volatility
 constexpr double kFirst = 1.75;                    // the tested book's usual size for its yearly volatility: 0.7 at 40%
+constexpr double kDearest = 2;                     // the highest price on a dollar held, in usual forecasts
+
+// The position with the lowest unit x^2 / 2 - hope x + pays |x - held| + price |x|: from `held` as far as moving on pays
+// for the trade, with a price on its size.
+double bestPosition(double hope, double unit, double pays, double price, double held) {
+    if (!(price > 0)) return std::clamp(held, (hope - pays) / unit, (hope + pays) / unit);
+    if (held == 0) {
+        const double left = std::fabs(hope) - price - pays;
+        return left > 0 ? std::copysign(left / unit, hope) : 0.0;
+    }
+    const double side = held > 0 ? 1 : -1, h = hope * side, now = std::fabs(held);  // seen from its side
+    if (const double more = (h - price - pays) / unit; more > now) return side * more;
+    const double less = (h - price + pays) / unit;
+    if (less >= now) return held;
+    if (less > 0) return side * less;
+    return side * std::min(0.0, (h + price + pays) / unit);  // none, or over to the other side
+}
 
 // The volatility of a book's own profit, one 4-hour bar at a time: pandas ewm(halflife 30 days).std().
 struct Spread {
@@ -876,6 +896,7 @@ Decision decide(const Market& m, const Forecasts& f, const std::vector<std::vect
     Risk<2> ownRisk;
     Risk<1> wishRisk;
     double k0 = 0, risk = 1, s1 = 0, s0 = 0, wishScale = 0;
+    double usual = 0;                         // the size of a forecast, on average over the coins, slowly followed
     const Together* day = nullptr;
     std::vector<size_t> coin;                 // the coins of the day, then those it holds or the book wants besides
     std::vector<long> place(N, -1);
@@ -911,11 +932,19 @@ Decision decide(const Market& m, const Forecasts& f, const std::vector<std::vect
             k0 = ownRisk.spread.scale(lim.targetVol);
         }
         const auto& today = book[(row0 + t + 1) / 24 - static_cast<size_t>(kDays - kBack)];
+        double sizes = 0;
+        int sized = 0;
         for (size_t j = 0; j < N; ++j) {
             want[j] = wishScale > 0 ? today[j] / wishScale : 0.0;
             may[j] = (can[j] || want[j] != 0) && side[j].live[t];
             if (!may[j]) w[j] = 0;
+            else if (mu[j] != 0) {
+                sizes += std::fabs(mu[j]);
+                ++sized;
+            }
         }
+        if (sized > 0) usual += (usual > 0 ? 0.01 : 1.0) * (sizes / sized - usual);
+        const double rent = d.price * usual;  // what a dollar held for a day has to earn beyond the rest
 
         // The coins in play, and how they move together.
         const Together& now = f.days[t / 24];
@@ -963,7 +992,7 @@ Decision decide(const Market& m, const Forecasts& f, const std::vector<std::vect
                 const size_t j = coin[i];
                 if (!may[j]) continue;
                 const double vol = side[j].vol[t], unit = g * vol * vol, h = hope[i] - g * vol * (u[i] - w[j] * vol), pays = away * side[j].cost[t];
-                double x = std::clamp(start[i], (h - pays) / unit, (h + pays) / unit);
+                double x = bestPosition(h, unit, pays, rent, start[i]);
                 x = std::min(std::max(x, -(major[j] ? lim.maxWeight : shorts) * most), lim.maxWeight * most);
                 const double step = x - w[j];
                 if (step == 0) continue;
@@ -991,6 +1020,7 @@ Decision decide(const Market& m, const Forecasts& f, const std::vector<std::vect
         k = k0 * risk;
         double gross = 0;
         for (size_t j = 0; j < N; ++j) gross += std::fabs(std::clamp(w[j] * k, major[j] ? -lim.maxWeight : -shorts, lim.maxWeight));
+        if (k > 0) d.price = std::clamp(d.price + lim.pricePace * (gross / lim.maxGross - 1), 0.0, kDearest);
         const double cut = std::min(1.0, lim.maxGross / std::max(gross, 1e-9));
         d.gross.push_back(gross * cut);
         if (t + 1 == rows) {

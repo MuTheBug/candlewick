@@ -1520,6 +1520,7 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
     for (const auto& [sym, q] : positions)
         if (!prices.count(sym) && !t.weights.count(sym)) log(sym + ": no price for it now, so its position stays as it is");
     auto orders = echo::reconcile(t.weights, sized, positions, prices, instruments, set.minOrder, set.band);
+    if (book_.more) book_.more(orders, set, t.weights, sized, positions, prices, instruments);
     // Reductions first, so the margin they free is there for the rest.
     std::stable_partition(orders.begin(), orders.end(), [](const echo::PlannedOrder& o) { return o.reduceOnly; });
 

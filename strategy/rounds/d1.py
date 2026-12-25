@@ -19,13 +19,14 @@ def pick(w, eq, mn, big, k, q, stay=0., x0=.25, up=.1):      # b1.pick; stay: a 
         if abs(gap) < .5 * mn[i]: break
         gap += out[i]; out[i] = 0.
     return out
-def small(X, W, k, money, a, b, near=1., band=.2, trim=False, stay=0., even=0., cuts=False, costs="limit"):      # b1.small. near: a position grows by one smallest order once so much of one is missing; trim: it may be cut by less than one; even: where a side (long, short) holds less than the strategy wants of it, its coins that miss at least so much of a smallest order grow by one, the most missing first, until the side has its share; cuts: the same the other way round
+def small(X, W, k, money, a, b, near=1., band=.2, trim=False, stay=0., even=0., cuts=False, costs="limit", look=None):      # b1.small. near: a position grows by one smallest order once so much of one is missing; trim: it may be cut by less than one; even: where a side (long, short) holds less than the strategy wants of it, its coins that miss at least so much of a smallest order grow by one, the most missing first, until the side has its share; cuts: the same the other way round
     G = X["G"]; cb, cs = X["P"][costs]; T = np.where((G["t"] >= a) & (G["t"] < b))[0]; N = W.shape[1]; lot = np.zeros(N); lot[G["btc"]], lot[G["eth"]] = .001, .01; q = np.zeros(N); out = []; n = np.zeros(4); gross = []
     for t in T:
         px, mn = Q.orders(G, t, lot); w = np.where(np.isfinite(G["pf"][t]), np.nan_to_num(W[t]), 0.); g = pick(w, money, mn, lot > 0, k, q, stay); d = g - q; grow = np.abs(g) > np.abs(q); same = (q != 0) & (np.sign(q) == np.sign(g)); far = np.abs(d) > band * np.abs(g)
         go = np.where(g == 0, q != 0, np.where(~same, True, far & (np.abs(d) >= np.where(grow, near * mn, 0. if trim else mn)))); aim = np.where(grow & same & (np.abs(d) < mn), q + np.sign(g) * mn, g)
         new = np.where(go, np.where(lot > 0, np.sign(aim) * np.floor(np.abs(aim) / np.maximum(lot * px, 1e-9) + 1e-6) * lot * px, aim), q)
         if even: new = fill(new, q, g, mn, go, same, even, cuts, lot * px)
+        if look is not None: look.append(new.copy())      # what it holds in each hour, for rounds/f1.py
         e = new - q; c = np.where(e > 0, e * cb[t], -e * cs[t]).sum(); n += (new != 0).sum(), (e != 0).sum() * 24, np.abs(e).sum() / money * 24, np.abs(new / money - w).sum(); gross.append(np.abs(new).sum() / money)
         pnl = (new * (G["r"][t] - G["pay"][t])).sum() - c; out.append(pnl / money); q = new * (1 + G["r"][t]) * (money / max(money + pnl, 1.))
     return pd.Series(out, G["t"][T]), n / len(T), np.array(gross)

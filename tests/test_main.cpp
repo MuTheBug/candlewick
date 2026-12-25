@@ -5918,6 +5918,12 @@ TEST(flow_matches_python) {
     set.targetVol = 0.8;
     lv = flow::paramsFrom(set);
     CHECK(lv.targetVol == 0.8 && lv.maxGross == 6.0 && lv.maxWeight == 0.5 && lv.maxShort == 0.1);
+    // The level above Max is the learned engine's: the same caps, and never with the daily book alone.
+    set.targetVol = 1.2;
+    const flow::Params above = flow::paramsFrom(set);
+    CHECK(above.targetVol == 1.2 && above.maxGross == lv.maxGross && above.maxWeight == lv.maxWeight && above.maxShort == lv.maxShort);
+    set.learned = false;
+    CHECK(flow::paramsFrom(set).targetVol == 0.8 && flow::paramsFrom(set).maxGross == 6.0);
     const flow::Book twice = flow::targetWeights(p, lv);
     for (size_t j = 0; j < 40; ++j) CHECK(std::fabs(twice.weights[j] - 2 * want[j]) < 2e-9);  // the same book, twice the size
     // Coins it must not hold stay in cash; the others keep their size.
@@ -6208,6 +6214,115 @@ TEST(small_orders_match_python) {
     };
     check(kSmallBook0);
     check(kSmallBook1);
+}
+
+#include "fill_vector.inc"
+
+// From Max on a small account's sides are filled up by whole smallest orders.
+TEST(fill_sides) {
+    const std::vector<std::string> names{"AUSDT", "BUSDT", "CUSDT", "DUSDT", "EUSDT", "FUSDT", "GUSDT"};
+    std::map<std::string, double> prices;
+    std::map<std::string, Instrument> ins;
+    for (const auto& n : names) {
+        prices[n] = n == "FUSDT" ? 1.3 : 1;
+        ins[n].qtyStep = ins[n].minOrderQty = n == "FUSDT" ? 1 : 0.1;
+        ins[n].minNotional = 5;
+    }
+    using Numbers = std::map<std::string, double>;
+    // In USDT of an account of 200: what is wanted and what is held -> how many coins each filled-up position grows by.
+    const auto fill = [&](Numbers want, const Numbers& held, size_t usual = 0) {
+        Numbers weights, positions, out;
+        for (const auto& [n, v] : want) weights[n] = v / 200;
+        for (const auto& [n, v] : held) positions[n] = v / prices.at(n);
+        auto orders = echo::reconcile(weights, 200, positions, prices, ins, 5, .2);
+        CHECK(orders.size() == usual);
+        flow::fillSides(orders, weights, 200, positions, prices, ins);
+        for (size_t i = usual; i < orders.size(); ++i) {
+            const auto& o = orders[i];
+            CHECK(!o.reduceOnly && o.reason == "fill up" && std::fabs(o.notional - flow::smallestOrder(ins.at(o.symbol), prices.at(o.symbol))) < 1e-9);
+            CHECK(!out.count(o.symbol) && std::none_of(orders.begin(), orders.begin() + static_cast<long>(usual), [&](const auto& x) { return x.symbol == o.symbol; }));
+            out[o.symbol] = o.buy ? o.qty : -o.qty;
+        }
+        return out;
+    };
+    const auto same = [](const Numbers& a, const Numbers& b) {
+        return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](const auto& x, const auto& y) { return x.first == y.first && std::fabs(x.second - y.second) < 1e-9; });
+    };
+    // 8.5 are missing: A misses 0.9 of an order, B 0.57, C 0.2. A and B grow by one each, then the side has its share.
+    const Numbers longs{{"AUSDT", 9.7}, {"BUSDT", 8.0}, {"CUSDT", 6.1}}, held{{"AUSDT", 5.1}, {"BUSDT", 5.1}, {"CUSDT", 5.1}};
+    CHECK(same(fill(longs, held), {{"AUSDT", 5.1}, {"BUSDT", 5.1}}));
+    // The same short, with a coin that is traded in whole steps of 1.30: its smallest order is four of them.
+    CHECK(same(fill({{"AUSDT", -9.7}, {"FUSDT", -8.9}}, {{"AUSDT", -5.1}, {"FUSDT", -5.2}}), {{"AUSDT", -5.1}, {"FUSDT", -4}}));
+    // Another coin of that side holds more than it should: less is missing. With under half an order missing nothing is done.
+    Numbers more = longs, most = held;
+    more["DUSDT"] = 20, most["DUSDT"] = 22.4;  // 6.1 are missing: after A only 1
+    CHECK(same(fill(more, most), {{"AUSDT", 5.1}}));
+    more["DUSDT"] = 26, most["DUSDT"] = 30.9;  // 3.6: A still
+    CHECK(same(fill(more, most), {{"AUSDT", 5.1}}));
+    more["DUSDT"] = 32, most["DUSDT"] = 36.9, more["GUSDT"] = 20, most["GUSDT"] = 21.2;  // 2.4
+    CHECK(fill(more, most).empty());
+    // No coin misses half an order, whatever the side misses.
+    CHECK(fill({{"AUSDT", 7.5}, {"BUSDT", 7.4}, {"CUSDT", 7.3}}, held).empty());
+    // The usual orders count, and their coins are left alone: E is opened, B grows by itself.
+    more = longs, more["BUSDT"] = 11, more["EUSDT"] = 6;
+    CHECK(same(fill(more, held, 2), {{"AUSDT", 5.1}}));  // 5.6 are missing: 4.6 in A, 1 in C
+    // Only coins it holds on the side they are wanted on: D is held the wrong way round and turned, G is not wanted any more.
+    CHECK(fill({{"DUSDT", 9}, {"AUSDT", 5.5}}, {{"DUSDT", -6}, {"AUSDT", 5.1}, {"GUSDT", 6}}, 2).empty());
+    // Without a price nothing is known of it.
+    {
+        std::vector<echo::PlannedOrder> none;
+        flow::fillSides(none, {{"AUSDT", 9.7 / 200}, {"XUSDT", .3}}, 200, {{"AUSDT", 5.1}, {"XUSDT", 1}}, prices, ins);
+        CHECK(none.size() == 1 && none[0].symbol == "AUSDT");
+    }
+    // Only at Max and above, only with the learned engine and only up to 500 USDT.
+    const BookStrategy b = flow::book();
+    const auto asked = [&](double vol, bool learned, double money) {
+        EchoSettings s = flowDefaults();
+        s.targetVol = vol;
+        s.learned = learned;
+        std::vector<echo::PlannedOrder> orders;
+        b.more(orders, s, {{"AUSDT", 9.7 / money}}, money, {{"AUSDT", 5.1}}, prices, ins);
+        return orders.size();
+    };
+    CHECK(asked(0.8, true, 200) == 1 && asked(1.2, true, 500) == 1 && asked(0.8, true, 500.01) == 0 && asked(0.6, true, 200) == 0 && asked(0.4, true, 200) == 0 && asked(0.8, false, 200) == 0);
+}
+
+TEST(fill_sides_match_python) {
+    const auto check = [](const auto& book, double money) {
+        std::map<std::string, double> prices, weights, positions;
+        std::map<std::string, Instrument> ins;
+        std::vector<echo::PlannedOrder> orders;
+        const auto name = [](const FillBook& c) { return c.coin == 0 ? std::string("BTCUSDT") : c.coin == 1 ? std::string("ETHUSDT") : "C" + std::to_string(c.coin) + "USDT"; };
+        for (const FillBook& c : book) {
+            const std::string n = name(c);
+            prices[n] = c.price;
+            Instrument& i = ins[n];
+            i.minNotional = 5;
+            i.qtyStep = c.coin == 0 ? 0.001 : c.coin == 1 ? 0.01 : 0;
+            if (c.want != 0) weights[n] = c.want / money;
+            if (c.held != 0) positions[n] = c.held / c.price;
+            if (c.after == c.held) continue;
+            echo::PlannedOrder o;
+            o.symbol = n;
+            o.buy = c.after > c.held;
+            o.qty = std::fabs(c.after - c.held) / c.price;
+            orders.push_back(o);
+        }
+        const size_t usual = orders.size();
+        flow::fillSides(orders, weights, money, positions, prices, ins);
+        size_t filled = 0, off = 0;
+        for (const FillBook& c : book) {
+            double now = c.held;
+            for (const auto& o : orders)
+                if (o.symbol == name(c)) now += (o.buy ? o.qty : -o.qty) * c.price;
+            filled += c.filled != c.after;
+            off += std::fabs(now - c.filled) > 1e-4;
+        }
+        CHECK(filled > 0 && orders.size() == usual + filled && off == 0);
+    };
+    check(kFillBook0, kFillMoney0);
+    check(kFillBook1, kFillMoney1);
+    check(kFillBook2, kFillMoney2);
 }
 
 TEST(flow_short_guard) {
@@ -6586,6 +6701,24 @@ TEST(learned_matches_python) {
     for (auto& coin : loud.full)
         for (size_t t = 0; t < 480; ++t) coin[t] *= 10;
     CHECK(near(learned::decide(m, loud, learnedSynthBook(), {}).weights, kLoudWeights));
+    // So much expected all the time that it wants more than its cap: from Max on a price on every dollar held decides what has to go.
+    const auto priced = [&](double times, double vol, double cap, const double* want, const double* sizes) {
+        learned::Forecasts more = f;
+        for (auto& coin : more.full)
+            for (float& x : coin) x = static_cast<float>(x * times);
+        learned::Limits lim = learned::limitsFor(vol);
+        lim.maxGross = cap;
+        const learned::Decision x = learned::decide(m, more, learnedSynthBook(), lim);
+        CHECK(near(x.weights, want) && std::fabs(x.price - sizes[0]) < 1e-3 && std::fabs(x.risk - sizes[1]) < 1e-3);
+        const size_t hours[] = {200, 700, 1000, rows - 200, rows - 2, rows - 1};
+        for (size_t k = 0; k < std::size(hours); ++k) CHECK(std::fabs(x.gross[hours[k]] - sizes[2 + k]) < 2e-3);
+        lim.pricePace = 0;  // without it every position is cut alike
+        const learned::Decision alike = learned::decide(m, more, learnedSynthBook(), lim);
+        const auto held = [](const learned::Decision& d) { return std::count_if(d.weights.begin(), d.weights.end(), [](double w) { return w != 0; }); };
+        CHECK(alike.price == 0 && held(x) < held(alike) && !near(alike.weights, want));
+    };
+    priced(10, 1.2, 4, kPriced, kPrices);
+    priced(3, 0.8, 1.5, kPricedMax, kPrices + 8);
     // The readings.
     const auto x = learned::readingsNow(m);
     CHECK(x.size() == kLearnedCoins && x[4].empty() && x[26].size() == learned::kReadings);
@@ -6601,6 +6734,10 @@ TEST(learned_matches_python) {
     // Every level is the same book in another size, its caps too.
     const learned::Limits twice = learned::limitsFor(0.8), half = learned::limitsFor(0.2);
     CHECK(twice.maxGross == 10 && twice.maxWeight == 0.5 && twice.maxShort == 0.1 && half.maxGross == 2.5 && half.maxWeight == 0.125 && half.maxShort == 0.025);
+    // From Max on there is the price. The level above it has half again the risk and the same caps.
+    const learned::Limits extreme = learned::limitsFor(1.2);
+    CHECK(extreme.targetVol == 1.2 && extreme.maxGross == 10 && extreme.maxWeight == 0.5 && extreme.maxShort == 0.1);
+    CHECK(extreme.pricePace == 0.02 && twice.pricePace == 0.02 && learned::limitsFor(0.6).pricePace == 0 && learned::limitsFor(0.4).pricePace == 0 && half.pricePace == 0);
     const learned::Decision d2 = learned::decide(m, f, learnedSynthBook(), twice), d3 = learned::decide(m, f, learnedSynthBook(), half);
     for (size_t j = 0; j < kLearnedCoins; ++j) CHECK(std::fabs(d2.weights[j] - 2 * d.weights[j]) < 1e-9 && std::fabs(2 * d3.weights[j] - d.weights[j]) < 1e-9);
     // Nothing without Bitcoin, or with data of another length.

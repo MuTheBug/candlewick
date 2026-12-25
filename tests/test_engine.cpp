@@ -227,6 +227,19 @@ int main(int argc, char** argv) {
         CHECK(!op("state")["account"]["key"].value("known", true));  // paper money has none
         CHECK(op("strategySettings", {{"stakeOut", false}}).value("ok", false) && !op("strategyStatus")["settings"].value("stakeOut", true));
         CHECK(op("strategySettings", {{"stakeOut", true}}).value("ok", false) && op("strategyStatus")["settings"].value("stakeOut", false));
+        // The highest risk is the learned engine's alone: without it Max is the most.
+        const auto set = [](const json& a) {
+            CHECK(op("strategySettings", a).value("ok", false));
+            return op("strategyStatus")["settings"];
+        };
+        const json was = op("strategyStatus")["settings"];
+        json now = set({{"learned", true}, {"targetVol", 3.0}});
+        CHECK(now.value("targetVol", 0.0) == 1.2 && now.value("mostVol", 0.0) == 1.2 && now.value("leverage", 0) == 20);
+        now = set({{"learned", false}});
+        CHECK(now.value("targetVol", 0.0) == 0.8 && now.value("mostVol", 0.0) == 0.8 && now.value("leverage", 0) == 20);
+        CHECK(set({{"targetVol", 1.2}}).value("targetVol", 0.0) == 0.8 && set({{"learned", true}, {"targetVol", 1.2}}).value("targetVol", 0.0) == 1.2);
+        now = set({{"learned", was.value("learned", false)}, {"targetVol", was.value("targetVol", 0.0)}});
+        CHECK(now == was);
         // Handed over to a server and back.
         const json x = op("exportSetup");
         CHECK(x.value("trading", false) && x["files"].contains("data/candlewick/flow_keep_running.json") &&

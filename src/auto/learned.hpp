@@ -241,8 +241,14 @@ struct Limits {
     double maxGross = 5.0;     // cap on sum(|w|)
     double maxWeight = 0.25;   // cap on one coin
     double maxShort = 0.05;    // cap on a short in a coin other than BTC and ETH when 100 coins are traded; it shrinks with the root of their number
+    // Over maxGross every position is cut alike. With this, a price on every dollar held rises while it wants more than
+    // maxGross and falls while it wants less, so that what earns least for its size goes first: so many usual forecasts an
+    // hour for each 100% over it (0: no price).
+    double pricePace = 0;
 };
-// The same at another risk: the caps move with it.
+inline constexpr double kMaxVol = 0.80;   // the level "Max": the caps grow up to it, and from it on there is the price
+inline constexpr double kMostVol = 1.20;  // the level above it, "Extreme": half again its risk under the same caps
+// The same at another risk.
 Limits limitsFor(double targetVol);
 
 struct Decision {
@@ -251,6 +257,7 @@ struct Decision {
     std::vector<double> forecast;  // over a day beyond the market (0.01 is 1%), NaN when it is not traded
     double expected = 0;           // what it expects of its positions for a day over the risk of a day
     double risk = 1;               // so much of its usual risk it takes
+    double price = 0;              // on every dollar held for a day, as a share of a usual forecast (Limits::pricePace)
     int forecasts = 0;             // coins forecast now
     std::vector<double> gross;     // of each decision worked out again
 };
