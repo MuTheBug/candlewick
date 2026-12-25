@@ -98,6 +98,8 @@ By month, $200 at Max, limit orders, percent:
 | 2026, the app | 55 | 31 | 25 | 75 | 64 | -2 | 82 | 22 | 11 | -9 | 18 | |
 | 2026, with both | 60 | 37 | 30 | 66 | 64 | 3 | 97 | 28 | 14 | -11 | 16 | |
 
+One account's rounding is one throw of the dice, so the same for the sizes around (`rounds/e8.py`, after the tests, nothing chosen): seven accounts from $180 to $400 at Max together 55.4% a month against 44.8% (2025 79.7% against 59.8%, 2026 32.6% against 30.0%, June to November 2026 19.6% against 18.2%), worst fall -28% on average against -27%. With half again the risk 76.4%, 106.3%, 48.6%, 29.3%, worst fall -34% on average, -37% at worst. Of all starts since June 2026, $200 stood after 30 days at $233 in the middle, $178 in the worst tenth, below $200 in 26% (as it is $230, $182, 26%; with half again the risk $256, $166, 22%).
+
 **What the limit orders really cost** (`rounds/e7.py`; found on the way, nothing chosen by it). Binance published the best bid and ask with their sizes from May 2023 to March 2024. The app's orders were followed through them, with all orders that lie in front at the same price counted as in front:
 - the app's own trades (1,134 on 240 coin-days): 3.6 | 4.4 bps from the middle of the book, fee included, if it goes by prices a second old, 4.5 | 5.6 if they are five seconds old (May to October 2023 | November 2023 to March 2024);
 - 101,368 orders both ways every ten minutes on 357 coin-days: 4.1 | 4.0 bps; 99% fill as limit orders, after 75 seconds on average. The simulator charges 5.8 to 6.1 for such orders: **it is about 2 bps a trade too strict**, at least on Binance.
