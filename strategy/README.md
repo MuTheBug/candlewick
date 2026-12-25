@@ -256,6 +256,20 @@ What the longs and the shorts made a day against the average coin of the hour, a
 It is not the age of the models (new ones every month do no better), only in part the smaller number of coins, and hardly luck alone (1% to 3% of the draws). The twentieth search (`PROTOCOL20.md`) tried the obvious: trust the longs less when little of what is forecast for them comes true, and put it behind the shorts.
 Its rule noticed, but **failed its one test**: from June to November 2026 21% instead of 19% a month for $200 at Max, 27% instead of 28% at Extreme. The shorts are at their limits, and the longs are needed as their hedge. It is not in the app. While the longs stay like this, June to November 2026 is what to expect.
 
+### Classic indicators and Wyckoff's phases add nothing that lasts
+The twenty-first search (`PROTOCOL21.md`) put 60 readings of the classic indicators (RSI, MACD, ADX, Bollinger, Ichimoku, Supertrend...) and 72 of Wyckoff's (ranges, accumulation and distribution, springs, upthrusts, effort against result...) to the test, each on three time scales:
+
+- **As strategies of their own** none has a Sharpe over 1.0 in both choosing stretches; springs, upthrusts, RSI 30/70 and Bollinger bands lose money.
+- **As a brake or an accelerator**: the strategy earns most while the average coin is in markup, but it swings as much more, so timing the risk by phases makes less than the same risk at all times.
+- **Together with the forecasts**, in a second stage refitted every January, they made more in 2022-2024 (+136% -> +161% a month at Max), and **failed the one test**:
+
+| 2025-01..2026-11, a month | the app | with indicators and Wyckoff | the same without them |
+|---|---|---|---|
+| Max, $200 | +53.1% | +56.4% | +59.1% |
+| Extreme, $200 | +74.0% | +79.3% | +77.9% |
+
+The extra money comes from more risk (the Sharpe is lower in all four accounts, the large one falls 34% instead of 30% at Extreme), may be luck (p .15), and is there without the new readings as well. It is not in the app.
+
 ### The short guard in the app
 The learned engine has none. What follows is the daily book alone, with market orders.
 

@@ -45,3 +45,19 @@ Trees only: a small network added nothing. Net buying is left out from here on, 
 The deeper fall of the third line is one coin on one day: UNFI rose from 3.5 to 33 dollars in two hours on 7 June 2022, both had sold it short. The last line meets the rule, with 2 basis points through the price too (+145.8% against +123.5% | +148.4% against +119.6%). At the app's swings it makes +144% | +144%. An hour late +159% | +157%, four hours late +160% | +152%, a day late +148% | +142%: slow news, not the last trades of the hour. Accounts that stay at $200 in 2024: Max +129.8% -> +160.9%, Extreme +159.7% -> +206.2%.
 
 **Frozen for the one test** (`rounds/i8.py`): the readings of `rounds/i1.py` without net buying, the 87 the models have and the forecast itself; four fits (values and places among the coins of the hour, seeds 1 and 2) of 200 trees with 31 leaves, rate .03, on the mean of the next 12 and 24 hours less what the forecast says of it, on all rows since July 2021 up to two days before each January (2025 and 2026); half of their mean added to the forecasts, renewed every four hours; traded as 0.29.0 does. Rule 7 decides. Beside it, to be told but not to decide: the same fitted once in January 2025 and left alone for 23 months, and the yardstick with the 87 readings only.
+
+**The one test, 25 December 2026: not passed.** 2025-01..2026-11, a month at limit orders' costs (`rounds/i8.py test`; a first start was killed for lack of memory before it had printed or kept anything):
+
+| | the app 0.29.0: all, 2025, 2026, Jun-Nov 2026, worst fall | with the second stage | the yardstick, no new readings |
+|---|---|---|---|
+| Max, $5,000 | +58.3%, +83.4, +34.9, +20.6, -24% | +63.7%, +86.9, +41.6, +28.4, -23%, p .04 | +63.7%, +86.2, +42.2, +27.9, -27% |
+| Extreme, $5,000 | +81.9%, +112.2, +53.7, +32.2, -30% | +84.8%, +112.5, +58.6, +38.2, **-34%, p .28** | +83.0%, +105.2, +61.5, +38.5, -34% |
+| Max, $200 | +53.1%, +76.4, +31.1, +18.7, -26% | +56.4%, +80.6, +33.6, +22.4, -30%, p .15 | +59.1%, +79.7, +39.3, +26.3, -29% |
+| Extreme, $200 | +74.0%, +106.0, +44.8, +28.1, -35% | +79.3%, +109.6, +51.3, +34.2, -33%, p .15 | +77.9%, +99.5, +57.0, +37.5, -33% |
+
+With 2 basis points through the price the same picture. Extreme with $5,000 falls 3.7 points deeper than the app (3 allowed) and its gain may be luck, so the rule is not met: **not in the app.** What the numbers say besides:
+
+- **More money, by more risk.** Its Sharpe is lower than the app's in all four (6.95 -> 6.74, 6.98 -> 6.53, 6.17 -> 5.88, 6.20 -> 6.01). At the app's swings its money grows 3 to 7% slower, not faster.
+- **Not the new readings.** The yardstick, the same second stage from the 87 readings the models have, does as well. Classic indicators and Wyckoff's readings added nothing to it that could be banked.
+- What they say beyond the forecasts comes and goes: over the next 12 hours +.029 in the first half of 2025, +.008, -.001 and +.032 in the second half of 2026 (2022-24, refitted every January: +.016 to +.026 in every half-year). The forecasts of the app themselves fell from .045 in 2025 to .025 in 2026.
+- Fitted once in January 2025 and left alone it makes +61.7% | +82.1% | +56.8% | +78.2% a month.

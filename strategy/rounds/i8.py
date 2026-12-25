@@ -45,9 +45,9 @@ if __name__ == "__main__":
     E = {"new": extra(p.shape, dry), "yardstick": extra(p.shape, dry, "had")} | ({} if dry else {"new, fitted once": extra(p.shape, dry, once=True)}); a0 = int(np.searchsorted(_X["G"]["t"], pd.Timestamp(A))); print("the second stage speaks for", {n: round(float((x[a0:] != 0).sum() / np.isfinite(p[a0:]).sum()), 3) for n, x in E.items()}, "of the forecasts", round(time.time() - t0), "s", flush=True); NAMES = ("app", *E)
     def book(j): l, n = j; return j, np.nan_to_num(A3.trade(_X, p + (FROZEN["weight"] * E[n] if n != "app" else 0.), **{**Z41.FROZEN["set"], **LEVEL[l]})).astype(np.float32)
     globals()["book"] = book
-    with get_context("fork").Pool(4) as Q: _W = dict(Q.imap_unordered(book, [(l, n) for l in LEVEL for n in NAMES]))
+    with get_context("fork").Pool(4 if dry else 2) as Q: _W = dict(Q.imap_unordered(book, [(l, n) for l in LEVEL for n in NAMES]))
     print("books", round(time.time() - t0), "s", flush=True)
-    with get_context("fork").Pool(4) as Q: O = {j: (d, s) for j, d, s in Q.imap_unordered(one, [(l, n, m, c) for m in (5000., 200.) for l in LEVEL for n in NAMES for c in COSTS])}
+    with get_context("fork").Pool(4 if dry else 3) as Q: O = {j: (d, s) for j, d, s in Q.imap_unordered(one, [(l, n, m, c) for m in (5000., 200.) for l in LEVEL for n in NAMES for c in COSTS])}
     dry or pd.to_pickle(dict(R=O), OUT); ok = []
     for m in (5000., 200.):
         for l in LEVEL:
