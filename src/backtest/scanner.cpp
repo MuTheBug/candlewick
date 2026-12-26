@@ -10,6 +10,7 @@
 #include "backtest/library.hpp"
 #include "bybit/rest.hpp"
 #include "indicators/indicators.hpp"
+#include "indicators/pulse.hpp"
 #include "core/util.hpp"
 
 namespace cw::bt {
@@ -83,6 +84,35 @@ struct Series {
     std::unique_ptr<Evaluator> ev;
 };
 
+// A series' evaluator holds every indicator line its strategies read, so it is
+// only built while the series is being tested and freed right after: a scan of
+// every timeframe and bar type has hundreds of series and keeping them all used
+// gigabytes (a phone ran out of memory).
+Evaluator& evOf(Series& se) {
+    if (!se.ev) {
+        if (!se.src.plain() && se.sig.bars.empty()) se.sig = makeSignalSeries(*se.candles, se.src);
+        se.ev = se.src.plain() ? std::make_unique<Evaluator>(*se.candles)
+                               : std::make_unique<Evaluator>(se.sig.bars, *se.candles, se.sig.realIndex);
+    }
+    return *se.ev;
+}
+
+void release(Series& se) {
+    se.ev.reset();
+    se.sig = SignalSeries{};
+}
+
+// Candidates keep their numbers only: the trade list and the equity at every bar
+// are dropped (the pair's best is run again in full at the end).
+void slim(Result& r) {
+    std::vector<Trade>().swap(r.trades);
+    std::vector<double>().swap(r.equity);
+}
+
+// Candidates kept per pair once it is ranked: enough for the tailoring prompt
+// and later re-ranking, without thousands of strategy copies per pair.
+constexpr size_t kKeepCandidates = 40;
+
 // Everything the scan keeps about one pair while it works.
 struct PairWork {
     Ticker ticker;
@@ -92,6 +122,7 @@ struct PairWork {
     double luck = 0;
     bool ok = false;
     std::vector<std::string> notes;
+    int droppedChecked = 0;  // candidates that passed the checks but were let go to save memory
     PairResult pr;
     Series* of(const Candidate& c) { return series[static_cast<size_t>(c.series)].get(); }
 };
@@ -111,22 +142,215 @@ void rankPair(PairWork& w, int robustTop = 6) {
         if (checked >= robustTop) break;
         if (!(c.result.passesDev && c.result.beatsLuck)) continue;
         Series* s = w.of(c);
-        if (c.result.robustShare < 0) checkRobustness(c.spec, *s->ev, s->cfg, c.result);
+        if (c.result.robustShare < 0) {
+            checkRobustness(c.spec, evOf(*s), s->cfg, c.result);
+            release(*s);
+        }
         applyGates(c.result, s->cfg);
         ++checked;
     }
     std::stable_sort(w.cands.begin(), w.cands.end(), byKey);
 }
 
+// Keeps the best candidates of a ranked pair (and the best few on the best
+// one's series, for the tailoring prompt) and lets the rest go.
+void prune(PairWork& w) {
+    if (w.cands.size() <= kKeepCandidates) return;
+    const int bestSeries = w.cands.front().series;
+    std::vector<Candidate> keep;
+    int sameSeries = 0;
+    for (size_t i = 0; i < w.cands.size(); ++i) {
+        auto& c = w.cands[i];
+        bool mine = c.series == bestSeries && sameSeries < 8;
+        if (i < kKeepCandidates || mine) {
+            sameSeries += c.series == bestSeries ? 1 : 0;
+            keep.push_back(std::move(c));
+        } else if (c.result.passesDev && c.result.beatsLuck) {
+            ++w.droppedChecked;
+        }
+    }
+    w.cands = std::move(keep);
+}
+
 void fillResult(PairWork& w) {
     auto& pr = w.pr;
-    pr.best = w.cands.front();  // the single best on development data; its holdout decides
+    const Candidate& top = w.cands.front();  // the single best on development data; its holdout decides
+    pr.best = top;
+    // Run it again in full: sizing needs its trades and the charts its equity.
+    Series& se = *w.of(top);
+    Result full = run(top.spec, evOf(se), se.cfg);
+    release(se);
+    full.luckThreshold = top.result.luckThreshold;
+    full.robustShare = top.result.robustShare;
+    full.robustMedian = top.result.robustMedian;
+    full.robust = top.result.robust;
+    applyGates(full, se.cfg);
+    pr.best.result = std::move(full);
     pr.tfIndex = pr.best.tfIndex;
     pr.source = pr.best.source;
     pr.luck = w.luck;
-    pr.checkedCount = 0;
+    pr.checkedCount = w.droppedChecked;
     for (const auto& c : w.cands)
         if (c.result.passesDev && c.result.beatsLuck) ++pr.checkedCount;
+}
+
+int threadsFor(const ScanSettings& s, size_t jobs) {
+#if defined(__ANDROID__)
+    // A phone has less memory and gets hot: fewer pairs at once.
+    constexpr int kMaxThreads = 4;
+#else
+    constexpr int kMaxThreads = 8;
+#endif
+    const int threads = s.threads > 0 ? s.threads : std::clamp(static_cast<int>(std::thread::hardware_concurrency()), 1, kMaxThreads);
+    return std::min<int>(threads, static_cast<int>(jobs));
+}
+
+// Calls job(0) .. job(n - 1), several at once.
+void inParallel(size_t n, int threads, const std::function<void(size_t)>& job) {
+    std::atomic<size_t> next{0};
+    auto work = [&] {
+        for (size_t k = next++; k < n; k = next++) job(k);
+    };
+    std::vector<std::thread> pool;
+    for (int i = 0; i < threads; ++i) pool.emplace_back(work);
+    for (auto& t : pool) t.join();
+}
+
+// One rule on every one of the most traded coins, for ScanRules::EveryCoin. Nothing is judged coin by
+// coin: over 2024-26 the three pairs a scan picked with this rule made nothing, all 20 coins together
+// did (docs/methods-study.md). `markets`: what may be traded, most traded in the last 24 hours first.
+void takeEveryCoin(ScanResult& out, const std::string& marketRest, const ScanSettings& s, std::vector<Ticker> markets,
+                   const std::map<std::string, Instrument>& insMap, const std::function<bool()>& cancelled,
+                   const std::atomic<bool>* cancel, const Progress& report) {
+    const Timeframe& tf = kTimeframes[static_cast<size_t>(kEveryCoinTf)];
+    out.everyCoin = true;
+    out.tfIndices = {kEveryCoinTf};
+    out.tfIndex = kEveryCoinTf;
+    out.timeframe = tf.label;
+    const bool own = !s.symbols.empty();
+    const size_t want = own ? markets.size() : static_cast<size_t>(std::max(1, s.universe));
+    const auto rule = libraryStrategy(kHiLoStrategy);
+
+    // The turnover of the last 30 days ranks the coins, as in the tests: one day's changes too much.
+    // Read for the busiest 200 of the last 24 hours, which hold the 20 busiest of 30 days (in the
+    // tests' data one of them was missing on 1 day in 25).
+    if (!own) markets.resize(std::min(markets.size(), std::max<size_t>(200, 4 * want)));
+    struct Coin {
+        Ticker ticker;
+        double dayTurnover = 0;
+        size_t days = 0;
+        std::string error;
+    };
+    std::vector<Coin> coins(markets.size());
+    std::atomic<size_t> read{0};
+    const int threads = threadsFor(s, markets.size());
+    report("reading 30 days of turnover of " + std::to_string(markets.size()) + " coins...", 0.05f);
+    inParallel(markets.size(), threads, [&](size_t k) {
+        Coin& c = coins[k];
+        c.ticker = markets[k];
+        if (cancelled()) return;
+        bybit::Rest rest(marketRest);
+        std::vector<Candle> days;
+        for (int attempt = 0; attempt < 4 && days.empty() && !cancelled(); ++attempt) {
+            if (attempt > 0) std::this_thread::sleep_for(std::chrono::milliseconds(700 * attempt));
+            c.error.clear();
+            days = rest.klines(Category::Linear, c.ticker.symbol, "D", 0, 60, &c.error);
+            if (days.empty() && c.error.empty()) break;  // nothing traded yet
+        }
+        while (!days.empty() && days.back().t + 86400 > nowSeconds()) days.pop_back();  // today
+        c.days = days.size();
+        const size_t n = std::min<size_t>(30, days.size());
+        for (size_t i = days.size() - n; i < days.size(); ++i) c.dayTurnover += days[i].turnover / 30;
+        report("read the turnover of " + std::to_string(++read) + " of " + std::to_string(markets.size()) + " coins",
+               0.05f + 0.35f * static_cast<float>(read.load()) / static_cast<float>(markets.size()));
+    });
+    if (cancelled()) return;
+    if (!own) {
+        // A coin that could not be read has no rank: a few are named, more than that and the list is not to be trusted.
+        std::vector<std::string> unread;
+        for (const Coin& c : coins)
+            if (!c.error.empty()) unread.push_back(c.ticker.symbol + ": left out this time, its turnover could not be read (" + c.error + ")");
+        if (unread.size() * 20 > coins.size()) {
+            out.error = "the turnover of " + std::to_string(unread.size()) + " of " + std::to_string(coins.size()) + " coins could not be read (" + unread.front() + ")";
+            return;
+        }
+        out.warnings = std::move(unread);
+        coins.erase(std::remove_if(coins.begin(), coins.end(), [](const Coin& c) { return !c.error.empty(); }), coins.end());
+        std::stable_sort(coins.begin(), coins.end(), [](const Coin& a, const Coin& b) { return a.dayTurnover > b.dayTurnover; });
+    }
+
+    // Down the list until enough coins are taken; one left out makes room for the next.
+    for (size_t at = 0; at < coins.size() && out.picks.size() < want && !cancelled();) {
+        const size_t n = std::min(coins.size() - at, want - out.picks.size());
+        std::vector<PairResult> got(n);
+        std::vector<std::string> notes(n);
+        inParallel(n, threads, [&](size_t k) {
+            const Coin& c = coins[at + k];
+            const std::string& sym = c.ticker.symbol;
+            if (cancelled()) return;
+            if (!c.error.empty()) {
+                notes[k] = sym + ": left out this time, its history could not be downloaded (" + c.error + ")";
+                return;
+            }
+            std::string err;
+            std::vector<Candle> candles;
+            if (c.days * 86400.0 >= kEveryCoinMinBars * tf.seconds)
+                candles = fetchHistory(marketRest, Category::Linear, sym, tf, kEveryCoinBars, cancel, &err);
+            if (static_cast<int>(candles.size()) < kEveryCoinMinBars) {
+                notes[k] = sym + (err.empty() ? ": left out, listed less than " + std::to_string(kEveryCoinMinBars * tf.seconds / 86400) + " days ago"
+                                              : ": left out this time, its history could not be downloaded (" + err + ")");
+                return;
+            }
+            PairResult& pr = got[k];
+            pr.symbol = sym;
+            pr.ins = insMap.at(sym);
+            pr.ticker = c.ticker;
+            pr.dayTurnover = c.dayTurnover;
+            pr.tfIndex = kEveryCoinTf;
+            pr.seriesTested = pr.timeframesTested = 1;
+            pr.riskPct = s.maxRiskPct;
+            // What the rule made on this coin lately: to look at, not to choose by.
+            Config cfg = s.bt;
+            if (c.ticker.turnover24h < 100e6) cfg.slippagePct = std::max(cfg.slippagePct, 0.05);
+            cfg.funding = bybit::Rest(marketRest).fundingHistory(sym, static_cast<int64_t>(candles.front().t * 1000),
+                                                                 static_cast<int64_t>(nowSeconds() * 1000), nullptr);
+            Evaluator ev(candles);
+            pr.best = LabEntry{*rule, run(*rule, ev, cfg), 0};
+            pr.best.result.verdict = "Not judged on its own: the rule is traded on every big coin, as it was tested.";
+            const size_t last = candles.size() - 1, week = static_cast<size_t>(7 * 86400 / tf.seconds);
+            pr.buyHoldPct = buyAndHoldPct(candles, 0, last);
+            pr.weekMovePct = (candles[last].c / candles[last - week].c - 1.0) * 100.0;
+            // A small balance: the smallest order may already be more than the risk allows.
+            const double px = candles[last].c;
+            double stop = 0, target = 0;
+            if (s.equity > 0 && tradeLevels(*rule, ev, last, true, px, &stop, &target)) {
+                const double size = s.equity * s.maxRiskPct / 100.0 * px / (px - stop);
+                const double least = std::max({pr.ins.minNotional, pr.ins.minOrderQty * px, pr.ins.qtyStep * px});
+                if (least > size)
+                    pr.skipReason = "its smallest order, " + fmt(least, 2) + " USDT, is too big for " + fmt(s.maxRiskPct, 2) + "% risk of your balance (" +
+                                    fmt(size, 2) + " USDT)";
+            }
+        });
+        at += n;
+        if (cancelled()) return;
+        for (size_t k = 0; k < n; ++k) {
+            if (!notes[k].empty()) {
+                out.warnings.push_back(notes[k]);
+                continue;
+            }
+            if (got[k].skipReason.empty()) {
+                got[k].picked = true;
+                out.picks.push_back(got[k].symbol);
+                const double m = got[k].ticker.turnover24h / 1e6;
+                out.turnoverUsedMillions = out.picks.size() == 1 ? m : std::min(out.turnoverUsedMillions, m);
+            }
+            out.pairs.push_back(std::move(got[k]));
+        }
+        report("read " + std::to_string(out.picks.size()) + " of " + std::to_string(want) + " coins",
+               0.4f + 0.6f * static_cast<float>(out.picks.size()) / static_cast<float>(want));
+    }
+    if (out.picks.empty())
+        out.error = out.pairs.empty() ? "no coin has enough history" : "the balance is too small for the smallest order of every coin";
 }
 
 }  // namespace
@@ -166,6 +390,8 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
             for (const auto& t : tickers)
                 if (t.symbol == sym && insMap.count(sym)) universe.push_back(t);
     } else {
+        const bool every = s.rules == ScanRules::EveryCoin;  // ranked later, by 30 days: only the smallest are left out here
+        double floor = every || s.turnoverFloorMillions > 0 ? std::min(every ? 5.0 : s.turnoverFloorMillions, s.minTurnoverMillions) : s.minTurnoverMillions;
         std::vector<Ticker> eligible;
         for (const auto& t : tickers) {
             if (t.symbol.size() < 5 || t.symbol.substr(t.symbol.size() - 4) != "USDT") continue;
@@ -174,16 +400,15 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
             eligible.push_back(t);
         }
         std::sort(eligible.begin(), eligible.end(), [](const Ticker& a, const Ticker& b) { return a.turnover24h > b.turnover24h; });
-        double floor = s.turnoverFloorMillions > 0 ? std::min(s.turnoverFloorMillions, s.minTurnoverMillions) : s.minTurnoverMillions;
         for (const auto& t : eligible) {
-            if (static_cast<int>(universe.size()) >= s.universe) break;
+            if (static_cast<int>(universe.size()) >= s.universe && !every) break;
             if (t.turnover24h < floor * 1e6) break;
             universe.push_back(t);
         }
         out.turnoverUsedMillions = universe.empty() ? s.minTurnoverMillions : universe.back().turnover24h / 1e6;
         int atMin = 0;
         for (const auto& t : eligible) atMin += t.turnover24h >= s.minTurnoverMillions * 1e6 ? 1 : 0;
-        if (static_cast<int>(universe.size()) > atMin)
+        if (static_cast<int>(universe.size()) > atMin && !every)
             out.warnings.push_back("only " + std::to_string(atMin) + " pairs trade " + fmt(s.minTurnoverMillions, 0) +
                                    "M USDT a day, so the minimum was lowered to " + fmt(out.turnoverUsedMillions, 1) +
                                    "M to scan " + std::to_string(universe.size()) + " pairs");
@@ -192,9 +417,27 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
         out.error = "no symbols match the filter (lower the turnover minimum or list symbols yourself)";
         return out;
     }
+    if (s.rules == ScanRules::EveryCoin) {
+        takeEveryCoin(out, marketRest, s, std::move(universe), insMap, cancelled, cancel, report);
+        report("done", 1.0f);
+        out.finishedAt = nowSeconds();
+        return out;
+    }
 
     // 2) Backtest every pair on every timeframe, in parallel.
-    const auto lib = libraryStrategies();
+    // The built-in strategies, less the signal charts switched off (and the Forecast chart's
+    // calls, which did not pay out of sample, and strategies that add units, which only the backtest does).
+    std::vector<Spec> lib;
+    for (auto& spec : libraryStrategies()) {
+        const std::string chart = chartSignalOf(spec);
+        if ((chart == "compass" && !s.searchCompass) || (chart == "tide" && !s.searchTide) ||
+            (chart == "proof" && !s.searchProof) || (chart == "odds" && !s.searchOdds) || chart == "forecast" ||
+            spec.pyramid.units > 1 ||  // adding units is backtest-only
+            (s.rules == ScanRules::Trend && !isTrendRule(spec.name)) ||
+            (!s.only.empty() && std::find(s.only.begin(), s.only.end(), spec.name) == s.only.end()))
+            continue;
+        lib.push_back(std::move(spec));
+    }
     std::vector<PairWork> works(universe.size());
     std::atomic<size_t> nextPair{0}, donePairs{0};
     auto worker = [&] {
@@ -232,10 +475,18 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
                         const auto& ins = insMap[sym];
                         if (ins.tickSize > 0) box = std::max(ins.tickSize, roundToStep(box, ins.tickSize));
                         ser->src.renkoBox = std::max(box, real->back().c * 0.0002);
+                    } else if (kind == BarSource::Kind::Volume) {
+                        // The chart's default: each volume candle holds an average candle's volume.
+                        ser->src.barVolume = ind::averageCandleVolume(*real);
+                        if (!(ser->src.barVolume > 0)) continue;  // no volume reported
+                    } else if (kind == BarSource::Kind::Pulse) {
+                        // The chart's default: each pulse candle moves as much as 4 average candles.
+                        ser->src.pulseUnit = pulse::unitFor(*real, pulse::kDefaultSize);
+                        if (!(ser->src.pulseUnit > 0)) continue;  // no price movement
                     }
                     if (!ser->src.plain()) {
                         ser->sig = makeSignalSeries(*real, ser->src);
-                        if (ser->sig.bars.size() < 150) continue;  // too few bricks to judge
+                        if (ser->sig.bars.size() < 150) continue;  // too few bricks / volume or pulse candles to judge
                     }
                     w.series.push_back(std::move(ser));
                 }
@@ -253,8 +504,6 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
                 se->cfg = s.bt;
                 se->cfg.funding = funding;
                 if (w.ticker.turnover24h < 100e6) se->cfg.slippagePct = std::max(se->cfg.slippagePct, 0.05);
-                se->ev = se->src.plain() ? std::make_unique<Evaluator>(*se->candles)
-                                         : std::make_unique<Evaluator>(se->sig.bars, *se->candles, se->sig.realIndex);
             }
             // Library on every timeframe and bar type; the pair's luck bar is the best any
             // of them reaches on shuffled prices, so the wide search keeps luck out.
@@ -263,21 +512,30 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
             for (size_t si = 0; si < w.series.size(); ++si) {
                 if (cancelled()) break;
                 Series& se = *w.series[si];
+                Evaluator& ev = evOf(se);
                 for (const auto& spec : lib) {
-                    Candidate c{spec, run(spec, *se.ev, se.cfg), 0};
+                    Candidate c{spec, run(spec, ev, se.cfg), 0};
+                    slim(c.result);
                     c.tfIndex = se.tfIndex;
                     c.series = static_cast<int>(si);
                     c.source = se.src;
                     w.cands.push_back(std::move(c));
                 }
+                release(se);
                 unsigned sseed = seed + static_cast<unsigned>(se.tfIndex) * 101u + static_cast<unsigned>(se.src.kind) * 7u;
                 w.luck = std::max(w.luck, luckThreshold(*se.candles, lib, se.cfg, 5, sseed, se.src));
+                if (w.series.size() > 1)
+                    report("backtesting " + sym + ": " + std::to_string(si + 1) + " of " + std::to_string(w.series.size()) +
+                               " timeframe and bar series (" + std::to_string(donePairs.load()) + " of " +
+                               std::to_string(universe.size()) + " pairs done)",
+                           0.05f + 0.6f * static_cast<float>(donePairs.load()) / universe.size());
             }
             if (cancelled() || w.cands.empty()) {
                 ++donePairs;
                 continue;
             }
             rankPair(w);
+            prune(w);
             PairResult& pr = w.pr;
             pr.symbol = sym;
             pr.ins = insMap[sym];
@@ -299,8 +557,7 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
                    0.05f + 0.6f * static_cast<float>(done) / universe.size());
         }
     };
-    int threads = s.threads > 0 ? s.threads : std::clamp(static_cast<int>(std::thread::hardware_concurrency()), 1, 8);
-    threads = std::min<int>(threads, static_cast<int>(universe.size()));
+    const int threads = threadsFor(s, universe.size());
     report("backtesting " + std::to_string(universe.size()) + " pairs on " + std::to_string(tfs.size()) + " timeframe" +
                (tfs.size() > 1 ? "s" : "") + " with " + std::to_string(threads) + " threads...",
            0.05f);
@@ -369,15 +626,17 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
                         auto spec = parseSpec(sj, &e);
                         if (!spec) continue;
                         spec->source = aiName;
-                        Candidate c{*spec, run(*spec, *se->ev, se->cfg), 1};
+                        Candidate c{*spec, run(*spec, evOf(*se), se->cfg), 1};
+                        slim(c.result);
                         c.tfIndex = se->tfIndex;
                         c.series = si;
                         c.source = se->src;
                         w.cands.push_back(std::move(c));
                         ++added;
                     }
+                    release(*se);
                     rankPair(w);
-                    std::string before = w.pr.best.spec.name;
+                    prune(w);
                     fillResult(w);
                     w.pr.tailored = true;
                     notes.push_back(aiName + " designed " + std::to_string(added) + " strategies for " + w.ticker.symbol + " " +
@@ -478,6 +737,7 @@ ScanResult runScan(const std::string& marketRest, const ScanSettings& s, const C
         }
     for (auto& p : out.pairs) {
         p.riskPct = kellyRiskPct(p.best.result, s.kellyFraction, s.maxRiskPct) * std::min(1.0, p.aiWeight);
+        p.kellyPct = kellyRiskPct(p.best.result, 1.0, 100.0) * std::min(1.0, p.aiWeight);
         bool ok = p.best.result.validated && p.aiKeep && p.aiWeight > 0 && p.riskPct > 0 && p.skipReason.empty();
         if (ok) {
             for (const auto& other : out.picks) {

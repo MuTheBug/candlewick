@@ -90,6 +90,31 @@ std::vector<Candle> renko(const std::vector<Candle>& c, double box, size_t maxBr
 // Box size from the latest ATR value (TradingView's default Renko method).
 double renkoAtrBox(const std::vector<Candle>& c, int atrLength);
 
+// The volume a candle is measured by for equal-volume candles: its turnover in
+// the quote currency (USDT for linear contracts) when the exchange reports it,
+// else its base volume. Turnover stays comparable when the price moves a lot.
+inline double candleVolume(const Candle& k) { return k.turnover > 0 ? k.turnover : k.v; }
+
+// Equal-volume candles: each one closes at the end of the real candle where
+// the volume traded since the previous one reaches `perCandle`, so quiet
+// hours merge into one candle and every busy candle stands on its own (a real
+// candle is never split). Each candle's `t` is the open time of its first real
+// candle, `o`/`c` the first open and last close, `h`/`l` the extremes, `v` and
+// `turnover` the sums. `completedAt[i]`, when given, receives the index of the
+// real candle whose close completed candle i. The last, still filling candle
+// is only included when `includeForming` (charts; never for signals).
+//
+// A candle at least as big as `perCandle` always closes a volume candle, so
+// two builds that start at different points line up again after the first
+// such candle: trimming old history does not move the recent boundaries.
+std::vector<Candle> volumeCandles(const std::vector<Candle>& c, double perCandle,
+                                  std::vector<size_t>* completedAt = nullptr, bool includeForming = false,
+                                  size_t maxCandles = 50000);
+
+// Default size of an equal-volume candle: the average volume of the real
+// candles (each volume candle then holds an ordinary candle's worth of trading).
+double averageCandleVolume(const std::vector<Candle>& c);
+
 // ---- Registry ----------------------------------------------------------------
 
 // Colors are packed like ImGui's IM_COL32: 0xAABBGGRR.
@@ -124,9 +149,24 @@ struct OutBand {
     uint32_t colorBelow;  // used where lines[a] <  lines[b]
 };
 
+// A drawing over bar indices and prices (chart patterns): a polyline, with an optional
+// text at its last point. Drawings are for the eye only; strategies read the lines.
+struct OutPath {
+    std::vector<size_t> bar;
+    std::vector<double> price;
+    uint32_t color = 0xFFFFFFFFu;
+    float width = 1.5f;
+    bool dashed = false;
+    std::string text;       // drawn at the last point
+    bool textAbove = true;  // above that point, else below
+    std::vector<std::string> labels;  // optional text at each point (Elliott wave numbers): above highs, below lows
+};
+
 struct Output {
     std::vector<OutLine> lines;
     std::vector<OutBand> bands;
+    std::vector<OutPath> paths;  // overlay drawings; `pathColor` is their legend color
+    uint32_t pathColor = 0;
     std::vector<double> levels;  // horizontal guide lines (e.g. RSI 30 / 70)
     double fixedMin = 0, fixedMax = 0;  // y-range for bounded oscillators (both 0 = auto)
 };

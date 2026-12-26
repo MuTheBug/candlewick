@@ -5,6 +5,8 @@
 #include <numeric>
 
 #include "core/util.hpp"
+#include "indicators/compass.hpp"
+#include "indicators/odds.hpp"
 
 namespace cw::bt {
 
@@ -91,6 +93,16 @@ double Evaluator::realAtr(size_t realBar) {
     return realBar < realAtr_.size() ? realAtr_[realBar] : kNaN;
 }
 
+double Evaluator::dayMove(size_t bar) {
+    if (dayMove_.size() != c_.size()) dayMove_ = odds::dayMoves(c_);
+    return bar < dayMove_.size() ? dayMove_[bar] : kNaN;
+}
+
+double Evaluator::oddsTarget() {
+    if (oddsTarget_ < 0) oddsTarget_ = odds::targetFor(compass::guessBarSeconds(c_));
+    return oddsTarget_;
+}
+
 double Evaluator::atr(int period, size_t bar) {
     const ind::OutLine* l = line("atr", {static_cast<double>(period)}, 0);
     if (!l || bar >= l->v.size()) return kNaN;
@@ -117,6 +129,16 @@ bool tradeLevels(const Spec& s, Evaluator& ev, size_t i, bool isLong, double ent
             st = ext * (1 - dir * s.stop.value / 100.0);
             break;
         }
+        case StopRule::Type::Move: {
+            double m = ev.dayMove(i);
+            if (isNum(m) && m > 0) st = entry * std::exp(-dir * s.stop.value * m);
+            break;
+        }
+        case StopRule::Type::Line: {
+            double v = ev.value(s.stop.level, i);
+            if (isNum(v) && v > 0) st = v * (1 - dir * s.stop.value / 100.0);
+            break;
+        }
     }
     if (!isNum(st) || (isLong ? st >= entry : st <= entry)) return false;
     double risk = std::fabs(entry - st);
@@ -131,6 +153,18 @@ bool tradeLevels(const Spec& s, Evaluator& ev, size_t i, bool isLong, double ent
             break;
         }
         case TargetRule::Type::Percent: tg = entry * (1 + dir * s.target.value / 100.0); break;
+        case TargetRule::Type::Move: {  // 0 day moves: the Odds chart's own target for these bars
+            double m = ev.dayMove(i);
+            const double moves = s.target.value > 0 ? s.target.value : ev.oddsTarget();
+            if (isNum(m) && m > 0) tg = entry * std::exp(dir * moves * m);
+            break;
+        }
+        case TargetRule::Type::Line: {
+            double v = ev.value(s.target.level, i);
+            if (!isNum(v) || (isLong ? v <= entry : v >= entry)) return false;  // no target, or already past it
+            tg = v;
+            break;
+        }
     }
     if (tg != 0 && (isLong ? tg <= entry : tg >= entry)) tg = 0;
     if (tg < 0) tg = 0;
@@ -250,13 +284,17 @@ Result run(const Spec& s, Evaluator& ev, const Config& cfg) {
         cur.exitBar = bar;
         cur.exitTime = c[bar].t;
         cur.pnl = gross - fee - entryFee - cur.funding;
-        double riskAmt = std::fabs(cur.entry - cur.initialStop) * cur.qty;
+        double riskAmt = cur.unitRisk > 0 ? cur.unitRisk : std::fabs(cur.entry - cur.initialStop) * cur.qty;
         cur.r = riskAmt > 0 ? cur.pnl / riskAmt : 0;
         cur.reason = reason;
         cash += gross - fee;  // entry fee and funding were paid along the way
         r.trades.push_back(cur);
         inPos = false;
     };
+
+    // Pyramiding: the first unit's size, the newest fill, the step between adds and the stop distance.
+    double unitQty = 0, lastFill = 0, stepAmt = 0, stopDist = 0;
+    bool pendingAdd = false;
 
     size_t sp = 0;  // next signal bar not seen yet
     while (sp < nSig && ev.realIndex(sp) < 1) ++sp;
@@ -293,12 +331,37 @@ Result run(const Spec& s, Evaluator& ev, const Config& cfg) {
                     cur.initialStop = st;
                     cur.target = tg;
                     cur.qty = qty;
+                    cur.unitRisk = qty * std::fabs(entry - st);
                     cash -= qty * entry * cfg.feeRate;
                     inPos = true;
+                    unitQty = qty;
+                    lastFill = entry;
+                    stopDist = std::fabs(entry - st);
+                    stepAmt = 0;
+                    if (s.pyramid.units > 1) {
+                        double a = ev.atr(s.pyramid.period, signalBar);
+                        if (isNum(a) && a > 0) stepAmt = s.pyramid.step * a;
+                    }
                 }
             }
         }
         pendingEntry = 0;
+        // 1b) A unit added at the previous close fills at this open; the whole stop follows it.
+        if (inPos && pendingAdd) {
+            bool L = cur.isLong;
+            double px = k.o * (L ? 1 + slip : 1 - slip);
+            double addQty = std::min(unitQty, cash * cfg.maxLeverage / px - cur.qty);
+            if (addQty > 0 && (L ? k.o > cur.stop : k.o < cur.stop)) {  // no add into a gap past the stop
+                cur.entry = (cur.entry * cur.qty + px * addQty) / (cur.qty + addQty);
+                cur.qty += addQty;
+                ++cur.units;
+                cash -= addQty * px * cfg.feeRate;
+                lastFill = px;
+                double ns = L ? px - stopDist : px + stopDist;
+                cur.stop = L ? std::max(cur.stop, ns) : std::min(cur.stop, ns);
+            }
+        }
+        pendingAdd = false;
 
         // 2) Stop / target inside this bar (stop first when both are touched).
         if (inPos) {
@@ -315,7 +378,8 @@ Result run(const Spec& s, Evaluator& ev, const Config& cfg) {
         }
 
         // 3) On this candle's close: the signal bars it completed (one for
-        //    ordinary or Heikin-Ashi candles; none or several Renko bricks).
+        //    ordinary or Heikin-Ashi candles; none or several Renko bricks; none
+        //    or one volume candle).
         const size_t firstNew = sp;
         while (sp < nSig && ev.realIndex(sp) <= i) ++sp;
         if (sp > firstNew) {
@@ -334,6 +398,9 @@ Result run(const Spec& s, Evaluator& ev, const Config& cfg) {
                 } else if (s.maxBars > 0 && static_cast<long>(lastNew) - static_cast<long>(cur.entrySignalBar) >= s.maxBars) {
                     pendingExit = true;
                     pendingExitReason = "time";
+                } else if (stepAmt > 0 && cur.units < s.pyramid.units &&
+                           (cur.isLong ? k.c >= lastFill + stepAmt : k.c <= lastFill - stepAmt)) {
+                    pendingAdd = true;
                 }
             } else if (i + 1 < n) {
                 for (size_t b = firstNew; b <= lastNew; ++b) {
@@ -430,7 +497,7 @@ double luckThreshold(const std::vector<Candle>& c, const std::vector<Spec>& lib,
     double worstCase = 0;
     for (int k = 0; k < shuffles; ++k) {
         auto fake = shuffledBars(c, seed + static_cast<unsigned>(k) * 7919u);
-        // The same kind of bars (Heikin-Ashi, Renko) built from the shuffled prices.
+        // The same kind of bars (Heikin-Ashi, Renko, volume) built from the shuffled prices.
         SignalSeries sig = src.plain() ? SignalSeries{} : makeSignalSeries(fake, src);
         Evaluator ev = src.plain() ? Evaluator(fake) : Evaluator(sig.bars, fake, sig.realIndex);
         double best = 0;
@@ -472,6 +539,8 @@ Spec perturb(const Spec& s, std::mt19937& rng) {
             nudge(c.left);
             nudge(c.right);
         }
+    if (v.stop.type == StopRule::Type::Line) nudge(v.stop.level);
+    if (v.target.type == TargetRule::Type::Line) nudge(v.target.level);
     if (v.stop.value > 0) v.stop.value *= f(rng);
     if (v.target.value > 0) v.target.value *= f(rng);
     if (v.trail.value > 0) v.trail.value *= f(rng);

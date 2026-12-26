@@ -16,7 +16,8 @@ namespace cw {
 // One request to the configured AI. Despite the name it can also go to an
 // OpenAI-compatible HTTP API (Qwen, DeepSeek, OpenRouter, a local Ollama...).
 struct ClaudeRequest {
-    // Provider: the Claude Code CLI (default) or an OpenAI-compatible API.
+    // Provider: the Claude Code CLI (default) or an HTTP API: Anthropic's
+    // Messages API when the base URL is api.anthropic.com, else OpenAI-compatible.
     bool useApi = false;
     std::string apiName = "AI";
     std::string apiBaseUrl;     // e.g. https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1
@@ -26,7 +27,7 @@ struct ClaudeRequest {
 
     std::string cliPath = "claude";
     std::string model;          // empty = the CLI's default model
-    std::string effort;         // empty, or low/medium/high/xhigh/max
+    std::string effort;         // empty, or low/medium/high/xhigh/max (Claude CLI and Claude API)
     std::string systemPrompt;
     std::string prompt;         // sent on stdin
     std::string jsonSchema;     // empty = free text answer
@@ -59,6 +60,15 @@ ClaudeResult parseClaudeOutput(const std::string& stdoutText);
 // With a schema, the reply must be a JSON object; one corrective retry is
 // made if it is not.
 ClaudeResult runOpenAICompatible(const ClaudeRequest& req, const std::atomic<bool>* cancel = nullptr);
+
+// Sends the request to Claude through the Anthropic Messages API (base URL
+// https://api.anthropic.com/v1, an Anthropic API key). With a schema the reply
+// is constrained to it (structured outputs); a schema the API rejects falls
+// back to asking for the JSON in the prompt.
+ClaudeResult runAnthropic(const ClaudeRequest& req, const std::atomic<bool>* cancel = nullptr);
+
+// True when an API base URL is Anthropic's (requests then use runAnthropic).
+bool isAnthropicApi(const std::string& baseUrl);
 
 // Runs the request on whichever provider it names.
 ClaudeResult runAi(const ClaudeRequest& req, const std::atomic<bool>* cancel = nullptr);

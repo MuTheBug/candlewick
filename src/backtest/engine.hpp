@@ -11,7 +11,8 @@
 //  * Fees on entry and exit; funding payments (real Bybit history when
 //    given) while a position is open.
 //  * One position at a time; size = equity x risk% / stop distance, capped
-//    by leverage.
+//    by leverage. With a pyramid rule, units of the same size are added to it
+//    on closes that move far enough its way.
 //
 // Validation (why a strategy is trusted):
 //  * The history is split into a development part (first 80%) and a holdout
@@ -60,7 +61,9 @@ struct Trade {
     double entry = 0, exit = 0, stop = 0, initialStop = 0, target = 0, qty = 0;
     double funding = 0;  // funding paid (+) or received (-)
     double pnl = 0;      // after fees and funding
-    double r = 0;        // pnl in units of the money risked
+    double r = 0;        // pnl in units of the money risked by the first unit
+    double unitRisk = 0; // money the first unit risked at its stop
+    int units = 1;       // units held at the end (pyramiding)
     std::string reason;  // "target", "stop", "signal", "time", "end"
 };
 
@@ -94,7 +97,7 @@ struct Result {
 };
 
 // Computes and caches indicator lines for the bars a strategy reads. For
-// Heikin-Ashi or Renko it also knows the real candles behind those bars,
+// Heikin-Ashi, Renko or volume candles it also knows the real candles behind those bars,
 // which is where orders fill.
 class Evaluator {
 public:
@@ -110,6 +113,10 @@ public:
     double value(const Operand& o, size_t bar);
     bool check(const Group& g, size_t bar);
     double atr(int period, size_t bar);
+    // The typical day move at a bar as a fraction of the price (the Odds chart's unit), NaN warming up.
+    double dayMove(size_t bar);
+    // The Odds chart's target for these bars, in day moves (far on 1h bars and longer, near below).
+    double oddsTarget();
     const std::vector<Candle>& candles() const { return c_; }
     // Forget operand shortcuts (operands of a finished strategy may be freed).
     void resetShortcuts() { shortcut_.clear(); }
@@ -121,6 +128,8 @@ private:
     const std::vector<Candle>* real_;
     const std::vector<size_t>* map_ = nullptr;
     std::vector<double> realAtr_;
+    std::vector<double> dayMove_;
+    double oddsTarget_ = -1;
     std::map<std::string, ind::Output> cache_;
     std::unordered_map<const Operand*, const ind::OutLine*> shortcut_;  // per-strategy lookup cache
 };
@@ -136,7 +145,8 @@ double trailStop(const Spec& s, Evaluator& ev, size_t bar, bool isLong, double e
 Result run(const Spec& s, Evaluator& ev, const Config& cfg);
 
 // Signal bars completed by the close of real candle `realBar`, as [first, end):
-// one for ordinary or Heikin-Ashi candles, none or several Renko bricks.
+// one for ordinary or Heikin-Ashi candles, none or several Renko bricks, none or
+// one volume candle.
 std::pair<size_t, size_t> barsCompletedAt(const Evaluator& ev, size_t realBar);
 
 // ---- Validation -------------------------------------------------------------------

@@ -7,6 +7,7 @@
 #include <sstream>
 
 #include "backtest/library.hpp"
+#include "indicators/pulse.hpp"
 #include "bybit/rest.hpp"
 #include "core/log.hpp"
 #include "core/util.hpp"
@@ -332,6 +333,85 @@ std::string labPrompt(const LabRequest& req, const std::vector<Candle>& c, const
     return o.str();
 }
 
+std::string ideaToRulesSystemPrompt() {
+    return "You translate trading strategies written in words into the exact rule format of a backtesting engine, "
+           "so the same strategy can be backtested and then traded automatically. Stay faithful to the idea: the "
+           "same direction(s), entry and exit logic, stop and target. Where the format cannot express a rule "
+           "exactly, use the closest conditions it can express and say so plainly in notes. Only use indicator ids "
+           "and lines from the reference list. Never invent conditions the strategy does not have.";
+}
+
+std::string ideaToRulesPrompt(const std::string& idea, const std::string& symbol, const Timeframe& tf) {
+    std::ostringstream o;
+    o << "## The strategy (" << symbol << " USDT perpetual on Bybit, " << tf.label << " bars)\n" << idea << "\n\n";
+    o << "## " << kFormatDoc << "\n\n## Indicator reference (id, params in order, output lines)\n" << indicatorReference() << "\n";
+    o << "Write exactly ONE strategy in the format above that trades this idea on " << symbol << " " << tf.label
+      << " bars, in \"strategies\" (a list with one item). Signals are read on closed bars and orders go in at the "
+         "next bar's open. Keep its name short. In notes, list in plain words anything you had to approximate or "
+         "leave out (for example price levels that only held at one moment, or discretionary judgement).\n";
+    return o.str();
+}
+
+StrategyTest testStrategy(const std::string& marketRest, const std::string& symbol, const Timeframe& tf, int bars,
+                          const Spec& spec, Config cfg, const std::atomic<bool>* cancel,
+                          const std::function<void(const std::string&)>& status) {
+    StrategyTest out;
+    auto say = [&](const std::string& s) {
+        if (status) status(s);
+    };
+    auto cancelled = [&] { return cancel && cancel->load(); };
+    say("downloading " + std::to_string(bars) + " " + tf.label + " bars of " + symbol + "...");
+    std::string err;
+    auto candles = fetchHistory(marketRest, Category::Linear, symbol, tf, bars + 1, cancel, &err);
+    if (cancelled()) {
+        out.error = "cancelled";
+        return out;
+    }
+    if (static_cast<int>(candles.size()) > bars) candles.erase(candles.begin(), candles.end() - bars);
+    if (candles.size() < 300) {
+        out.error = "Not enough history for " + symbol + " " + tf.label + " (" + std::to_string(candles.size()) + " bars)" +
+                    (err.empty() ? "" : ": " + err);
+        return out;
+    }
+    if (static_cast<int>(candles.size()) < bars - 1)
+        out.warnings.push_back("Only " + std::to_string(candles.size()) + " bars of history exist for this market.");
+    bybit::Rest rest(marketRest);
+    std::string ierr;
+    for (const auto& ins : rest.instruments(Category::Linear, &ierr))
+        if (ins.symbol == symbol) out.ins = ins;
+    if (out.ins.symbol.empty()) {
+        out.error = symbol + " is not a tradable USDT perpetual on Bybit" + (ierr.empty() ? "" : " (" + ierr + ")");
+        return out;
+    }
+    say("downloading funding history...");
+    std::string ferr;
+    cfg.funding = rest.fundingHistory(symbol, static_cast<int64_t>(candles.front().t * 1000),
+                                      static_cast<int64_t>(candles.back().t * 1000) + 3600000, &ferr);
+    out.fundingIncluded = !cfg.funding.empty();
+    if (!out.fundingIncluded) out.warnings.push_back("funding history unavailable" + (ferr.empty() ? "" : ": " + ferr));
+    std::string terr;
+    for (const auto& t : rest.tickers(Category::Linear, &terr))
+        if (t.symbol == symbol && t.turnover24h > 0 && t.turnover24h < 100e6) cfg.slippagePct = std::max(cfg.slippagePct, 0.05);
+    if (cancelled()) {
+        out.error = "cancelled";
+        return out;
+    }
+    say("backtesting \"" + spec.name + "\" with fees, slippage and funding...");
+    Evaluator ev(candles);
+    std::vector<LabEntry> v{LabEntry{spec, run(spec, ev, cfg), 1}};
+    say("measuring the luck bar on shuffled prices...");
+    out.luckThreshold = luckThreshold(candles, libraryStrategies(), cfg, 5, 1234, {});
+    if (cancelled()) {
+        out.error = "cancelled";
+        return out;
+    }
+    say("checking nudged settings and the holdout...");
+    rankCandidates(v, ev, cfg, out.luckThreshold, 1);
+    out.entry = v.front();
+    out.candles = std::move(candles);
+    return out;
+}
+
 void Lab::runJob(LabRequest req) {
     LabResult out;
     out.symbol = req.symbol;
@@ -375,12 +455,32 @@ void Lab::runJob(LabRequest req) {
     out.buyHoldTestPct = buyAndHoldPct(candles, split, candles.size() - 1);
 
     // 2) Built-in library, reading signals on the chart's bars (candles,
-    //    Heikin-Ashi or Renko) and filling orders on the real candles.
+    //    Heikin-Ashi, Renko, volume or pulse candles) and filling orders on the real candles.
     if (req.source.kind == BarSource::Kind::Renko && req.source.renkoBox <= 0) {
         // No box given (terminal): the chart's default, ATR(14) of the history on the tick grid.
         double box = ind::renkoAtrBox(candles, 14);
         if (req.snapshot.ins.tickSize > 0) box = std::max(req.snapshot.ins.tickSize, roundToStep(box, req.snapshot.ins.tickSize));
         req.source.renkoBox = std::max(box, candles.back().c * 0.0002);
+    }
+    if (req.source.kind == BarSource::Kind::Volume && req.source.barVolume <= 0) {
+        // No volume given (terminal): the chart's default, the average candle volume of the history.
+        req.source.barVolume = ind::averageCandleVolume(candles);
+        if (!(req.source.barVolume > 0)) {
+            out.error = "This market reports no volume, so there are no volume candles to backtest.";
+            std::lock_guard lock(mu_);
+            result_ = std::move(out);
+            return;
+        }
+    }
+    if (req.source.kind == BarSource::Kind::Pulse && req.source.pulseUnit <= 0) {
+        // No unit given (terminal): the chart's default, 4 average candles of movement.
+        req.source.pulseUnit = pulse::unitFor(candles, pulse::kDefaultSize);
+        if (!(req.source.pulseUnit > 0)) {
+            out.error = "The price did not move in this history, so there are no pulse candles to backtest.";
+            std::lock_guard lock(mu_);
+            result_ = std::move(out);
+            return;
+        }
     }
     SignalSeries sig = req.source.plain() ? SignalSeries{} : makeSignalSeries(candles, req.source);
     Evaluator ev = req.source.plain() ? Evaluator(candles) : Evaluator(sig.bars, candles, sig.realIndex);
@@ -389,7 +489,10 @@ void Lab::runJob(LabRequest req) {
     if (!req.source.plain() && out.signalBars < 120) {
         out.error = "Only " + std::to_string(out.signalBars) + " " + req.source.label() + " formed in " +
                     std::to_string(candles.size()) + " " + req.tf.label +
-                    " bars: too few to judge a strategy. Load more history, or use a smaller Renko box.";
+                    " bars: too few to judge a strategy. Load more history, or use a smaller " +
+                    (req.source.kind == BarSource::Kind::Volume  ? "volume per candle."
+                     : req.source.kind == BarSource::Kind::Pulse ? "pulse size."
+                                                                  : "Renko box.");
         std::lock_guard lock(mu_);
         result_ = std::move(out);
         return;

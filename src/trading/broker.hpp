@@ -58,6 +58,13 @@ struct Account {
     double available = 0;  // free margin for new positions
     double wallet = 0;
     double upnl = 0;
+    double funding = -1;   // Bybit: USDT in the Funding wallet, which cannot trade (-1: not checked)
+    // Bybit: what keeps the equity from being available (USD).
+    double initialMargin = -1;   // held by the account's positions and orders, every contract (-1: not known)
+    double locked = 0;           // held by spot orders
+    double nonMargin = 0;        // in coins that do not count as margin
+    std::string nonMarginCoins;  // those coins, largest first: "BTC, ETH"
+    std::string marginMode;      // REGULAR_MARGIN, ISOLATED_MARGIN or PORTFOLIO_MARGIN ("": not known)
     std::string error;     // last refresh error, empty when fine
 };
 
@@ -101,6 +108,13 @@ public:
     virtual ActionResult closePosition(const std::string& symbol, const Instrument& ins) = 0;
     virtual ActionResult setStops(const std::string& symbol, double stopLoss, double takeProfit,
                                   const Instrument& ins) = 0;
+
+    // Moves USDT out of trading, to a wallet orders cannot use (Bybit's Funding wallet).
+    // Accounts without one say so and move nothing.
+    virtual ActionResult moveToFunding(double usdt) {
+        (void)usdt;
+        return {false, "", "this account has no Funding wallet"};
+    }
 
     // Price feed used by the paper simulator to fill orders and trigger stops.
     virtual void onPrice(const std::string& symbol, double price) { (void)symbol; (void)price; }

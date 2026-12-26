@@ -23,6 +23,7 @@
 #include "ai/claude_cli.hpp"
 #include "ai/prompt.hpp"
 #include "auto/auto_trader.hpp"
+#include "auto/echo_trader.hpp"
 #include "notify/notifier.hpp"
 #include "backtest/lab.hpp"
 #include "backtest/scanner.hpp"
@@ -115,17 +116,27 @@ AutoArgs parseAutoArgs(int argc, char** argv, int from, cw::Config& cfg) {
             }
         } else if (k == "--all-timeframes") {
             t.allTimeframes = true;
+        } else if (k == "--all-rules") {
+            t.rules = bt::ScanRules::All;
+        } else if (k == "--trend-rules") {
+            t.rules = bt::ScanRules::Trend;
+        } else if (k == "--every-coin") {
+            t.rules = bt::ScanRules::EveryCoin;
         } else if (k == "--tailor") {
             t.tailorPairs = std::clamp(std::atoi(val().c_str()), 0, 20);
             if (t.tailorPairs > 0) t.aiInScan = true;
         } else if (k == "--no-fill") {
             t.fillUniverse = false;
         } else if (k == "--candles-only") {
-            t.searchHeikinAshi = t.searchRenko = false;
+            t.searchHeikinAshi = t.searchRenko = t.searchVolume = t.searchPulse = false;
         } else if (k == "--no-renko") {
             t.searchRenko = false;
         } else if (k == "--no-heikin-ashi") {
             t.searchHeikinAshi = false;
+        } else if (k == "--no-volume-candles") {
+            t.searchVolume = false;
+        } else if (k == "--no-pulse-candles") {
+            t.searchPulse = false;
         } else if (k == "--pairs") t.pairs = std::clamp(std::atoi(val().c_str()), 1, 20);
         else if (k == "--universe") t.universe = std::clamp(std::atoi(val().c_str()), 1, 100);
         else if (k == "--bars") t.bars = std::clamp(std::atoi(val().c_str()), 1000, 20000);
@@ -148,7 +159,54 @@ AutoArgs parseAutoArgs(int argc, char** argv, int from, cw::Config& cfg) {
             t.ddStopPct = std::clamp(std::atof(val().c_str()), 1.0, 99.0);
             t.ddQuarterPct = std::min(t.ddQuarterPct, t.ddStopPct);
             t.ddHalfPct = std::min(t.ddHalfPct, t.ddQuarterPct);
-        } else if (k == "--no-watchdog") t.watchdog = false;
+        } else if (k == "--odds-watch") {
+            t.watch.on = true;
+            t.watch.count = std::clamp(std::atoi(val().c_str()), 1, 50);
+            t.watch.list.clear();
+        } else if (k == "--odds-watch-symbols") {
+            t.watch.on = true;
+            t.watch.list = val();
+            if (oddswatch::parseList(t.watch.list).empty()) a.error = "--odds-watch-symbols needs symbols, like BTCUSDT,ETHUSDT";
+        } else if (k == "--odds-watch-tf") {
+            std::string v = val();
+            int found = -1;
+            for (int j = oddswatch::kMinTf; j <= oddswatch::kMaxTf; ++j)
+                if (v == kTimeframes[static_cast<size_t>(j)].label) found = j;
+            if (found < 0) a.error = "--odds-watch-tf must be one of 15m 30m 1h 2h 4h";
+            else t.watch.tfIndex = found;
+        } else if (k == "--odds-watch-trades") t.watch.maxTrades = std::clamp(std::atoi(val().c_str()), 1, 20);
+        else if (k == "--odds-watch-risk") t.watch.riskPct = std::clamp(std::atof(val().c_str()), 0.05, 100.0);
+        else if (k == "--odds-watch-stop") {
+            const std::string v = val();
+            if (v == "tight") t.watch.stopMoves = odds::kStopTight;
+            else if (v == "medium") t.watch.stopMoves = odds::kStopMedium;
+            else if (v == "wide") t.watch.stopMoves = odds::kStopWide;
+            else a.error = "--odds-watch-stop must be tight (0.75 day moves), medium (1.0) or wide (1.5)";
+        } else if (k == "--odds-watch-rest") t.watch.pauseHours = std::clamp(std::atof(val().c_str()), 0.0, 168.0);
+        else if (k == "--no-odds-watch") t.watch.on = false;
+        else if (k == "--gainers") {
+            t.gainers.on = true;
+            t.gainers.count = std::clamp(std::atoi(val().c_str()), 1, 100);
+            t.gainers.list.clear();
+        } else if (k == "--gainers-symbols") {
+            t.gainers.on = true;
+            t.gainers.list = val();
+            if (oddswatch::parseList(t.gainers.list).empty()) a.error = "--gainers-symbols needs symbols, like SOLUSDT,DOGEUSDT";
+        } else if (k == "--gainers-at") t.gainers.minChance = std::clamp(std::atof(val().c_str()), 5.0, 40.0) / 100.0;
+        else if (k == "--gainers-trades") t.gainers.maxTrades = std::clamp(std::atoi(val().c_str()), 1, 20);
+        else if (k == "--gainers-risk") t.gainers.riskPct = std::clamp(std::atof(val().c_str()), 0.05, 100.0);
+        else if (k == "--gainers-stop") t.gainers.stopMoves = std::clamp(std::atof(val().c_str()), 0.5, 2.0);
+        else if (k == "--gainers-trail") t.gainers.trailMoves = std::clamp(std::atof(val().c_str()), 0.0, 3.0);
+        else if (k == "--gainers-hold") t.gainers.holdHours = std::clamp(std::atoi(val().c_str()), 1, 168);
+        else if (k == "--gainers-wait") t.gainers.pauseHours = std::clamp(std::atof(val().c_str()), 0.0, 168.0);
+        else if (k == "--no-gainers") t.gainers.on = false;
+        else if (k == "--echo") {
+            cfg.echo.on = true;
+            cfg.echo.budget = std::clamp(std::atof(val().c_str()), 10.0, 1e9);
+        } else if (k == "--no-echo") cfg.echo.on = false;
+        else if (k == "--echo-flow") cfg.echo.flow = val() != "off";
+        else if (k == "--no-scan") t.scanPairs = false;
+        else if (k == "--no-watchdog") t.watchdog = false;
         else if (k == "--resume-paused") a.resumePaused = true;
         else if (k == "--reset-high-water") a.resetHighWater = true;
         else if (k == "--telegram-chat") cfg.alerts.telegramChatId = val();
@@ -164,6 +222,16 @@ AutoArgs parseAutoArgs(int argc, char** argv, int from, cw::Config& cfg) {
 void printScan(const cw::bt::ScanResult& r, const std::string& ai) {
     using namespace cw;
     for (const auto& w : r.warnings) std::printf("note: %s\n", w.c_str());
+    if (r.everyCoin) {
+        std::printf("\n%-16s %16s %8s %12s   (the rule on its last %d days)\n", "coin", "M USDT a day", "trades", "R a trade", bt::kEveryCoinBars * 4 / 24);
+        for (const auto& p : r.pairs) {
+            const auto& all = p.best.result.all;
+            std::printf("%-16s %16s %8d %+12.2f%s\n", p.symbol.c_str(), fmt(p.dayTurnover / 1e6, 0).c_str(), all.trades, all.avgR,
+                        p.picked ? "" : ("   left out: " + p.skipReason).c_str());
+        }
+        std::printf("\n%zu coins to trade, %s%% risk a trade\n", r.picks.size(), r.pairs.empty() ? "-" : fmt(r.pairs.front().riskPct, 2).c_str());
+        return;
+    }
     std::printf("\n%-14s %-16s %-46s %6s %8s %6s %6s %8s %6s %6s\n", "pair", "tf / bars", "best strategy (development data)", "trades",
                 "dev", "t", "luck", "holdout", "valid", "risk");
     for (const auto& p : r.pairs) {
@@ -200,14 +268,27 @@ int runAuto(int argc, char** argv, int from, bool scanOnly) {
     const auto& t = cfg.autoTrade;
     const auto& l = cfg.autopilot.limits;
     std::printf("Candlewick %s\n", scanOnly ? "pair scan" : ("auto trader on " + std::string(envLabel(args.env))).c_str());
-    std::printf("  timeframe %s, %s%s, %d pairs, news %s, AI %s (%s)\n",
-                t.allTimeframes ? "30m-12h (each pair on its best)" : kTimeframes[static_cast<size_t>(t.tfIndex)].label,
-                t.symbols.empty() ? ("top " + std::to_string(t.universe) + " pairs with turnover >= " +
-                                     fmt(t.minTurnoverMillions, 0) + "M").c_str()
-                                  : ("symbols " + t.symbols).c_str(),
-                t.cryptoOnly ? " (crypto only)" : "", t.pairs, t.useNews ? "on" : "off",
-                t.aiInScan || (!scanOnly && t.mode != AutoMode::Rules) ? "on" : "off", aiName(cfg).c_str());
-    std::printf("  bars searched: candles%s%s\n", t.searchHeikinAshi ? ", Heikin-Ashi" : "", t.searchRenko ? ", Renko (box = ATR 14)" : "");
+    const std::string markets = t.symbols.empty() ? "top " + std::to_string(t.universe) + " pairs with turnover >= " + fmt(t.minTurnoverMillions, 0) + "M"
+                                                  : "symbols " + t.symbols;
+    if (t.rules == bt::ScanRules::EveryCoin)
+        std::printf("  one rule on every coin, 4h: %s\n"
+                    "    on %s%s, %s%% risk a trade\n"
+                    "    (--trend-rules or --all-rules make a scan pick the pairs instead)\n",
+                    bt::kHiLoStrategy, t.symbols.empty() ? ("the " + std::to_string(t.universe) + " most traded coins of the last 30 days").c_str() : markets.c_str(),
+                    t.cryptoOnly ? " (crypto only)" : "", fmt(l.maxRiskPerTradePct, 2).c_str());
+    else
+        std::printf("  timeframe %s, %s%s, %d pairs, news %s, AI %s (%s)\n",
+                    t.allTimeframes ? (t.rules == bt::ScanRules::Trend ? "4h and 1D (each pair on its best)" : "30m-12h (each pair on its best)")
+                                    : kTimeframes[static_cast<size_t>(t.tfIndex)].label,
+                    markets.c_str(), t.cryptoOnly ? " (crypto only)" : "", t.pairs, t.useNews ? "on" : "off",
+                    t.aiInScan || (!scanOnly && t.mode != AutoMode::Rules) ? "on" : "off", aiName(cfg).c_str());
+    if (t.rules == bt::ScanRules::Trend)
+        std::printf("  strategies searched: the trend rules on candles (EMA crosses, Supertrend, Donchian, Turtle;\n"
+                    "    --all-rules searches everything, which did not pay in the walk-forward test)\n");
+    else if (t.rules == bt::ScanRules::All)
+        std::printf("  bars searched: candles%s%s%s%s\n", t.searchHeikinAshi ? ", Heikin-Ashi" : "", t.searchRenko ? ", Renko (box = ATR 14)" : "",
+                    t.searchVolume ? ", volume candles (average candle volume)" : "",
+                    t.searchPulse ? ", pulse candles (4 average candles of movement)" : "");
     if (!scanOnly) std::printf("  mode: %s\n", autoModeName(t.mode));
     if (scanOnly) {
         bt::ScanSettings s = scanSettingsFrom(cfg);
@@ -228,6 +309,26 @@ int runAuto(int argc, char** argv, int from, bool scanOnly) {
                 fmt(l.maxRiskPerTradePct, 2).c_str(), t.sizing == 2 ? "full" : t.sizing == 1 ? "1/2" : "1/4",
                 fmt(t.maxTotalRiskPct, 2).c_str(), fmt(t.maxSameSideRiskPct, 2).c_str(), l.maxLeverage,
                 fmt(l.maxDailyLossPct, 2).c_str());
+    if (t.watch.on)
+        std::printf("  Odds trader (separate): %s on %s, at most %d trades at once, %s%% risk each%s\n",
+                    t.watch.list.empty() ? ("the " + std::to_string(t.watch.count) + " most traded USDT perpetuals").c_str()
+                                         : t.watch.list.c_str(),
+                    kTimeframes[static_cast<size_t>(t.watch.tfIndex)].label, t.watch.maxTrades, fmt(t.watch.riskPct, 2).c_str(),
+                    t.scanPairs ? "" : " (no pair scanning)");
+    else if (!t.scanPairs && !t.gainers.on)
+        std::printf("  no pair scanning: only the strategies you pinned in the app\n");
+    if (t.gainers.on)
+        std::printf("  Gainers trader (separate): %s on 1h, buys at a +10%% chance of %s%%, stop %s / trailing %s day moves, out after %d h, "
+                    "at most %d trades at once, %s%% risk each\n",
+                    t.gainers.list.empty() ? ("the " + std::to_string(t.gainers.count) + " most traded USDT perpetuals").c_str()
+                                           : t.gainers.list.c_str(),
+                    fmt(t.gainers.minChance * 100, 0).c_str(), fmt(t.gainers.stopMoves, 2).c_str(), fmt(t.gainers.trailMoves, 2).c_str(),
+                    t.gainers.holdHours, t.gainers.maxTrades, fmt(t.gainers.riskPct, 2).c_str());
+    if (cfg.echo.on)
+        std::printf("  Echo trader (separate): echobot's daily trend book%s on a budget of %s USDT (%s%% target volatility, %s, "
+                    "rebalanced daily at 00:%02d UTC)\n",
+                    cfg.echo.flow ? " and the order-flow book" : "", fmt(cfg.echo.budget, 2).c_str(), fmt(cfg.echo.targetVol * 100, 0).c_str(),
+                    cfg.echo.flow ? "40 to 50 coins" : (std::to_string(cfg.echo.topN) + " coins").c_str(), cfg.echo.rebalanceMinute);
     std::printf("  drawdown from the high: risk x0.5 at %s%%, x0.25 at %s%%, no new trades at %s%%; watchdog %s; Telegram %s\n",
                 fmt(t.ddHalfPct, 0).c_str(), fmt(t.ddQuarterPct, 0).c_str(), fmt(t.ddStopPct, 0).c_str(),
                 t.watchdog ? "on" : "off",
@@ -265,10 +366,10 @@ int runAuto(int argc, char** argv, int from, bool scanOnly) {
                 std::fprintf(stderr, "Refusing to start LIVE without a terminal; add --yes-live if you really mean it.\n");
                 return 2;
             }
-            std::printf("  Type LIVE to start: ");
+            std::printf("  Press Enter to start, Ctrl+C to cancel: ");
             std::fflush(stdout);
             char line[64] = {0};
-            if (!std::fgets(line, sizeof(line), stdin) || cw::trim(line) != "LIVE") {
+            if (!std::fgets(line, sizeof(line), stdin)) {
                 std::printf("Not started.\n");
                 return 1;
             }
@@ -282,17 +383,48 @@ int runAuto(int argc, char** argv, int from, bool scanOnly) {
         std::printf("Telegram test: %s\n", err.empty() ? "sent" : err.c_str());
         if (!err.empty()) return 1;
     }
-    AutoTrader at(broker, bybit::endpointsFor(args.env).marketRest, cfg);
+    auto claims = std::make_shared<SymbolClaims>();
+    AutoTrader at(broker, bybit::endpointsFor(args.env).marketRest, cfg, TraderRole::Auto, claims);
     if (args.resumePaused) at.resumePair("*");
     if (args.resetHighWater) at.resetHighWater();
     at.setLogSink([](const std::string& line) {
         std::printf("%s\n", line.c_str());
         std::fflush(stdout);
     });
+    // The Odds trader runs beside it, on its own.
+    std::unique_ptr<AutoTrader> odds;
+    if (t.watch.on) {
+        odds = std::make_unique<AutoTrader>(broker, bybit::endpointsFor(args.env).marketRest, cfg, TraderRole::Odds, claims);
+        odds->setLogSink([](const std::string& line) {
+            std::printf("[odds] %s\n", line.c_str());
+            std::fflush(stdout);
+        });
+    }
+    // So does the Gainers trader.
+    std::unique_ptr<AutoTrader> gainers;
+    if (t.gainers.on) {
+        gainers = std::make_unique<AutoTrader>(broker, bybit::endpointsFor(args.env).marketRest, cfg, TraderRole::Gainers, claims);
+        gainers->setLogSink([](const std::string& line) {
+            std::printf("[gainers] %s\n", line.c_str());
+            std::fflush(stdout);
+        });
+    }
+    // And the Echo trader.
+    std::unique_ptr<EchoTrader> echoT;
+    if (cfg.echo.on) {
+        echoT = std::make_unique<EchoTrader>(broker, bybit::endpointsFor(args.env).marketRest, cfg, claims);
+        echoT->setLogSink([](const std::string& line) {
+            std::printf("[echo] %s\n", line.c_str());
+            std::fflush(stdout);
+        });
+    }
     std::printf("Running. Press Ctrl+C to stop (positions keep their stop-loss / take-profit on the exchange).\n\n");
-    at.start();
+    if (t.scanPairs || (!t.watch.on && !t.gainers.on && !cfg.echo.on)) at.start();
+    if (odds) odds->start();
+    if (gainers) gainers->start();
+    if (echoT) echoT->start();
     double lastReport = monoSeconds();
-    while (!g_stopRequested && at.running()) {
+    while (!g_stopRequested && (at.running() || (odds && odds->running()) || (gainers && gainers->running()) || (echoT && echoT->running()))) {
         SDL_Delay(500);
         if (monoSeconds() - lastReport > 900) {
             lastReport = monoSeconds();
@@ -311,6 +443,9 @@ int runAuto(int argc, char** argv, int from, bool scanOnly) {
     }
     std::printf("\nStopping...\n");
     at.stop();
+    if (odds) odds->stop();
+    if (gainers) gainers->stop();
+    if (echoT) echoT->stop();
     return 0;
 }
 
@@ -541,6 +676,11 @@ int main(int argc, char** argv) {
                     if (k + 1 < argc && argv[k + 1][0] != '-') src.renkoBox = std::atof(argv[++k]);  // 0 = ATR(14)
                 } else if (a == "--heikin-ashi") {
                     src.kind = cw::bt::BarSource::Kind::HeikinAshi;
+                } else if (a == "--volume-candles") {
+                    src.kind = cw::bt::BarSource::Kind::Volume;
+                    if (k + 1 < argc && argv[k + 1][0] != '-') src.barVolume = std::atof(argv[++k]);  // 0 = average
+                } else if (a == "--pulse-candles") {
+                    src.kind = cw::bt::BarSource::Kind::Pulse;  // 4 average candles of movement
                 } else {
                     nums.push_back(a);
                 }
@@ -574,18 +714,37 @@ int main(int argc, char** argv) {
                         "  --backtest SYMBOL TF [BARS] [AI_ROUNDS]\n"
                         "                          Strategy Lab without the window: backtest the built-in strategies\n"
                         "                          (and AI proposals if AI_ROUNDS > 0) and print the best;\n"
-                        "                          add --renko [BOX] (0 or none = ATR 14) or --heikin-ashi to read\n"
-                        "                          signals on those bars, as the Strategy Lab does for such charts\n"
+                        "                          add --renko [BOX] (0 or none = ATR 14), --heikin-ashi or\n"
+                        "                          --volume-candles [VOLUME] (USDT per candle; 0 or none = average candle) or\n"
+                        "                          --pulse-candles (each moves as much as 4 average candles)\n"
+                        "                          to read signals on those bars, as the Strategy Lab does for such charts\n"
                         "  --scan [options]        backtest the most liquid pairs and suggest which to trade\n"
                         "  --auto [options]        trade automatically from the terminal until Ctrl+C\n"
                         "      --env paper|demo|testnet|live   --mode rules|ai-check|ai\n"
-                        "      --all-timeframes (30m-12h, each pair on its best) or --tf 1h (one timeframe)\n"
+                        "      --every-coin (default: the Gann HiLo turn with the Ichimoku cloud on each of the --universe 20\n"
+                        "      most traded coins, 4h, see docs/methods-study.md), or let a scan pick the pairs out of\n"
+                        "      --trend-rules (the 55 trend rules, see docs/tuning-study.md) or --all-rules (every strategy,\n"
+                        "      bar type and chart call, which did not pay)\n"
+                        "      --all-timeframes (4h and 1D, each pair on its best; 30m-12h with --all-rules) or --tf 4h (one)\n"
                         "      --tailor 6 (AI designs strategies for the 6 most promising pairs; 0 = off) --no-fill\n"
-                        "      --candles-only / --no-renko / --no-heikin-ashi (bar types searched; default: all three)\n"
+                        "      --candles-only / --no-renko / --no-heikin-ashi / --no-volume-candles / --no-pulse-candles\n"
+                        "                          (bar types searched; default: all five)\n"
                         "      --pairs 3 --universe 20 --min-turnover 50 --symbols BTCUSDT,ETHUSDT --bars 4000\n"
                         "      --no-news --no-ai-scan --include-tradfi --rescan 24 --sizing conservative|balanced|aggressive\n"
                         "      --risk 1 --leverage 3 --daily-loss 3 --total-risk 3 --side-risk 2 --drawdown-stop 20\n"
                         "      --balance 10000 (paper) --yes-live --no-watchdog --resume-paused --reset-high-water\n"
+                        "      --odds-watch 10 (trade new Odds calls on the 10 most traded USDT perpetuals)\n"
+                        "        or --odds-watch-symbols BTCUSDT,ETHUSDT; --odds-watch-tf 1h (15m-4h) --odds-watch-trades 3\n"
+                        "        (open at once) --odds-watch-risk 0.5 (%% of equity at each stop); --no-odds-watch\n"
+                        "        --odds-watch-stop tight|medium|wide (0.75, 1.0 or 1.5 day moves; default tight)\n"
+                        "        --odds-watch-rest 48 (hours a market rests after a losing trade; 0: no rest)\n"
+                        "      --gainers 30 (buy the Gainers radar's setups on the 30 most traded USDT perpetuals, 1h)\n"
+                        "        or --gainers-symbols SOLUSDT,DOGEUSDT; --gainers-at 15 (%% chance of +10%% in 24 h to buy at)\n"
+                        "        --gainers-trades 3 --gainers-risk 0.5 --gainers-stop 0.75 --gainers-trail 1.0 (day moves)\n"
+                        "        --gainers-hold 24 (hours) --gainers-wait 48 (hours before a coin's next trade); --no-gainers\n"
+                        "      --echo 200 (trade echobot's daily trend book with a budget of 200 USDT); --no-echo\n"
+                        "        --echo-flow on|off (the order-flow book beside it, from Binance's daily volumes; default on)\n"
+                        "      --no-scan (no pair scanning: the Odds watch and the strategies you pinned only)\n"
                         "      --telegram-chat ID --test-alert   (bot token: CANDLEWICK_TELEGRAM_TOKEN or the app's Alerts settings)\n"
                         "      (defaults come from the app's Auto Trader settings)\n"
                         "  --decide SYMBOL [TF]    dry-run one autopilot decision (e.g. --decide ETHUSDT 4h);\n"
