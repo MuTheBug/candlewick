@@ -25,11 +25,11 @@ X, N = [], []
 for tf in ('4', '24'):
     a, names = wf.load(tf); X.append(a); N += names
 D2 = np.concatenate([np.load(f'{D}/frz{tf}.npy').astype(np.float64) for tf in ('4', '24')]) if os.path.exists(f'{D}/frz4.npy') else None      # frozen_cells.py
-X = np.concatenate(X); four = np.array([n.startswith('4h') for n in N]); tr = np.array([bool(TREND.match(n)) for n in N]); nw = np.array([bool(NEW.match(n)) for n in N])
+X = np.concatenate(X); four = np.array([n.startswith('4h') for n in N]); tr = np.array([bool(TREND.match(n)) for n in N]); nw = np.array([bool(NEW.match(n)) for n in N]); two = np.array([bool(re.match(r'^\d+h (Ichimoku TK|Gann HiLo)', n)) for n in N])      # the two with the best t on 4h in 2020-23
 print(f'{tr.sum() // 2} trend rules, {nw.sum() // 2} rules of the methods; R a trade (t over months), funding not charged')
 for bars, b in (('4h', four), ('daily', ~four), ('4h and daily together, as the default scan', four | ~four)):
     print(f'== {bars}')
-    for lab, pool in (('trend rules', tr), ('the methods\' rules', nw), ('both', tr | nw), ('all twelve frozen', None)):
+    for lab, pool in (('trend rules', tr), ('the methods\' rules', nw), ('both', tr | nw), ('TK cross and HiLo', two), ('trend rules + those', tr | two), ('all twelve frozen', None)):
         if pool is None and D2 is None: continue
         F, cum, glob = wf.prepare(X[b & pool] if pool is not None else D2[:12] if bars == '4h' else D2[12:] if bars == 'daily' else D2); F = tuple(f * mask for f in F); prep = (F, cum, glob); n, r, r2, nl, rl = F
         res = {m: (n[:, :, m].sum(), r[:, :, m].sum(), r2[:, :, m].sum(), rl[:, :, m].sum(), r[:, :, m].sum() - rl[:, :, m].sum()) for m in list(wf.A_MONTHS) + list(wf.B_MONTHS)}

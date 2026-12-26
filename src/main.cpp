@@ -117,9 +117,11 @@ AutoArgs parseAutoArgs(int argc, char** argv, int from, cw::Config& cfg) {
         } else if (k == "--all-timeframes") {
             t.allTimeframes = true;
         } else if (k == "--all-rules") {
-            t.trendOnly = false;
+            t.rules = bt::ScanRules::All;
         } else if (k == "--trend-rules") {
-            t.trendOnly = true;
+            t.rules = bt::ScanRules::Trend;
+        } else if (k == "--every-coin") {
+            t.rules = bt::ScanRules::EveryCoin;
         } else if (k == "--tailor") {
             t.tailorPairs = std::clamp(std::atoi(val().c_str()), 0, 20);
             if (t.tailorPairs > 0) t.aiInScan = true;
@@ -220,6 +222,16 @@ AutoArgs parseAutoArgs(int argc, char** argv, int from, cw::Config& cfg) {
 void printScan(const cw::bt::ScanResult& r, const std::string& ai) {
     using namespace cw;
     for (const auto& w : r.warnings) std::printf("note: %s\n", w.c_str());
+    if (r.everyCoin) {
+        std::printf("\n%-16s %16s %8s %12s   (the rule on its last %d days)\n", "coin", "M USDT a day", "trades", "R a trade", bt::kEveryCoinBars * 4 / 24);
+        for (const auto& p : r.pairs) {
+            const auto& all = p.best.result.all;
+            std::printf("%-16s %16s %8d %+12.2f%s\n", p.symbol.c_str(), fmt(p.dayTurnover / 1e6, 0).c_str(), all.trades, all.avgR,
+                        p.picked ? "" : ("   left out: " + p.skipReason).c_str());
+        }
+        std::printf("\n%zu coins to trade, %s%% risk a trade\n", r.picks.size(), r.pairs.empty() ? "-" : fmt(r.pairs.front().riskPct, 2).c_str());
+        return;
+    }
     std::printf("\n%-14s %-16s %-46s %6s %8s %6s %6s %8s %6s %6s\n", "pair", "tf / bars", "best strategy (development data)", "trades",
                 "dev", "t", "luck", "holdout", "valid", "risk");
     for (const auto& p : r.pairs) {
@@ -256,18 +268,24 @@ int runAuto(int argc, char** argv, int from, bool scanOnly) {
     const auto& t = cfg.autoTrade;
     const auto& l = cfg.autopilot.limits;
     std::printf("Candlewick %s\n", scanOnly ? "pair scan" : ("auto trader on " + std::string(envLabel(args.env))).c_str());
-    std::printf("  timeframe %s, %s%s, %d pairs, news %s, AI %s (%s)\n",
-                t.allTimeframes ? (t.trendOnly ? "4h and 1D (each pair on its best)" : "30m-12h (each pair on its best)")
-                                : kTimeframes[static_cast<size_t>(t.tfIndex)].label,
-                t.symbols.empty() ? ("top " + std::to_string(t.universe) + " pairs with turnover >= " +
-                                     fmt(t.minTurnoverMillions, 0) + "M").c_str()
-                                  : ("symbols " + t.symbols).c_str(),
-                t.cryptoOnly ? " (crypto only)" : "", t.pairs, t.useNews ? "on" : "off",
-                t.aiInScan || (!scanOnly && t.mode != AutoMode::Rules) ? "on" : "off", aiName(cfg).c_str());
-    if (t.trendOnly)
+    const std::string markets = t.symbols.empty() ? "top " + std::to_string(t.universe) + " pairs with turnover >= " + fmt(t.minTurnoverMillions, 0) + "M"
+                                                  : "symbols " + t.symbols;
+    if (t.rules == bt::ScanRules::EveryCoin)
+        std::printf("  one rule on every coin, 4h: %s\n"
+                    "    on %s%s, %s%% risk a trade\n"
+                    "    (--trend-rules or --all-rules make a scan pick the pairs instead)\n",
+                    bt::kHiLoStrategy, t.symbols.empty() ? ("the " + std::to_string(t.universe) + " most traded coins of the last 30 days").c_str() : markets.c_str(),
+                    t.cryptoOnly ? " (crypto only)" : "", fmt(l.maxRiskPerTradePct, 2).c_str());
+    else
+        std::printf("  timeframe %s, %s%s, %d pairs, news %s, AI %s (%s)\n",
+                    t.allTimeframes ? (t.rules == bt::ScanRules::Trend ? "4h and 1D (each pair on its best)" : "30m-12h (each pair on its best)")
+                                    : kTimeframes[static_cast<size_t>(t.tfIndex)].label,
+                    markets.c_str(), t.cryptoOnly ? " (crypto only)" : "", t.pairs, t.useNews ? "on" : "off",
+                    t.aiInScan || (!scanOnly && t.mode != AutoMode::Rules) ? "on" : "off", aiName(cfg).c_str());
+    if (t.rules == bt::ScanRules::Trend)
         std::printf("  strategies searched: the trend rules on candles (EMA crosses, Supertrend, Donchian, Turtle;\n"
                     "    --all-rules searches everything, which did not pay in the walk-forward test)\n");
-    else
+    else if (t.rules == bt::ScanRules::All)
         std::printf("  bars searched: candles%s%s%s%s\n", t.searchHeikinAshi ? ", Heikin-Ashi" : "", t.searchRenko ? ", Renko (box = ATR 14)" : "",
                     t.searchVolume ? ", volume candles (average candle volume)" : "",
                     t.searchPulse ? ", pulse candles (4 average candles of movement)" : "");
@@ -703,9 +721,11 @@ int main(int argc, char** argv) {
                         "  --scan [options]        backtest the most liquid pairs and suggest which to trade\n"
                         "  --auto [options]        trade automatically from the terminal until Ctrl+C\n"
                         "      --env paper|demo|testnet|live   --mode rules|ai-check|ai\n"
+                        "      --every-coin (default: the Gann HiLo turn with the Ichimoku cloud on each of the --universe 20\n"
+                        "      most traded coins, 4h, see docs/methods-study.md), or let a scan pick the pairs out of\n"
+                        "      --trend-rules (the 55 trend rules, see docs/tuning-study.md) or --all-rules (every strategy,\n"
+                        "      bar type and chart call, which did not pay)\n"
                         "      --all-timeframes (4h and 1D, each pair on its best; 30m-12h with --all-rules) or --tf 4h (one)\n"
-                        "      --all-rules (search every strategy, bar type and chart call; the default searches\n"
-                        "      only the trend rules, the one group that held up in docs/tuning-study.md)\n"
                         "      --tailor 6 (AI designs strategies for the 6 most promising pairs; 0 = off) --no-fill\n"
                         "      --candles-only / --no-renko / --no-heikin-ashi / --no-volume-candles / --no-pulse-candles\n"
                         "                          (bar types searched; default: all five)\n"

@@ -190,53 +190,121 @@ class ScreensTest {
 
     @Test
     fun a09_auto() {
-        call("setSettings", "auto" to mapOf("allTimeframes" to false, "tf" to 5, "universe" to 6, "aiInScan" to false,
-            "tailorPairs" to 0, "useNews" to false, "minTurnover" to 0.0, "bars" to 2500))
-        call("autoScan")
-        waitFor(600_000) { call("autoStatus").let { !it.optBoolean("scanBusy") && it.has("scan") } }
+        // By default the Auto Trader trades one rule on every big coin (docs/methods-study.md): the coins, and what the rule made on each.
+        val coins = lookCoinsUp()
+        assertTrue(coins.toString().take(2000), coins.optBoolean("everyCoin") && coins.optString("error").isEmpty())
+        val rows = coins.optJSONArray("pairs").objects()
+        println("Every coin: " + rows.joinToString(" | ") {
+            "${it.optString("symbol")} ${it.optDouble("dayTurnover") / 1e6}M ${it.getJSONObject("all").optInt("trades")} ${it.getJSONObject("all").optDouble("avgR")} ${it.optString("skip")}"
+        })
+        assertEquals(20, rows.count { it.optBoolean("picked") })
+        assertTrue(rows.filter { it.optBoolean("picked") }.all { it.optString("strategy").startsWith("Gann HiLo 20") && it.optString("tf") == "4h" })
+        assertTrue(rows.filter { it.optBoolean("picked") }.zipWithNext().all { (a, b) -> a.optDouble("dayTurnover") >= b.optDouble("dayTurnover") })
+        assertTrue(rows.none { it.optString("symbol") == "ADAUSDT" })  // the one coin that trades little
         runBlocking { Repo.loadSettings() }
         show(Tab.Auto)
         settle(3000)
+        compose.onAllNodesWithText("Gann HiLo with the cloud on the 20 most traded coins", substring = true).onFirst().assertExists()
         compose.onAllNodesWithText("How it trades").onFirst().performClick()
         settle(2500)
         compose.onRoot().captureRoboImage("screens/09_auto.png")
+        compose.onNode(hasScrollAction()).performScrollToNode(hasTestTag("whatNote"))
+        settle(1000)
+        compose.onAllNodesWithText("26% a year in 2024–26", substring = true).onFirst().assertExists()
+        for (scanOnly in listOf("Pairs to scan", "Pairs to trade", "Watchdog", "AI reviews the scan with the news", "BARS TO SEARCH", "TIMEFRAMES"))
+            compose.onAllNodesWithText(scanOnly).assertCountEquals(0)  // section titles are upper case
+        compose.onAllNodesWithText("Coins to trade").onFirst().assertExists()
+        compose.onRoot().captureRoboImage("screens/61_every_coin_settings.png")
+        compose.onNode(hasScrollAction()).performScrollToKey("scan" + rows.first().optString("symbol"))
+        settle(1500)
+        compose.onAllNodesWithText("R a trade", substring = true).onFirst().assertExists()
+        compose.onRoot().captureRoboImage("screens/62_every_coin.png")
+    }
+
+    /** The most traded coins of a simulated market with 40 of them, as the Auto Trader looks them up. */
+    private fun lookCoinsUp(): org.json.JSONObject {
+        call("setSettings", "auto" to mapOf("scanRules" to "every", "universe" to 20))
+        assertEquals("40", fake("coins?n=28"))
+        fake("busy?on=1")
+        try {
+            return scan()
+        } finally {
+            fake("busy?on=0")
+            fake("coins?n=0")
+        }
+    }
+
+    private fun scan(): org.json.JSONObject {
+        call("autoScan")
+        assertTrue(waitFor(600_000) { call("autoStatus").let { !it.optBoolean("scanBusy") && it.has("scan") } })
+        return call("autoStatus").getJSONObject("scan")
     }
 
     @Test
-    fun a49_trend_rules_scan() {
-        // The Auto Trader searches only the trend rules on 4h and 1D candles by default (docs/tuning-study.md).
-        call("setSettings", "auto" to mapOf("allTimeframes" to false, "tf" to 7, "universe" to 4, "aiInScan" to false,
+    fun a49_pairs_from_a_scan() {
+        // The two scans: the trend rules only (docs/tuning-study.md), or everything.
+        call("setSettings", "auto" to mapOf("scanRules" to "every", "allTimeframes" to false, "tf" to 7, "universe" to 4, "aiInScan" to false,
             "useNews" to false, "minTurnover" to 0.0, "bars" to 2500))
         runBlocking { Repo.loadSettings() }
-        assertTrue(call("settings").getJSONObject("auto").optBoolean("trendOnly"))
-        call("autoScan")
-        assertTrue(waitFor(600_000) { call("autoStatus").let { !it.optBoolean("scanBusy") && it.has("scan") } })
-        val pairs = call("autoStatus").getJSONObject("scan").optJSONArray("pairs")!!
-        val names = (0 until pairs.length()).map { pairs.getJSONObject(it).optString("strategy") }.filter { it.isNotEmpty() }
+        show(Tab.Auto)
+        settle(2000)
+        compose.onAllNodesWithText("How it trades").onFirst().performClick()
+        settle(1500)
+        compose.onNode(hasScrollAction()).performScrollToNode(hasTestTag("whatNote"))
+        compose.onAllNodesWithText("Trend scan").onFirst().performClick()
+        assertTrue(waitFor(10_000) { call("settings").getJSONObject("auto").let { it.optString("scanRules") == "trend" && it.optBoolean("trendOnly") } })
+        val pairs = scan().optJSONArray("pairs").objects()
+        val names = pairs.map { it.optString("strategy") }.filter { it.isNotEmpty() }
         println("Trend scan picks: $names")
         assertTrue(names.isNotEmpty())
         assertTrue(names.toString(), names.all { n -> listOf("EMA ", "Supertrend ", "Donchian ", "Turtle System").any { n.startsWith(it) } })
-        assertTrue((0 until pairs.length()).all { pairs.getJSONObject(it).optString("bars").isEmpty() })  // plain candles have no bar label
-        show(Tab.Auto)
+        assertTrue(pairs.all { it.optString("bars").isEmpty() })  // plain candles have no bar label
         settle(2000)
-        compose.onAllNodesWithText("trend rules on candles", substring = true).onFirst().assertExists()
-        compose.onAllNodesWithText("How it trades").onFirst().performClick()
-        settle(1500)
-        compose.onNode(hasScrollAction()).performScrollToNode(hasTestTag("trendNote"))
-        settle(1000)
-        compose.onAllNodesWithText("Trend rules only").onFirst().assertExists()
-        compose.onAllNodesWithText("BARS TO SEARCH").assertCountEquals(0)  // section titles are upper case
+        compose.onAllNodesWithText("lost a little in 2024–26", substring = true).onFirst().assertExists()
+        compose.onAllNodesWithText("Pairs to scan").onFirst().assertExists()
+        compose.onAllNodesWithText("BARS TO SEARCH").assertCountEquals(0)
         compose.onAllNodesWithText("Heikin-Ashi").assertCountEquals(0)
         compose.onAllNodesWithText("AI designs strategies for").assertCountEquals(0)
-        compose.onRoot().captureRoboImage("screens/62_trend_rules.png")
-        // Off: every strategy, bar type and chart call again, with the warning.
-        compose.onAllNodesWithText("Trend rules only").onFirst().performClick()
-        assertTrue(waitFor(10_000) { call("settings").optJSONObject("auto")?.optBoolean("trendOnly", true) == false })
+        compose.onRoot().captureRoboImage("screens/68_trend_scan.png")
+        // Everything: every strategy, bar type and chart call, with the warning.
+        compose.onAllNodesWithText("Full scan").onFirst().performClick()
+        assertTrue(waitFor(10_000) { call("settings").getJSONObject("auto").let { it.optString("scanRules") == "all" && !it.optBoolean("trendOnly", true) } })
         settle(1500)
         compose.onAllNodesWithText("BARS TO SEARCH").onFirst().assertExists()
         compose.onAllNodesWithText("did not pay in the months after", substring = true).onFirst().assertExists()
-        call("setSettings", "auto" to mapOf("trendOnly" to true, "tf" to 5, "universe" to 20, "bars" to 4000))
+        call("setSettings", "auto" to mapOf("scanRules" to "every", "tf" to 5, "universe" to 20, "bars" to 4000))
         runBlocking { Repo.loadSettings() }
+    }
+
+    @Test
+    fun a52_every_coin_running() {
+        // Started, it trades the rule on all 20 coins: a line for each that waits, a card for each open trade.
+        call("autoStop")
+        assertTrue(waitFor(30_000) { !call("autoStatus").optBoolean("running") })
+        call("setSettings", "auto" to mapOf("scanRules" to "every", "universe" to 20, "scanPairs" to true))
+        fake("coins?n=28")
+        fake("busy?on=1")
+        try {
+            assertEquals(call("autoStatus").toString().take(500), true, call("autoStart").optBoolean("ok"))
+            fun slots() = call("autoStatus").optJSONObject("status")?.optJSONArray("slots").objects().filter { it.optBoolean("every") }
+            assertTrue("${slots().size} coins " + call("autoStatus").toString().take(3000),
+                waitFor(300_000) { slots().size == 20 && slots().all { it.optString("state").isNotEmpty() } })
+            println("Every coin, running: " + slots().joinToString(" | ") { "${it.optString("symbol")} ${it.optString("state")} ${it.optDouble("riskPct")}" })
+            assertTrue(slots().all { it.optDouble("riskPct") == 1.0 && it.optString("strategy").startsWith("Gann HiLo 20") })
+            runBlocking { Repo.refreshState(); Repo.loadSettings() }
+            show(Tab.Auto)
+            settle(3000)
+            compose.onAllNodesWithText("Trades the 20 most traded coins and your strategies").onFirst().assertExists()
+            compose.onNode(hasScrollAction()).performScrollToKey("s" + slots().first().optString("symbol"))
+            settle(1500)
+            compose.onRoot().captureRoboImage("screens/69_every_coin_running.png")
+            println("log: " + call("autoStatus").getJSONObject("status").optJSONArray("log").strings().take(12).joinToString(" | "))
+        } finally {
+            call("autoStop")
+            waitFor(30_000) { !call("autoStatus").optBoolean("running") }
+            fake("busy?on=0")
+            fake("coins?n=0")
+        }
     }
 
     @Test

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <optional>
 #include <nlohmann/json.hpp>
 
@@ -209,7 +210,13 @@ Config loadConfig() {
             t.ddQuarterPct = std::clamp(a.value("ddQuarterPct", 10.0), t.ddHalfPct, 95.0);
             t.ddStopPct = std::clamp(a.value("ddStopPct", 20.0), t.ddQuarterPct, 99.0);
             t.watchdog = a.value("watchdog", true);
-            t.trendOnly = a.value("trendOnly", true);  // settings saved before 0.20.0 get the trend rules too
+            // Settings from before 0.21.0 have only the switch "Trend rules only": off stays every
+            // strategy; on (the default, also before 0.20.0) becomes the one rule on every coin, except
+            // that a trader left running keeps the trend rules it was started with.
+            const bt::ScanRules before = !a.value("trendOnly", true)                      ? bt::ScanRules::All
+                                         : std::ifstream(dataDir() + "/keep_running.json") ? bt::ScanRules::Trend
+                                                                                           : bt::ScanRules::EveryCoin;
+            t.rules = bt::scanRulesFrom(a.value("scanRules", std::string()), before);
             t.allTimeframes = a.value("allTimeframes", true);
             t.tailorPairs = std::clamp(a.value("tailorPairs", 6), 0, 20);
             t.fillUniverse = a.value("fillUniverse", true);
@@ -405,7 +412,8 @@ std::string serializeConfig(const Config& c) {
                       {"ddQuarterPct", t.ddQuarterPct},
                       {"ddStopPct", t.ddStopPct},
                       {"watchdog", t.watchdog},
-                      {"trendOnly", t.trendOnly},
+                      {"scanRules", bt::scanRulesId(t.rules)},
+                      {"trendOnly", t.rules != bt::ScanRules::All},  // read by versions before 0.21.0
                       {"allTimeframes", t.allTimeframes},
                       {"tailorPairs", t.tailorPairs},
                       {"fillUniverse", t.fillUniverse},

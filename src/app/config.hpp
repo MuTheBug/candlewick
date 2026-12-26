@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "ai/claude_cli.hpp"
+#include "backtest/scan_rules.hpp"
 #include "bybit/rest.hpp"
 #include "core/types.hpp"
 #include "indicators/indicators.hpp"
@@ -129,10 +130,10 @@ struct AutoSettings {
     AutoMode mode = AutoMode::Rules;
     int tfIndex = 5;                  // 1h (15m .. 1D allowed)
     int bars = 4000;                  // history per pair for the backtests
-    int universe = 20;                // liquid pairs to scan
+    int universe = 20;                // liquid pairs to scan (every coin: how many it trades)
     double minTurnoverMillions = 50;  // 24h turnover filter
     std::string symbols;              // optional comma list; overrides the universe filter
-    int pairs = 3;                    // pairs traded at once
+    int pairs = 3;                    // pairs traded at once (not used by every coin: its caps say how many)
     bool aiInScan = true;             // the AI reviews the scan (and news) and may propose rules
     bool useNews = true;              // headlines for the AI
     bool cryptoOnly = true;           // skip TradFi perpetuals (gold, stocks)
@@ -145,15 +146,14 @@ struct AutoSettings {
     // quartered, and at the last level no new trades are opened until you
     // reset the mark.
     double ddHalfPct = 5, ddQuarterPct = 10, ddStopPct = 20;
-    bool watchdog = true;             // pause a pair whose live results break from its backtest
-    // How hard the scan searches.
-    // Trend rules only (EMA crosses, Supertrend, Donchian, Turtle) on 4h and daily candles:
-    // in a walk-forward test of the whole library (docs/tuning-study.md), picking each pair's
-    // best past strategy out of everything did not pay in the months after; only the trend
-    // rules on 4h and daily bars kept making money (on the 20 most traded coins: no losing year
-    // on 4h, 6 of 7 on daily). On: the bar types, the charts' calls and the AI's tailored rules are not searched.
-    bool trendOnly = true;
-    bool allTimeframes = true;        // test 30m, 1h, 2h, 4h, 6h and 12h (trend rules: 4h and 1D), each pair on its best one
+    bool watchdog = true;             // pause a picked pair whose live results break from its backtest
+    // What it trades. One rule (the Gann HiLo turn with the Ichimoku cloud, 4h) on every one of the
+    // `universe` most traded coins, each trade risking the most a trade may risk; or `pairs` pairs
+    // picked by a scan, out of the 55 trend rules or out of everything. Run on past months, the picks
+    // made next to nothing afterwards and the one rule on every coin did (docs/methods-study.md).
+    // Trend leaves out the bar types, the charts' calls and the AI's tailored rules.
+    bt::ScanRules rules = bt::ScanRules::EveryCoin;
+    bool allTimeframes = true;        // a scan tests 30m, 1h, 2h, 4h, 6h and 12h (trend rules: 4h and 1D), each pair on its best one
     int tailorPairs = 6;              // the AI designs strategies for this many promising pairs (0 = off)
     bool fillUniverse = true;         // lower the turnover minimum (down to 5M) to reach "pairs to scan"
     bool searchHeikinAshi = true;     // also read signals on Heikin-Ashi candles

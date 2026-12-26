@@ -73,6 +73,7 @@ struct RiskInputs {
     double todayPnlPct = 0;
     bool autoRunning = false, oddsRunning = false;
     double minOrderUsdt = 5;    // the exchange's smallest order value on most markets
+    bool everyCoin = false;     // the Auto Trader trades one rule on every big coin (its sizing and pairs settings are not used)
 };
 
 // The built-in rules: the middle of the mode, fitted to the balance.

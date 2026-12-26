@@ -90,15 +90,18 @@ bool hasOpenShadow(const AutoSlot& s) {
 
 }  // namespace
 
-bt::ScanSettings scanSettingsFrom(const Config& cfg) {
+bt::ScanSettings scanSettingsFrom(const Config& cfg, double equity) {
     const auto& a = cfg.autoTrade;
     bt::ScanSettings s;
     s.tfIndex = a.tfIndex;
     s.barKinds = {bt::BarSource::Kind::Candles};
-    if (a.trendOnly) {
-        // The trend rules on candles, where they were measured (docs/tuning-study.md).
-        s.trendOnly = true;
-        if (a.allTimeframes) s.tfIndices = {7, 10};  // 4h, 1D
+    s.rules = a.rules;
+    s.equity = equity;
+    const bool every = a.rules == bt::ScanRules::EveryCoin;
+    if (a.rules != bt::ScanRules::All) {
+        // On candles, where they were measured (docs/tuning-study.md, docs/methods-study.md).
+        if (every) s.tfIndices = {bt::kEveryCoinTf};
+        else if (a.allTimeframes) s.tfIndices = {7, 10};  // 4h, 1D
         s.searchCompass = s.searchTide = s.searchProof = s.searchOdds = false;
     } else {
         if (a.allTimeframes) s.tfIndices = {4, 5, 6, 7, 8, 9};  // 30m, 1h, 2h, 4h, 6h, 12h
@@ -122,9 +125,9 @@ bt::ScanSettings scanSettingsFrom(const Config& cfg) {
         if (!sym.empty()) s.symbols.push_back(sym);
     }
     s.picks = a.pairs;
-    s.useAi = a.aiInScan && cfg.aiEnabled;
-    s.tailorPairs = s.useAi && !a.trendOnly ? a.tailorPairs : 0;  // the AI's own rules are not trend rules
-    s.useNews = a.useNews;
+    s.useAi = a.aiInScan && cfg.aiEnabled && !every;  // with every coin there is no pick to review
+    s.tailorPairs = s.useAi && a.rules == bt::ScanRules::All ? a.tailorPairs : 0;  // the AI designs rules only when everything is searched
+    s.useNews = a.useNews && !every;
     s.cryptoOnly = a.cryptoOnly;
     s.kellyFraction = kellyFractionFor(a.sizing);
     s.maxRiskPct = cfg.autopilot.limits.maxRiskPerTradePct;
@@ -511,6 +514,7 @@ RiskLimits AutoTrader::limitsNow() const {
     // Position size cap follows the account: a share of equity.
     l.maxPositionUsdt = std::max(0.0, a.equity * cfg_.autoTrade.maxPositionPctEquity / 100.0);
     l.maxTradesPerDay = std::max(l.maxTradesPerDay, cfg_.autoTrade.pairs * 2);
+    if (cfg_.autoTrade.rules == bt::ScanRules::EveryCoin) l.maxTradesPerDay = std::max(l.maxTradesPerDay, cfg_.autoTrade.universe);
     return l;
 }
 
@@ -538,6 +542,13 @@ double AutoTrader::openRiskPct(int side) const {
     return risk / equity * 100.0;
 }
 
+int AutoTrader::everyCoinTrades() const {
+    const auto& a = cfg_.autoTrade;
+    const double each = std::max(0.01, cfg_.autopilot.limits.maxRiskPerTradePct);
+    const int most = a.symbols.empty() ? a.universe : 20;
+    return a.capsOn ? std::clamp(static_cast<int>(std::ceil(a.maxTotalRiskPct / each)) + 1, 1, std::max(1, most)) : most;
+}
+
 double AutoTrader::riskRoomPct(bool isLong) const {
     if (!capsOn()) return 1e9;  // caps off: no limit on open risk
     const double capTotal = watcher() ? cfg_.autoTrade.watch.maxTotalRiskPct : cfg_.autoTrade.maxTotalRiskPct;
@@ -553,11 +564,20 @@ void AutoTrader::startScan() {
         std::lock_guard lock(mu_);
         scanStatus_ = "starting";
     }
-    log("scanning " + std::string(cfg_.autoTrade.symbols.empty() ? "the " + std::to_string(cfg_.autoTrade.universe) + " most liquid USDT perpetuals"
-                                                                 : "your symbols") +
-        (cfg_.autoTrade.allTimeframes ? " on every timeframe from 30m to 12h"
-                                      : " on " + std::string(kTimeframes[static_cast<size_t>(cfg_.autoTrade.tfIndex)].label)));
-    bt::ScanSettings s = scanSettingsFrom(cfg_);
+    const auto& a = cfg_.autoTrade;
+    if (a.rules == bt::ScanRules::EveryCoin)
+        log(a.symbols.empty() ? "looking up the " + std::to_string(a.universe) + " most traded coins of the last 30 days" : "reading your coins");
+    else
+        log("scanning " + std::string(a.symbols.empty() ? "the " + std::to_string(a.universe) + " most liquid USDT perpetuals" : "your symbols") +
+            (!a.allTimeframes                     ? " on " + std::string(kTimeframes[static_cast<size_t>(a.tfIndex)].label)
+             : a.rules == bt::ScanRules::Trend ? " for the trend rules on 4h and 1D"
+                                               : " on every timeframe from 30m to 12h"));
+    double equity;
+    {
+        std::lock_guard lock(mu_);
+        equity = st_.account.equity;
+    }
+    bt::ScanSettings s = scanSettingsFrom(cfg_, equity);
     scanFuture_ = std::async(std::launch::async, [this, s] {
         return bt::runScan(marketRest_, s, aiRequest(cfg_), aiName(cfg_), &stop_, [this](const std::string& st, float) {
             std::lock_guard lock(mu_);
@@ -622,9 +642,15 @@ void AutoTrader::applyScan(bt::ScanResult r) {
                     if (slot->paused) notes.push_back(sym + ": new strategy from the scan, pause lifted");
                     slot->paused = false;
                     slot->pauseReason.clear();
+                } else if (slot->paused && r.everyCoin) {
+                    notes.push_back(sym + ": pause lifted, it is now one of every coin traded");
+                    slot->paused = false;
+                    slot->pauseReason.clear();
                 } else if (slot->paused) {
                     notes.push_back(sym + ": picked again with the same strategy, stays paused (" + slot->pauseReason + ")");
                 }
+                slot->every = r.everyCoin;
+                slot->historyBars = r.everyCoin ? bt::kEveryCoinBars : 0;
                 slot->retiring = false;
                 slot->ins = pr->ins;
                 slot->spec = pr->best.spec;
@@ -637,7 +663,12 @@ void AutoTrader::applyScan(bt::ScanResult r) {
             }
             summary = "scan done: ";
             if (r.picks.empty()) summary += "no pair passed validation, nothing to trade until the next scan";
-            for (size_t i = 0; i < r.picks.size(); ++i) {
+            if (r.everyCoin) {
+                summary = "trading " + std::string(bt::kHiLoStrategy) + " on " + std::to_string(r.picks.size()) + " coins, 4h, " +
+                          fmt(r.pairs.front().riskPct, 2) + "% risk a trade: ";
+                for (size_t i = 0; i < r.picks.size(); ++i) summary += (i ? ", " : "") + r.picks[i];
+            }
+            for (size_t i = 0; i < r.picks.size() && !r.everyCoin; ++i) {
                 const auto* pr = r.find(r.picks[i]);
                 summary += (i ? ", " : "") + r.picks[i] + " " + kTimeframes[static_cast<size_t>(pr->tfIndex)].label +
                            (pr->source.plain() ? "" : " " + pr->source.shortLabel()) + " (" +
@@ -690,6 +721,11 @@ void AutoTrader::applyRequests() {
         if (!watcher() && A.pairs != limits->autoTrade.pairs) {
             log("pairs at once: " + std::to_string(A.pairs) + " to " + std::to_string(limits->autoTrade.pairs) + " (from the next scan)");
             A.pairs = limits->autoTrade.pairs;
+        }
+        {
+            std::lock_guard lock(mu_);
+            for (auto& s : st_.slots)
+                if (s.every) s.riskPct = cfg_.autopilot.limits.maxRiskPerTradePct;
         }
         if (!watcher() && capsWere != A.capsOn)
             log(A.capsOn ? "caps on: open risk at most " + fmt(A.maxTotalRiskPct, 2) + "% in total and " + fmt(A.maxSameSideRiskPct, 2) +
@@ -802,7 +838,8 @@ void AutoTrader::trackClosedTrades() {
             messages.push_back({-1, sym + ": rests " + fmt(restH, 0) + " h after a loss: no new trade here before " +
                                         fmtTime(slot.restUntil, false).substr(5, 11) + " UTC"});
         }
-        if (pc.pause && cfg_.autoTrade.watchdog && !watcher() && !slot.paused) {
+        // Every coin was tested without dropping any after a bad run: the account's limits guard it.
+        if (pc.pause && cfg_.autoTrade.watchdog && !watcher() && !slot.every && !slot.paused) {
             slot.paused = true;
             slot.pauseReason = pc.reason;
             slot.state = "PAUSED: " + pc.reason;
@@ -985,7 +1022,7 @@ void AutoTrader::manageOpen(AutoSlot& slot, const Position& pos, bt::Evaluator& 
     slot.state = std::string("in a ") + (isLong ? "long" : "short");
 }
 
-std::vector<Candle> AutoTrader::closedHistory(const std::string& symbol, int tfIndex, int bars) {
+std::vector<Candle> AutoTrader::closedHistory(const std::string& symbol, int tfIndex, int bars, size_t least) {
     const Timeframe& tf = kTimeframes[static_cast<size_t>(tfIndex)];
     const std::string key = symbol + "|" + tf.label;
     std::vector<Candle>& h = history_[key];
@@ -994,15 +1031,15 @@ std::vector<Candle> AutoTrader::closedHistory(const std::string& symbol, int tfI
     const int want = std::max(1000, bars > 0 ? bars : cfg_.autoTrade.bars);
     int& have = historyWant_[key];
     std::string err;
-    if (h.size() < 300 || want > have) {
+    if (h.size() < 300 || want > have) {  // too short to know it is all there is: read it afresh
         double& retryAt = historyRetryAt_[key];
         if (monoSeconds() < retryAt) return {};
         auto got = bt::fetchHistory(marketRest_, Category::Linear, symbol, tf, want, &stop_, &err);
-        if (got.size() < 300) {
+        if (got.size() < least) {
             retryAt = monoSeconds() + 60;
             log(symbol + ": could not download " + tf.label + " history (" + (err.empty() ? "too few bars" : err) +
                 "), retrying in a minute");
-            if (h.size() < 300) return {};
+            if (h.size() < least) return {};
         } else {
             h = std::move(got);
             have = want;
@@ -1064,8 +1101,11 @@ void AutoTrader::ruleEntry(AutoSlot& slot, bt::Evaluator& ev, const std::vector<
         return;
     }
     RiskLimits lim = limitsNow();
-    // A scanned pair's risk follows the sizing and the cap in force now (they can change while it runs).
-    const double base = slot.kellyPct > 0 ? slot.kellyPct * kellyFractionFor(cfg_.autoTrade.sizing) : slot.riskPct;
+    // A scanned pair's risk follows the sizing and the cap in force now (they can change while it runs);
+    // with every coin each trade risks the cap itself.
+    const double base = slot.every          ? lim.maxRiskPerTradePct
+                        : slot.kellyPct > 0 ? slot.kellyPct * kellyFractionFor(cfg_.autoTrade.sizing)
+                                            : slot.riskPct;
     double riskPct = std::min(base, lim.maxRiskPerTradePct) * scale;
     double room = riskRoomPct(isLong);
     if (room <= 0.01) {
@@ -1091,7 +1131,7 @@ void AutoTrader::ruleEntry(AutoSlot& slot, bt::Evaluator& ev, const std::vector<
     Account acct = broker_->account();
     double sizeUsdt = acct.equity * riskPct / 100.0 / std::fabs(price - stop) * price;
     // Use only as much leverage as the position needs (margin = a share of equity).
-    double share = acct.equity / std::max(1, cfg_.autoTrade.pairs);
+    double share = acct.equity / std::max(1, slot.every ? everyCoinTrades() : cfg_.autoTrade.pairs);
     int lev = std::clamp(static_cast<int>(std::ceil(sizeUsdt / std::max(1.0, share * 0.9))), 1, std::max(1, lim.maxLeverage));
 
     AiDecision d;
@@ -1905,6 +1945,7 @@ void AutoTrader::saveState() {
              {"env", static_cast<int>(st_.env)},
              {"savedAt", nowSeconds()},
              {"tfIndex", cfg_.autoTrade.tfIndex},
+             {"rules", bt::scanRulesId(cfg_.autoTrade.rules)},
              {"highWater", st_.highWater},
              {"drawdownStop", st_.drawdownStop},
              {"day", day_},
@@ -1940,6 +1981,7 @@ void AutoTrader::saveState() {
                  {"riskPct", s.riskPct},
                  {"kellyPct", s.kellyPct},
                  {"historyBars", s.historyBars},
+                 {"every", s.every},
                  {"retiring", s.retiring},
                  {"pinned", s.pinned},
                  {"watch", s.watch},
@@ -2025,6 +2067,7 @@ void AutoTrader::loadState() {
             s.riskPct = sj.value("riskPct", 0.0);
             s.kellyPct = sj.value("kellyPct", 0.0);
             s.historyBars = sj.value("historyBars", 0);
+            s.every = sj.value("every", false);
             s.retiring = sj.value("retiring", false);
             s.pinned = sj.value("pinned", false);
             s.watch = sj.value("watch", false);
@@ -2079,6 +2122,14 @@ void AutoTrader::loadState() {
             st_.slots = std::move(slots);
             st_.nextScanAt = j.value("nextScanAt", 0.0);
             st_.restored = true;
+            // What it trades was changed while it was off: look for the coins or pairs now, not at the
+            // next scan. (Files from before 0.21.0 say nothing, and nothing traded every coin then.)
+            const std::string now = bt::scanRulesId(cfg_.autoTrade.rules);
+            const std::string was = j.value("rules", cfg_.autoTrade.rules == bt::ScanRules::EveryCoin ? std::string() : now);
+            if (!watcher() && cfg_.autoTrade.scanPairs && was != now) {
+                st_.nextScanAt = 0;
+                notes.push_back(std::string("what it trades was changed to ") + bt::scanRulesName(cfg_.autoTrade.rules) + ": looking now");
+            }
         }
     }
     for (const auto& n : notes) log(n);
@@ -2140,10 +2191,14 @@ void AutoTrader::testHandleBar(AutoSlot& slot, const std::vector<Candle>& closed
 
 void AutoTrader::loop() {
     const auto& a = cfg_.autoTrade;
-    std::string tfText = a.allTimeframes ? (a.trendOnly ? "trend rules, each pair on its best timeframe (4h or 1D)"
-                                                        : "each pair on its best timeframe (30m-12h)")
-                                         : (a.trendOnly ? "trend rules on " : "") +
-                                               std::string(kTimeframes[static_cast<size_t>(a.tfIndex)].label);
+    const bool every = a.rules == bt::ScanRules::EveryCoin;
+    const std::string tf1 = kTimeframes[static_cast<size_t>(a.tfIndex)].label;
+    const std::string what =
+        every ? std::string(bt::kHiLoStrategy) + " on " +
+                    (a.symbols.empty() ? "each of the " + std::to_string(a.universe) + " most traded coins" : "each of your coins") + " (4h)"
+              : (a.rules == bt::ScanRules::All ? (a.allTimeframes ? "each pair on its best timeframe (30m-12h)" : tf1)
+                                               : "trend rules" + (a.allTimeframes ? ", each pair on its best timeframe (4h or 1D)" : " on " + tf1)) +
+                    ", up to " + std::to_string(a.pairs) + " pairs";
     startedAt_ = nowSeconds();
     finished_ = false;
     if (gainers()) {
@@ -2157,10 +2212,9 @@ void AutoTrader::loop() {
             (w.list.empty() ? "the " + std::to_string(w.count) + " most traded USDT perpetuals" : std::string("your markets")) + " (" +
             kTimeframes[static_cast<size_t>(w.tfIndex)].label + ")" + (notify_->enabled() ? ", Telegram alerts on" : ""));
     } else if (a.scanPairs) {
-        log(std::string("started on ") + envLabel(broker_->env()) + ": " + autoModeName(a.mode) + ", " + tfText + ", up to " +
-            std::to_string(a.pairs) + " pairs, AI: " + aiName(cfg_) + (notify_->enabled() ? ", Telegram alerts on" : ""));
-        alert(1, std::string("Auto Trader started: ") + autoModeName(a.mode) + ", " + tfText + ", up to " +
-                     std::to_string(a.pairs) + " pairs");
+        log(std::string("started on ") + envLabel(broker_->env()) + ": " + autoModeName(a.mode) + ", " + what +
+            (every && a.mode == AutoMode::Rules ? "" : ", AI: " + aiName(cfg_)) + (notify_->enabled() ? ", Telegram alerts on" : ""));
+        alert(1, std::string("Auto Trader started: ") + autoModeName(a.mode) + ", " + what);
     } else {
         log(std::string("started on ") + envLabel(broker_->env()) + ": trading the strategies you pinned (no scanning), " +
             autoModeName(a.mode) + (notify_->enabled() ? ", Telegram alerts on" : ""));
@@ -2223,7 +2277,7 @@ void AutoTrader::loop() {
         }
         // Handle closed bars (each pair on its own timeframe).
         double now = nowSeconds();
-        std::vector<std::tuple<std::string, int, int>> due;  // symbol, timeframe, bars of history
+        std::vector<std::tuple<std::string, int, int, size_t>> due;  // symbol, timeframe, bars of history, the fewest it needs
         double nextClose = 0;
         std::string nextLabel;
         {
@@ -2231,7 +2285,8 @@ void AutoTrader::loop() {
             for (const auto& s : st_.slots) {
                 const Timeframe& stf = kTimeframes[static_cast<size_t>(s.tfIndex)];
                 double barStart = std::floor(now / stf.seconds) * stf.seconds;
-                if (s.lastBar < barStart - stf.seconds && now - barStart > 3) due.push_back({s.symbol, s.tfIndex, s.historyBars});
+                if (s.lastBar < barStart - stf.seconds && now - barStart > 3)
+                    due.push_back({s.symbol, s.tfIndex, s.historyBars, s.every ? bt::kEveryCoinMinBars : 300});
                 if (nextClose == 0 || barStart + stf.seconds < nextClose) {
                     nextClose = barStart + stf.seconds;
                     nextLabel = stf.label;
@@ -2241,12 +2296,12 @@ void AutoTrader::loop() {
         std::map<int, std::string> barSummary;  // per timeframe
         std::vector<WatchCall> watchCalls;      // calls the Odds watch's markets made at this close
         std::vector<std::string> watchRead;
-        for (const auto& [sym, tfi, histBars] : due) {
+        for (const auto& [sym, tfi, histBars, least] : due) {
             if (stop_) break;
             const Timeframe& tf = kTimeframes[static_cast<size_t>(tfi)];
             double lastClosed = std::floor(now / tf.seconds) * tf.seconds - tf.seconds;
-            auto candles = closedHistory(sym, tfi, histBars);
-            if (candles.size() < 100 || candles.back().t < lastClosed) continue;  // exchange not caught up yet
+            auto candles = closedHistory(sym, tfi, histBars, least);
+            if (candles.empty() || candles.back().t < lastClosed) continue;  // exchange not caught up yet
             AutoSlot slot;
             {
                 std::lock_guard lock(mu_);

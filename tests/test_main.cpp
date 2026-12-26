@@ -1994,7 +1994,7 @@ TEST(auto_bar_types_shadows_and_state) {
         CHECK_NEAR(st3.slots[0].source.barVolume, 12500000, 1e-6);
         CHECK(st3.slots[0].source.shortLabel() == "Volume 12.50M");
     }
-    cfg.autoTrade.trendOnly = false;  // every bar type is searched only without the trend rules
+    cfg.autoTrade.rules = bt::ScanRules::All;  // the other bar types are searched only with every strategy
     auto kinds = scanSettingsFrom(cfg).barKinds;
     CHECK(std::find(kinds.begin(), kinds.end(), bt::BarSource::Kind::Volume) != kinds.end());
     cfg.autoTrade.searchVolume = false;
@@ -5442,20 +5442,21 @@ TEST(methods_indicators_and_strategies_backtest) {
     bt::Evaluator ev(c);
     bt::Config cfg;
     const auto ema = ind::ema(ind::closes(c), 200);
+    const auto cloud = ind::ichimoku(c, 9, 26, 52);
     struct Want {
         const char* name;
         const char* id;
         int line, stopLine;
-        bool trend;
+        char side;  // what a trade must agree with: 'e' the EMA 200 trend, 'c' the Ichimoku cloud, 0 nothing
     };
-    for (const Want& w : {Want{bt::kTkCrossStrategy, "ichimoku", 5, 6, false}, Want{bt::kAcceptanceStrategy, "profile", 3, 4, true},
-                          Want{bt::kHiLoStrategy, "hilo", 1, -1, true}, Want{bt::kBrickBreakoutStrategy, "bricks", 2, 3, true},
-                          Want{bt::kHagopianStrategy, "pitchfork", 3, 4, true}, Want{bt::kTripleTopStrategy, "pnf", 5, 6, true},
-                          Want{bt::kEffortStrategy, "vsa", 1, 2, false}, Want{bt::kChochStrategy, "structure", 2, 3, true}}) {
+    for (const Want& w : {Want{bt::kTkCrossStrategy, "ichimoku", 5, 6, 'c'}, Want{bt::kAcceptanceStrategy, "profile", 3, 4, 'e'},
+                          Want{bt::kHiLoStrategy, "hilo", 1, -1, 'c'}, Want{bt::kBrickBreakoutStrategy, "bricks", 2, 3, 'e'},
+                          Want{bt::kHagopianStrategy, "pitchfork", 3, 4, 'e'}, Want{bt::kTripleTopStrategy, "pnf", 5, 6, 'e'},
+                          Want{bt::kEffortStrategy, "vsa", 1, 2, 0}, Want{bt::kChochStrategy, "structure", 2, 3, 'e'}}) {
         auto s = bt::libraryStrategy(w.name);
         CHECK(s.has_value());
         if (!s) continue;
-        CHECK(!bt::isTrendRule(w.name));  // the default scan stays the trend rules it was measured with
+        CHECK(!bt::isTrendRule(w.name));  // "Trend rules" stays the 55 it was measured with
         CHECK(bt::chartSignalOf(*s).empty());
         const auto& cond = s->entryLong.conditions.front().left;
         CHECK(cond.id == w.id && cond.line == w.line);
@@ -5467,7 +5468,13 @@ TEST(methods_indicators_and_strategies_backtest) {
             const size_t i = t.entrySignalBar;
             CHECK(t.isLong ? sig[i] > 0 : sig[i] < 0);
             (t.isLong ? longs : shorts)++;
-            if (w.trend) CHECK(t.isLong ? c[i].c > ema[i] : c[i].c < ema[i]);
+            if (w.side == 'e') CHECK(t.isLong ? c[i].c > ema[i] : c[i].c < ema[i]);
+            if (w.side == 'c') {  // the cloud drawn over bar i was computed 25 bars earlier
+                CHECK(i >= 25);
+                if (i < 25) continue;
+                const double a = cloud.spanA[i - 25], b = cloud.spanB[i - 25];
+                CHECK(t.isLong ? c[i].c > std::max(a, b) : c[i].c < std::min(a, b));
+            }
         }
         if (longs == 0 || shorts == 0) std::printf("    %s: %d longs, %d shorts\n", w.name, longs, shorts);
         CHECK(longs > 0 && shorts > 0);
@@ -7270,7 +7277,7 @@ TEST(echo_trader_trades_order_flow) {
     saveConfig(before);
 }
 
-// ---- Trend rules only (docs/tuning-study.md) ------------------------------------
+// ---- What the scan searches (docs/tuning-study.md, docs/methods-study.md) --------
 
 TEST(trend_rules_set) {
     auto trend = bt::trendStrategies();
@@ -7305,40 +7312,339 @@ TEST(trend_rules_set) {
     CHECK(traded == static_cast<int>(trend.size()));
 }
 
-TEST(trend_rules_scan_settings) {
+// ---- One rule on every big coin (the Auto Trader's default) ------------------------------
+
+namespace {
+// Bybit's public market calls, answered from made-up coins, for as many requests as come.
+struct FakeMarket {
+    struct Coin {
+        std::string symbol;
+        double price = 100, day30M = 100, day1M = 100;  // turnover in million USDT: a day over 30 days, the last 24 hours
+        int days = 400;                                 // listed for so long
+        double minQty = 0.001;
+        std::string type;                               // symbolType: empty = crypto
+    };
+    std::vector<Coin> coins;
+    int fd = -1, port = 0;
+    std::atomic<bool> stop{false};
+    std::thread th;
+    std::string url() const { return "http://127.0.0.1:" + std::to_string(port); }
+
+    // Bars from the listing date to the one forming now: long rises and falls with pullbacks in them.
+    static std::vector<Candle> bars(const Coin& c, double tf) {
+        std::vector<Candle> out;
+        const double now = nowSeconds();
+        double seed = 0;
+        for (char ch : c.symbol) seed = seed * 7 + ch;
+        auto wave = [&](double t, double days) { return std::sin(t / 86400 * 2 * 3.14159265 / days + seed); };
+        auto px = [&](double t) { return c.price * std::exp(0.5 * wave(t, 90) + 0.05 * wave(t, 9)); };
+        for (double t = std::floor((now - c.days * 86400.0) / 86400) * 86400; t <= now; t += tf) {
+            Candle k;
+            k.t = t;
+            k.o = px(t);
+            k.c = px(std::min(now, t + tf));
+            k.h = std::max(k.o, k.c) * 1.004;
+            k.l = std::min(k.o, k.c) * 0.996;
+            k.turnover = c.day30M * 1e6 * tf / 86400;
+            k.v = k.turnover / k.c;
+            out.push_back(k);
+        }
+        return out;
+    }
+    std::string answer(const std::string& target) const {
+        auto param = [&](const std::string& name) {
+            size_t p = target.find(name + "=");
+            return p == std::string::npos ? std::string() : target.substr(p + name.size() + 1, target.find('&', p) - p - name.size() - 1);
+        };
+        json list = json::array();
+        if (target.find("/v5/market/tickers") == 0) {
+            for (const auto& c : coins)
+                list.push_back({{"symbol", c.symbol}, {"lastPrice", fmt(c.price, 4)}, {"turnover24h", fmt(c.day1M * 1e6, 0)}, {"price24hPcnt", "0"}});
+        } else if (target.find("/v5/market/instruments-info") == 0) {
+            for (const auto& c : coins)
+                list.push_back({{"symbol", c.symbol}, {"baseCoin", c.symbol.substr(0, c.symbol.size() - 4)}, {"quoteCoin", "USDT"},
+                                {"status", "Trading"}, {"symbolType", c.type}, {"priceFilter", {{"tickSize", "0.0001"}}},
+                                {"lotSizeFilter", {{"qtyStep", fmt(c.minQty, 3)}, {"minOrderQty", fmt(c.minQty, 3)}, {"minNotionalValue", "5"}, {"maxOrderQty", "1000000"}}},
+                                {"leverageFilter", {{"maxLeverage", "50"}}}});
+        } else if (target.find("/v5/market/kline") == 0) {
+            for (const auto& c : coins) {
+                if (c.symbol != param("symbol")) continue;
+                auto k = bars(c, param("interval") == "D" ? 86400 : std::atof(param("interval").c_str()) * 60);
+                const std::string end = param("end");
+                const size_t limit = static_cast<size_t>(std::atoi(param("limit").c_str()));
+                for (size_t i = k.size(); i-- > 0 && list.size() < limit;) {
+                    if (!end.empty() && k[i].t * 1000 > std::atof(end.c_str())) continue;
+                    list.push_back(json::array({fmt(k[i].t * 1000, 0), fmt(k[i].o, 6), fmt(k[i].h, 6), fmt(k[i].l, 6), fmt(k[i].c, 6), fmt(k[i].v, 3), fmt(k[i].turnover, 0)}));
+                }
+            }
+        }
+        return json{{"retCode", 0}, {"retMsg", "OK"}, {"result", {{"list", list}, {"nextPageCursor", ""}}}}.dump();
+    }
+    void start() {
+        fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        ::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof(a));
+        socklen_t len = sizeof(a);
+        ::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &len);
+        port = ntohs(a.sin_port);
+        ::listen(fd, 64);
+        th = std::thread([this] {
+            while (!stop) {
+                int c = ::accept(fd, nullptr, nullptr);
+                if (c < 0 || stop) {
+                    if (c >= 0) ::close(c);
+                    break;
+                }
+                std::string req;
+                char buf[4096];
+                while (req.find("\r\n\r\n") == std::string::npos) {
+                    ssize_t n = ::recv(c, buf, sizeof(buf), 0);
+                    if (n <= 0) break;
+                    req.append(buf, static_cast<size_t>(n));
+                }
+                const size_t p = req.find(' ');
+                const std::string body = p == std::string::npos ? "" : answer(req.substr(p + 1, req.find(' ', p + 1) - p - 1));
+                const std::string out = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) +
+                                        "\r\nConnection: close\r\n\r\n" + body;
+                for (size_t sent = 0; sent < out.size();) {
+                    ssize_t n = ::send(c, out.data() + sent, out.size() - sent, MSG_NOSIGNAL);
+                    if (n <= 0) break;
+                    sent += static_cast<size_t>(n);
+                }
+                ::close(c);
+            }
+        });
+    }
+    ~FakeMarket() {
+        stop = true;
+        if (fd >= 0) ::shutdown(fd, SHUT_RDWR);
+        if (th.joinable()) th.join();
+        if (fd >= 0) ::close(fd);
+    }
+};
+
+std::vector<FakeMarket::Coin> madeUpCoins() {
+    return {{"GGGUSDT", 100, 300, 3000, 400, 0.001, ""},      // one busy day only
+            {"BBBUSDT", 100, 800, 2000, 400, 0.001, ""},
+            {"AAAUSDT", 100, 900, 100, 400, 0.001, ""},
+            {"GOLDUSDT", 100, 5000, 5000, 400, 0.001, "commodity"},
+            {"CCCUSDT", 100, 700, 90, 400, 50, ""},           // its smallest order is 5,000 USDT
+            {"DDDUSDT", 100, 4000, 80, 9, 0.001, ""},         // listed 9 days ago
+            {"EEEUSDT", 100, 500, 70, 400, 0.001, ""},
+            {"FFFUSDT", 100, 1600, 60, 16, 0.001, ""}};       // listed 16 days ago: enough, and half of 30 days' turnover
+}
+}  // namespace
+
+TEST(every_coin_takes_the_most_traded_coins_of_30_days) {
+    FakeMarket m;
+    m.coins = madeUpCoins();
+    m.start();
     Config cfg;
-    CHECK(cfg.autoTrade.trendOnly);  // the default since 0.20.0
-    auto s = scanSettingsFrom(cfg);
-    CHECK(s.trendOnly);
-    CHECK((s.tfIndices == std::vector<int>{7, 10}));  // 4h and 1D
-    CHECK(s.barKinds.size() == 1 && s.barKinds[0] == bt::BarSource::Kind::Candles);
-    CHECK(!s.searchCompass && !s.searchTide && !s.searchProof && !s.searchOdds);
-    CHECK(s.tailorPairs == 0);  // the AI's own rules are not trend rules (it may still review the pairs)
-    cfg.autoTrade.allTimeframes = false;
-    cfg.autoTrade.tfIndex = 10;
-    s = scanSettingsFrom(cfg);
-    CHECK(s.tfIndices.empty() && s.tfIndex == 10);
-    // Off: every strategy, bar type and chart call, as before 0.20.0.
-    cfg.autoTrade.trendOnly = false;
+    cfg.autoTrade.universe = 4;
+    cfg.autopilot.limits.maxRiskPerTradePct = 0.8;
+    bt::ScanSettings s = scanSettingsFrom(cfg, 1000);
+    CHECK(s.rules == bt::ScanRules::EveryCoin && !s.useAi && !s.useNews && s.equity == 1000);
+    auto r = bt::runScan(m.url(), s, {}, "", nullptr, {});
+    CHECK(r.error.empty());
+    CHECK(r.everyCoin);
+    // By the turnover of 30 days, not of the last one; without gold, the coin listed 9 days ago and
+    // the one whose smallest order is too big for the balance.
+    CHECK((r.picks == std::vector<std::string>{"AAAUSDT", "FFFUSDT", "BBBUSDT", "EEEUSDT"}));
+    CHECK(r.pairs.size() == 5);
+    for (const auto& p : r.pairs) {
+        CHECK(p.best.spec.name == bt::kHiLoStrategy && p.tfIndex == bt::kEveryCoinTf && p.source.plain());
+        CHECK_NEAR(p.riskPct, 0.8, 1e-12);
+        CHECK(p.kellyPct == 0);
+        CHECK((p.best.result.all.trades > 0) == (p.symbol != "FFFUSDT"));  // what the rule made on it lately (FFF: nothing yet)
+        CHECK(p.picked == (p.symbol != "CCCUSDT"));
+        CHECK((p.skipReason.find("smallest order") != std::string::npos) == (p.symbol == "CCCUSDT"));
+    }
+    const auto* a = r.find("AAAUSDT");
+    CHECK(a != nullptr);
+    if (a) CHECK_NEAR(a->dayTurnover, 900e6, 1e6);
+    CHECK(r.warnings.size() == 1);
+    if (!r.warnings.empty()) CHECK(r.warnings[0].find("DDDUSDT") == 0 && r.warnings[0].find("14 days") != std::string::npos);
+    // The balance not known: the coin with the big smallest order stays in.
+    s.equity = 0;
+    CHECK((bt::runScan(m.url(), s, {}, "", nullptr, {}).picks == std::vector<std::string>{"AAAUSDT", "FFFUSDT", "BBBUSDT", "CCCUSDT"}));
+    // Your own list: all of it, in your order.
+    s.symbols = {"GGGUSDT", "EEEUSDT"};
+    CHECK((bt::runScan(m.url(), s, {}, "", nullptr, {}).picks == std::vector<std::string>{"GGGUSDT", "EEEUSDT"}));
+    // Nothing it can trade.
+    s.symbols = {"CCCUSDT"};
+    s.equity = 100;
+    CHECK(bt::runScan(m.url(), s, {}, "", nullptr, {}).error.find("too small") != std::string::npos);
+    s.symbols = {"DDDUSDT"};
+    CHECK(bt::runScan(m.url(), s, {}, "", nullptr, {}).error.find("history") != std::string::npos);
+}
+
+TEST(every_coin_is_traded_at_the_risk_cap_and_never_paused) {
+    FakeMarket m;
+    m.coins = madeUpCoins();
+    m.start();
+    auto paper = std::make_shared<PaperBroker>("", 10000);
+    Config cfg;
+    cfg.autoTrade.universe = 3;
+    cfg.autopilot.limits.maxRiskPerTradePct = 0.8;
+    AutoTrader at(paper, m.url(), cfg);
+    auto r = bt::runScan(m.url(), scanSettingsFrom(cfg, 10000), {}, "", nullptr, {});
+    CHECK((r.picks == std::vector<std::string>{"AAAUSDT", "FFFUSDT", "BBBUSDT"}));
+    at.testApplyScan(r);
+    auto st = at.status();
+    CHECK(st.slots.size() == 3);
+    for (const auto& s : st.slots) CHECK(s.every && !s.pinned && s.historyBars == bt::kEveryCoinBars && s.tfIndex == 7);
+    if (st.slots.empty()) return;
+
+    // The first turn with the cloud on AAA's bars: the trade risks the most a trade may, whatever the
+    // coin's own backtest would have suggested.
+    AutoSlot slot = st.slots[0];
+    slot.kellyPct = 0.1;
+    slot.riskPct = 0.1;
+    auto all = FakeMarket::bars(m.coins[2], 14400);
+    all.pop_back();
+    bt::Evaluator whole(all);
+    size_t at0 = 0;
+    for (size_t i = 200; i < all.size() && !at0; ++i)
+        if (whole.check(slot.spec.entryLong, i)) at0 = i;
+    CHECK(at0 > 0);
+    if (!at0) return;
+    const std::vector<Candle> upTo(all.begin(), all.begin() + static_cast<std::ptrdiff_t>(at0) + 1);
+    at.testSetSlots({slot});
+    paper->onPrice("AAAUSDT", upTo.back().c);
+    at.testHandleBar(slot, upTo);
+    auto pos = paper->positionsFor("AAAUSDT");
+    CHECK(pos.size() == 1);
+    if (!pos.empty()) {
+        CHECK(pos[0].size > 0 && pos[0].stopLoss > 0 && pos[0].takeProfit == 0);
+        CHECK_NEAR((pos[0].entry - pos[0].stopLoss) * pos[0].size, 80, 4);  // 0.8% of 10,000, less the rounding and the slippage
+    }
+
+    // A bad run on one coin does not take it out: the rule was tested on all coins without that.
+    for (int k = 0; k < 12; ++k) {
+        OrderRequest o;
+        o.symbol = "BBBUSDT";
+        o.side = Side::Buy;
+        o.qty = 1;
+        o.stopLoss = 95;
+        paper->onPrice("BBBUSDT", 100);
+        AutoSlot b = st.slots[2];
+        if (auto was = at.status().slots; was.size() == 1 && was[0].symbol == "BBBUSDT") b = was[0];
+        CHECK(paper->placeOrder(o, b.ins).ok);
+        b.open = {true, true, 100, 95, 1, nowSeconds() - 5, false};
+        at.testSetSlots({b});
+        paper->onPrice("BBBUSDT", 94.9);
+        at.testTrackClosed();
+    }
+    auto after = at.status().slots;
+    CHECK(after.size() == 1 && after[0].live.trades == 12 && after[0].live.lossStreak == 12 && !after[0].paused);
+
+    // Its risk follows the setting while it runs.
+    Config half = cfg;
+    half.autopilot.limits.maxRiskPerTradePct = 0.4;
+    at.setLimits(half);
+    at.testApplyRequests();
+    CHECK_NEAR(at.status().slots.at(0).riskPct, 0.4, 1e-12);
+
+    // The next look: a coin that fell out of the list takes no new trade, one that came in is added.
+    at.testApplyScan(r);
+    m.coins[1].day30M = 10;  // BBB
+    auto next = bt::runScan(m.url(), scanSettingsFrom(cfg, 10000), {}, "", nullptr, {});
+    CHECK((next.picks == std::vector<std::string>{"AAAUSDT", "FFFUSDT", "EEEUSDT"}));  // CCC's smallest order is still too big
+    at.testApplyScan(next);
+    for (const auto& s : at.status().slots) CHECK(s.retiring == (s.symbol == "BBBUSDT"));
+
+    // A restart keeps them; one with another choice of what to trade looks for its pairs at once.
+    at.testSave();
+    AutoTrader same(paper, m.url(), cfg);
+    same.testLoad();
+    CHECK(same.status().restored && same.status().slots.size() == 4 && same.status().nextScanAt > nowSeconds());
+    for (const auto& s : same.status().slots) CHECK(s.every);
+    Config trend = cfg;
+    trend.autoTrade.rules = bt::ScanRules::Trend;
+    AutoTrader other(paper, m.url(), trend);
+    other.testLoad();
+    CHECK(other.status().restored && other.status().nextScanAt == 0);
+    // From a scan's picks to every coin: the picks' slots are taken over.
+    r.everyCoin = false;
+    other.testApplyScan(r);
+    for (const auto& s : other.status().slots) CHECK(s.every == (s.symbol == "EEEUSDT"));  // EEE: left to close, as it was
+}
+
+TEST(the_rule_on_every_coin) {
+    auto s = bt::libraryStrategy(bt::kHiLoStrategy);
+    CHECK(s.has_value());
+    if (!s) return;
+    CHECK(!bt::isTrendRule(s->name));
+    CHECK(s->pyramid.units == 1 && bt::chartSignalOf(*s).empty());  // the Auto Trader can trade it
+    // Both sides, only beyond the whole cloud: every entry reads both of its leading spans.
+    for (const bt::Group* g : {&s->entryLong, &s->entryShort}) {
+        std::set<int> spans;
+        for (const auto& c : g->conditions)
+            if (c.right.kind == bt::Operand::Kind::Indicator && c.right.id == "ichimoku") spans.insert(c.right.line);
+        CHECK((spans == std::set<int>{2, 3}));
+    }
+}
+
+TEST(scan_rules_settings) {
+    using bt::ScanRules;
+    Config cfg;
+    CHECK(cfg.autoTrade.rules == ScanRules::EveryCoin);  // the default since 0.21.0
+    for (ScanRules rules : {ScanRules::EveryCoin, ScanRules::Trend}) {
+        const bool every = rules == ScanRules::EveryCoin;
+        cfg.autoTrade.rules = rules;
+        cfg.autoTrade.allTimeframes = true;
+        auto s = scanSettingsFrom(cfg);
+        CHECK(s.rules == rules);
+        CHECK((s.tfIndices == (every ? std::vector<int>{7} : std::vector<int>{7, 10})));  // 4h; 4h and 1D
+        CHECK(s.barKinds.size() == 1 && s.barKinds[0] == bt::BarSource::Kind::Candles);
+        CHECK(!s.searchCompass && !s.searchTide && !s.searchProof && !s.searchOdds);
+        CHECK(s.tailorPairs == 0);      // the AI designs no rules then
+        CHECK(s.useAi == !every);       // it may review the picks; with every coin there are none
+        cfg.autoTrade.allTimeframes = false;
+        cfg.autoTrade.tfIndex = 10;
+        s = scanSettingsFrom(cfg);
+        CHECK(every ? s.tfIndices == std::vector<int>{7} : s.tfIndices.empty() && s.tfIndex == 10);
+    }
+    // Everything: every strategy, bar type and chart call, as before 0.20.0.
+    cfg.autoTrade.rules = ScanRules::All;
     cfg.autoTrade.allTimeframes = true;
-    s = scanSettingsFrom(cfg);
-    CHECK(!s.trendOnly);
+    auto s = scanSettingsFrom(cfg);
+    CHECK(s.rules == ScanRules::All);
     CHECK((s.tfIndices == std::vector<int>{4, 5, 6, 7, 8, 9}));
     CHECK(s.barKinds.size() == 5);
     CHECK(s.searchCompass && s.searchTide && s.searchProof && s.searchOdds);
     CHECK(s.tailorPairs == cfg.autoTrade.tailorPairs);
-    // Kept in the settings file; files from before 0.20.0 (no key) get the trend rules.
+    for (ScanRules r : {ScanRules::EveryCoin, ScanRules::Trend, ScanRules::All}) CHECK(bt::scanRulesFrom(bt::scanRulesId(r), ScanRules::All) == r);
+    CHECK(bt::scanRulesFrom("nonsense", ScanRules::Trend) == ScanRules::Trend);
+    // Kept in the settings file, with the switch that versions before 0.21.0 read.
     char tmpl[] = "/tmp/cw_cfg_trend_XXXXXX";
     std::string dir = mkdtemp(tmpl);
     const char* oldHome = std::getenv("XDG_CONFIG_HOME");
     std::string keep = oldHome ? oldHome : "";
     setenv("XDG_CONFIG_HOME", dir.c_str(), 1);
+    const std::string path = dir + "/candlewick/config.json";
     Config saved;
-    saved.autoTrade.trendOnly = false;
-    saveConfig(saved);
-    CHECK(!loadConfig().autoTrade.trendOnly);
-    writeFile(dir + "/candlewick/config.json", R"({"autoTrade": {"universe": 20}})");
-    CHECK(loadConfig().autoTrade.trendOnly);
+    for (ScanRules r : {ScanRules::EveryCoin, ScanRules::Trend, ScanRules::All}) {
+        saved.autoTrade.rules = r;
+        saveConfig(saved);
+        CHECK(loadConfig().autoTrade.rules == r);
+        CHECK(nlohmann::json::parse(*readFile(path))["autoTrade"]["trendOnly"] == (r != ScanRules::All));
+    }
+    // Older files: the switch "Trend rules only" off stays every strategy; on, or no key at all
+    // (before 0.20.0), is the new default, but a trader left running keeps the trend rules.
+    writeFile(path, R"({"autoTrade": {"universe": 20, "trendOnly": false}})");
+    CHECK(loadConfig().autoTrade.rules == ScanRules::All);
+    for (const char* old : {R"({"autoTrade": {"universe": 20}})", R"({"autoTrade": {"universe": 20, "trendOnly": true}})"}) {
+        writeFile(path, old);
+        CHECK(loadConfig().autoTrade.rules == ScanRules::EveryCoin);
+        const std::string running = dataDir() + "/keep_running.json";
+        CHECK(!readFile(running));
+        writeFile(running, "{}");
+        CHECK(loadConfig().autoTrade.rules == ScanRules::Trend);
+        std::remove(running.c_str());
+    }
     if (keep.empty()) unsetenv("XDG_CONFIG_HOME");
     else setenv("XDG_CONFIG_HOME", keep.c_str(), 1);
 }

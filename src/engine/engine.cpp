@@ -737,6 +737,7 @@ RiskInputs Engine::riskInputs() const {
         in.available = a.available;
     }
     in.openPositions = static_cast<int>(broker_->positions().size());
+    in.everyCoin = cfg_.autoTrade.rules == bt::ScanRules::EveryCoin;
     const bool autoOn = auto_ && auto_->running();
     in.autoRunning = autoOn;
     in.oddsRunning = odds_ && odds_->running();
@@ -2171,7 +2172,7 @@ json Engine::handle(const json& req) {
             scanResult_.reset();
             scanCache_ = nullptr;
             std::remove((dataDir() + "/scan_last.json").c_str());
-            scanner_.start(bybit::endpointsFor(cfg_.env).marketRest, scanSettingsFrom(cfg_), aiRequest(cfg_), aiName(cfg_));
+            scanner_.start(bybit::endpointsFor(cfg_.env).marketRest, scanSettingsFrom(cfg_, broker_->account().equity), aiRequest(cfg_), aiName(cfg_));
         }
         return ok();
     }
@@ -2436,7 +2437,8 @@ json Engine::settingsJson() const {
                   {"useNews", a.useNews}, {"cryptoOnly", a.cryptoOnly}, {"rescanHours", a.rescanHours}, {"sizing", a.sizing},
                   {"maxTotalRiskPct", a.maxTotalRiskPct}, {"maxSameSideRiskPct", a.maxSameSideRiskPct},
                   {"maxPositionPctEquity", a.maxPositionPctEquity}, {"ddHalf", a.ddHalfPct}, {"ddQuarter", a.ddQuarterPct},
-                  {"ddStop", a.ddStopPct}, {"watchdog", a.watchdog}, {"trendOnly", a.trendOnly}, {"allTimeframes", a.allTimeframes},
+                  {"ddStop", a.ddStopPct}, {"watchdog", a.watchdog}, {"scanRules", bt::scanRulesId(a.rules)}, {"allTimeframes", a.allTimeframes},
+                  {"trendOnly", a.rules != bt::ScanRules::All},  // for apps before 0.21.0
                   {"tailorPairs", a.tailorPairs}, {"fillUniverse", a.fillUniverse}, {"heikinAshi", a.searchHeikinAshi},
                   {"renko", a.searchRenko}, {"volume", a.searchVolume}, {"pulse", a.searchPulse},
                   {"compass", a.searchCompass}, {"tide", a.searchTide}, {"proof", a.searchProof},
@@ -2530,7 +2532,14 @@ void Engine::applySettings(const json& j) {
         A.ddQuarterPct = std::clamp(a.value("ddQuarter", A.ddQuarterPct), A.ddHalfPct, 95.0);
         A.ddStopPct = std::clamp(a.value("ddStop", A.ddStopPct), A.ddQuarterPct, 99.0);
         A.watchdog = a.value("watchdog", A.watchdog);
-        A.trendOnly = a.value("trendOnly", A.trendOnly);
+        if (a.contains("scanRules")) {
+            A.rules = bt::scanRulesFrom(a.value("scanRules", std::string()), A.rules);
+        } else if (a.contains("trendOnly")) {
+            // Apps before 0.21.0 know only "Trend rules only": off is every strategy, back on is the
+            // trend rules (they show it as on while the one rule trades every coin).
+            if (!a.value("trendOnly", true)) A.rules = bt::ScanRules::All;
+            else if (A.rules == bt::ScanRules::All) A.rules = bt::ScanRules::Trend;
+        }
         A.allTimeframes = a.value("allTimeframes", A.allTimeframes);
         A.tailorPairs = std::clamp(a.value("tailorPairs", A.tailorPairs), 0, 20);
         A.fillUniverse = a.value("fillUniverse", A.fillUniverse);
@@ -2762,6 +2771,7 @@ json Engine::autoJson() const {
                              {"rules", bt::describe(s.spec)},
                              {"state", s.state},
                              {"riskPct", s.riskPct},
+                             {"every", s.every},
                              {"retiring", s.retiring},
                              {"pinned", s.pinned},
                              {"watch", s.watch},
@@ -2980,12 +2990,14 @@ json Engine::scanJson(const bt::ScanResult& scan) const {
                          {"aiKeep", p.aiKeep},
                          {"aiReason", p.aiReason},
                          {"riskPct", p.riskPct},
+                         {"all", statsJson(p.best.result.all)},
                          {"train", statsJson(p.best.result.train)},
                          {"test", statsJson(p.best.result.test)},
                          {"series", p.seriesTested},
+                         {"dayTurnover", p.dayTurnover},
                          {"verdict", p.best.result.verdict}});
     }
-    return {{"timeframe", scan.timeframe}, {"pairs", pairs}, {"picks", scan.picks}, {"warnings", scan.warnings},
+    return {{"timeframe", scan.timeframe}, {"everyCoin", scan.everyCoin}, {"pairs", pairs}, {"picks", scan.picks}, {"warnings", scan.warnings},
             {"error", scan.error}, {"aiNotes", scan.aiNotes}, {"finishedAt", scan.finishedAt}};
 }
 

@@ -59,7 +59,8 @@ inline constexpr const char* kElliottAnyStrategy = "Elliott waves, any setup (sw
 // Rules of the twelve-methods study (docs/methods-study.md).
 inline constexpr const char* kTkCrossStrategy = "Ichimoku TK cross 9/26/52 with the cloud (out on the reverse cross)";
 inline constexpr const char* kAcceptanceStrategy = "Market profile acceptance in EMA 200 trend (stop at the POC, 2R)";
-inline constexpr const char* kHiLoStrategy = "Gann HiLo 20 turn in EMA 200 trend (stop 2.5xATR, out on the turn back)";
+// The one rule the Auto Trader trades on every big coin by default (ScanRules::EveryCoin).
+inline constexpr const char* kHiLoStrategy = "Gann HiLo 20 turn with the Ichimoku cloud (stop 2.5xATR, out on the turn back)";
 inline constexpr const char* kBrickBreakoutStrategy = "Renko 20-brick breakout in EMA 200 trend (brick 1xATR, 3R)";
 inline constexpr const char* kHagopianStrategy = "Pitchfork Hagopian line in EMA 200 trend (Schiff, swing 12)";
 inline constexpr const char* kTripleTopStrategy = "Point and figure triple top in EMA 200 trend (box 0.5xATR, out on a double bottom)";
@@ -70,7 +71,7 @@ inline constexpr const char* kChochStrategy = "Smart-money change of character i
 // EMA crosses, the Supertrend flips, the Donchian breakouts and the one-unit Turtle
 // systems, 55 strategies). In a walk-forward test of the whole library on 2020-2026
 // they were the only group that kept making money, on 4h and daily bars (see
-// docs/tuning-study.md); the Auto Trader's scan searches only these by default.
+// docs/tuning-study.md); the Auto Trader's scan searched only these by default in 0.20.0.
 bool isTrendRule(const std::string& name);
 std::vector<Spec> trendStrategies();
 

@@ -459,10 +459,16 @@ std::vector<Spec> libraryStrategies() {
         }
         rule(kAcceptanceStrategy, "profile", {0}, 3, 4, -1, 2, -1, true);
         {
-            Spec* s = rule(kHiLoStrategy, "hilo", {20}, 1, -1, 1, 0, -1, true);
+            // The turn's own bar, closing beyond the whole cloud (both leading spans) on the turn's side.
+            Spec* s = rule(kHiLoStrategy, "hilo", {20}, 1, -1, 1, 0, -1, false);
             const Operand was = I("hilo", {20}, 1, 1);
             s->entryLong.conditions.push_back(C(was, Op::Lt, V(-0.5)));
             s->entryShort.conditions.push_back(C(was, Op::Gt, V(0.5)));
+            for (int span : {2, 3}) {
+                const Operand edge = I("ichimoku", {9, 26, 52, 26}, span);
+                s->entryLong.conditions.push_back(C(close, Op::Gt, edge));
+                s->entryShort.conditions.push_back(C(close, Op::Lt, edge));
+            }
         }
         rule(kBrickBreakoutStrategy, "bricks", {1.0}, 2, 3, -1, 3, -1, true);
         rule(kHagopianStrategy, "pitchfork", {12, 1}, 3, 4, -1, 0, 5, true);

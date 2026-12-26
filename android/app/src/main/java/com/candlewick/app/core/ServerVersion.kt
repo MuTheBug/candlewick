@@ -49,7 +49,7 @@ object ServerVersion {
     /** The first server with the Turtle and Elliott wave indicators, their strategies and numbered wave drawings. */
     const val TURTLE_ELLIOTT = "0.19.0"
 
-    /** The first server whose Auto Trader scan can search only the trend rules (4h and 1D), the default since then. */
+    /** The first server whose Auto Trader scan can search only the trend rules (4h and 1D). */
     const val TREND_RULES = "0.20.0"
 
     /** The first server whose Echo trader can trade the order-flow book beside its trend book. */
@@ -57,6 +57,9 @@ object ServerVersion {
 
     /** The first server with the indicators and strategies of the twelve-methods study (market profile to smart money). */
     const val METHODS = "0.21.0"
+
+    /** The first server whose Auto Trader can trade one rule on every big coin, the default since then. */
+    const val EVERY_COIN = "0.21.0"
 
     val app: String get() = BuildConfig.VERSION_NAME
 

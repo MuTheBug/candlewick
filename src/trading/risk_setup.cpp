@@ -53,8 +53,8 @@ std::string riskModeBlurb(RiskMode m) {
 const std::vector<RiskField>& riskFields() {
     static const std::vector<RiskField> f = {
         {"riskPerTradePct", "Auto: risk per trade", &RiskPlan::riskPerTradePct, false, "%"},
-        {"sizing", "Auto: sizing", &RiskPlan::sizing, true, ""},
-        {"pairs", "Auto: pairs at once", &RiskPlan::pairs, true, ""},
+        {"sizing", "Auto: sizing (picked pairs)", &RiskPlan::sizing, true, ""},
+        {"pairs", "Auto: pairs at once (picked pairs)", &RiskPlan::pairs, true, ""},
         {"maxLeverage", "Auto: max leverage", &RiskPlan::maxLeverage, true, "x"},
         {"maxTotalRiskPct", "Auto: open risk cap", &RiskPlan::maxTotalRiskPct, false, "%"},
         {"maxSideRiskPct", "Auto: one-side risk cap", &RiskPlan::maxSideRiskPct, false, "%"},
@@ -204,8 +204,10 @@ RiskPlan rulesPlan(RiskMode m, const RiskInputs& in) {
     p.by = "rules";
     std::ostringstream o;
     o << riskModeName(m) << " for a " << money(E) << " USDT balance: " << num(p.riskPerTradePct, 2) << "% risk per trade (Odds "
-      << num(p.oddsRiskPct, 2) << "%), " << num(p.pairs, 0) << " pairs and " << num(p.oddsMaxTrades, 0)
-      << " Odds trades at once, leverage up to " << num(p.maxLeverage, 0) << "x, daily loss limit " << num(p.dailyLossPct, 2)
+      << num(p.oddsRiskPct, 2) << "%), ";
+    if (in.everyCoin) o << "at most " << num(p.maxTotalRiskPct, 2) << "% at risk in the Auto Trader's trades together and ";
+    else o << num(p.pairs, 0) << " pairs and ";
+    o << num(p.oddsMaxTrades, 0) << " Odds trades at once, leverage up to " << num(p.maxLeverage, 0) << "x, daily loss limit " << num(p.dailyLossPct, 2)
       << "%.";
     for (const auto& n : notes) o << " " << n;
     p.reason = o.str();
@@ -306,6 +308,9 @@ std::string riskPrompt(RiskMode m, const RiskInputs& in, const RiskPlan& rules) 
     o << "- Auto Trader " << (in.autoRunning ? "running" : "stopped") << ", drawdown from its high " << num(in.drawdownPct, 2)
       << "%; Odds trader " << (in.oddsRunning ? "running" : "stopped") << "\n";
     o << "- Today's result: " << num(in.todayPnlPct, 2) << "% of the balance\n";
+    if (in.everyCoin)
+        o << "- The Auto Trader trades one trend rule on each of the most traded coins, its stops about 8% away (4% to 16%): each trade risks "
+             "riskPerTradePct, the open-risk caps decide how many run at once; sizing and pairs are not used\n";
     o << "- The exchange's smallest order is about " << num(in.minOrderUsdt, 0)
       << " USDT on most markets (more on some: BTC is 0.001 BTC)\n\n";
     o << "## Settings to choose (key: meaning, bounds, the built-in rules' choice)\n";

@@ -1129,8 +1129,9 @@ std::vector<IndicatorDef> buildRegistry() {
                  "Gann's trend line: up once a close is above the average high of the last Length bars, down once a "
                  "close is below their average low. While up the line is the average low, while down the average high. "
                  "State is +1 up, -1 down. Measured on the 20 most traded Binance perpetuals, 2024-2026, after costs, "
-                 "trading each turn that agrees with the EMA 200 trend until it turns back: +0.06R a trade on 4h bars "
-                 "(+0.12R in 2020-2023), +0.04R on daily, a small loss on 1h.",
+                 "trading each turn that closes on its side of the Ichimoku cloud (9/26/52) until it turns back: +0.11R "
+                 "a trade on 4h bars (2348 trades; +0.17R in 2020-2023), +0.16R on daily (316 trades; +0.13R), nothing "
+                 "on 1h. The Auto Trader trades this rule on 4h bars by default.",
                  Pane::Overlay, {{"Length", 20, 2, 200, true}},
                  [](const auto& c, const auto& p, uint32_t col) {
                      methods::HiLo hl = methods::hilo(c, P(p, 0));
@@ -1185,8 +1186,8 @@ std::vector<IndicatorDef> buildRegistry() {
                  "that high, -1 when they pass that low. Measured on the 20 most traded Binance perpetuals, "
                  "2024-2026, after costs, with the EMA 200 trend and a 3R target, as an average over 16 positions of "
                  "the bricks: +0.15R a trade on 4h bars (166 trades; +0.26R in 2020-2023) and +0.14R on 1h (649; "
-                 "+0.06R), a loss on daily bars. Few trades, and where the bricks fall moved the 4h result between "
-                 "+0.02R and +0.26R, so the numbers are rough.",
+                 "+0.06R), a loss on daily bars. Few trades, so the numbers are rough: on 4h the 16 positions gave "
+                 "+0.02R to +0.26R, and the one used here the +0.02R (on 1h, +0.21R).",
                  Pane::Overlay, {{"Box ATR", 1.0, 0.1, 5, false}},
                  [](const auto& c, const auto& p, uint32_t) {
                      methods::Bricks b = methods::bricks(c, p[0]);

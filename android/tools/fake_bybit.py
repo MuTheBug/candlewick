@@ -10,7 +10,9 @@ second and bars form and close on time (CANDLEWICK_BYBIT_WS=ws://<host>:<port>/v
 It also answers as Binance's futures candles and its public archive (zip files), whose market-buy
 volumes the Echo trader's order-flow book reads: CANDLEWICK_BINANCE_REST and
 CANDLEWICK_BINANCE_ARCHIVE = http://<host>:<port>. For a test, /fake/coins?n=28 lists more coins
-(0: the usual twelve) and /fake/binance?status=451 makes the futures candles refuse (200: answer).
+(0: the usual twelve), /fake/busy?on=1 reports each coin's 24h turnover from its daily bars, millions
+a day like the real market's big coins (0: from its hourly bars, small for most coins), and
+/fake/binance?status=451 makes the futures candles refuse (200: answer).
 Usage: python3 fake_bybit.py [port]"""
 import io, json, math, random, time, hashlib, struct, base64, threading, zipfile
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -29,6 +31,7 @@ MORE = {"APTUSDT": (9.1, 0.001, "0.1"), "ARBUSDT": (0.72, 0.0001, "1"), "ATOMUSD
         "LDOUSDT": (1.7, 0.0001, "1"), "ENAUSDT": (0.95, 0.0001, "1"), "ONDOUSDT": (1.4, 0.0001, "1"), "XLMUSDT": (0.36, 0.00001, "1"),
         "ALGOUSDT": (0.33, 0.0001, "1"), "GALAUSDT": (0.035, 0.00001, "1"), "WLDUSDT": (2.2, 0.0001, "1"), "1000PEPEUSDT": (0.018, 0.0000001, "100")}
 BINANCE = {"status": 200}
+BUSY = {"on": False}
 # Two lively coins for the Gainers radar: turnover in USDT an hour (10M a day and more), swings
 # that grew over the last three days, and volume back at its normal after a quiet month.
 HOT = {"WIFUSDT": 450_000.0, "ORDIUSDT": 350_000.0}
@@ -251,10 +254,11 @@ class H(BaseHTTPRequestHandler):
             lst = []
             for s, (p, tick, step) in SYMBOLS.items():
                 d = series(s, 3600); last = d[-1][4]; prev = d[-25][4]
+                turn = series(s, 86400)[-2][6] if BUSY["on"] else sum(b[6] for b in d[-24:])
                 lst.append({"symbol": s, "lastPrice": fmt(last, tick), "markPrice": fmt(last, tick), "indexPrice": fmt(last, tick),
                             "price24hPcnt": f"{last / prev - 1:.4f}", "highPrice24h": fmt(max(b[2] for b in d[-24:]), tick),
                             "lowPrice24h": fmt(min(b[3] for b in d[-24:]), tick), "volume24h": f"{sum(b[5] for b in d[-24:]):.2f}",
-                            "turnover24h": f"{sum(b[6] for b in d[-24:]):.2f}", "fundingRate": "0.0001", "openInterest": "1000",
+                            "turnover24h": f"{turn:.2f}", "fundingRate": "0.0001", "openInterest": "1000",
                             "bid1Price": fmt(last - tick, tick), "ask1Price": fmt(last + tick, tick), "nextFundingTime": str((int(time.time()) // 28800 + 1) * 28800000)})
             return self.send({"category": cat, "list": lst})
         if u.path == "/v5/market/funding/history":
@@ -276,6 +280,9 @@ class H(BaseHTTPRequestHandler):
             for s in MORE: SYMBOLS.pop(s, None)
             SYMBOLS.update(list(MORE.items())[:int(q.get("n", 0))])
             return self.raw(200, str(len(SYMBOLS)).encode())
+        if u.path == "/fake/busy":
+            BUSY["on"] = q.get("on", "0") == "1"
+            return self.raw(200, b"ok")
         if u.path == "/fake/binance":
             BINANCE["status"] = int(q.get("status", 200))
             return self.raw(200, b"ok")

@@ -70,7 +70,8 @@ namespace cw {
 
 // Scan settings from the Auto Trader settings (shared by the window, the
 // Auto Trader and the terminal).
-bt::ScanSettings scanSettingsFrom(const Config& cfg);
+// `equity`: the balance, so that every coin leaves out those too big for it (0 = not known).
+bt::ScanSettings scanSettingsFrom(const Config& cfg, double equity = 0);
 
 enum class TraderRole { Auto, Odds, Gainers, Echo };
 // "Auto Trader", "Odds trader", "Gainers trader" or "Echo trader" (auto/echo_trader.hpp)
@@ -111,6 +112,7 @@ struct AutoSlot {
     double riskPct = 0;       // risk per trade, % of equity
     double kellyPct = 0;      // full Kelly of its backtest: the risk follows the sizing setting (0 = use riskPct)
     int historyBars = 0;      // bars its signals are read on, as in its backtest (0: the scan's); a chart's calls need more
+    bool every = false;       // one of the coins the one rule is traded on (bt::ScanRules::EveryCoin)
     bool retiring = false;    // dropped by the last scan; manage until flat
     bool pinned = false;      // a strategy you chose (AI suggestion, Strategy Lab): scans never replace it
     bool watch = false;       // one of the Odds watch's markets (pinned too)
@@ -278,7 +280,8 @@ private:
     bool capsOn() const;
     // Closed candles of a pair with enough history for its indicators, Renko
     // bricks and volume candles: downloaded once, then topped up with the latest bars.
-    std::vector<Candle> closedHistory(const std::string& symbol, int tfIndex, int bars = 0);
+    // Empty when it has fewer than `least`.
+    std::vector<Candle> closedHistory(const std::string& symbol, int tfIndex, int bars = 0, size_t least = 300);
     void aiDecide(AutoSlot& slot, const std::vector<Candle>& closed);
     bool aiCheck(AutoSlot& slot, const std::vector<Candle>& closed, bool isLong, double price, double stop, double target,
                  double* sizeFactor, std::string* reason);
@@ -287,6 +290,7 @@ private:
     RiskLimits limitsNow() const;
     double openRiskPct(int side = 0) const;  // 0 = both sides, +1 longs, -1 shorts
     double riskRoomPct(bool isLong) const;   // what the total and same-side caps still allow
+    int everyCoinTrades() const;             // about how many trades those caps let the one rule on every coin hold
     bool sleepFor(double seconds);
     void saveState();
     void loadState();

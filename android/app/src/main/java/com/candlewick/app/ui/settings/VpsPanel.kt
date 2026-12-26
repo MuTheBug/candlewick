@@ -356,8 +356,8 @@ fun UpdateServer(version: String) {
     Column(Modifier.padding(top = 8.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.Warn.copy(alpha = 0.1f))
         .padding(12.dp)) {
         Text("Update the server on your VPS", color = Palette.Warn, style = MaterialTheme.typography.titleSmall)
-        Text("It runs Candlewick $version and this app is ${ServerVersion.app}. Until you update it, newer charts " +
-            "(such as Compass) and some balance checks do not work. Log in to the VPS and run:",
+        Text("It runs Candlewick $version and this app is ${ServerVersion.app}. Until you update it, what came " +
+            "after $version does not work. Log in to the VPS and run:",
             color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
         Text(ServerVersion.UPDATE_COMMAND, color = Palette.Text, style = MaterialTheme.typography.bodySmall,
             fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,

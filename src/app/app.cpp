@@ -229,6 +229,7 @@ void App::pollRiskSetup() {
         in.available = a.available;
     }
     in.openPositions = static_cast<int>(broker_->positions().size());
+    in.everyCoin = cfg_.autoTrade.rules == bt::ScanRules::EveryCoin;
     in.autoRunning = auto_ && auto_->running();
     in.oddsRunning = odds_ && odds_->running();
     if (in.autoRunning) {
@@ -1419,11 +1420,19 @@ void App::drawModals() {
     if (ImGui::BeginPopupModal("Start the Auto Trader with REAL money?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         const auto& l = cfg_.autopilot.limits;
         const auto& a = cfg_.autoTrade;
-        ImGui::TextColored(theme::v4(theme::kDown), "The Auto Trader will pick pairs and trade your LIVE account by itself.");
+        const bool every = a.rules == bt::ScanRules::EveryCoin;
+        ImGui::TextColored(theme::v4(theme::kDown), "%s", every ? "The Auto Trader will trade your LIVE account by itself."
+                                                               : "The Auto Trader will pick pairs and trade your LIVE account by itself.");
         ImGui::TextWrapped(
             "It keeps going until you stop it. Backtests do not guarantee profits, markets change, and leverage "
             "magnifies losses. Only risk money you can afford to lose. Limits that apply:");
-        ImGui::BulletText("%s, %d pairs at once, %s", kTimeframes[static_cast<size_t>(a.tfIndex)].label, a.pairs, autoModeName(a.mode));
+        if (every)
+            ImGui::BulletText("One rule on %s, 4h, %s", a.symbols.empty() ? ("the " + std::to_string(a.universe) + " most traded coins").c_str() : "your list of coins",
+                              autoModeName(a.mode));
+        else
+            ImGui::BulletText("%s, %d pairs at once, %s",
+                              !a.allTimeframes ? kTimeframes[static_cast<size_t>(a.tfIndex)].label : a.rules == bt::ScanRules::Trend ? "4h or 1D" : "30m to 12h",
+                              a.pairs, autoModeName(a.mode));
         ImGui::BulletText("Max %s%% of equity at risk per trade, %s%% across all pairs, leverage up to %dx",
                           fmt(l.maxRiskPerTradePct, 2).c_str(), fmt(a.maxTotalRiskPct, 2).c_str(), l.maxLeverage);
         ImGui::BulletText("No new trades for the day after a %s%% loss", fmt(l.maxDailyLossPct, 2).c_str());
