@@ -1,0 +1,798 @@
+{
+ "rule": "A trade rule or filter goes in the app if, on 2024-26, it still makes money after costs (R > 0, monthly t >= 1) and beats the app's own trend rules on the same bars (4h, 20 biggest coins). An addition to Echo goes in if, at the same volatility target, both the Sharpe ratio and the yearly growth over 2024-26 as a whole are higher than Echo's, and the Sharpe ratio is higher in at least two of the three years.",
+ "alone": [
+  {
+   "tf": 24,
+   "variant": 1,
+   "name": [
+    "SMC/ICT",
+    "bos",
+    "small",
+    "2R"
+   ],
+   "filter": "with EMA200",
+   "coins": "top 20",
+   "R": 0.311,
+   "n": 225,
+   "t": 2.38,
+   "t_control": 1.66
+  },
+  {
+   "tf": 24,
+   "variant": 63,
+   "name": [
+    "Market profile",
+    "balance breakout",
+    "small",
+    "method exit"
+   ],
+   "filter": "all",
+   "coins": "all coins",
+   "R": 0.201,
+   "n": 802,
+   "t": 2.0,
+   "t_control": 1.72
+  },
+  {
+   "tf": 24,
+   "variant": 353,
+   "name": [
+    "Dow",
+    "break + volume",
+    "medium",
+    "2R"
+   ],
+   "filter": "all",
+   "coins": "top 20",
+   "R": 0.258,
+   "n": 149,
+   "t": 1.5,
+   "t_control": 1.06
+  },
+  {
+   "tf": 24,
+   "variant": 386,
+   "name": [
+    "Harmonics",
+    "any, D confirmed",
+    "medium",
+    "trail"
+   ],
+   "filter": "all",
+   "coins": "all coins",
+   "R": 0.295,
+   "n": 155,
+   "t": 1.13,
+   "t_control": -0.29
+  },
+  {
+   "tf": 24,
+   "variant": 405,
+   "name": [
+    "Gann",
+    "square of nine",
+    "medium",
+    "2R"
+   ],
+   "filter": "all",
+   "coins": "all coins",
+   "R": 0.203,
+   "n": 1708,
+   "t": 3.05,
+   "t_control": 3.62
+  },
+  {
+   "tf": 24,
+   "variant": 147,
+   "name": [
+    "VSA",
+    "effort and result",
+    "small",
+    "method exit"
+   ],
+   "filter": "all",
+   "coins": "top 20",
+   "R": 0.243,
+   "n": 392,
+   "t": 1.93,
+   "t_control": 1.72
+  },
+  {
+   "tf": 24,
+   "variant": 167,
+   "name": [
+    "Ichimoku",
+    "three signals",
+    "small",
+    "method exit"
+   ],
+   "filter": "with EMA200",
+   "coins": "top 20",
+   "R": 0.227,
+   "n": 658,
+   "t": 2.69,
+   "t_control": 1.48
+  },
+  {
+   "tf": 24,
+   "variant": 458,
+   "name": [
+    "Point & figure",
+    "double top",
+    "medium",
+    "trail"
+   ],
+   "filter": "with EMA200",
+   "coins": "top 20",
+   "R": 0.153,
+   "n": 140,
+   "t": 1.59,
+   "t_control": 0.48
+  },
+  {
+   "tf": 24,
+   "variant": 484,
+   "name": [
+    "Pitchfork",
+    "median break",
+    "medium",
+    "own target"
+   ],
+   "filter": "all",
+   "coins": "top 20",
+   "R": 0.28,
+   "n": 215,
+   "t": 2.14,
+   "t_control": 1.1
+  },
+  {
+   "tf": 24,
+   "variant": 225,
+   "name": [
+    "Wolfe",
+    "strict",
+    "small",
+    "2R"
+   ],
+   "filter": "with EMA200",
+   "coins": "all coins",
+   "R": 0.144,
+   "n": 138,
+   "t": 0.91,
+   "t_control": 0.43
+  },
+  {
+   "tf": 24,
+   "variant": 524,
+   "name": [
+    "Renko",
+    "brick breakout",
+    "medium",
+    "own target"
+   ],
+   "filter": "all",
+   "coins": "all coins",
+   "R": 0.476,
+   "n": 267,
+   "t": 1.92,
+   "t_control": -0.8
+  },
+  {
+   "tf": 24,
+   "variant": 556,
+   "name": [
+    "Order flow",
+    "flow trend",
+    "medium",
+    "own target"
+   ],
+   "filter": "all",
+   "coins": "all coins",
+   "R": 0.424,
+   "n": 271,
+   "t": 2.75,
+   "t_control": 1.74
+  },
+  {
+   "tf": 4,
+   "variant": 4,
+   "name": [
+    "SMC/ICT",
+    "choch",
+    "small",
+    "own target"
+   ],
+   "filter": "with EMA200",
+   "coins": "all coins",
+   "R": 0.049,
+   "n": 7215,
+   "t": 2.16,
+   "t_control": 2.37
+  },
+  {
+   "tf": 4,
+   "variant": 49,
+   "name": [
+    "Market profile",
+    "acceptance",
+    "small",
+    "2R"
+   ],
+   "filter": "with EMA200",
+   "coins": "top 20",
+   "R": 0.152,
+   "n": 1124,
+   "t": 2.61,
+   "t_control": 2.37
+  },
+  {
+   "tf": 4,
+   "variant": 613,
+   "name": [
+    "Dow",
+    "break + volume",
+    "large",
+    "2R"
+   ],
+   "filter": "all",
+   "coins": "top 20",
+   "R": 0.176,
+   "n": 614,
+   "t": 2.8,
+   "t_control": 1.81
+  },
+  {
+   "tf": 4,
+   "variant": 385,
+   "name": [
+    "Harmonics",
+    "any, D confirmed",
+    "medium",
+    "2R"
+   ],
+   "filter": "with EMA200",
+   "coins": "all coins",
+   "R": 0.148,
+   "n": 407,
+   "t": 1.62,
+   "t_control": 1.44
+  },
+  {
+   "tf": 4,
+   "variant": 655,
+   "name": [
+    "Gann",
+    "hilo activator",
+    "large",
+    "method exit"
+   ],
+   "filter": "with EMA200",
+   "coins": "top 20",
+   "R": 0.115,
+   "n": 3889,
+   "t": 3.28,
+   "t_control": 3.69
+  },
+  {
+   "tf": 4,
+   "variant": 431,
+   "name": [
+    "VSA",
+    "effort and result",
+    "medium",
+    "method exit"
+   ],
+   "filter": "all",
+   "coins": "top 20",
+   "R": 0.195,
+   "n": 1999,
+   "t": 2.98,
+   "t_control": 3.09
+  },
+  {
+   "tf": 4,
+   "variant": 439,
+   "name": [
+    "Ichimoku",
+    "tk cross",
+    "medium",
+    "method exit"
+   ],
+   "filter": "all",
+   "coins": "top 20",
+   "R": 0.134,
+   "n": 3006,
+   "t": 3.58,
+   "t_control": 3.73
+  },
+  {
+   "tf": 4,
+   "variant": 179,
+   "name": [
+    "Point & figure",
+    "triple top",
+    "small",
+    "method exit"
+   ],
+   "filter": "with EMA200",
+   "coins": "top 20",
+   "R": 0.284,
+   "n": 402,
+   "t": 2.92,
+   "t_control": 4.05
+  },
+  {
+   "tf": 4,
+   "variant": 764,
+   "name": [
+    "Pitchfork",
+    "hagopian (Schiff)",
+    "large",
+    "own target"
+   ],
+   "filter": "with EMA200",
+   "coins": "top 20",
+   "R": 0.116,
+   "n": 518,
+   "t": 1.8,
+   "t_control": 3.35
+  },
+  {
+   "tf": 4,
+   "variant": 769,
+   "name": [
+    "Wolfe",
+    "strict",
+    "large",
+    "2R"
+   ],
+   "filter": "with EMA200",
+   "coins": "all coins",
+   "R": 0.235,
+   "n": 251,
+   "t": 2.21,
+   "t_control": 1.8
+  },
+  {
+   "tf": 4,
+   "variant": 524,
+   "name": [
+    "Renko",
+    "brick breakout",
+    "medium",
+    "own target"
+   ],
+   "filter": "with EMA200",
+   "coins": "top 20",
+   "R": 0.43,
+   "n": 245,
+   "t": 2.35,
+   "t_control": 1.78
+  },
+  {
+   "tf": 4,
+   "variant": 804,
+   "name": [
+    "Order flow",
+    "breakout with buyers",
+    "large",
+    "own target"
+   ],
+   "filter": "all",
+   "coins": "top 20",
+   "R": 0.203,
+   "n": 2037,
+   "t": 3.88,
+   "t_control": 4.09
+  },
+  {
+   "tf": 1,
+   "variant": 575,
+   "name": [
+    "SMC/ICT",
+    "choch",
+    "large",
+    "method exit"
+   ],
+   "filter": "with EMA200",
+   "coins": "top 20",
+   "R": 0.064,
+   "n": 5010,
+   "t": 1.87,
+   "t_control": 2.07
+  },
+  {
+   "tf": 1,
+   "variant": 332,
+   "name": [
+    "Market profile",
+    "acceptance",
+    "medium",
+    "own target"
+   ],
+   "filter": "all",
+   "coins": "top 20",
+   "R": 0.099,
+   "n": 2397,
+   "t": 2.44,
+   "t_control": 1.8
+  },
+  {
+   "tf": 1,
+   "variant": 617,
+   "name": [
+    "Dow",
+    "break + BTC and ETH",
+    "large",
+    "2R"
+   ],
+   "filter": "all",
+   "coins": "top 20",
+   "R": 0.104,
+   "n": 1381,
+   "t": 1.56,
+   "t_control": 1.88
+  },
+  {
+   "tf": 1,
+   "variant": 378,
+   "name": [
+    "Harmonics",
+    "butterfly",
+    "medium",
+    "trail"
+   ],
+   "filter": "all",
+   "coins": "top 20",
+   "R": 0.211,
+   "n": 614,
+   "t": 2.49,
+   "t_control": 3.29
+  },
+  {
+   "tf": 1,
+   "variant": 651,
+   "name": [
+    "Gann",
+    "swing chart",
+    "large",
+    "method exit"
+   ],
+   "filter": "with EMA200",
+   "coins": "top 20",
+   "R": 0.112,
+   "n": 3294,
+   "t": 2.62,
+   "t_control": 3.0
+  },
+  {
+   "tf": 1,
+   "variant": 688,
+   "name": [
+    "VSA",
+    "effort and result",
+    "large",
+    "own target"
+   ],
+   "filter": "all",
+   "coins": "top 20",
+   "R": 0.091,
+   "n": 3745,
+   "t": 2.26,
+   "t_control": 3.33
+  },
+  {
+   "tf": 1,
+   "variant": 439,
+   "name": [
+    "Ichimoku",
+    "tk cross",
+    "medium",
+    "method exit"
+   ],
+   "filter": "with EMA200",
+   "coins": "top 20",
+   "R": 0.058,
+   "n": 10055,
+   "t": 2.6,
+   "t_control": 4.85
+  },
+  {
+   "tf": 1,
+   "variant": 175,
+   "name": [
+    "Point & figure",
+    "double top",
+    "small",
+    "method exit"
+   ],
+   "filter": "with EMA200",
+   "coins": "top 20",
+   "R": 0.118,
+   "n": 5545,
+   "t": 4.18,
+   "t_control": 5.06
+  },
+  {
+   "tf": 1,
+   "variant": 765,
+   "name": [
+    "Pitchfork",
+    "hagopian (Schiff)",
+    "large",
+    "2R"
+   ],
+   "filter": "with EMA200",
+   "coins": "top 20",
+   "R": 0.056,
+   "n": 2079,
+   "t": 1.5,
+   "t_control": 2.77
+  },
+  {
+   "tf": 1,
+   "variant": 773,
+   "name": [
+    "Wolfe",
+    "loose",
+    "large",
+    "2R"
+   ],
+   "filter": "with EMA200",
+   "coins": "all coins",
+   "R": 0.072,
+   "n": 1124,
+   "t": 0.9,
+   "t_control": 1.48
+  },
+  {
+   "tf": 1,
+   "variant": 243,
+   "name": [
+    "Renko",
+    "brick breakout",
+    "small",
+    "method exit"
+   ],
+   "filter": "with EMA200",
+   "coins": "top 20",
+   "R": 0.079,
+   "n": 5021,
+   "t": 2.6,
+   "t_control": 3.28
+  },
+  {
+   "tf": 1,
+   "variant": 801,
+   "name": [
+    "Order flow",
+    "cvd divergence",
+    "large",
+    "2R"
+   ],
+   "filter": "against EMA200",
+   "coins": "top 20",
+   "R": 0.09,
+   "n": 3359,
+   "t": 2.35,
+   "t_control": 2.39
+  }
+ ],
+ "filters_4h_trend_rules": [
+  "ichi_cloud|large",
+  "amt_value|small",
+  "ichi_score|large",
+  "flow_trend|small",
+  "amt_poc|medium",
+  "momentum80"
+ ],
+ "systems": "systems.json, each on its own and all 18 with equal money",
+ "model": {
+  "4h": "trees on all twelve methods, best 10% of signals, refitted each January",
+  "1h": "the same, best 5%",
+  "control": "the same without the twelve methods; the 3 best triggers of the years before"
+ },
+ "pairs": [
+  {
+   "set": "pairs4_20",
+   "pair": [
+    "amt_poc|small",
+    "smc_sweep|medium"
+   ],
+   "sharpe": 1.35
+  },
+  {
+   "set": "pairs4_20",
+   "pair": [
+    "amt_value|small",
+    "range_structure|medium"
+   ],
+   "sharpe": 1.24
+  },
+  {
+   "set": "pairs4_20",
+   "pair": [
+    "amt_poc|small",
+    "range_structure|medium"
+   ],
+   "sharpe": 1.23
+  },
+  {
+   "set": "pairs4_20",
+   "pair": [
+    "amt_value|small",
+    "smc_ob|medium"
+   ],
+   "sharpe": 1.2
+  },
+  {
+   "set": "pairs4_20",
+   "pair": [
+    "amt_value|small",
+    "range_structure|large"
+   ],
+   "sharpe": 1.2
+  },
+  {
+   "set": "pairs4_20",
+   "pair": [
+    "amt_poc|small",
+    "fork_slope|large"
+   ],
+   "sharpe": 1.19
+  },
+  {
+   "set": "pairs4_20",
+   "pair": [
+    "amt_poc|small",
+    "smc_sweep|large"
+   ],
+   "sharpe": 1.18
+  },
+  {
+   "set": "pairs4_20",
+   "pair": [
+    "smc_sweep|small",
+    "amt_poc|small"
+   ],
+   "sharpe": 1.17
+  },
+  {
+   "set": "pairs4_20",
+   "pair": [
+    "amt_value|small",
+    "dow_trend|large"
+   ],
+   "sharpe": 1.15
+  },
+  {
+   "set": "pairs4_20",
+   "pair": [
+    "smc_pdl|small",
+    "amt_value|small"
+   ],
+   "sharpe": 1.15
+  },
+  {
+   "set": "pairs24_20",
+   "pair": [
+    "amt_value|small",
+    "smc_sweep|medium"
+   ],
+   "sharpe": 1.33
+  },
+  {
+   "set": "pairs24_20",
+   "pair": [
+    "vsa_pressure|medium",
+    "fork_slope|large"
+   ],
+   "sharpe": 1.26
+  },
+  {
+   "set": "pairs24_20",
+   "pair": [
+    "vsa_pressure|large",
+    "fork_slope|large"
+   ],
+   "sharpe": 1.23
+  },
+  {
+   "set": "pairs24_20",
+   "pair": [
+    "ichi_cloud|small",
+    "smc_sweep|medium"
+   ],
+   "sharpe": 1.22
+  },
+  {
+   "set": "pairs24_20",
+   "pair": [
+    "amt_poc|small",
+    "smc_sweep|medium"
+   ],
+   "sharpe": 1.22
+  },
+  {
+   "set": "pairs24_20",
+   "pair": [
+    "flow_absorb|small",
+    "vsa_pressure|large"
+   ],
+   "sharpe": 1.22
+  },
+  {
+   "set": "pairs24_20",
+   "pair": [
+    "amt_poc|small",
+    "vsa_pressure|large"
+   ],
+   "sharpe": 1.22
+  },
+  {
+   "set": "pairs24_20",
+   "pair": [
+    "amt_value|small",
+    "smc_ob|medium"
+   ],
+   "sharpe": 1.22
+  },
+  {
+   "set": "pairs24_20",
+   "pair": [
+    "vsa_pressure|small",
+    "fork_slope|large"
+   ],
+   "sharpe": 1.19
+  },
+  {
+   "set": "pairs24_20",
+   "pair": [
+    "amt_value|small",
+    "gann_swing|large"
+   ],
+   "sharpe": 1.19
+  }
+ ],
+ "echo_plus_50": [
+  [
+   "ichi_cloud|24h|medium"
+  ],
+  [
+   "ichi_score|24h|medium"
+  ],
+  [
+   "pnf_signal|4h|medium"
+  ],
+  [
+   "renko_dir|24h|medium"
+  ],
+  [
+   "ichi_cloud|24h|medium",
+   "ichi_score|24h|medium",
+   "pnf_signal|4h|medium",
+   "renko_dir|24h|medium"
+  ],
+  [
+   "ALL TWELVE"
+  ]
+ ],
+ "order_flow_book": {
+  "main": "market buys minus sells as a share of volume, EMA of 10, 20 and 30 days, ranks averaged; long the top 20%, short the bottom 20%; smoothing 3/5/8 days",
+  "also": [
+   "20 days only",
+   "15 a side",
+   "10 a side",
+   "8 a side",
+   "10 a side with data one day late"
+  ]
+ },
+ "echo_plus_flow": {
+  "main": "Echo and the main order-flow book at equal risk in one account, 80% volatility target, gross at most 3",
+  "also": [
+   "flow at half of Echo's risk",
+   "Echo with +50% ichi_cloud|24h|medium, plus flow",
+   "plus all 18 systems as a third equal part"
+  ]
+ }
+}
