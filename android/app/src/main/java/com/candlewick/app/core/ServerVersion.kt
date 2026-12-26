@@ -55,6 +55,9 @@ object ServerVersion {
     /** The first server whose Echo trader can trade the order-flow book beside its trend book. */
     const val ECHO_FLOW = "0.21.0"
 
+    /** The first server with the indicators and strategies of the twelve-methods study (market profile to smart money). */
+    const val METHODS = "0.21.0"
+
     val app: String get() = BuildConfig.VERSION_NAME
 
     /** Dotted versions compared number by number: 0.5.0 < 0.6.0 < 0.10.0; missing parts count as 0. */

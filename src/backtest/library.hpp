@@ -56,6 +56,16 @@ inline constexpr const char* kElliottFiveWavesStrategy =
 inline constexpr const char* kElliottAbcStrategy = "Elliott ABC done in EMA 200 trend (swing 8, wave stop, wave target)";
 inline constexpr const char* kElliottAnyStrategy = "Elliott waves, any setup (swing 8, wave stop, 2.5R)";
 
+// Rules of the twelve-methods study (docs/methods-study.md).
+inline constexpr const char* kTkCrossStrategy = "Ichimoku TK cross 9/26/52 with the cloud (out on the reverse cross)";
+inline constexpr const char* kAcceptanceStrategy = "Market profile acceptance in EMA 200 trend (stop at the POC, 2R)";
+inline constexpr const char* kHiLoStrategy = "Gann HiLo 20 turn in EMA 200 trend (stop 2.5xATR, out on the turn back)";
+inline constexpr const char* kBrickBreakoutStrategy = "Renko 20-brick breakout in EMA 200 trend (brick 1xATR, 3R)";
+inline constexpr const char* kHagopianStrategy = "Pitchfork Hagopian line in EMA 200 trend (Schiff, swing 12)";
+inline constexpr const char* kTripleTopStrategy = "Point and figure triple top in EMA 200 trend (box 0.5xATR, out on a double bottom)";
+inline constexpr const char* kEffortStrategy = "VSA effort with result (volume 1.5x, out when the pressure turns)";
+inline constexpr const char* kChochStrategy = "Smart-money change of character in EMA 200 trend (swing 10, out on a break back)";
+
 // The trend rules: entries that buy strength and sell weakness with no other filter (the
 // EMA crosses, the Supertrend flips, the Donchian breakouts and the one-unit Turtle
 // systems, 55 strategies). In a walk-forward test of the whole library on 2020-2026

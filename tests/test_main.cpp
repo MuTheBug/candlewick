@@ -18,6 +18,7 @@
 #include <atomic>
 #include <mutex>
 #include <functional>
+#include <map>
 #include <filesystem>
 #include <random>
 #include <string>
@@ -49,6 +50,7 @@
 #include "indicators/patterns.hpp"
 #include "indicators/turtle.hpp"
 #include "indicators/elliott.hpp"
+#include "indicators/methods.hpp"
 #include "indicators/forecast.hpp"
 #include "indicators/forecast_model.hpp"
 #include "indicators/gainers.hpp"
@@ -5021,6 +5023,460 @@ TEST(turtle_elliott_indicators_and_strategies_backtest) {
             for (const auto& t : r.trades) added += t.units > 1;
             CHECK(added > 0);
         }
+    }
+}
+
+// ---- The twelve-methods study's rules (indicators/methods) ----
+
+namespace {
+
+// Every rule and line of one market, by name, for comparing two runs.
+std::vector<std::pair<std::string, std::vector<double>>> methodSeries(const std::vector<Candle>& c) {
+    std::vector<std::pair<std::string, std::vector<double>>> out;
+    auto rule = [&](const std::string& name, const methods::Rule& r) {
+        out.push_back({name, r.signal});
+        out.push_back({name + " stop", r.stop});
+        out.push_back({name + " target", r.target});
+    };
+    rule("tk", methods::tkCross(c, 9, 26, 52, 25));
+    const auto mp = methods::marketProfile(c);
+    rule("acceptance", mp.acceptance);
+    out.push_back({"vah", mp.high});
+    out.push_back({"poc", mp.poc});
+    out.push_back({"val", mp.low});
+    const auto hl = methods::hilo(c, 20);
+    out.push_back({"hilo state", hl.state});
+    out.push_back({"hilo line", hl.line});
+    const auto ef = methods::effort(c, 1.5, 10);
+    rule("effort", ef.effort);
+    out.push_back({"pressure", ef.pressure});
+    const auto pf = methods::pointFigure(c, 0.5);
+    rule("double top", pf.doubleTop);
+    rule("triple top", pf.tripleTop);
+    out.push_back({"pnf top", pf.top});
+    out.push_back({"pnf bottom", pf.bottom});
+    out.push_back({"pnf state", pf.state});
+    const auto br = methods::bricks(c, 1.0);
+    rule("bricks", br.breakout);
+    out.push_back({"bricks high", br.high});
+    out.push_back({"bricks state", br.state});
+    for (const bool schiff : {false, true}) {
+        const auto fk = methods::pitchfork(c, 4, schiff);
+        rule(schiff ? "schiff" : "fork", fk.hagopian);
+        out.push_back({"median", fk.median});
+        out.push_back({"upper", fk.upper});
+        out.push_back({"lower", fk.lower});
+    }
+    const auto st = methods::structure(c, 5);
+    rule("bos", st.bos);
+    rule("choch", st.choch);
+    out.push_back({"swing high", st.high});
+    out.push_back({"swing low", st.low});
+    out.push_back({"structure", st.state});
+    return out;
+}
+
+}  // namespace
+
+TEST(methods_never_look_ahead) {
+    const auto c = trendRegimes(3000, 9);
+    const auto full = methodSeries(c);
+    auto same = [](double a, double b) { return (std::isnan(a) && std::isnan(b)) || a == b; };
+    for (size_t m : {400, 1111, 2500}) {
+        const auto part = methodSeries(std::vector<Candle>(c.begin(), c.begin() + static_cast<long>(m)));
+        CHECK(part.size() == full.size());
+        for (size_t q = 0; q < part.size(); ++q) {
+            size_t bad = 0;
+            for (size_t i = 0; i < m; ++i) bad += !same(part[q].second[i], full[q].second[i]);
+            if (bad) std::printf("    %s changes on %zu of %zu bars\n", part[q].first.c_str(), bad, m);
+            CHECK(bad == 0);
+        }
+    }
+    // Each rule buys and sells, and a stop is on the losing side by at least one ATR.
+    const auto atr = ind::atr(c, 14);
+    for (size_t q = 0; q + 2 < full.size(); ++q) {
+        if (full[q + 1].first != full[q].first + " stop") continue;
+        int longs = 0, shorts = 0, bad = 0;
+        for (size_t i = 0; i < c.size(); ++i) {
+            const double d = full[q].second[i], stop = full[q + 1].second[i], target = full[q + 2].second[i];
+            longs += d > 0;
+            shorts += d < 0;
+            if (d == 0) bad += !std::isnan(stop) || !std::isnan(target);
+            else bad += !(d * (c[i].c - stop) >= atr[i] * (1 - 1e-9)) || (std::isfinite(target) && !(d * (target - c[i].c) > 0));
+        }
+        if (longs < 3 || shorts < 3 || bad) std::printf("    %s: %d longs, %d shorts, %d bad\n", full[q].first.c_str(), longs, shorts, bad);
+        CHECK(longs >= 3 && shorts >= 3 && bad == 0);
+    }
+}
+
+TEST(methods_treat_both_sides_alike) {
+    // The same market upside down: every buy becomes a sell at the mirrored prices. Prices are whole
+    // 1/64ths so that the mirror is exact. (The brick and box methods size their steps by the price
+    // itself, so they have no exact mirror; their tests below go both ways by hand.)
+    auto c = trendRegimes(3000, 31);
+    for (Candle& k : c) {
+        auto r = [](double v) { return std::round(v * 64) / 64; };
+        k.o = r(k.o), k.c = r(k.c), k.h = std::max({r(k.h), k.o, k.c}), k.l = std::min({r(k.l), k.o, k.c});
+        k.v = std::round(k.v);
+    }
+    std::vector<Candle> flat = c;
+    for (size_t i = 0; i < c.size(); ++i)
+        flat[i].o = 1024 - c[i].o, flat[i].c = 1024 - c[i].c, flat[i].h = 1024 - c[i].l, flat[i].l = 1024 - c[i].h;
+    auto check = [&](const char* name, const methods::Rule& a, const methods::Rule& b) {
+        int n = 0, bad = 0;
+        for (size_t i = 0; i < c.size(); ++i) {
+            n += a.signal[i] != 0;
+            bad += a.signal[i] != -b.signal[i];
+            if (a.signal[i] == 0) continue;
+            bad += !(std::fabs(b.stop[i] - (1024 - a.stop[i])) < 1e-6);
+            bad += std::isfinite(a.target[i]) ? !(std::fabs(b.target[i] - (1024 - a.target[i])) < 1e-6) : std::isfinite(b.target[i]);
+        }
+        if (bad) std::printf("    %s: %d signals, %d differ\n", name, n, bad);
+        CHECK(n > 5 && bad == 0);
+    };
+    check("tk", methods::tkCross(c, 9, 26, 52, 25), methods::tkCross(flat, 9, 26, 52, 25));
+    check("effort", methods::effort(c, 1.5, 10).effort, methods::effort(flat, 1.5, 10).effort);
+    check("fork", methods::pitchfork(c, 4, false).hagopian, methods::pitchfork(flat, 4, false).hagopian);
+    check("schiff", methods::pitchfork(c, 4, true).hagopian, methods::pitchfork(flat, 4, true).hagopian);
+    check("bos", methods::structure(c, 5).bos, methods::structure(flat, 5).bos);
+    check("choch", methods::structure(c, 5).choch, methods::structure(flat, 5).choch);
+    const auto up = methods::hilo(c, 20), dn = methods::hilo(flat, 20);
+    int bad = 0;
+    for (size_t i = 0; i < c.size(); ++i) bad += up.state[i] != -dn.state[i];
+    CHECK(bad == 0);
+}
+
+TEST(methods_follow_their_rules) {
+    const auto c = trendRegimes(4000, 12);
+    const size_t n = c.size();
+    const auto atr = ind::atr(c, 14);
+    {  // Ichimoku: a cross of the two lines, above or below the cloud as the chart draws it.
+        const auto tk = methods::tkCross(c, 9, 26, 52, 25);
+        const auto ic = ind::ichimoku(c, 9, 26, 52);
+        int missed = 0, wrong = 0;
+        for (size_t i = 80; i < n; ++i) {
+            const double a = ic.spanA[i - 25], b = ic.spanB[i - 25];
+            const bool up = ic.tenkan[i] > ic.kijun[i] && ic.tenkan[i - 1] <= ic.kijun[i - 1] && c[i].c > std::max(a, b);
+            const bool dn = ic.tenkan[i] < ic.kijun[i] && ic.tenkan[i - 1] >= ic.kijun[i - 1] && c[i].c < std::min(a, b);
+            missed += (up && tk.signal[i] != 1) || (dn && tk.signal[i] != -1);
+            wrong += tk.signal[i] != 0 && !up && !dn;
+        }
+        CHECK(missed == 0 && wrong == 0);
+    }
+    {  // Gann HiLo: turns only on a close beyond the average high or low of the 20 bars before.
+        const auto h = methods::hilo(c, 20);
+        int turns = 0, wrong = 0;
+        for (size_t i = 21; i < n; ++i) {
+            double hi = 0, lo = 0;
+            for (size_t q = i - 20; q < i; ++q) hi += c[q].h / 20, lo += c[q].l / 20;
+            const double want = c[i].c > hi ? 1 : c[i].c < lo ? -1 : h.state[i - 1];
+            wrong += h.state[i] != want;
+            if (h.state[i] != 0) wrong += std::fabs(h.line[i] - (h.state[i] > 0 ? lo : hi)) > 1e-9;
+            turns += h.state[i] != h.state[i - 1];
+        }
+        CHECK(turns > 20 && wrong == 0);
+    }
+    {  // Volume spread analysis: heavy volume on a wide bar that closes beyond the last 20 bars.
+        const auto e = methods::effort(c, 1.5, 10);
+        int wrong = 0;
+        for (size_t i = 30; i < n; ++i) {
+            if (e.pressure[i] < -1 - 1e-9 || e.pressure[i] > 1 + 1e-9) ++wrong;
+            if (e.effort.signal[i] == 0) continue;
+            double v = 0, hi = 0, lo = 1e18;
+            for (size_t q = i - 20; q < i; ++q) v += ind::candleVolume(c[q]) / 20, hi = std::max(hi, c[q].h), lo = std::min(lo, c[q].l);
+            wrong += ind::candleVolume(c[i]) < 1.5 * v || c[i].h - c[i].l < 1.3 * atr[i - 1];
+            wrong += e.effort.signal[i] > 0 ? c[i].c <= hi : c[i].c >= lo;
+        }
+        CHECK(wrong == 0);
+    }
+    {  // Smart money: a change of character turns the structure, a break of structure goes with it.
+        const auto s = methods::structure(c, 5);
+        int wrong = 0, seen = 0;
+        for (size_t i = 1; i < n; ++i) {
+            if (s.choch.signal[i] != 0) wrong += s.state[i] != s.choch.signal[i] || s.state[i - 1] == s.state[i];
+            if (s.bos.signal[i] != 0) wrong += s.state[i] != s.bos.signal[i] || s.state[i - 1] != s.state[i];
+            if (s.state[i] != s.state[i - 1]) wrong += s.choch.signal[i] != s.state[i];
+        }
+        for (const auto& b : s.breaks) {
+            const double sig = b.choch ? s.choch.signal[b.bar] : s.bos.signal[b.bar];
+            wrong += sig != (b.up ? 1 : -1) || b.swing >= b.bar || (b.up ? c[b.swing].h : c[b.swing].l) != b.price;
+            wrong += b.up ? c[b.bar].c <= b.price : c[b.bar].c >= b.price;
+            ++seen;
+        }
+        CHECK(wrong == 0 && seen > 50);
+    }
+    {  // Pitchfork: a Hagopian closes outside the fork on the side it did not point to.
+        const auto p = methods::pitchfork(c, 4, true);
+        int wrong = 0, seen = 0;
+        for (size_t i = 0; i < n; ++i) {
+            const double d = p.hagopian.signal[i];
+            if (d == 0) continue;
+            ++seen;
+            wrong += d > 0 ? !(c[i].c > p.upper[i]) : !(c[i].c < p.lower[i]);
+            wrong += !(d * (c[i].c - p.median[i]) > 0);
+        }
+        for (const auto& f : p.forks) wrong += f.from > f.to || f.bar[2] >= f.from || f.bar[0] > f.bar[1] || f.bar[1] > f.bar[2];
+        CHECK(seen > 10 && wrong == 0);
+    }
+    {  // Renko and point and figure: a signal is the start of a new state, or a new column with it.
+        const auto b = methods::bricks(c, 1.0);
+        const auto p = methods::pointFigure(c, 0.5);
+        int wrong = 0;
+        for (size_t i = 1; i < n; ++i) {
+            if (b.breakout.signal[i] != 0) wrong += b.state[i] != b.breakout.signal[i];
+            if (std::isfinite(b.high[i])) wrong += b.high[i] < b.low[i];
+            if (p.doubleTop.signal[i] != 0) wrong += p.state[i] != p.doubleTop.signal[i] || p.column[i] != p.state[i];
+            if (std::isfinite(p.top[i])) wrong += p.top[i] < p.bottom[i];
+        }
+        CHECK(wrong == 0);
+    }
+}
+
+TEST(methods_market_profile_by_hand) {
+    // Three weeks of 1h bars from Monday 2023-11-13. Week 1 trades 100-160, most of it at 120-121.
+    std::vector<Candle> c;
+    auto bar = [&](double o, double cl, double v) {
+        Candle k;
+        k.t = 1699833600.0 + 3600.0 * static_cast<double>(c.size());
+        k.o = o, k.c = cl, k.h = std::max(o, cl), k.l = std::min(o, cl), k.v = v;
+        k.turnover = v * (k.h + k.l) / 2;
+        c.push_back(k);
+    };
+    auto week = [&](auto f) {
+        for (int i = 0; i < 168; ++i) f(i);
+    };
+    // A week is skipped as a source when the data may have started inside it, so one more before.
+    week([&](int i) { bar(100 + i % 2, 101 - i % 2, 10); });
+    week([&](int i) {
+        if (i == 0) bar(100, 160, 60);        // one unit of volume a point over the whole range
+        else bar(120, 121, 10);               // and 1670 in one point
+    });
+    week([&](int i) {
+        if (i < 10) bar(119, 119.5, 10);      // opens under the value area's high
+        else bar(130, 130.5, 10);             // and is accepted above it
+    });
+    const auto p = methods::marketProfile(c, methods::Session::Week);
+    CHECK(std::isnan(p.poc[0]) && std::isnan(p.poc[200]));     // no whole session before
+    const size_t w3 = 336;
+    CHECK(p.poc[w3] > 120 && p.poc[w3] < 121.01);              // where most of the volume is
+    CHECK(p.high[w3] >= 121 && p.high[w3] <= 122.01 && p.low[w3] >= 119 && p.low[w3] <= 120.01);
+    CHECK(p.poc[w3] == p.poc[w3 + 167]);                       // one value a week
+    int fires = 0;
+    for (double v : p.acceptance.signal) fires += v != 0;
+    CHECK(fires == 1 && p.acceptance.signal[w3 + 11] == 1);    // the second close above, once
+    CHECK(p.acceptance.stop[w3 + 11] <= p.poc[w3]);
+    CHECK_NEAR(p.acceptance.target[w3 + 11], c[w3 + 11].c + p.high[w3] - p.low[w3], 1e-9);
+    // The session by itself: hours read a week, minutes a day, days a month.
+    CHECK(methods::autoSession(900) == methods::Session::Day && methods::autoSession(3600) == methods::Session::Week);
+    CHECK(methods::autoSession(14400) == methods::Session::Week && methods::autoSession(86400) == methods::Session::Month);
+    const auto a = methods::marketProfile(c);
+    CHECK(a.poc[w3] == p.poc[w3]);
+    const auto d = methods::marketProfile(c, methods::Session::Day);
+    CHECK(std::isfinite(d.poc[48]) && std::isnan(d.poc[24]) && d.poc[48] == d.poc[71]);
+    // Months of different lengths: a new profile on the 1st, UTC.
+    std::vector<Candle> days;
+    for (int i = 0; i < 120; ++i) {
+        Candle k;
+        k.t = 1704067200.0 + 86400.0 * i;  // from 2024-01-01
+        k.o = 100 + i, k.c = 101 + i, k.h = 102 + i, k.l = 99 + i, k.v = 1, k.turnover = 100;
+        days.push_back(k);
+    }
+    const auto m = methods::marketProfile(days);
+    CHECK(std::isnan(m.poc[59]) && std::isfinite(m.poc[60]));          // March 1st is day 60 of a leap year
+    CHECK(m.poc[60] == m.poc[90] && m.poc[91] != m.poc[90]);           // and April 1st day 91
+}
+
+namespace {
+
+// Bars that move a percent at a time, as wide as they need to be for an average ATR(14) of 2% of
+// the price: a box of half an ATR, or a brick, is then about 1%. `sign` -1 walks the mirrored way.
+struct Walk {
+    std::vector<Candle> c;
+    double sign = 1;
+    explicit Walk(double s) : sign(s) {
+        for (int i = 0; i < 140; ++i) to(100);  // enough bars for the box size
+    }
+    void to(double px) {
+        Candle k;
+        k.t = 1700000000.0 + 3600.0 * static_cast<double>(c.size());
+        k.o = k.c = px;
+        k.h = px * 1.01, k.l = px * 0.99;
+        k.v = 1, k.turnover = px;
+        c.push_back(k);
+    }
+    size_t move(double pct) {  // returns the bars so far
+        const double from = c.back().c, step = sign * pct / 100;
+        const int n = static_cast<int>(std::ceil(std::fabs(pct)));
+        for (int q = 1; q <= n; ++q) to(from * std::exp(step * q / n));
+        return c.size();
+    }
+};
+
+}  // namespace
+
+TEST(methods_point_and_figure_by_hand) {
+    for (const double side : {1.0, -1.0}) {
+        Walk w(side);
+        w.move(8);                         // X (O when mirrored)
+        const size_t before = w.move(-5);  // O
+        const size_t top = w.move(12);     // X past the last X: a double top
+        const size_t held = w.move(-4.5);  // O that stays above the last O: nothing
+        w.move(-14);                       // the same column falls below it: a double bottom
+        const auto p = methods::pointFigure(w.c, 0.5);
+        std::vector<std::pair<size_t, double>> fires;
+        for (size_t i = 0; i < w.c.size(); ++i)
+            if (p.doubleTop.signal[i] != 0) fires.push_back({i, side * p.doubleTop.signal[i]});
+        CHECK(fires.size() == 2);
+        if (fires.size() != 2) continue;
+        const auto [buy, d1] = fires[0];
+        const auto [sell, d2] = fires[1];
+        CHECK(d1 == 1 && buy >= before && buy < top && d2 == -1 && sell >= held);
+        auto pct = [&](double px) { return side * std::log(px / 100) * 100; };  // up as the walk sees it
+        CHECK(pct(w.c[buy].c) > 7.5 && pct(p.doubleTop.stop[buy]) < 3.5 && pct(p.doubleTop.stop[buy]) > 0);
+        CHECK(p.state[top - 1] == side && p.state[held - 1] == side && p.state.back() == -side);
+        CHECK(p.column[before - 1] == -side && p.column[top - 1] == side && p.column.back() == -side);
+        for (double v : p.tripleTop.signal) CHECK(v == 0);  // never two level tops
+    }
+    // Two tops that end level, then a third column that passes them: a triple top.
+    Walk w(1);
+    w.move(6), w.move(-4), w.move(4), w.move(-4);
+    const size_t third = w.move(7);
+    const auto p = methods::pointFigure(w.c, 0.5);
+    int triples = 0;
+    for (size_t i = 0; i < w.c.size(); ++i) {
+        triples += p.tripleTop.signal[i] != 0;
+        if (p.tripleTop.signal[i] != 0) CHECK(i < third && i >= third - 7 && p.tripleTop.signal[i] == 1 && p.doubleTop.signal[i] == 1);
+    }
+    CHECK(triples == 1);
+}
+
+TEST(methods_do_not_depend_on_where_the_history_starts) {
+    // The live trader reads the last 1000 to 1500 bars and that window moves; every rule must still say
+    // on its last bar what the backtest said on that bar.
+    const auto c = trendRegimes(4000, 44);
+    const auto full = methodSeries(c);
+    std::map<std::string, int> wrong;
+    int fires = 0;
+    for (size_t i = 1500; i < c.size(); i += 7) {
+        const auto part = methodSeries(std::vector<Candle>(c.begin() + static_cast<long>(i - 999), c.begin() + static_cast<long>(i + 1)));
+        for (size_t q = 0; q < part.size(); ++q) {
+            const double a = part[q].second.back(), b = full[q].second[i];
+            if (full[q].first == "double top" || full[q].first == "bricks") fires += b != 0;
+            // Averages of all bars before (ATR, EMA) agree to the last digits only.
+            if (!((std::isnan(a) && std::isnan(b)) || std::fabs(a - b) <= 1e-6 * std::max(1.0, std::fabs(b)))) ++wrong[part[q].first];
+        }
+    }
+    for (const auto& [name, n] : wrong) std::printf("    %s: %d bars differ\n", name.c_str(), n);
+    CHECK(wrong.empty() && fires > 10);
+}
+
+TEST(methods_renko_by_hand) {
+    for (const double side : {1.0, -1.0}) {
+        Walk w(side);
+        w.move(0.5);                                        // half a brick off, so no edge is ever met exactly
+        for (int i = 0; i < 6; ++i) w.move(5), w.move(-5);  // a range: bricks up and down between 1 and 5%
+        const size_t before = w.c.size();
+        const size_t out = w.move(9);                       // out of the top of the range
+        w.move(5);                                          // further up: no second signal
+        const size_t dip = w.move(-6);                      // a dip that stays above the last 20 bricks' low
+        w.move(-24);                                        // and a fall through it
+        const auto b = methods::bricks(w.c, 0.5);
+        std::vector<std::pair<size_t, double>> fires;
+        for (size_t i = 160; i < w.c.size(); ++i)
+            if (b.breakout.signal[i] != 0 && i >= before) fires.push_back({i, side * b.breakout.signal[i]});
+        CHECK(fires.size() == 2);
+        if (fires.size() != 2) continue;
+        auto pct = [&](double px) { return side * std::log(px / 100) * 100; };
+        CHECK(fires[0].second == 1 && fires[0].first < out && pct(w.c[fires[0].first].c) > 5);
+        CHECK(pct(b.breakout.stop[fires[0].first]) < 1.5);  // under the last ten bricks, back in the range
+        CHECK(fires[1].second == -1 && fires[1].first >= dip);
+        CHECK(b.state[out - 1] == side && b.state[dip - 1] == side && b.state.back() == -side);
+    }
+}
+
+TEST(methods_indicators_and_strategies_backtest) {
+    const auto c = trendRegimes(8000, 23);
+    struct Look {
+        const char* id;
+        size_t params, lines;
+        ind::Pane pane;
+        std::vector<std::pair<size_t, const char*>> names;  // the lines strategies read, by index
+        bool paths;
+    };
+    for (const Look& l : {
+             Look{"ichimoku", 4, 7, ind::Pane::Overlay, {{0, "Conversion"}, {1, "Base"}, {5, "TK cross"}, {6, "TK cross stop"}}, false},
+             Look{"profile", 1, 6, ind::Pane::Overlay, {{1, "Point of control"}, {3, "Acceptance"}, {4, "Acceptance stop"}, {5, "Acceptance target"}}, false},
+             Look{"hilo", 1, 2, ind::Pane::Overlay, {{0, "HiLo"}, {1, "State"}}, false},
+             Look{"vsa", 2, 3, ind::Pane::Separate, {{0, "Pressure"}, {1, "Effort with result"}, {2, "Effort with result stop"}}, false},
+             Look{"pnf", 1, 7, ind::Pane::Overlay, {{2, "Double top"}, {3, "Double top stop"}, {4, "Last signal"}, {5, "Triple top"}, {6, "Triple top stop"}}, false},
+             Look{"bricks", 1, 5, ind::Pane::Overlay, {{2, "Breakout"}, {3, "Breakout stop"}, {4, "Trend"}}, false},
+             Look{"pitchfork", 2, 6, ind::Pane::Overlay, {{0, "Median"}, {3, "Hagopian"}, {4, "Hagopian stop"}, {5, "Hagopian target"}}, true},
+             Look{"structure", 1, 7, ind::Pane::Overlay, {{2, "Change of character"}, {3, "Change of character stop"}, {4, "Break of structure"}, {6, "Structure"}}, true}}) {
+        const auto* def = ind::find(l.id);
+        CHECK(def != nullptr);
+        if (!def) continue;
+        CHECK(def->pane == l.pane && def->params.size() == l.params && std::strlen(def->description) > 60);
+        std::vector<double> params;
+        for (const auto& p : def->params) params.push_back(p.def);
+        const auto o = def->compute(c, params, ind::rgba(200, 160, 60));
+        CHECK(o.lines.size() == l.lines);
+        for (const auto& line : o.lines) CHECK(line.v.size() == c.size());
+        for (const auto& [i, name] : l.names) CHECK(i < o.lines.size() && o.lines[i].name == name);
+        CHECK(l.paths == !o.paths.empty());
+        size_t bad = 0;
+        for (const auto& p : o.paths) {
+            bad += p.bar.size() != p.price.size() || p.bar.size() < 2 || p.bar.back() >= c.size();
+            for (size_t k = 0; k + 1 < p.bar.size(); ++k) bad += p.bar[k] > p.bar[k + 1];
+            for (double v : p.price) bad += !(v > 0);
+        }
+        CHECK(bad == 0);
+        for (const auto& b : o.bands) CHECK(b.a < static_cast<int>(o.lines.size()) && b.b < static_cast<int>(o.lines.size()));
+        // A few bars, or none, draw nothing and crash nothing.
+        for (size_t few : {0, 1, 5, 30}) {
+            const auto small = def->compute(std::vector<Candle>(c.begin(), c.begin() + static_cast<long>(few)), params, 0);
+            CHECK(small.lines.size() == l.lines);
+        }
+        ind::Instance inst = ind::makeInstance(*def, 1, 0);
+        CHECK(ind::label(inst).find(def->id) == std::string::npos || std::string(def->id) == "vsa");
+    }
+    bt::Evaluator ev(c);
+    bt::Config cfg;
+    const auto ema = ind::ema(ind::closes(c), 200);
+    struct Want {
+        const char* name;
+        const char* id;
+        int line, stopLine;
+        bool trend;
+    };
+    for (const Want& w : {Want{bt::kTkCrossStrategy, "ichimoku", 5, 6, false}, Want{bt::kAcceptanceStrategy, "profile", 3, 4, true},
+                          Want{bt::kHiLoStrategy, "hilo", 1, -1, true}, Want{bt::kBrickBreakoutStrategy, "bricks", 2, 3, true},
+                          Want{bt::kHagopianStrategy, "pitchfork", 3, 4, true}, Want{bt::kTripleTopStrategy, "pnf", 5, 6, true},
+                          Want{bt::kEffortStrategy, "vsa", 1, 2, false}, Want{bt::kChochStrategy, "structure", 2, 3, true}}) {
+        auto s = bt::libraryStrategy(w.name);
+        CHECK(s.has_value());
+        if (!s) continue;
+        CHECK(!bt::isTrendRule(w.name));  // the default scan stays the trend rules it was measured with
+        CHECK(bt::chartSignalOf(*s).empty());
+        const auto& cond = s->entryLong.conditions.front().left;
+        CHECK(cond.id == w.id && cond.line == w.line);
+        const auto r = bt::run(*s, ev, cfg);
+        const auto o = ind::find(w.id)->compute(c, cond.params, 0);
+        const auto& sig = o.lines[static_cast<size_t>(w.line)].v;
+        int longs = 0, shorts = 0;
+        for (const auto& t : r.trades) {
+            const size_t i = t.entrySignalBar;
+            CHECK(t.isLong ? sig[i] > 0 : sig[i] < 0);
+            (t.isLong ? longs : shorts)++;
+            if (w.trend) CHECK(t.isLong ? c[i].c > ema[i] : c[i].c < ema[i]);
+        }
+        if (longs == 0 || shorts == 0) std::printf("    %s: %d longs, %d shorts\n", w.name, longs, shorts);
+        CHECK(longs > 0 && shorts > 0);
+        // The rules survive saving, as every strategy does.
+        std::string err;
+        const auto back = bt::parseSpec(bt::toJson(*s), &err);
+        CHECK(back.has_value() && bt::toJson(*back) == bt::toJson(*s));
+        if (w.stopLine >= 0) CHECK(s->stop.type == bt::StopRule::Type::Line && s->stop.level.id == w.id && s->stop.level.line == w.stopLine);
+        else CHECK(s->stop.type == bt::StopRule::Type::Atr);
     }
 }
 

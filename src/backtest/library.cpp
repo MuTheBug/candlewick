@@ -421,6 +421,59 @@ std::vector<Spec> libraryStrategies() {
         wave(kElliottAbcStrategy, 8, 3, true, 0, true);
         wave(kElliottAnyStrategy, 8, 4, true, 2.5, false);
     }
+    // 25. The twelve-methods study.
+    {
+        const Operand ema200 = I("ema", {200});
+        // signal: the rule's +1 / -1 line; stop: a line of the same indicator (-1: 2.5 ATR); state: its
+        // +1 / -1 line that closes the trade when it turns (-1: none); target: a line (> 0) or R.
+        auto rule = [&](const char* name, const char* id, std::vector<double> params, int signal, int stop, int state, double r,
+                        int target, bool trend) {
+            Spec s = base(name, 2.5, r);
+            if (stop >= 0) {
+                s.stop = {StopRule::Type::Line, 0, 14};
+                s.stop.level = I(id, params, stop);
+            }
+            if (target >= 0) {
+                s.target = {TargetRule::Type::Line, 0, 14};
+                s.target.level = I(id, params, target);
+            }
+            const Operand sig = I(id, params, signal);
+            s.entryLong = all({C(sig, Op::Gt, V(0.5))});
+            s.entryShort = all({C(sig, Op::Lt, V(-0.5))});
+            if (trend) {
+                s.entryLong.conditions.push_back(C(close, Op::Gt, ema200));
+                s.entryShort.conditions.push_back(C(close, Op::Lt, ema200));
+            }
+            if (state >= 0) {
+                s.exitLong = all({C(I(id, params, state), Op::Lt, V(-0.5))});
+                s.exitShort = all({C(I(id, params, state), Op::Gt, V(0.5))});
+            }
+            out.push_back(std::move(s));
+            return &out.back();
+        };
+        {
+            const std::vector<double> p = {9, 26, 52, 26};
+            Spec* s = rule(kTkCrossStrategy, "ichimoku", p, 5, 6, -1, 0, -1, false);
+            s->exitLong = all({C(I("ichimoku", p, 0), Op::Lt, I("ichimoku", p, 1))});
+            s->exitShort = all({C(I("ichimoku", p, 0), Op::Gt, I("ichimoku", p, 1))});
+        }
+        rule(kAcceptanceStrategy, "profile", {0}, 3, 4, -1, 2, -1, true);
+        {
+            Spec* s = rule(kHiLoStrategy, "hilo", {20}, 1, -1, 1, 0, -1, true);
+            const Operand was = I("hilo", {20}, 1, 1);
+            s->entryLong.conditions.push_back(C(was, Op::Lt, V(-0.5)));
+            s->entryShort.conditions.push_back(C(was, Op::Gt, V(0.5)));
+        }
+        rule(kBrickBreakoutStrategy, "bricks", {1.0}, 2, 3, -1, 3, -1, true);
+        rule(kHagopianStrategy, "pitchfork", {12, 1}, 3, 4, -1, 0, 5, true);
+        rule(kTripleTopStrategy, "pnf", {0.5}, 5, 6, 4, 0, -1, true);
+        rule(kChochStrategy, "structure", {10}, 2, 3, 6, 0, -1, true);
+        {
+            Spec* s = rule(kEffortStrategy, "vsa", {1.5, 10}, 1, 2, -1, 0, -1, false);
+            s->exitLong = all({C(I("vsa", {1.5, 10}, 0), Op::Lt, V(0))});
+            s->exitShort = all({C(I("vsa", {1.5, 10}, 0), Op::Gt, V(0))});
+        }
+    }
     return out;
 }
 

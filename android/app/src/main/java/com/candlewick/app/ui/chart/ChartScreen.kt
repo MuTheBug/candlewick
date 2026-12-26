@@ -1837,6 +1837,8 @@ fun IndicatorSheet(chart: JSONObject?, remote: Boolean = Repo.remote, serverVers
         com.candlewick.app.core.ServerVersion.LEVELS to "Fibonacci clusters and MTF support / resistance",
         com.candlewick.app.core.ServerVersion.PATTERNS to "chart patterns",
         com.candlewick.app.core.ServerVersion.TURTLE_ELLIOTT to "Turtle channels and Elliott waves",
+        com.candlewick.app.core.ServerVersion.METHODS to "market profile, Gann HiLo, volume spread analysis, point and figure, " +
+            "Renko, pitchfork and smart-money structure",
     ).filter { remote && com.candlewick.app.core.ServerVersion.older(version, it.first) }
     var defs by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var editing by remember { mutableStateOf<JSONObject?>(null) }

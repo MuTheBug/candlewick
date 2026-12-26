@@ -1466,7 +1466,7 @@ class ScreensTest {
             assertTrue(waitFor(300_000) { call("lab").let { !it.optBoolean("busy") && it.optBoolean("has") } })
             val lab = call("lab").optJSONObject("result")!!
             assertEquals("", lab.optString("error"))
-            assertEquals(123, lab.optInt("library"))
+            assertEquals(131, lab.optInt("library"))
             println("lab with the level, pattern, Turtle and Elliott strategies: " + lab.optJSONArray("entries").objects()
                 .filter { it.optString("name").startsWith("Fibonacci") || it.optString("name").startsWith("MTF") ||
                     it.optString("name").contains("EMA 200 trend (swing") || it.optString("name").startsWith("Turtle") ||
@@ -1575,6 +1575,84 @@ class ScreensTest {
     }
 
     @Test
+    fun a51_chart_methods() {
+        // The seven indicators of the twelve-methods study on 4h candles, one or two at a time: what each draws, and nothing
+        // of what it keeps for strategies.
+        val view = "view.BTCUSDT|4h|0|0"
+        com.candlewick.app.core.Session.put("$view.offset", null)
+        setIndicatorsVisible(false)
+        call("setSeries", "cat" to 1, "symbol" to "BTCUSDT", "tf" to 7)
+        call("setChart", "type" to 0, "showPositions" to false, "showBacktestTrades" to false, "showFills" to false,
+            "showAiTrades" to false, "showAiLevels" to false)
+        val drawn = mapOf("profile" to listOf("Value area high", "Point of control", "Value area low"), "vsa" to listOf("Pressure"),
+            "hilo" to listOf("HiLo"), "pnf" to listOf("Column top", "Column bottom"), "bricks" to listOf("High of 20 bricks", "Low of 20 bricks"),
+            "pitchfork" to emptyList(), "structure" to listOf("Swing high", "Swing low"))
+        val label = mapOf("profile" to "Profile 0", "vsa" to "VSA 1.5, 10", "hilo" to "HiLo 20", "pnf" to "P&F 0.5", "bricks" to "Renko 1",
+            "pitchfork" to "Pitchfork 12, 1", "structure" to "SMC 10")
+        val added = mutableMapOf<String, Int>()
+        try {
+            for ((ids, bars, shot) in listOf(Triple(listOf("structure"), 120f, "63_smart_money"), Triple(listOf("profile", "vsa"), 200f, "64_market_profile"),
+                                             Triple(listOf("pitchfork"), 260f, "65_pitchfork"), Triple(listOf("pnf", "hilo"), 160f, "66_point_and_figure"),
+                                             Triple(listOf("bricks"), 200f, "67_renko"))) {
+                show(Tab.Trade)
+                for (uid in added.values) call("removeIndicator", "uid" to uid)
+                added.clear()
+                com.candlewick.app.core.Session.put("$view.count", bars)
+                for (id in ids) {
+                    val r = call("addIndicator", "id" to id)
+                    assertTrue(r.toString(), r.optBoolean("ok"))
+                    added[id] = r.optInt("uid")
+                }
+                runBlocking { Repo.loadSettings() }
+                show(Tab.Chart)  // opens at this many bars
+                assertTrue(waitUi(60_000) { Repo.chart.value?.let { f -> !f.loading && f.tf == "4h" &&
+                    added.values.all { uid -> f.lines.any { it.uid == uid } || f.paths.any { it.uid == uid } } } == true })
+                settle(3000)
+                val f = Repo.chart.value!!
+                for ((id, uid) in added) {
+                    val mine = f.lines.filter { it.uid == uid }
+                    assertEquals(id, drawn[id], mine.map { it.name })
+                    assertTrue(id, mine.all { it.label == label[id] && it.overlay == (id != "vsa") })
+                    val paths = f.paths.filter { it.uid == uid }
+                    assertEquals(id, if (id == "pitchfork" || id == "structure") 1 else 0, paths.size)
+                    for (g in paths) {
+                        assertEquals(label[id], g.label)
+                        assertTrue(g.items.size >= 4 && g.items.all { p -> p.bars.size == p.prices.size && p.bars.all { it in 0 until f.n } })
+                    }
+                    var on = 0
+                    for (i in 0 until f.n) {
+                        val v = mine.map { f.line(it, i) }
+                        if (v.isEmpty() || v.any { it.isNaN() }) continue
+                        on++
+                        when (id) {
+                            "profile" -> assertTrue(v[0] >= v[1] && v[1] >= v[2] && v[0] > v[2])
+                            "vsa" -> assertTrue(v[0] in -1.0..1.0)
+                            "pnf", "bricks" -> assertTrue(v[0] > v[1])
+                        }
+                    }
+                    if (mine.isNotEmpty()) assertTrue("$id on $on of ${f.n} bars", on > f.n / 2)
+                    println("$id on ${f.n} 4h bars: lines on $on of them, " + paths.flatMap { it.items }.groupingBy { it.text }.eachCount())
+                }
+                if ("structure" in added) {
+                    val g = f.paths.single { it.uid == added["structure"] }
+                    // A break is level, and named; a change of character is solid, a break of structure dashed.
+                    assertTrue(g.items.all { it.text in listOf("BOS", "CHoCH") && it.prices[0] == it.prices[1] && it.dashed == (it.text == "BOS") })
+                    assertEquals(setOf("BOS", "CHoCH"), g.items.map { it.text }.toSet())
+                }
+                compose.onRoot().captureRoboImage("screens/$shot.png")
+            }
+        } finally {
+            for (uid in added.values) call("removeIndicator", "uid" to uid)
+            com.candlewick.app.core.Session.put("$view.count", null)
+            call("setChart", "type" to 0, "showPositions" to true, "showBacktestTrades" to true, "showFills" to true,
+                "showAiTrades" to true, "showAiLevels" to true)
+            setIndicatorsVisible(true)
+            call("setSeries", "cat" to 1, "symbol" to "BTCUSDT", "tf" to 5)
+            runBlocking { Repo.loadSettings() }
+        }
+    }
+
+    @Test
     fun a46_level_indicator_settings() {
         // The list opens an indicator's whole description, with how it did; an older VPS says why they are missing.
         val version = mutableStateOf("0.16.0")
@@ -1586,18 +1664,23 @@ class ScreensTest {
         settle(800)
         compose.onNodeWithTag("serverNeedsUpdate").assertExists()
         compose.onAllNodesWithText(com.candlewick.app.core.ServerVersion.UPDATE_COMMAND, substring = true).onFirst().assertExists()
-        compose.onAllNodesWithText("Fibonacci clusters and MTF support / resistance (server 0.17.0), chart patterns (server 0.18.0) " +
-            "and Turtle channels and Elliott waves (server 0.19.0)", substring = true).onFirst().assertExists()
+        val methods = "arket profile, Gann HiLo, volume spread analysis, point and figure, Renko, pitchfork and smart-money structure " +
+            "(server 0.21.0) need a newer VPS server; yours runs "
+        compose.onAllNodesWithText("Fibonacci clusters and MTF support / resistance (server 0.17.0), chart patterns (server 0.18.0), " +
+            "Turtle channels and Elliott waves (server 0.19.0) and m${methods}0.16.0", substring = true).onFirst().assertExists()
         // A 0.17.0 server has the levels but not the patterns.
         version.value = "0.17.0"
         settle(1500)
-        compose.onAllNodesWithText("Chart patterns (server 0.18.0) and Turtle channels and Elliott waves (server 0.19.0) need a newer " +
-            "VPS server; yours runs 0.17.0", substring = true).onFirst().assertExists()
+        compose.onAllNodesWithText("Chart patterns (server 0.18.0), Turtle channels and Elliott waves (server 0.19.0) and m${methods}0.17.0",
+            substring = true).onFirst().assertExists()
         version.value = "0.18.0"
         settle(1500)
-        compose.onAllNodesWithText("Turtle channels and Elliott waves (server 0.19.0) need a newer VPS server; yours runs 0.18.0",
-            substring = true).onFirst().assertExists()
-        version.value = "0.19.0"
+        compose.onAllNodesWithText("Turtle channels and Elliott waves (server 0.19.0) and m${methods}0.18.0", substring = true)
+            .onFirst().assertExists()
+        version.value = "0.20.0"
+        settle(1500)
+        compose.onAllNodesWithText("M${methods}0.20.0", substring = true).onFirst().assertExists()
+        version.value = "0.21.0"
         settle(1500)
         assertTrue(compose.onAllNodesWithTag("serverNeedsUpdate").fetchSemanticsNodes().isEmpty())
         compose.onNode(hasScrollAction()).performScrollToKey("deffibcluster")

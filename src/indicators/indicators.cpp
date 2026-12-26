@@ -13,6 +13,7 @@
 #include "indicators/patterns.hpp"
 #include "indicators/elliott.hpp"
 #include "indicators/turtle.hpp"
+#include "indicators/methods.hpp"
 #include "indicators/forecast.hpp"
 #include "indicators/odds.hpp"
 
@@ -626,6 +627,18 @@ OutLine line(std::string name, Series v, uint32_t color, float width = 1.5f) {
     return l;
 }
 
+// A line for strategies only, and one drawn as steps.
+OutLine hidden(std::string name, Series v) {
+    OutLine l = line(std::move(name), std::move(v), kGray);
+    l.hidden = true;
+    return l;
+}
+OutLine step(std::string name, Series v, uint32_t color, float width) {
+    OutLine l = line(std::move(name), std::move(v), color, width);
+    l.draw = Draw::Step;
+    return l;
+}
+
 // Chart patterns: each pattern drawn (its swings dashed, the lines it breaks out of solid,
 // green when it broke up, red when it broke down, blue while it waits, named where it broke
 // out) and the breakouts for strategies. The newest 250 are drawn.
@@ -676,6 +689,70 @@ Output patternsOutput(patterns::Out po) {
     for (int f = 0; f < patterns::kFamilies; ++f)
         o.lines.push_back(hide(line(kFam[f], std::move(po.family[static_cast<size_t>(f)]), kGray)));
     o.lines.push_back(hide(line("Pattern", std::move(po.kind), kGray)));
+    return o;
+}
+
+// Andrews' pitchforks: the three swings joined (dashed), the median line and its two parallels as far
+// as each fork was in force. The newest 40 are drawn, all but the last two faint.
+Output pitchforkOutput(methods::Pitchfork pf) {
+    Output o;
+    const uint32_t kFork = rgba(90, 160, 255);
+    o.pathColor = kFork;
+    const size_t first = pf.forks.size() > 40 ? pf.forks.size() - 40 : 0;
+    for (size_t q = first; q < pf.forks.size(); ++q) {
+        const methods::Pitchfork::Fork& f = pf.forks[q];
+        if (f.to <= f.bar[2]) continue;
+        const bool faint = q + 2 < pf.forks.size();
+        const uint32_t edge = withAlpha(f.price[2] < f.price[1] ? kGreen : kRed, faint ? 70 : 255);  // pointing up, down
+        auto draw = [&](std::vector<size_t> bar, std::vector<double> price, uint32_t color, float width, bool dashed) {
+            OutPath p;
+            p.bar = std::move(bar);
+            p.price = std::move(price);
+            p.color = color;
+            p.width = width;
+            p.dashed = dashed;
+            o.paths.push_back(std::move(p));
+        };
+        const double end = static_cast<double>(f.to);
+        draw({f.bar[0], f.bar[1], f.bar[2]}, {f.price[0], f.price[1], f.price[2]}, withAlpha(edge, faint ? 50 : 150), 1.0f, true);
+        const size_t mid = static_cast<size_t>(std::ceil(f.middleBar));
+        draw({mid, f.to}, {f.median(static_cast<double>(mid)), f.median(end)}, withAlpha(kFork, faint ? 80 : 255), 1.6f, false);
+        for (const int k : {1, 2})
+            draw({f.bar[k], f.to}, {f.price[k], f.price[k] + f.slope * (end - static_cast<double>(f.bar[k]))}, edge, 1.2f, false);
+    }
+    o.lines.push_back(hidden("Median", std::move(pf.median)));
+    o.lines.push_back(hidden("Upper", std::move(pf.upper)));
+    o.lines.push_back(hidden("Lower", std::move(pf.lower)));
+    o.lines.push_back(hidden("Hagopian", std::move(pf.hagopian.signal)));
+    o.lines.push_back(hidden("Hagopian stop", std::move(pf.hagopian.stop)));
+    o.lines.push_back(hidden("Hagopian target", std::move(pf.hagopian.target)));
+    return o;
+}
+
+// Smart-money structure: the last swing high and low as steps, and a line from each broken swing to
+// the bar that closed through it, named. The newest 250 breaks are drawn.
+Output structureOutput(methods::Structure s) {
+    Output o;
+    o.lines.push_back(step("Swing high", std::move(s.high), withAlpha(kGreen, 130), 1.0f));
+    o.lines.push_back(step("Swing low", std::move(s.low), withAlpha(kRed, 130), 1.0f));
+    const size_t first = s.breaks.size() > 250 ? s.breaks.size() - 250 : 0;
+    for (size_t q = first; q < s.breaks.size(); ++q) {
+        const methods::Structure::Break& b = s.breaks[q];
+        OutPath p;
+        p.bar = {b.swing, b.bar};
+        p.price = {b.price, b.price};
+        p.color = b.up ? kGreen : kRed;
+        p.width = b.choch ? 1.8f : 1.2f;
+        p.dashed = !b.choch;
+        p.text = b.choch ? "CHoCH" : "BOS";
+        p.textAbove = b.up;
+        o.paths.push_back(std::move(p));
+    }
+    o.lines.push_back(hidden("Change of character", std::move(s.choch.signal)));
+    o.lines.push_back(hidden("Change of character stop", std::move(s.choch.stop)));
+    o.lines.push_back(hidden("Break of structure", std::move(s.bos.signal)));
+    o.lines.push_back(hidden("Break of structure stop", std::move(s.bos.stop)));
+    o.lines.push_back(hidden("Structure", std::move(s.state)));
     return o;
 }
 
@@ -997,7 +1074,12 @@ std::vector<IndicatorDef> buildRegistry() {
                      o.lines.push_back(hide(line("Clarity", std::move(clarity), kGray)));
                      return o;
                  }});
-    r.push_back({"ichimoku", "Ichimoku Cloud", "Conversion/base lines, leading spans (cloud) and lagging span.",
+    r.push_back({"ichimoku", "Ichimoku Cloud",
+                 "Conversion/base lines, leading spans (cloud) and lagging span. TK cross is +1 when Conversion "
+                 "crosses above Base while the close is above the cloud, -1 when it crosses below while the close is "
+                 "below the cloud. Measured on the 20 most traded Binance perpetuals after costs, left on the reverse "
+                 "cross: on 4h bars +0.14R a trade in 2020-2023 and +0.11R in 2024-2026, on daily bars +0.10R and "
+                 "+0.14R, on 1h bars about nothing. The steadiest trade rule of the twelve-methods study.",
                  Pane::Overlay,
                  {{"Conversion", 9, 1, 200, true}, {"Base", 26, 1, 200, true}, {"Span B", 52, 1, 400, true},
                   {"Displacement", 26, 1, 200, true}},
@@ -1017,8 +1099,126 @@ std::vector<IndicatorDef> buildRegistry() {
                      o.lines.push_back(std::move(b));
                      o.lines.push_back(std::move(lag));
                      o.bands.push_back({2, 3, rgba(67, 160, 71, 40), rgba(244, 67, 54, 40)});
+                     methods::Rule tk = methods::tkCross(c, P(p, 0), P(p, 1), P(p, 2), disp - 1);
+                     o.lines.push_back(hidden("TK cross", std::move(tk.signal)));
+                     o.lines.push_back(hidden("TK cross stop", std::move(tk.stop)));
                      return o;
                  }});
+    r.push_back({"profile", "Market profile",
+                 "Where the last session's volume traded: the point of control is the price with the most of it, the "
+                 "value area the 70% around that. Session: 0 picks it from the bars (under 1h a day, 1h and longer a "
+                 "week, daily bars a month), 1 a day, 2 a week, 3 a month; days in UTC, weeks from Monday. Acceptance "
+                 "is +1 when a session that opened below the value area's high has two closes in a row above it (-1 "
+                 "the mirror below its low), once a session. Measured on the 20 most traded Binance perpetuals, "
+                 "2024-2026, after costs, with the EMA 200 trend, a stop at the point of control and a 2R target: "
+                 "+0.14R a trade on 1h bars (1565 trades), +0.10R on 4h (981); about as much in 2020-2023.",
+                 Pane::Overlay, {{"Session", 0, 0, 3, true}},
+                 [](const auto& c, const auto& p, uint32_t) {
+                     methods::Profile mp = methods::marketProfile(c, static_cast<methods::Session>(static_cast<int>(std::lround(p[0]))));
+                     Output o;
+                     o.lines.push_back(step("Value area high", std::move(mp.high), kGreen, 1.2f));
+                     o.lines.push_back(step("Point of control", std::move(mp.poc), kOrange, 1.6f));
+                     o.lines.push_back(step("Value area low", std::move(mp.low), kRed, 1.2f));
+                     o.bands.push_back({0, 2, withAlpha(kOrange, 18), withAlpha(kOrange, 18)});
+                     o.lines.push_back(hidden("Acceptance", std::move(mp.acceptance.signal)));
+                     o.lines.push_back(hidden("Acceptance stop", std::move(mp.acceptance.stop)));
+                     o.lines.push_back(hidden("Acceptance target", std::move(mp.acceptance.target)));
+                     return o;
+                 }});
+    r.push_back({"hilo", "Gann HiLo activator",
+                 "Gann's trend line: up once a close is above the average high of the last Length bars, down once a "
+                 "close is below their average low. While up the line is the average low, while down the average high. "
+                 "State is +1 up, -1 down. Measured on the 20 most traded Binance perpetuals, 2024-2026, after costs, "
+                 "trading each turn that agrees with the EMA 200 trend until it turns back: +0.06R a trade on 4h bars "
+                 "(+0.12R in 2020-2023), +0.04R on daily, a small loss on 1h.",
+                 Pane::Overlay, {{"Length", 20, 2, 200, true}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     methods::HiLo hl = methods::hilo(c, P(p, 0));
+                     Output o;
+                     o.lines.push_back(step("HiLo", std::move(hl.line), col, 1.6f));
+                     o.lines.push_back(hidden("State", std::move(hl.state)));
+                     return o;
+                 }});
+    r.push_back({"vsa", "Volume spread analysis",
+                 "Effort (volume) against result (range). Pressure is where bars closed in their range, weighted by "
+                 "volume, averaged over Pressure bars: 1 all buying, -1 all selling. Effort with result is +1 on a bar "
+                 "with Volume x the average volume and at least 1.3 ATR(14) that closes near its high and above the "
+                 "last 20 bars (-1 the mirror). Measured on the 20 most traded Binance perpetuals, 2024-2026, after "
+                 "costs, left when Pressure turns: on daily bars +0.19R a trade (289 trades; +0.23R in 2020-2023), "
+                 "+0.03R on 4h, -0.05R on 1h; over all coins it lost on daily bars too.",
+                 Pane::Separate, {{"Volume x", 1.5, 1, 10, false}, {"Pressure bars", 10, 2, 200, true}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     methods::Effort e = methods::effort(c, p[0], P(p, 1));
+                     Output o;
+                     o.lines.push_back(line("Pressure", std::move(e.pressure), col, 1.6f));
+                     o.lines.push_back(hidden("Effort with result", std::move(e.effort.signal)));
+                     o.lines.push_back(hidden("Effort with result stop", std::move(e.effort.stop)));
+                     o.levels = {0};
+                     return o;
+                 }});
+    r.push_back({"pnf", "Point and figure",
+                 "Columns of X (rising) and O (falling) on closes: a column grows box by box and turns after three "
+                 "boxes the other way. The box is Box ATR x the average ATR(14), as a share of the price. Drawn: the "
+                 "current column's top and bottom. Double top is +1 when a column of X passes the last one, -1 when a "
+                 "column of O falls below the last one (a double bottom); Triple top the same when the last two "
+                 "columns had ended level. Measured on the 20 most traded Binance perpetuals, 2024-2026, after costs, "
+                 "with the EMA 200 trend, left on the opposite double top, as an average over 16 positions of the "
+                 "boxes: triple tops on 4h bars +0.12R a trade (325 trades; +0.21R in 2020-2023), on 1h +0.03R; "
+                 "double tops +0.07R on 4h and +0.05R on 1h.",
+                 Pane::Overlay, {{"Box ATR", 0.5, 0.1, 5, false}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     methods::PointFigure pf = methods::pointFigure(c, p[0]);
+                     Output o;
+                     o.lines.push_back(step("Column top", std::move(pf.top), kGreen, 1.2f));
+                     o.lines.push_back(step("Column bottom", std::move(pf.bottom), kRed, 1.2f));
+                     o.bands.push_back({0, 1, withAlpha(col, 26), withAlpha(col, 26)});
+                     o.lines.push_back(hidden("Double top", std::move(pf.doubleTop.signal)));
+                     o.lines.push_back(hidden("Double top stop", std::move(pf.doubleTop.stop)));
+                     o.lines.push_back(hidden("Last signal", std::move(pf.state)));
+                     o.lines.push_back(hidden("Triple top", std::move(pf.tripleTop.signal)));
+                     o.lines.push_back(hidden("Triple top stop", std::move(pf.tripleTop.stop)));
+                     return o;
+                 }});
+    r.push_back({"bricks", "Renko breakout",
+                 "Renko bricks on closes, each Box ATR x the average ATR(14) as a share of the price; a turn needs two "
+                 "bricks. Drawn: the highest and lowest of the last 20 bricks. Breakout is +1 when the bricks pass "
+                 "that high, -1 when they pass that low. Measured on the 20 most traded Binance perpetuals, "
+                 "2024-2026, after costs, with the EMA 200 trend and a 3R target, as an average over 16 positions of "
+                 "the bricks: +0.15R a trade on 4h bars (166 trades; +0.26R in 2020-2023) and +0.14R on 1h (649; "
+                 "+0.06R), a loss on daily bars. Few trades, and where the bricks fall moved the 4h result between "
+                 "+0.02R and +0.26R, so the numbers are rough.",
+                 Pane::Overlay, {{"Box ATR", 1.0, 0.1, 5, false}},
+                 [](const auto& c, const auto& p, uint32_t) {
+                     methods::Bricks b = methods::bricks(c, p[0]);
+                     Output o;
+                     o.lines.push_back(step("High of 20 bricks", std::move(b.high), kGreen, 1.2f));
+                     o.lines.push_back(step("Low of 20 bricks", std::move(b.low), kRed, 1.2f));
+                     o.lines.push_back(hidden("Breakout", std::move(b.breakout.signal)));
+                     o.lines.push_back(hidden("Breakout stop", std::move(b.breakout.stop)));
+                     o.lines.push_back(hidden("Trend", std::move(b.state)));
+                     return o;
+                 }});
+    r.push_back({"pitchfork", "Andrews' pitchfork",
+                 "A median line from one swing through the middle of the next two, with a parallel through each of "
+                 "them. Swings have Swing bars on each side; with Schiff 1 the median starts from the middle of the "
+                 "first leg instead of its beginning. Hagopian is +1 when, in a fork pointing down, the price closes "
+                 "above the upper parallel without ever having reached the median line (-1 the mirror). Measured on "
+                 "the 20 most traded Binance perpetuals, 2024-2026, after costs, with the EMA 200 trend: +0.10R a "
+                 "trade on 4h bars (+0.11R in 2020-2023), but a loss on 1h and daily bars and over all coins.",
+                 Pane::Overlay, {{"Swing bars", 12, 2, 50, true}, {"Schiff", 1, 0, 1, true}},
+                 [](const auto& c, const auto& p, uint32_t) {
+                     return pitchforkOutput(methods::pitchfork(c, P(p, 0), p[1] > 0.5));
+                 }});
+    r.push_back({"structure", "Smart-money structure",
+                 "Market structure as smart-money traders read it, on swing highs and lows of Swing bars each side. A "
+                 "close through the last swing with the structure is a break of structure (BOS); against it, a change "
+                 "of character (CHoCH). Both are drawn from the swing to the bar that broke it, and are +1 up, -1 "
+                 "down. Measured on the 20 most traded Binance perpetuals, 2024-2026, after costs, with the EMA 200 "
+                 "trend: buying a change of character and leaving on a break back made +0.05R a trade on 1h bars and "
+                 "+0.08R on 4h (+0.09R and +0.07R in 2020-2023). Order blocks, fair value gaps and liquidity "
+                 "sweeps, tested on 2020-2023, lost on both.",
+                 Pane::Overlay, {{"Swing bars", 10, 2, 50, true}},
+                 [](const auto& c, const auto& p, uint32_t) { return structureOutput(methods::structure(c, P(p, 0))); }});
 
     // ---- Separate panes ----
     r.push_back({"volume", "Volume", "Traded volume per bar with a moving average.", Pane::Separate,
@@ -1284,6 +1484,8 @@ std::string label(const Instance& inst) {
         {"macd", "MACD"}, {"volume", "Vol"}, {"proof", "Proof"}, {"tide", "Tide"}, {"compass", "Compass"},
         {"odds", "Odds"}, {"gainers", "Gainers"}, {"forecast", "Forecast"}, {"fibcluster", "Fib clusters"},
         {"mtfsr", "MTF S/R"}, {"patterns", "Patterns"}, {"turtle", "Turtle"}, {"elliott", "Elliott"},
+        {"profile", "Profile"}, {"hilo", "HiLo"}, {"vsa", "VSA"}, {"pnf", "P&F"}, {"bricks", "Renko"},
+        {"pitchfork", "Pitchfork"}, {"structure", "SMC"},
     };
     for (const auto& [id, name] : shortNames)
         if (inst.id == id) s = name;

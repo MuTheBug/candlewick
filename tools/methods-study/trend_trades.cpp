@@ -1,9 +1,13 @@
 // Every trade of the app's trend rules (bt::trendStrategies, what the Auto Trader's "Trend rules
 // only" scan searches) through the app's own backtest, so each method can be tested as a filter.
-//   trend_trades <panel dir> <hours per bar> <out prefix> [threads]   ->  <out>.bin, <out>.names.txt
+//   trend_trades <panel dir> <hours per bar> <out prefix> [threads] [names file] [price factor]
+//     ->  <out>.bin, <out>.names.txt; names file: strategies to run instead, one per line, a library
+//     strategy's name or a whole strategy as JSON; price factor: every price times this, which changes
+//     nothing but where price boxes and Renko bricks fall (grids.py)
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
@@ -41,13 +45,22 @@ static const float* mapNpy(const std::string& f) {
 // One row of nine float32 per trade: rule, coin, open hour of the signal bar, entry hour, exit hour,
 // side, R after fees and slippage, distance to the stop as a share of the entry, units held.
 int main(int argc, char** argv) {
-    if (argc < 4) { fprintf(stderr, "usage: trend_trades <panel dir> <hours per bar> <out prefix> [threads]\n"); return 1; }
+    if (argc < 4) { fprintf(stderr, "usage: trend_trades <panel dir> <hours per bar> <out prefix> [threads] [names file] [price factor]\n"); return 1; }
     const std::string dir = argv[1];
     const int tfH = atoi(argv[2]);
     const std::string out = argv[3];
     const int threads = argc > 4 ? atoi(argv[4]) : 4;
+    const double factor = argc > 6 ? atof(argv[6]) : 1.0;
     const float *O = mapNpy(dir + "/o.npy"), *H = mapNpy(dir + "/h.npy"), *L = mapNpy(dir + "/l.npy"), *Cc = mapNpy(dir + "/c.npy"), *Q = mapNpy(dir + "/qv.npy");
-    const std::vector<Spec> lib = trendStrategies();
+    std::vector<Spec> lib;
+    if (argc > 5) {
+        std::ifstream in(argv[5]);
+        for (std::string line; std::getline(in, line);)
+            if (std::string err; auto s = line[0] == '{' ? parseSpec(nlohmann::json::parse(line), &err) : libraryStrategy(line)) lib.push_back(std::move(*s));
+            else if (!line.empty()) { fprintf(stderr, "no library strategy named %s\n", line.c_str()); return 1; }
+    } else {
+        lib = trendStrategies();
+    }
     {
         FILE* f = fopen((out + ".names.txt").c_str(), "w");
         for (const auto& s : lib) fprintf(f, "%s\t%d\n", s.name.c_str(), s.pyramid.units);
@@ -75,7 +88,7 @@ int main(int argc, char** argv) {
                     if (!any) { k.t = T0 + 3600.0 * b; k.o = o; k.h = h; k.l = l; any = true; }
                     k.h = std::max(k.h, (double)h); k.l = std::min(k.l, (double)l); k.c = cl; k.turnover += q;
                 }
-                if (any) { k.v = k.turnover / k.c; c.push_back(k); }
+                if (any) { k.v = k.turnover / k.c; k.o *= factor; k.h *= factor; k.l *= factor; k.c *= factor; c.push_back(k); }
             }
             if (c.size() < 300) continue;
             Evaluator ev(c);
