@@ -5,6 +5,16 @@
 #include <ctime>
 
 #include "core/util.hpp"
+#include "indicators/proof.hpp"
+#include "indicators/tide.hpp"
+#include "indicators/compass.hpp"
+#include "indicators/gainers.hpp"
+#include "indicators/levels.hpp"
+#include "indicators/patterns.hpp"
+#include "indicators/elliott.hpp"
+#include "indicators/turtle.hpp"
+#include "indicators/forecast.hpp"
+#include "indicators/odds.hpp"
 
 namespace cw::ind {
 
@@ -552,6 +562,48 @@ double renkoAtrBox(const std::vector<Candle>& c, int atrLength) {
     return 0;
 }
 
+std::vector<Candle> volumeCandles(const std::vector<Candle>& c, double perCandle, std::vector<size_t>* completedAt,
+                                  bool includeForming, size_t maxCandles) {
+    std::vector<Candle> out;
+    if (completedAt) completedAt->clear();
+    if (c.empty() || !(perCandle > 0)) return out;
+    Candle cur;
+    bool open = false;
+    double acc = 0;
+    for (size_t i = 0; i < c.size() && out.size() < maxCandles; ++i) {
+        const Candle& k = c[i];
+        if (!open) {
+            cur = k;
+            open = true;
+        } else {
+            cur.h = std::max(cur.h, k.h);
+            cur.l = std::min(cur.l, k.l);
+            cur.c = k.c;
+            cur.v += k.v;
+            cur.turnover += k.turnover;
+        }
+        acc += candleVolume(k);
+        if (acc >= perCandle) {
+            out.push_back(cur);
+            if (completedAt) completedAt->push_back(i);
+            open = false;
+            acc = 0;
+        }
+    }
+    if (open && includeForming && out.size() < maxCandles) {
+        out.push_back(cur);
+        if (completedAt) completedAt->push_back(c.size() - 1);
+    }
+    return out;
+}
+
+double averageCandleVolume(const std::vector<Candle>& c) {
+    if (c.empty()) return 0;
+    double sum = 0;
+    for (const auto& k : c) sum += candleVolume(k);
+    return sum / static_cast<double>(c.size());
+}
+
 // ---- Registry ------------------------------------------------------------------
 
 namespace {
@@ -572,6 +624,150 @@ OutLine line(std::string name, Series v, uint32_t color, float width = 1.5f) {
     l.color = color;
     l.width = width;
     return l;
+}
+
+// Chart patterns: each pattern drawn (its swings dashed, the lines it breaks out of solid,
+// green when it broke up, red when it broke down, blue while it waits, named where it broke
+// out) and the breakouts for strategies. The newest 250 are drawn.
+Output patternsOutput(patterns::Out po) {
+    using patterns::Family;
+    Output o;
+    auto hide = [](OutLine l) {
+        l.hidden = true;
+        return l;
+    };
+    const uint32_t kWait = rgba(90, 160, 255);
+    o.pathColor = kWait;
+    size_t drawn = 0;
+    for (auto it = po.patterns.rbegin(); it != po.patterns.rend() && drawn < 250; ++it, ++drawn) {
+        const patterns::Pattern& pt = *it;
+        const uint32_t col = pt.dir > 0 ? kGreen : pt.dir < 0 ? kRed : kWait;
+        OutPath swings;
+        swings.bar = pt.bars;
+        swings.price = pt.prices;
+        swings.color = withAlpha(col, 150);
+        swings.width = 1.0f;
+        swings.dashed = true;
+        o.paths.push_back(std::move(swings));
+        auto edge = [&](const patterns::Line& l, bool upper) {
+            OutPath e;
+            e.bar = {pt.from, pt.end};
+            e.price = {l.at(pt.from), l.at(pt.end)};
+            e.color = col;
+            e.width = 1.6f;
+            e.textAbove = upper;
+            return e;
+        };
+        const int want = patterns::expectedDir(pt.kind);
+        const bool upSide = pt.dir != 0 ? pt.dir > 0 : want >= 0;  // the line it broke out of, or waits on
+        const Family fam = patterns::familyOf(pt.kind);
+        const bool necklineOnly = fam == Family::Double || fam == Family::HeadShoulders;
+        OutPath up = edge(pt.upper, true), lo = edge(pt.lower, false);
+        std::string name = patterns::name(pt.kind);
+        if (pt.dir == 0) name += " (waiting)";
+        (upSide ? up : lo).text = name;
+        if (!necklineOnly || upSide) o.paths.push_back(std::move(up));
+        if (!necklineOnly || !upSide) o.paths.push_back(std::move(lo));
+    }
+    o.lines.push_back(hide(line("Upper line", std::move(po.upper), kWait, 1.4f)));
+    o.lines.push_back(hide(line("Lower line", std::move(po.lower), kWait, 1.4f)));
+    o.lines.push_back(hide(line("Signal", std::move(po.signal), kGray)));
+    static const char* kFam[] = {"Wedges", "Triangles", "Doubles", "Head and shoulders", "Flags"};
+    for (int f = 0; f < patterns::kFamilies; ++f)
+        o.lines.push_back(hide(line(kFam[f], std::move(po.family[static_cast<size_t>(f)]), kGray)));
+    o.lines.push_back(hide(line("Pattern", std::move(po.kind), kGray)));
+    return o;
+}
+
+// Turtle channels: the entry channel as steps, the exit channel thinner; the signals hidden.
+Output turtleOutput(turtle::Out t, uint32_t col) {
+    Output o;
+    auto step = [](OutLine l) {
+        l.draw = Draw::Step;
+        return l;
+    };
+    auto hide = [](OutLine l) {
+        l.hidden = true;
+        return l;
+    };
+    o.lines.push_back(step(line("Entry high", std::move(t.entryHigh), kGreen, 1.4f)));
+    o.lines.push_back(step(line("Entry low", std::move(t.entryLow), kRed, 1.4f)));
+    o.lines.push_back(step(line("Exit high", std::move(t.exitHigh), withAlpha(col, 150), 1.0f)));
+    o.lines.push_back(step(line("Exit low", std::move(t.exitLow), withAlpha(col, 150), 1.0f)));
+    o.lines.push_back(hide(line("N", std::move(t.n), kGray)));
+    o.lines.push_back(hide(line("System 1", std::move(t.breakout), kGray)));
+    o.lines.push_back(hide(line("System 1 filtered", std::move(t.filtered), kGray)));
+    o.lines.push_back(hide(line("Turtle Soup", std::move(t.soup), kGray)));
+    o.lines.push_back(hide(line("Soup plus one", std::move(t.soupPlusOne), kGray)));
+    o.lines.push_back(hide(line("Last breakout won", std::move(t.lastWon), kGray)));
+    return o;
+}
+
+// Elliott counts: each count's swings joined and numbered (1-5, A-C), green for an impulse up,
+// red for one down, named at its end; the signals and their stops and targets hidden.
+Output elliottOutput(elliott::Out e) {
+    Output o;
+    auto hide = [](OutLine l) {
+        l.hidden = true;
+        return l;
+    };
+    o.pathColor = rgba(90, 160, 255);
+    const size_t from = e.counts.size() > 150 ? e.counts.size() - 150 : 0;
+    for (size_t k = from; k < e.counts.size(); ++k) {
+        elliott::Count& ct = e.counts[k];
+        OutPath pth;
+        pth.bar = ct.bars;
+        pth.price = ct.prices;
+        pth.labels = std::move(ct.labels);
+        pth.color = ct.dir > 0 ? kGreen : kRed;
+        pth.width = 1.4f;
+        pth.text = std::move(ct.text);
+        const size_t m = pth.price.size();
+        pth.textAbove = m < 2 || pth.price[m - 1] >= pth.price[m - 2];
+        o.paths.push_back(std::move(pth));
+    }
+    static const char* kSet[] = {"Wave 3", "Wave 5", "Five waves done", "ABC done"};
+    for (int k = 0; k < elliott::kSetups; ++k)
+        o.lines.push_back(hide(line(kSet[k], std::move(e.signal[static_cast<size_t>(k)]), kGray)));
+    o.lines.push_back(hide(line("Signal", std::move(e.any), kGray)));
+    for (int k = 0; k < elliott::kSetups; ++k) {
+        o.lines.push_back(hide(line(std::string(kSet[k]) + " stop", std::move(e.stop[static_cast<size_t>(k)]), kGray)));
+        o.lines.push_back(hide(line(std::string(kSet[k]) + " target", std::move(e.target[static_cast<size_t>(k)]), kGray)));
+    }
+    o.lines.push_back(hide(line("Signal stop", std::move(e.anyStop), kGray)));
+    o.lines.push_back(hide(line("Signal target", std::move(e.anyTarget), kGray)));
+    return o;
+}
+
+// Fibonacci clusters and MTF levels: the nearest zone each side as shaded steps,
+// and the signals for strategies.
+Output levelsOutput(levels::Out lo, const std::vector<Candle>& c) {
+    Output o;
+    // Drawn only within 6 ATR of the close: a zone farther away cannot be reached in a bar or two
+    // and would squash the candles. The signals and strength lines still see every zone.
+    const Series a = atr(c, 14);
+    for (size_t i = 0; i < c.size() && i < lo.supHi.size(); ++i) {
+        const double far = std::isfinite(a[i]) ? 6.0 * a[i] : kNaN;
+        if (!(c[i].c - lo.supHi[i] <= far)) lo.supHi[i] = lo.supLo[i] = kNaN;
+        if (!(lo.resLo[i] - c[i].c <= far)) lo.resLo[i] = lo.resHi[i] = kNaN;
+    }
+    auto step = [](const char* name, Series v, uint32_t col, float w) {
+        OutLine l = line(name, std::move(v), col, w);
+        l.draw = Draw::Step;
+        return l;
+    };
+    auto hide = [](OutLine l) { l.hidden = true; return l; };
+    o.lines.push_back(step("Resistance top", std::move(lo.resHi), kRed, 1.4f));
+    o.lines.push_back(step("Resistance bottom", std::move(lo.resLo), withAlpha(kRed, 150), 1.0f));
+    o.lines.push_back(step("Support top", std::move(lo.supHi), withAlpha(kGreen, 150), 1.0f));
+    o.lines.push_back(step("Support bottom", std::move(lo.supLo), kGreen, 1.4f));
+    o.bands.push_back({0, 1, withAlpha(kRed, 40), withAlpha(kRed, 40)});
+    o.bands.push_back({2, 3, withAlpha(kGreen, 40), withAlpha(kGreen, 40)});
+    o.lines.push_back(hide(line("Bounce", std::move(lo.bounce), kGray)));
+    o.lines.push_back(hide(line("Breakout", std::move(lo.breakout), kGray)));
+    o.lines.push_back(hide(line("Support strength", std::move(lo.supStrength), kGray)));
+    o.lines.push_back(hide(line("Resistance strength", std::move(lo.resStrength), kGray)));
+    return o;
 }
 
 std::vector<IndicatorDef> buildRegistry() {
@@ -670,6 +866,137 @@ std::vector<IndicatorDef> buildRegistry() {
                      o.lines.push_back(std::move(l));
                      return o;
                  }});
+    r.push_back({"fibcluster", "Fibonacci clusters",
+                 "Zones where Fibonacci levels of several swing legs agree: retracements (0.382, 0.5, 0.618, 0.786) "
+                 "and extensions (1.272, 1.618) of the last legs between swings of 5, 13 and 34 bars each side. A zone "
+                 "needs levels of Min legs different legs within Zone ATR x ATR(14). The nearest zone below the close "
+                 "is support (green), above it resistance (red), drawn within 6 ATR of the close; a broken zone "
+                 "changes role. Bounce is +1 when a rising bar dips into support and closes back above it (-1 the "
+                 "mirror at resistance); Breakout is +1 when a rising bar closes above the whole resistance zone (-1 "
+                 "below support). Measured on 661 Binance perpetuals, 2024-2026, after costs: on 4h bars the breakout "
+                 "with the EMA 200 trend made +0.08R a trade, the same as with every level moved 1-3% off; on 1h bars "
+                 "every version lost. The levels themselves added nothing.",
+                 Pane::Overlay,
+                 {{"Min legs", 4, 2, 8, true}, {"Zone ATR", 0.25, 0.05, 1.0, false}, {"Legs per size", 3, 1, 8, true}},
+                 [](const auto& c, const auto& p, uint32_t) {
+                     levels::FibParams fp;
+                     fp.minHits = P(p, 0);
+                     fp.zoneAtr = p[1];
+                     fp.legs = P(p, 2);
+                     return levelsOutput(levels::fibClusters(c, fp), c);
+                 }});
+    r.push_back({"mtfsr", "MTF support / resistance",
+                 "Support and resistance from the two timeframes above the chart's (15m: 1h and 4h; 1h: 4h and 1D; 4h: "
+                 "1D and 1W; 1D: 1W and 1 month), from closed candles only. Swing highs and lows there (2 candles each "
+                 "side), the last Swings kept of each, weigh 1 on the nearer timeframe and 2 on the farther; levels "
+                 "within Zone ATR x the nearer timeframe's ATR(14) form a zone, kept at Min weight (3: both timeframes "
+                 "agree, or three swings of the nearer one). Support green, resistance red (within 6 ATR of the "
+                 "close), Bounce and Breakout as in Fibonacci clusters. Measured on 661 Binance perpetuals, 2024-2026, "
+                 "after costs: about nothing on 4h bars (+0.01 to +0.03R a trade), a loss on 1h, and no better than "
+                 "the same rules on levels moved 1-3% off.",
+                  Pane::Overlay,
+                 {{"Min weight", 3, 1, 10, true}, {"Zone ATR", 0.25, 0.05, 1.0, false}, {"Swings kept", 8, 2, 30, true}},
+                 [](const auto& c, const auto& p, uint32_t) {
+                     levels::MtfParams mp;
+                     mp.minStrength = P(p, 0);
+                     mp.zoneAtr = p[1];
+                     mp.pivots = P(p, 2);
+                     return levelsOutput(levels::mtfLevels(c, mp), c);
+                 }});
+    r.push_back({"patterns", "Chart patterns",
+                 "Wedges, triangles, double tops and bottoms, heads and shoulders and flags, found on swing highs and "
+                 "lows of Swing bars each side and traded when a close breaks out of them. A pattern needs a height of "
+                 "Min height x ATR(14); prices within Equal within x ATR count as equal; with Volume above 0 the "
+                 "breakout bar must trade that many times its 20-bar average volume. Signal is +1 / -1 on a breakout "
+                 "up / down from any pattern; Wedges, Triangles, Doubles, Head and shoulders and Flags give the same "
+                 "for one family each. Upper and Lower line are the newest waiting pattern's lines. Measured on 661 "
+                 "Binance perpetuals, 2024-2026, after costs, with the EMA 200 trend: on 4h bars wedges -0.07R a "
+                 "trade, triangles and doubles +0.04R, heads and shoulders +0.11R, flags +0.01R, none reliably above "
+                 "zero and all of it from shorts; on 1h bars about nothing. Wedges, doubles and heads and shoulders "
+                 "beat the same trades at random nearby bars; triangles and flags did not.",
+                 Pane::Overlay,
+                 {{"Swing bars", 5, 2, 20, true},
+                  {"Min height ATR", 2, 0.5, 10, false},
+                  {"Equal within ATR", 0.5, 0.1, 2, false},
+                  {"Volume x", 0, 0, 5, false}},
+                 [](const auto& c, const auto& p, uint32_t) {
+                     patterns::Params pp;
+                     pp.swing = P(p, 0);
+                     pp.minHeight = p[1];
+                     pp.tol = p[2];
+                     pp.volume = std::max(0.0, p[3]);
+                     return patternsOutput(patterns::detect(c, pp));
+                 }});
+    r.push_back({"turtle", "Turtle channels",
+                 "The Turtle traders' rules. System 1 buys a close above the highest high of the last Entry bars (20) "
+                 "and sells a close below the lowest low; it leaves a long on a close below the lowest low of the last "
+                 "Exit bars (10), a short above the highest high. System 1 filtered skips a breakout when the last one "
+                 "(taken or not) would have won, then takes the Failsafe bars (55) breakout instead. System 2 is a "
+                 "second copy with Entry 55 and Exit 20. N is the ATR of N bars (the stop was 2 N, a unit was added "
+                 "every N / 2). Turtle Soup buys a new Entry-bar low that closes back above the old low (4+ bars old); "
+                 "Soup plus one buys the bar after a new low closed below it, on a close back above it (mirrors sell). "
+                 "Drawn: the entry channel (green / red) and the exit channel (thin). Measured on 661 Binance "
+                 "perpetuals, 2024-2026, after costs, with the settings that did best in 2020-2023: System 1 -0.05R a "
+                 "trade, filtered -0.03R, System 2 -0.17R (daily bars), 4 units added every N / 2 worse on every "
+                 "timeframe, Turtle Soup -0.06R, Soup plus one +0.04R (4h); about what entries at random later bars "
+                 "made, longs lost and shorts made all of it. No edge.",
+                 Pane::Overlay,
+                 {{"Entry bars", 20, 5, 300, true},
+                  {"Exit bars", 10, 2, 200, true},
+                  {"Failsafe bars", 55, 10, 400, true},
+                  {"N bars", 20, 5, 100, true}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     turtle::Params tp;
+                     tp.entry = P(p, 0);
+                     tp.exit = P(p, 1);
+                     tp.failsafe = P(p, 2);
+                     tp.nBars = P(p, 3);
+                     return turtleOutput(turtle::compute(c, tp), col);
+                 }});
+    r.push_back({"elliott", "Elliott waves",
+                 "Elliott wave counts on swing highs and lows of Swing bars each side, kept to Elliott's rules (wave 2 "
+                 "stays above the start, wave 3 is never the shortest, wave 4 stays out of wave 1). Wave 1 needs Min "
+                 "wave x ATR(14); wave 2 retraces 38.2-78.6% of it; wave 4 at most 61.8% of wave 3. Signals (+1 / -1): "
+                 "Wave 3, the close past the end of wave 1; Wave 5, the close that confirms wave 4; Five waves done, "
+                 "after a whole impulse the close back past wave 4 (against it); ABC done, after an impulse and an A-B-C "
+                 "correction the close past B (with it). Each has a stop and a target line on its signal bar. Measured "
+                 "on 661 Binance perpetuals, 2024-2026, after costs, with the settings that did best in 2020-2023: "
+                 "Wave 3 +0.06R a trade (4h), Wave 5 +0.19R (daily, 172 trades), Five waves done +0.18R (4h, 322 "
+                 "trades), ABC done -0.12R (1h), any setup +0.07R (daily); none reliably above zero, longs lost and "
+                 "shorts made all of it.",
+                 Pane::Overlay,
+                 {{"Swing bars", 5, 2, 30, true}, {"Min wave ATR", 2, 0.5, 10, false}},
+                 [](const auto& c, const auto& p, uint32_t) {
+                     elliott::Params ep;
+                     ep.swing = P(p, 0);
+                     ep.minWave = p[1];
+                     return elliottOutput(elliott::detect(c, ep));
+                 }});
+    r.push_back({"proof", "Proof chart",
+                 "Fair value and noise band, with signals graded by their own walk-forward record. "
+                 "Signal is +1 / -1 on bars with a strong long / short signal.",
+                 Pane::Overlay, {{"Fair length", 20, 5, 200, true}, {"Evidence", 2.0, 0.5, 6, false}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     proof::Settings s;
+                     s.fairLength = P(p, 0);
+                     s.strongT = p[1];
+                     proof::Output pr = proof::compute(c, s);
+                     Output o;
+                     o.lines.push_back(line("Fair", pr.fair, col, 1.8f));
+                     o.lines.push_back(line("Upper", pr.bandHi, withAlpha(col, 110), 1.0f));
+                     o.lines.push_back(line("Lower", pr.bandLo, withAlpha(col, 110), 1.0f));
+                     o.bands.push_back({1, 2, withAlpha(col, 20), withAlpha(col, 20)});
+                     Series state(c.size()), clarity(c.size());
+                     for (size_t i = 0; i < c.size(); ++i) {
+                         state[i] = pr.state[i];
+                         clarity[i] = pr.strength[i];
+                     }
+                     auto hide = [](OutLine l) { l.hidden = true; return l; };
+                     o.lines.push_back(hide(line("Signal", proof::strongSignalSeries(pr, c.size()), kGray)));
+                     o.lines.push_back(hide(line("State", std::move(state), kGray)));
+                     o.lines.push_back(hide(line("Clarity", std::move(clarity), kGray)));
+                     return o;
+                 }});
     r.push_back({"ichimoku", "Ichimoku Cloud", "Conversion/base lines, leading spans (cloud) and lagging span.",
                  Pane::Overlay,
                  {{"Conversion", 9, 1, 200, true}, {"Base", 26, 1, 200, true}, {"Span B", 52, 1, 400, true},
@@ -704,6 +1031,119 @@ std::vector<IndicatorDef> buildRegistry() {
                      for (size_t i = 0; i < c.size(); ++i) v.sign[i] = c[i].c >= c[i].o ? 1 : -1;
                      o.lines.push_back(std::move(v));
                      o.lines.push_back(line("MA", sma(volumes(c), P(p, 0)), kOrange, 1.2f));
+                     return o;
+                 }});
+    r.push_back({"tide", "Tide strength",
+                 "How much the trend agrees across time scales from 4 to 128 bars, each measured against noise "
+                 "(-1 down everywhere, +1 up everywhere). Turn is +1 / -1 where the tide turns up / down; Signal "
+                 "only on turns whose direction already had a clear walk-forward record.",
+                 Pane::Separate, {{"Hold", 10, 1, 200, true}, {"Evidence", 2.0, 0.5, 6, false}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     tide::Settings s;
+                     s.hold = P(p, 0);
+                     s.strongT = p[1];
+                     tide::Output td = tide::compute(c, s);
+                     Output o;
+                     o.lines.push_back(line("Strength", td.strength, col, 1.6f));
+                     auto hide = [](OutLine l) { l.hidden = true; return l; };
+                     o.lines.push_back(hide(line("Turn", tide::turnSeries(td, c.size(), false), kGray)));
+                     o.lines.push_back(hide(line("Signal", tide::turnSeries(td, c.size(), true), kGray)));
+                     o.levels = {-0.6, 0, 0.6};
+                     o.fixedMin = -1;
+                     o.fixedMax = 1;
+                     return o;
+                 }});
+    r.push_back({"compass", "Compass reading",
+                 "The trend over the last 4, 7, 14 and 30 days in noise units, averaged. A LONG call starts above "
+                 "+0.5 and ends below 0, a SHORT call the mirror way, and a side only calls while its own paper record "
+                 "on these bars pays (LONG on and SHORT off until 5 finished calls say otherwise). Call is +1 while "
+                 "LONG, -1 while SHORT, 0 while NEUTRAL.",
+                 Pane::Separate, {},
+                 [](const auto& c, const auto&, uint32_t col) {
+                     compass::Output co = compass::compute(c);
+                     Output o;
+                     Series reading(co.reading.begin(), co.reading.end());
+                     o.lines.push_back(line("Reading", reading, col, 1.6f));
+                     auto hidden = line("Call", compass::callSeries(co), kGray);
+                     hidden.hidden = true;
+                     o.lines.push_back(std::move(hidden));
+                     o.levels = {-0.5, 0, 0.5};
+                     o.fixedMin = -2.5;
+                     o.fixedMax = 2.5;
+                     return o;
+                 }});
+    r.push_back({"odds", "Odds chances",
+                 "The chance (%) that a LONG or a SHORT call made at this bar's close comes true: price touches a target "
+                 "0.6 typical day moves away on 1h bars and longer (0.3 on shorter ones) before a stop 0.75 day moves the "
+                 "other way. A side calls above its line "
+                 "(the most likely tenth of 2020-2023), only while its own paper record on these bars allows it (SHORT on "
+                 "and LONG off until 30 answered calls say otherwise), one call at a time, and none for 48 hours after a "
+                 "call that lost. Call is +1 or -1 at the bar a call is made, 0 elsewhere.",
+                 Pane::Separate, {},
+                 [](const auto& c, const auto&, uint32_t col) {
+                     odds::Output oo = odds::compute(c);
+                     Output o;
+                     Series lo(oo.chanceLong.size()), sh(oo.chanceShort.size());
+                     for (size_t i = 0; i < lo.size(); ++i) {
+                         lo[i] = std::isfinite(oo.chanceLong[i]) ? oo.chanceLong[i] * 100.0 : kNaN;
+                         sh[i] = std::isfinite(oo.chanceShort[i]) ? oo.chanceShort[i] * 100.0 : kNaN;
+                     }
+                     o.lines.push_back(line("LONG chance", lo, col, 1.4f));
+                     o.lines.push_back(line("SHORT chance", sh, rgba(235, 95, 95), 1.4f));
+                     auto hidden = line("Call", odds::callSeries(oo), kGray);
+                     hidden.hidden = true;
+                     o.lines.push_back(std::move(hidden));
+                     o.levels = {oo.callLong * 100, oo.callShort * 100};
+                     o.fixedMin = 50;
+                     o.fixedMax = 100;
+                     return o;
+                 }});
+    r.push_back({"forecast", "Forecast",
+                 "The Forecast chart's 4-bar forecast in noise units: 58 readings (every indicator here, market structure "
+                 "and Wyckoff phases) weighted by one set of weights fitted on 2020-2023 and judged on 2024-2026, where it "
+                 "called the direction right 50.5-52% of the time (1h to 1D), close to a coin toss. Call is +1 or -1 at a "
+                 "close where the forecast is strong (beyond +-0.16, the top fiftieth of 2020-2023), 0 elsewhere.",
+                 Pane::Separate, {},
+                 [](const auto& c, const auto&, uint32_t col) {
+                     forecast::Output fo = forecast::compute(c);
+                     Output o;
+                     Series z(fo.z4.begin(), fo.z4.end());
+                     o.lines.push_back(line("Forecast", z, col, 1.4f));
+                     auto hidden = line("Call", forecast::callSeries(fo), kGray);
+                     hidden.hidden = true;
+                     o.lines.push_back(std::move(hidden));
+                     o.levels = {-0.16, 0, 0.16};
+                     o.fixedMin = -0.5;
+                     o.fixedMax = 0.5;
+                     return o;
+                 }});
+    r.push_back({"gainers", "Gainer odds",
+                 "The Gainers radar on 1h bars (shorter bars are read as whole hours; longer ones show nothing): the chance "
+                 "(%) of +10% or more within the next 24 hours (green) and of -10% or worse (red), from the pattern that came "
+                 "before the day's top gainers on every USDT perpetual since 2020: volume waking up against its own normal, "
+                 "swings growing, a busy and younger market. Any market's chance is about 4.6%. Fitted on 2020-2023 and on "
+                 "2024-2026 its chances held (said 10-20%, came 12%), but the red line rises with the green: it finds big "
+                 "movers, not their direction. Setup is 1 where the green line is at or above Buy at (the Gainers trader's "
+                 "line), 0 elsewhere.",
+                 Pane::Separate, {{"Buy at %", 15, 5, 40, true}},
+                 [](const auto& c, const auto& p, uint32_t col) {
+                     gainers::Series gs = gainers::series(c);
+                     const double at = P(p, 0);
+                     Output o;
+                     Series up(gs.up.size()), dn(gs.down.size()), setup(gs.up.size());
+                     for (size_t i = 0; i < up.size(); ++i) {
+                         up[i] = std::isfinite(gs.up[i]) ? gs.up[i] * 100.0 : kNaN;
+                         dn[i] = std::isfinite(gs.down[i]) ? gs.down[i] * 100.0 : kNaN;
+                         setup[i] = std::isfinite(up[i]) ? (up[i] >= at ? 1.0 : 0.0) : kNaN;
+                     }
+                     o.lines.push_back(line("+10% chance", up, col, 1.5f));
+                     o.lines.push_back(line("-10% chance", dn, rgba(235, 95, 95), 1.2f));
+                     auto hidden = line("Setup", setup, kGray);
+                     hidden.hidden = true;
+                     o.lines.push_back(std::move(hidden));
+                     o.levels = {gainers::kBaseChance * 100.0, at};
+                     o.fixedMin = 0;
+                     o.fixedMax = 40;
                      return o;
                  }});
     r.push_back({"rsi", "Relative Strength Index", "Momentum oscillator 0-100; >70 overbought, <30 oversold.",
@@ -841,14 +1281,25 @@ std::string label(const Instance& inst) {
         {"dc", "DC"}, {"rsi", "RSI"}, {"stoch", "Stoch"}, {"stochrsi", "StochRSI"}, {"atr", "ATR"},
         {"adx", "ADX"}, {"cci", "CCI"}, {"obv", "OBV"}, {"mfi", "MFI"}, {"willr", "%R"},
         {"psar", "SAR"}, {"vwap", "VWAP"}, {"ichimoku", "Ichimoku"}, {"supertrend", "Supertrend"},
-        {"macd", "MACD"}, {"volume", "Vol"},
+        {"macd", "MACD"}, {"volume", "Vol"}, {"proof", "Proof"}, {"tide", "Tide"}, {"compass", "Compass"},
+        {"odds", "Odds"}, {"gainers", "Gainers"}, {"forecast", "Forecast"}, {"fibcluster", "Fib clusters"},
+        {"mtfsr", "MTF S/R"}, {"patterns", "Patterns"}, {"turtle", "Turtle"}, {"elliott", "Elliott"},
     };
     for (const auto& [id, name] : shortNames)
         if (inst.id == id) s = name;
     for (size_t i = 0; i < inst.params.size() && i < def->params.size(); ++i) {
         s += i == 0 ? " " : ", ";
-        s += def->params[i].integer ? std::to_string(static_cast<long>(std::lround(inst.params[i])))
-                                    : fmt(inst.params[i], inst.params[i] < 0.1 ? 3 : 2);
+        if (def->params[i].integer) {
+            s += std::to_string(static_cast<long>(std::lround(inst.params[i])));
+            continue;
+        }
+        // 2, 0.5, 0.25, 0.015: no trailing zeros.
+        std::string v = fmt(inst.params[i], std::fabs(inst.params[i]) < 0.1 ? 3 : 2);
+        if (v.find('.') != std::string::npos) {
+            while (v.back() == '0') v.pop_back();
+            if (v.back() == '.') v.pop_back();
+        }
+        s += v == "-0" ? "0" : v;
     }
     return s;
 }

@@ -1,6 +1,7 @@
 #include "bybit/rest.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 
 #include "core/util.hpp"
 #include "net/crypto.hpp"
@@ -9,8 +10,14 @@
 namespace cw::bybit {
 
 Endpoints endpointsFor(TradeEnv env) {
-    const std::string mainRest = "https://api.bybit.com";
-    const std::string mainWs = "wss://stream.bybit.com/v5/public/";
+    const std::string tradeRest = "https://api.bybit.com";
+    // Public market data (charts, tickers, history) can come from another host, e.g.
+    // api.bytick.com, Bybit's alternative domain where api.bybit.com is blocked.
+    // Orders always go to Bybit's own trading API.
+    const char* restOverride = std::getenv("CANDLEWICK_BYBIT_REST");
+    const char* wsOverride = std::getenv("CANDLEWICK_BYBIT_WS");
+    const std::string mainRest = restOverride && *restOverride ? restOverride : tradeRest;
+    const std::string mainWs = wsOverride && *wsOverride ? wsOverride : "wss://stream.bybit.com/v5/public/";
     switch (env) {
         case TradeEnv::Paper: return {mainRest, mainWs, ""};
         // Bybit's demo trading mirrors mainnet prices, so charts stay on mainnet.
@@ -19,7 +26,7 @@ Endpoints endpointsFor(TradeEnv env) {
         case TradeEnv::Testnet:
             return {"https://api-testnet.bybit.com", "wss://stream-testnet.bybit.com/v5/public/",
                     "https://api-testnet.bybit.com"};
-        case TradeEnv::Live: return {mainRest, mainWs, mainRest};
+        case TradeEnv::Live: return {mainRest, mainWs, tradeRest};
     }
     return {mainRest, mainWs, ""};
 }

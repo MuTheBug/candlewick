@@ -6,6 +6,8 @@
 #include <cmath>
 
 #include "app/app.hpp"
+
+#include "trading/bybit_broker.hpp"
 #include "core/log.hpp"
 #include "core/util.hpp"
 
@@ -139,6 +141,44 @@ void App::drawTradeTab() {
         ImGui::EndTable();
     }
     if (!acct.error.empty()) ImGui::TextColored(theme::v4(theme::kWarn), "%s", acct.error.c_str());
+    // No money to trade with: why, and the fix where there is one.
+    if (acct.valid && acct.available < 1 && acct.equity < 1) {
+        auto bb = std::dynamic_pointer_cast<BybitBroker>(broker_);
+        auto act = [this, bb](bool demo) {
+            exec_.post([bb, demo] {
+                ActionResult r = demo ? bb->addDemoFunds(100000) : bb->moveFundingToTrading();
+                (r.ok ? logInfo(r.message) : logError(r.message));
+                bb->refresh();
+            });
+        };
+        if (cfg_.env == TradeEnv::Paper) {
+            ImGui::TextColored(theme::v4(theme::kWarn), "Your paper account is empty.");
+            if (ImGui::Button("Reset paper account...")) resetPaperOpen_ = true;
+        } else if (cfg_.env == TradeEnv::Demo && bb) {
+            ImGui::TextColored(theme::v4(theme::kWarn), "Your Bybit Demo account has no USDT. Demo money is free.");
+            if (ImGui::Button("Add 100,000 demo USDT")) act(true);
+        } else if (cfg_.env == TradeEnv::Testnet) {
+            ImGui::TextWrapped("Your Bybit Testnet account has no USDT. Request free test coins on testnet.bybit.com (Assets).");
+        } else if (bb && acct.funding >= 0.01) {
+            ImGui::TextWrapped("Your %s USDT is in the Funding wallet; only the Unified Trading account can trade.",
+                               fmt(acct.funding, 2).c_str());
+            if (ImGui::Button(("Move " + fmt(acct.funding, 2) + " USDT to trading").c_str())) act(false);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Needs the API key's Account Transfer permission; or use the Bybit app: Assets, Transfer.");
+        } else {
+            ImGui::TextWrapped("Your Bybit trading account has no USDT. Deposit USDT, or move it to the Unified Trading "
+                               "account (Bybit app: Assets, Transfer).");
+        }
+    } else if (acct.valid && acct.available < 1) {
+        // Money in the account, none of it free: what Bybit holds it with.
+        int open = static_cast<int>(broker_->positions().size());
+        for (const auto& o : broker_->openOrders()) open += o.reduceOnly ? 0 : 1;
+        const HeldReason why = heldReason(acct, open);
+        if (!why.title.empty()) {
+            ImGui::TextColored(theme::v4(theme::kWarn), "%s", why.title.c_str());
+            ImGui::TextWrapped("%s", why.text.c_str());
+        }
+    }
     ImGui::Separator();
 
     if (md_.category() != Category::Linear) {
@@ -445,7 +485,8 @@ void App::drawPositionsTable() {
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
         if (ImGui::Selectable(p.symbol.c_str(), false, ImGuiSelectableFlags_AllowOverlap) && !autopilot_.enabled())
-            changeSeries(Category::Linear, p.symbol, md_.tfIndex());
+            openTradeChart(p.symbol);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Open its chart as the trader that holds it trades it");
         ImGui::TableNextColumn();
         ImGui::TextColored(theme::v4(p.size > 0 ? theme::kUp : theme::kDown), p.size > 0 ? "Long" : "Short");
         ImGui::TableNextColumn();

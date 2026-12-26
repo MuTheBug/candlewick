@@ -1,0 +1,19 @@
+# systemd unit for echobot 2.0.
+# 1) edit the two paths below to where you unpacked the package
+# 2) sudo cp echobot.service.example /etc/systemd/system/echobot.service
+# 3) sudo systemctl daemon-reload && sudo systemctl enable --now echobot
+# 4) journalctl -u echobot -f
+[Unit]
+Description=echobot 2.0 trading bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/echobot/bot
+ExecStart=/opt/echobot/bot/venv/bin/python3 run.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
