@@ -7,8 +7,12 @@ http://<host>:<port>/v1, any key) with canned replies, to test the AI screens.
 Live prices stream at ws://<host>:<port>/v5/public/<category> like Bybit's public
 WebSocket (kline, tickers, publicTrade, orderbook.50): the price walks every half
 second and bars form and close on time (CANDLEWICK_BYBIT_WS=ws://<host>:<port>/v5/public/).
+It also answers as Binance's futures candles and its public archive (zip files), whose market-buy
+volumes the Echo trader's order-flow book reads: CANDLEWICK_BINANCE_REST and
+CANDLEWICK_BINANCE_ARCHIVE = http://<host>:<port>. For a test, /fake/coins?n=28 lists more coins
+(0: the usual twelve) and /fake/binance?status=451 makes the futures candles refuse (200: answer).
 Usage: python3 fake_bybit.py [port]"""
-import json, math, random, time, hashlib, struct, base64, threading
+import io, json, math, random, time, hashlib, struct, base64, threading, zipfile
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
@@ -16,6 +20,15 @@ SYMBOLS = {"BTCUSDT": (97000, 0.01, "0.001"), "ETHUSDT": (3600, 0.01, "0.01"), "
            "XRPUSDT": (2.4, 0.0001, "1"), "DOGEUSDT": (0.38, 0.00001, "1"), "BNBUSDT": (690, 0.01, "0.01"),
            "ADAUSDT": (1.05, 0.0001, "1"), "AVAXUSDT": (42, 0.001, "0.1"), "LINKUSDT": (24, 0.001, "0.1"),
            "SUIUSDT": (4.2, 0.0001, "1"), "WIFUSDT": (2.1, 0.0001, "1"), "ORDIUSDT": (38, 0.001, "0.1")}
+# Listed only while a test asks for them (/fake/coins?n=28).
+MORE = {"APTUSDT": (9.1, 0.001, "0.1"), "ARBUSDT": (0.72, 0.0001, "1"), "ATOMUSDT": (6.4, 0.001, "0.1"), "DOTUSDT": (6.9, 0.001, "0.1"),
+        "FILUSDT": (4.9, 0.001, "0.1"), "INJUSDT": (21, 0.001, "0.1"), "LTCUSDT": (105, 0.01, "0.1"), "NEARUSDT": (5.2, 0.001, "0.1"),
+        "OPUSDT": (1.8, 0.0001, "1"), "TONUSDT": (5.5, 0.001, "0.1"), "TRXUSDT": (0.25, 0.00001, "1"), "UNIUSDT": (13, 0.001, "0.1"),
+        "AAVEUSDT": (310, 0.01, "0.01"), "ETCUSDT": (26, 0.001, "0.1"), "HBARUSDT": (0.28, 0.00001, "1"), "ICPUSDT": (10.5, 0.001, "0.1"),
+        "SEIUSDT": (0.41, 0.0001, "1"), "TIAUSDT": (4.6, 0.001, "0.1"), "JUPUSDT": (0.86, 0.0001, "1"), "RUNEUSDT": (3.3, 0.001, "1"),
+        "LDOUSDT": (1.7, 0.0001, "1"), "ENAUSDT": (0.95, 0.0001, "1"), "ONDOUSDT": (1.4, 0.0001, "1"), "XLMUSDT": (0.36, 0.00001, "1"),
+        "ALGOUSDT": (0.33, 0.0001, "1"), "GALAUSDT": (0.035, 0.00001, "1"), "WLDUSDT": (2.2, 0.0001, "1"), "1000PEPEUSDT": (0.018, 0.0000001, "100")}
+BINANCE = {"status": 200}
 # Two lively coins for the Gainers radar: turnover in USDT an hour (10M a day and more), swings
 # that grew over the last three days, and volume back at its normal after a quiet month.
 HOT = {"WIFUSDT": 450_000.0, "ORDIUSDT": 350_000.0}
@@ -252,7 +265,50 @@ class H(BaseHTTPRequestHandler):
             return self.send({"category": "linear", "list": lst})
         if u.path.startswith("/v5/announcements"):
             return self.send({"list": [], "total": 0})
+        if u.path == "/fapi/v1/klines":
+            sym = q.get("symbol", "")
+            if BINANCE["status"] != 200: return self.raw(BINANCE["status"], b'{"code":0,"msg":"Service unavailable from a restricted location"}')
+            if sym not in SYMBOLS: return self.raw(400, b'{"code":-1121,"msg":"Invalid symbol."}')
+            return self.raw(200, json.dumps(binance_rows(sym)[-int(q.get("limit", 500)):]).encode())
+        if u.path.startswith("/data/futures/um/"):
+            return self.archive(u.path)
+        if u.path == "/fake/coins":
+            for s in MORE: SYMBOLS.pop(s, None)
+            SYMBOLS.update(list(MORE.items())[:int(q.get("n", 0))])
+            return self.raw(200, str(len(SYMBOLS)).encode())
+        if u.path == "/fake/binance":
+            BINANCE["status"] = int(q.get("status", 200))
+            return self.raw(200, b"ok")
         self.send({}, 10001, "unknown path")
+    def raw(self, status, body):
+        self.send_response(status); self.send_header("Content-Length", str(len(body))); self.end_headers()
+        self.wfile.write(body)
+    def archive(self, path):
+        """Binance's public archive: a zip file per day or month of daily candles, a day behind."""
+        parts = path.strip("/").split("/")  # data/futures/um/daily/klines/SYM/1d/SYM-1d-2026-03-01.zip
+        sym, stem = parts[5], parts[-1].removesuffix(".zip")
+        date = stem.split("-1d-")[1]
+        now = time.gmtime(time.time() - 86400)
+        newest = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 2 * 86400))
+        rows = [r for r in binance_rows(sym) if time.strftime("%Y-%m-%d", time.gmtime(r[0] / 1000)).startswith(date)] if sym in SYMBOLS else []
+        if parts[3] == "monthly" and date >= time.strftime("%Y-%m", now) or parts[3] == "daily" and date > newest: rows = []
+        if not rows: return self.raw(404, b"<Error><Code>NoSuchKey</Code></Error>")
+        text = "open_time,open,high,low,close,volume,close_time,quote_volume,count,taker_buy_volume,taker_buy_quote_volume,ignore\n"
+        text += "".join(",".join(str(x) for x in r) + "\n" for r in rows)
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z: z.writestr(stem + ".csv", text)
+        self.raw(200, out.getvalue())
+
+def binance_rows(sym):
+    """Daily candles as Binance gives them: three times the volume, and how much of it was bought at market."""
+    tick = SYMBOLS[sym][1]; k = int(hashlib.md5(sym.encode()).hexdigest()[:6], 16)
+    out = []
+    for b in series(sym, 86400)[-1500:]:
+        day = b[0] // 86400; quote = b[6] * 3
+        share = 0.05 * math.sin(day / 31 + k) + 0.02 * math.sin(day * 1.7 + k)
+        buy = quote * (1 + share) / 2; px = [fmt(x, tick) for x in b[1:5]]
+        out.append([b[0] * 1000, *px, f"{quote / b[4]:.3f}", b[0] * 1000 + 86399999, f"{quote:.2f}", 1000, f"{buy / b[4]:.3f}", f"{buy:.2f}", "0"])
+    return out
 
 def _operand(ind_id, period):
     return {"type": "indicator", "field": "close", "id": ind_id, "params": [period], "line": 0, "shift": 0, "value": 0}

@@ -187,6 +187,9 @@ struct EchoSettings {
     double maxLotPct = 0.10;    // coins whose smallest order is above this share of its money are skipped
     double minDollarVolM = 20;  // 30-day median daily volume, million USDT
     int rebalanceMinute = 5;    // minutes after 00:00 UTC
+    // The order-flow book beside it (auto/echo.hpp): coins bought most at market held long, those
+    // sold most short, at the same risk as the trend book. Reads Binance's daily volumes.
+    bool flow = true;
     // Profit lock: at each daily rebalance this share of any new profit (its trading money
     // above its mark, which starts at the budget) is set aside and never traded again.
     // 0 is off, 0.5 sets aside half of each new profit, 1 all of it (it then trades the budget).

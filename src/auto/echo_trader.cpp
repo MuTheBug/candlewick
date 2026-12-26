@@ -47,7 +47,13 @@ Instrument insFrom(const std::string& symbol, const json& j) {
 json targetsJson(const echo::Targets& t) {
     return {{"weights", t.weights}, {"asof", t.asof},     {"asofTime", t.asofTime}, {"universe", t.universe},
             {"eligible", t.eligible}, {"longs", t.longs}, {"shorts", t.shorts},     {"gross", t.gross},
-            {"net", t.net},         {"scale", t.scale},   {"skipped", t.skipped},   {"error", t.error}};
+            {"net", t.net},         {"scale", t.scale},   {"skipped", t.skipped},   {"error", t.error},
+            {"flowUsed", t.flowUsed}, {"flowCoins", t.flowCoins}, {"flowAsof", t.flowAsof}, {"flowNote", t.flowNote},
+            {"why", [&] {
+                 json w = json::object();
+                 for (const auto& [sym, x] : t.why) w[sym] = json::array({x.trend, x.flow, std::isnan(x.share) ? json() : json(x.share)});
+                 return w;
+             }()}};
 }
 
 echo::Targets targetsFrom(const json& j) {
@@ -69,6 +75,15 @@ echo::Targets targetsFrom(const json& j) {
         for (const auto& s : j["skipped"])
             if (s.is_string()) t.skipped.push_back(s.get<std::string>());
     t.error = j.value("error", std::string());
+    t.flowUsed = j.value("flowUsed", false);
+    t.flowCoins = j.value("flowCoins", 0);
+    t.flowAsof = j.value("flowAsof", std::string());
+    t.flowNote = j.value("flowNote", std::string());
+    if (j.contains("why") && j["why"].is_object())
+        for (auto it = j["why"].begin(); it != j["why"].end(); ++it)
+            if (it.value().is_array() && it.value().size() == 3 && it.value()[0].is_number() && it.value()[1].is_number())
+                t.why[it.key()] = {it.value()[0].get<double>(), it.value()[1].get<double>(),
+                                   it.value()[2].is_number() ? it.value()[2].get<double>() : kNaN};
     return t;
 }
 
@@ -94,11 +109,13 @@ echo::Params echoParams(const EchoSettings& s) {
     p.targetVol = s.targetVol;
     p.maxGross = s.maxGross;
     p.minDollarVol = s.minDollarVolM * 1e6;
+    p.flow.on = s.flow;
     return p;
 }
 
-EchoMarketData echoDownload(const bybit::Rest& rest, int minBars, const std::atomic<bool>* cancel,
-                            const std::function<void(int, int)>& progress) {
+EchoMarketData echoDownload(const bybit::Rest& rest, const echo::Params& prm, const std::atomic<bool>* cancel,
+                            const std::function<void(const std::string&, int, int)>& progress) {
+    const int minBars = prm.minHistory;
     EchoMarketData d;
     std::string err;
     auto list = rest.instruments(Category::Linear, &err);
@@ -141,7 +158,7 @@ EchoMarketData echoDownload(const bybit::Rest& rest, int minBars, const std::ato
             const size_t n = ++done;
             if (progress) {
                 std::lock_guard lock(pmu);
-                progress(static_cast<int>(n), static_cast<int>(todo.size()));
+                progress("daily bars", static_cast<int>(n), static_cast<int>(todo.size()));
             }
         }
     };
@@ -157,7 +174,31 @@ EchoMarketData echoDownload(const bybit::Rest& rest, int minBars, const std::ato
         // Markets younger than the history it needs are not in the panel (as in echobot).
         if (static_cast<int>(got[k].size()) >= minBars) d.bars[todo[k].first] = std::move(got[k]);
     }
+    if (prm.flow.on) {
+        // Who bought and who sold at market: only for the coins the books of the last weeks could hold.
+        std::map<std::string, std::vector<Candle>> coins;
+        double lastDay = 0;
+        for (const auto& [base, bars] : d.bars) {
+            lastDay = std::max(lastDay, bars.back().t);
+            if (echo::tradableLately(bars, prm)) coins[base] = bars;
+        }
+        if (!coins.empty())
+            d.flows = flow::download(coins, lastDay, 240, cancel, [&](int n, int total) {
+                if (progress) progress("market-buy volumes", n, total);
+            });
+        if (cancel && cancel->load()) d.error = "cancelled";
+    }
     return d;
+}
+
+echo::Targets echoTargets(const EchoMarketData& d, const echo::Params& prm, const std::set<std::string>& skip) {
+    echo::Panel panel = echo::makePanel(d.bars);
+    std::map<std::string, std::string> symbols;
+    for (const auto& c : panel.coins) symbols[c] = d.symbols.at(c);
+    if (prm.flow.on && !d.flows.coins.empty()) echo::addShares(panel, d.flows.coins);
+    echo::Targets t = echo::computeTargets(panel, symbols, prm, skip, 1.0);
+    if (!t.flowNote.empty() && !d.flows.error.empty()) t.flowNote += " (" + d.flows.error + ")";
+    return t;
 }
 
 EchoTrader::EchoTrader(std::shared_ptr<Broker> broker, std::string marketRest, Config cfg, std::shared_ptr<SymbolClaims> claims)
@@ -367,6 +408,10 @@ void EchoTrader::applyRequests() {
                                   (s->lockToFunding ? ", and moved to the Funding wallet on a real Bybit account" : "");
             note += (note.empty() ? "" : "; ") + l;
         }
+        if (s->flow != st_.settings.flow)
+            note += std::string(note.empty() ? "" : "; ") +
+                    (s->flow ? "order flow on: from the next rebalance it also holds the coins bought most at market and shorts those sold most"
+                             : "order flow off: from the next rebalance it trades its trend book alone");
         st_.settings = *s;
         savedBudget_ = s->budget;
         dirty_ = true;
@@ -469,10 +514,10 @@ void EchoTrader::publishClaims() {
 }
 
 bool EchoTrader::rebalance() {
-    const int minBars = echoParams(st_.settings).minHistory;
+    const echo::Params prm = echoParams(st_.settings);
     setPhase("downloading the markets' daily bars");
-    EchoMarketData d = echoDownload(rest_, minBars, &stop_, [this](int done, int total) {
-        setPhase("downloading daily bars: " + std::to_string(done) + " of " + std::to_string(total) + " markets");
+    EchoMarketData d = echoDownload(rest_, prm, &stop_, [this](const std::string& what, int done, int total) {
+        setPhase("downloading " + what + ": " + std::to_string(done) + " of " + std::to_string(total) + " markets");
     });
     if (stop_) return false;
     if (!d.error.empty()) {
@@ -547,10 +592,7 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
         if (px > 0 && echo::minTradeUsdt(ins, px) > set.maxLotPct * sized) skip.insert(base);
         if (!mine.count(sym) && (foreign.count(sym) || (claims_ && claims_->heldByOther(TraderRole::Echo, sym)))) skip.insert(base);
     }
-    const echo::Panel panel = echo::makePanel(d.bars);
-    std::map<std::string, std::string> symbols;
-    for (const auto& c : panel.coins) symbols[c] = d.symbols.at(c);
-    echo::Targets t = echo::computeTargets(panel, symbols, prm, skip, 1.0);
+    echo::Targets t = echoTargets(d, prm, skip);
     if (!t.error.empty()) {
         log("rebalance put off: " + t.error + "; trying again in 5 min");
         return false;
@@ -655,7 +697,9 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
     {
         std::vector<std::pair<std::string, double>> w(t.weights.begin(), t.weights.end());
         std::sort(w.begin(), w.end(), [](const auto& a, const auto& b) { return std::fabs(a.second) > std::fabs(b.second); });
-        for (const auto& [sym, x] : w) picks += (picks.empty() ? "" : ", ") + std::string(x > 0 ? "long " : "short ") + sym;
+        const size_t shown = w.size() > 10 ? 8 : w.size();  // the largest
+        for (size_t i = 0; i < shown; ++i) picks += (i ? ", " : "") + std::string(w[i].second > 0 ? "long " : "short ") + w[i].first;
+        if (shown < w.size()) picks += " and " + std::to_string(w.size() - shown) + " smaller";
     }
     std::string text = "rebalanced on the " + t.asof + " close: " + std::to_string(t.longs) + " long, " + std::to_string(t.shorts) +
                        " short (" + (picks.empty() ? std::string("no positions") : picks) + "), positions " + fmt(t.gross, 2) +
@@ -666,6 +710,10 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
     if (done.locked > 0)
         text += "; set aside " + usd(done.locked) + (!lockNote.empty() ? " (+" + fmt(done.lastLocked, 2) + " today)" : std::string()) +
                 ", never traded again";
+    if (t.flowUsed)
+        text += "; order flow on " + std::to_string(t.flowCoins) + " coins, volumes to " + t.flowAsof;
+    else if (!t.flowNote.empty())
+        text += "; without order flow today: " + t.flowNote;
     if (!t.skipped.empty())
         text += "; left out " + std::to_string(t.skipped.size()) + " coins (smallest order over " + fmt(set.maxLotPct * 100, 0) +
                 "% of its money, or held elsewhere)";
@@ -884,6 +932,7 @@ void EchoTrader::loop() {
             std::to_string(s.holdings.size()) + " positions; echobot 2.0 defaults (" + fmt(s.settings.targetVol * 100, 0) +
             "% target volatility, " + std::to_string(s.settings.topN) + " coins, rebalanced daily at 00:" +
             (s.settings.rebalanceMinute < 10 ? "0" : "") + std::to_string(s.settings.rebalanceMinute) + " UTC)" +
+            (s.settings.flow ? " with the order-flow book beside it" : "") +
             (s.settings.lockShare > 0 ? "; profit lock " + (s.settings.lockShare >= 1 ? std::string("all") : fmt(s.settings.lockShare * 100, 0) + "%") +
                                             " above " + usd(s.lockMark > 0 ? s.lockMark : s.settings.budget) + ", set aside so far " + usd(s.locked)
                                       : std::string()));
@@ -936,10 +985,12 @@ void EchoPreview::start(std::string marketRest, EchoSettings settings, double mo
     th_ = std::thread([this, marketRest = std::move(marketRest), settings, money] {
         bybit::Rest rest(marketRest);
         const echo::Params prm = echoParams(settings);
-        EchoMarketData d = echoDownload(rest, prm.minHistory, &cancel_, [this](int done, int total) {
-            progress_ = total > 0 ? static_cast<float>(done) / static_cast<float>(total) : 0.f;
+        EchoMarketData d = echoDownload(rest, prm, &cancel_, [this, &prm](const std::string& what, int done, int total) {
+            const float part = total > 0 ? static_cast<float>(done) / static_cast<float>(total) : 0.f;
+            const float bars = prm.flow.on ? 0.6f : 1.f;  // the volumes come after the bars
+            progress_ = what == "daily bars" ? bars * part : bars + (1.f - bars) * part;
             std::lock_guard lock(mu_);
-            status_ = "downloaded " + std::to_string(done) + " of " + std::to_string(total) + " markets' daily bars";
+            status_ = "downloading " + what + ": " + std::to_string(done) + " of " + std::to_string(total) + " markets";
         });
         Result r;
         r.money = money;
@@ -951,10 +1002,7 @@ void EchoPreview::start(std::string marketRest, EchoSettings settings, double mo
                 const auto& ins = d.instruments.at(d.symbols.at(base));
                 if (px > 0 && echo::minTradeUsdt(ins, px) > settings.maxLotPct * money) skip.insert(base);
             }
-            const echo::Panel panel = echo::makePanel(d.bars);
-            std::map<std::string, std::string> symbols;
-            for (const auto& c : panel.coins) symbols[c] = d.symbols.at(c);
-            r.targets = echo::computeTargets(panel, symbols, prm, skip, 1.0);
+            r.targets = echoTargets(d, prm, skip);
         } else {
             r.targets.error = d.error;
         }

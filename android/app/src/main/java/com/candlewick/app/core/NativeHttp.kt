@@ -2,6 +2,7 @@ package com.candlewick.app.core
 
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -24,6 +25,8 @@ object NativeHttp {
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.SECONDS)  // the per-call timeout below covers it
             .retryOnConnectionFailure(true)
+            // The core limits itself; the first run of the order-flow book fetches many small files from one host.
+            .dispatcher(Dispatcher().apply { maxRequestsPerHost = 16 })
             .build()
     }
 
@@ -65,7 +68,9 @@ object NativeHttp {
             override fun onResponse(call: Call, response: Response) {
                 response.use {
                     val text = try {
-                        it.body?.string() ?: ""
+                        // A zip file travels as one character per byte (http_android.cpp turns it back into bytes).
+                        if (call.request().url.encodedPath.endsWith(".zip")) String(it.body?.bytes() ?: ByteArray(0), Charsets.ISO_8859_1)
+                        else it.body?.string() ?: ""
                     } catch (e: IOException) {
                         future.complete(arrayOf(it.code.toString(), "", e.message ?: "read failed"))
                         return

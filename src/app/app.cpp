@@ -1505,10 +1505,11 @@ void App::drawModals() {
         ImGui::TextColored(theme::v4(theme::kDown), "The Echo trader will trade your LIVE account by itself.");
         ImGui::PushTextWrapPos(ImGui::GetFontSize() * 34);
         ImGui::TextWrapped(
-            "It opens long and short positions on up to %d coins at once, up to %s times its budget in total, with no stops, and moves "
-            "them once a day. In echobot's replay it fell 54%% from a high in 2025-26 and lost 63%% in one day in March 2020. Only "
+            "It opens long and short positions on %s at once, up to %s times its budget in total, with no stops, and moves "
+            "them once a day. In echobot's replay it fell 54%% from a high in 2025-26 and lost 63%% in one day in March 2020%s. Only "
             "risk money you can afford to lose.",
-            e.topN, fmt(e.maxGross, 0).c_str());
+            e.flow ? "40 to 50 coins" : ("up to " + std::to_string(e.topN) + " coins").c_str(), fmt(e.maxGross, 0).c_str(),
+            e.flow ? "; with order flow its worst fall was 45%" : "");
         ImGui::PopTextWrapPos();
         ImGui::BulletText("budget %s USDT; it sizes on that plus what it made or lost", fmt(e.budget, 2).c_str());
         ImGui::BulletText("%s%% target volatility, rebalanced every day at 00:%02d UTC, leverage %dx on its markets",

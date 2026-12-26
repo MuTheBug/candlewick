@@ -7,6 +7,10 @@
 // and never by less than 5 USDT). Coins whose smallest order is more than 10% of its
 // money are left out (on 200 USDT: BTC, ETH and a few others), as echobot does.
 //
+// With EchoSettings::flow it also trades the order-flow book in the same account (auto/echo.hpp).
+// It then asks Binance for each coin's daily market-buy volume (market/flow_data.hpp); on a day
+// they can't be had, or are more than 5 days old, it trades its trend book alone.
+//
 // Its money is the budget plus what it has made or lost since it started (positions at
 // their mark price, its fees, and on Bybit the funding its positions paid), so the book
 // grows and shrinks with its results; it never sizes on more than the account's equity.
@@ -38,6 +42,7 @@
 #include "auto/auto_trader.hpp"
 #include "auto/echo.hpp"
 #include "bybit/rest.hpp"
+#include "market/flow_data.hpp"
 #include "notify/notifier.hpp"
 #include "trading/broker.hpp"
 
@@ -50,12 +55,16 @@ struct EchoMarketData {
     std::map<std::string, std::string> symbols;         // base -> symbol
     std::map<std::string, double> prices;               // symbol -> last price
     int failed = 0;                                     // markets whose bars could not be downloaded
+    flow::Data flows;                                   // market-buy volumes, when the order-flow book is on
     std::string error;
 };
 
-// Downloads what a rebalance needs (4 at a time). `progress` gets "done of total".
-EchoMarketData echoDownload(const bybit::Rest& rest, int minBars, const std::atomic<bool>* cancel,
-                            const std::function<void(int, int)>& progress = {});
+// Downloads what a rebalance needs (4 at a time). `progress` gets what is coming in ("daily bars",
+// then "market-buy volumes") and "done of total".
+EchoMarketData echoDownload(const bybit::Rest& rest, const echo::Params& prm, const std::atomic<bool>* cancel,
+                            const std::function<void(const std::string&, int, int)>& progress = {});
+// The day's targets from that data (`skip`: coins left out).
+echo::Targets echoTargets(const EchoMarketData& d, const echo::Params& prm, const std::set<std::string>& skip);
 echo::Params echoParams(const EchoSettings& s);
 
 struct EchoHolding {

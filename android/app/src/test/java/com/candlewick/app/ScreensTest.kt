@@ -1074,6 +1074,8 @@ class ScreensTest {
         val coarse = setOf("BTCUSDT", "ETHUSDT", "SOLUSDT")
         var held = emptyList<String>()
         try {
+            // The trend book alone; the order-flow book beside it has its own test (a50).
+            assertEquals(true, call("echoSettings", "echoFlow" to false).optBoolean("ok"))
             assertEquals(true, call("echoPreview", "echoBudget" to 200.0).optBoolean("ok"))
             assertTrue(waitFor(300_000) { call("echoStatus").optJSONObject("preview")?.let { it.has("finishedAt") && !it.optBoolean("busy") } == true })
             val pv = call("echoStatus").getJSONObject("preview")
@@ -1190,13 +1192,113 @@ class ScreensTest {
                 call("echoStop")
                 waitFor(120_000) { !call("echoStatus").optBoolean("running") }
             }
-            call("echoSettings", "echoLockShare" to 0.0)
+            call("echoSettings", "echoLockShare" to 0.0, "echoFlow" to true)
             call("echoPause")
             call("closeTradeChart")
             for (p in call("state").optJSONArray("positions").objects()) if (p.optString("symbol") in held)
                 call("close", "symbol" to p.optString("symbol"))
             call("setChart", "type" to 0)
             call("setSeries", "cat" to 1, "symbol" to "BTCUSDT", "tf" to 5)
+        }
+    }
+
+    /** Asks the simulated exchange (tools/fake_bybit.py) for something a test needs. */
+    private fun fake(what: String) = java.net.URL(System.getenv("CANDLEWICK_BYBIT_REST") + "/fake/" + what).readText()
+
+    @Test
+    fun a50_echo_order_flow() {
+        // 28 more coins while this test runs: the order-flow book ranks 20 or more.
+        assertEquals("40", fake("coins?n=28"))
+        val today = java.time.LocalDate.now(java.time.ZoneOffset.UTC)
+        var held = emptyList<String>()
+        fun preview(): org.json.JSONObject {
+            assertEquals(true, call("echoPreview", "echoBudget" to 200.0).optBoolean("ok"))
+            assertTrue(waitFor(300_000) { call("echoStatus").optJSONObject("preview")?.let { it.has("finishedAt") && !it.optBoolean("busy") } == true })
+            return call("echoStatus").getJSONObject("preview")
+        }
+        try {
+            assertEquals(true, call("echoStatus").getJSONObject("settings").optBoolean("flow"))  // on by default
+            // Binance refuses its candles, as in some countries: the volumes come from its archive, zip files, a day behind.
+            fake("binance?status=451")
+            val pv = preview()
+            println("echo order flow preview: universe ${pv.optInt("universe")} eligible ${pv.optInt("eligible")} ranked ${pv.optInt("flowCoins")} " +
+                "volumes to ${pv.optString("flowAsof")} note '${pv.optString("flowNote")}' error '${pv.optString("error")}' gross ${pv.optDouble("gross")} · " +
+                pv.optJSONArray("rows").objects().take(6).joinToString(" | ") { "${it.optString("symbol")} ${it.optDouble("weight")} ${it.optString("why")}" })
+            assertTrue(pv.optString("error"), pv.optString("error").isEmpty())
+            assertEquals(40, pv.optInt("universe"))
+            assertTrue(pv.optString("flowNote"), pv.optBoolean("flowUsed"))
+            assertEquals(36, pv.optInt("flowCoins"))  // less ADA (too little volume) and BTC, ETH and SOL (too coarse for \$200)
+            assertEquals(today.minusDays(2).toString(), pv.optString("flowAsof"))
+            val rows = pv.optJSONArray("rows").objects()
+            assertTrue("${rows.size} picks", rows.size in 14..30)  // 7 a side by order flow, up to 8 by trend, and those on their way out
+            assertTrue(rows.all { it.optString("why").contains(" lead by ") })
+            assertTrue(pv.optDouble("gross") <= 3.0 + 1e-9)
+            runBlocking { Repo.loadSettings() }
+            show(Tab.Echo)
+            settle(3000)
+            compose.onNode(hasScrollAction()).performScrollToKey("ePreviewTitle")
+            settle(1500)
+            compose.onAllNodesWithText("Order flow: 36 coins ranked on Binance's volumes to ${today.minusDays(2)}.").onFirst().assertExists()
+            compose.onRoot().captureRoboImage("screens/57_echo_flow_picks.png")
+
+            // Its candles answer again: the volumes are those of the day that just closed.
+            fake("binance?status=200")
+            assertEquals(true, call("echoStart", "echoBudget" to 200.0).optBoolean("ok"))
+            assertTrue(waitFor(300_000) {
+                val o = call("echoStatus")
+                o.optBoolean("running") && (o.optJSONObject("status")?.optDouble("lastRebalance", 0.0) ?: 0.0) > 0 &&
+                    o.optJSONArray("holdings").objects().any { it.optDouble("qty") != 0.0 }
+            })
+            val e = call("echoStatus")
+            val st = e.getJSONObject("status")
+            val hs = e.optJSONArray("holdings").objects().filter { it.optDouble("qty") != 0.0 }
+            held = hs.map { it.optString("symbol") }
+            println("echo order flow trader: ${st.optJSONArray("log").strings().take(12).joinToString(" | ")}")
+            assertTrue(st.optString("flowNote"), st.optBoolean("flowUsed"))
+            assertEquals(today.minusDays(1).toString(), st.optString("flowAsof"))
+            assertTrue("${held.size} positions", held.size in 10..30)
+            assertTrue(hs.all { it.optString("why").isNotEmpty() })
+            assertEquals(200.0, st.optDouble("value"), 2.0)
+            compose.onNode(hasScrollAction()).performScrollToKey("eFlow")
+            settle(3000)
+            compose.onNodeWithTag("echoFlow").assertExists()
+            compose.onAllNodesWithText("Also trade order flow").onFirst().assertExists()
+            compose.onAllNodesWithText("253% a year with a worst fall of 38%", substring = true).onFirst().assertExists()
+            compose.onRoot().captureRoboImage("screens/58_echo_flow.png")
+            compose.onNode(hasScrollAction()).performScrollToKey("eHoldings")
+            settle(1500)
+            compose.onAllNodesWithText(" lead by ", substring = true).onFirst().assertExists()
+            compose.onRoot().captureRoboImage("screens/59_echo_flow_positions.png")
+            compose.onNode(hasScrollAction()).performScrollToKey("eMeasured")
+            settle(1000)
+            compose.onAllNodesWithText("What the replay showed").onFirst().performClick()
+            settle(1500)
+            compose.onAllNodesWithText("  the trend book alone").onFirst().assertExists()
+            compose.onRoot().captureRoboImage("screens/60_echo_flow_record.png")
+            // The switch turns it off for the next rebalance.
+            compose.onNode(hasScrollAction()).performScrollToKey("eFlow")
+            settle(1000)
+            compose.onNodeWithTag("echoFlowSwitch").performClick()
+            assertTrue(waitFor(20_000) { call("echoStatus").optJSONObject("settings")?.optBoolean("flow", true) == false })
+            assertTrue(waitFor(20_000) {
+                call("echoStatus").optJSONObject("status")?.optJSONArray("log").strings().any { it.contains("order flow off: from the next rebalance") }
+            })
+            assertEquals(true, call("echoStop").optBoolean("ok"))
+            assertTrue(waitFor(120_000) {
+                val o = call("echoStatus")
+                !o.optBoolean("running") && o.optJSONArray("holdings").objects().none { it.optDouble("qty") != 0.0 }
+            })
+        } finally {
+            fake("binance?status=200")
+            if (call("echoStatus").optBoolean("running")) {
+                call("echoStop")
+                waitFor(120_000) { !call("echoStatus").optBoolean("running") }
+            }
+            call("echoSettings", "echoFlow" to true)
+            call("echoPause")
+            for (p in call("state").optJSONArray("positions").objects()) if (p.optString("symbol") in held)
+                call("close", "symbol" to p.optString("symbol"))
+            fake("coins?n=0")
         }
     }
 

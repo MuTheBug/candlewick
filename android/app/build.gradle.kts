@@ -13,8 +13,8 @@ android {
         applicationId = "com.candlewick.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 22
-        versionName = "0.20.0"
+        versionCode = 23
+        versionName = "0.21.0"
         externalNativeBuild {
             cmake {
                 cppFlags += listOf("-std=c++20", "-fexceptions", "-frtti")
@@ -62,6 +62,9 @@ android {
                     test.systemProperty("java.library.path", it)
                     test.environment("CANDLEWICK_BYBIT_REST", providers.gradleProperty("market").getOrElse("http://127.0.0.1:8099"))
                     test.environment("CANDLEWICK_BYBIT_WS", "ws://127.0.0.1:1/")
+                    // The same server answers as Binance for the order-flow book's market-buy volumes.
+                    for (host in listOf("REST", "ARCHIVE"))
+                        test.environment("CANDLEWICK_BINANCE_$host", providers.gradleProperty("market").getOrElse("http://127.0.0.1:8099"))
                 }
                 // The VPS test: -PcwServer=<path to candlewick-server> (make server).
                 providers.gradleProperty("cwServer").orNull?.let { test.systemProperty("cwServer", it) }

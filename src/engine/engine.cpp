@@ -1259,6 +1259,8 @@ void Engine::setEchoSettings(const json& a) {
     if (a.contains("echoLockShare") && a["echoLockShare"].is_number())
         e.lockShare = std::clamp(a["echoLockShare"].get<double>(), 0.0, 1.0);
     if (a.contains("echoLockToFunding") && a["echoLockToFunding"].is_boolean()) e.lockToFunding = a["echoLockToFunding"].get<bool>();
+    // The order-flow book beside the trend book (from the next rebalance).
+    if (a.contains("echoFlow") && a["echoFlow"].is_boolean()) e.flow = a["echoFlow"].get<bool>();
     if (e == was) return;
     saveConfig(cfg_);
     savedConfig_ = serializeConfig(cfg_);
@@ -1275,7 +1277,8 @@ json Engine::echoStart(const json& j) {
     savedConfig_ = serializeConfig(cfg_);
     if (wasRunning) return {{"ok", true}};
     startEcho();
-    notice("The Echo trader trades echobot's daily trend book with a budget of " + fmt(e.budget, 2) + " USDT on " + envLabel(cfg_.env) +
+    notice("The Echo trader trades echobot's daily trend book" + std::string(e.flow ? " and the order-flow book" : "") + " with a budget of " +
+           fmt(e.budget, 2) + " USDT on " + envLabel(cfg_.env) +
            ": it rebalances now, then every day at 00:05 UTC.");
     return {{"ok", true}};
 }
@@ -1326,6 +1329,7 @@ json Engine::echoJson() const {
     const auto& e = cfg_.echo;
     const bool running = echo_ && echo_->running();
     const auto& m = echo::kMeasured;
+    const auto& mf = echo::kMeasuredFlow;
     json o = {{"running", running},
               {"env", static_cast<int>(cfg_.env)},
               {"keepRunning", echoKeepRunning_},
@@ -1341,6 +1345,7 @@ json Engine::echoJson() const {
                 {"maxLotPct", e.maxLotPct},
                 {"minDollarVolM", e.minDollarVolM},
                 {"rebalanceMinute", e.rebalanceMinute},
+                {"flow", e.flow},
                 {"lockShare", e.lockShare},
                 {"lockToFunding", e.lockToFunding}}},
               // What echobot's replay measured, for the screens to show beside the settings.
@@ -1356,7 +1361,36 @@ json Engine::echoJson() const {
                 {"usd200WorstMonth", m.usd200WorstMonth},
                 {"usd200AfterYear", m.usd200AfterYear},
                 {"usd200DaysOver2Pct", m.usd200DaysOver2Pct},
-                {"usd200MonthsOver2Pct", m.usd200MonthsOver2Pct}}}};
+                {"usd200MonthsOver2Pct", m.usd200MonthsOver2Pct}}},
+              // The same with the order-flow book beside it ("alone": without, in the same replay).
+              {"measuredFlow",
+               {{"yearlyPct", mf.yearlyPct},
+                {"sharpe", mf.sharpe},
+                {"maxDrawdownPct", mf.maxDrawdownPct},
+                {"worstDayPct", mf.worstDayPct},
+                {"heldOutYearlyPct", mf.heldOutYearlyPct},
+                {"heldOutSharpe", mf.heldOutSharpe},
+                {"heldOutDrawdownPct", mf.heldOutDrawdownPct},
+                {"aloneYearlyPct", mf.aloneYearlyPct},
+                {"aloneSharpe", mf.aloneSharpe},
+                {"aloneDrawdownPct", mf.aloneDrawdownPct},
+                {"aloneHeldOutYearlyPct", mf.aloneHeldOutYearlyPct},
+                {"aloneHeldOutSharpe", mf.aloneHeldOutSharpe},
+                {"aloneHeldOutDrawdownPct", mf.aloneHeldOutDrawdownPct},
+                {"usd200PerDay", mf.usd200PerDay},
+                {"usd200WorstDay", mf.usd200WorstDay},
+                {"usd200WorstMonth", mf.usd200WorstMonth},
+                {"usd200AfterYear", mf.usd200AfterYear},
+                {"usd200DaysOver2Pct", mf.usd200DaysOver2Pct},
+                {"usd200MonthsOver2Pct", mf.usd200MonthsOver2Pct},
+                {"usd200End", mf.usd200End},
+                {"aloneUsd200End", mf.aloneUsd200End},
+                {"usd200HalfLocked", mf.usd200HalfLocked},
+                {"usd200HalfAside", mf.usd200HalfAside},
+                {"usd200HalfDrawdownPct", mf.usd200HalfDrawdownPct},
+                {"usd200AllLocked", mf.usd200AllLocked},
+                {"usd200AllAside", mf.usd200AllAside},
+                {"usd200AllDrawdownPct", mf.usd200AllDrawdownPct}}}};
     json holdings = json::array();
     if (st) {
         const double money = st->value;
@@ -1370,7 +1404,8 @@ json Engine::echoJson() const {
                                 {"usdt", h.qty * mark},
                                 {"mark", mark},
                                 {"entry", h.entry},
-                                {"upnl", h.upnl}});
+                                {"upnl", h.upnl},
+                                {"why", st->targets.why.count(h.symbol) ? echo::whyText(st->targets.why.at(h.symbol)) : std::string()}});
         }
         json log = json::array();
         for (size_t i = st->log.size(); i-- > 0 && log.size() < 120;) log.push_back(st->log[i]);
@@ -1413,6 +1448,10 @@ json Engine::echoJson() const {
                        {"net", t.net},
                        {"scale", t.scale},
                        {"skipped", t.skipped},
+                       {"flowUsed", t.flowUsed},    // the order-flow book took part in the last rebalance
+                       {"flowCoins", t.flowCoins},  // the coins it ranked, the day of its newest volumes
+                       {"flowAsof", t.flowAsof},
+                       {"flowNote", t.flowNote},    // why it did not, when it was asked for
                        {"targets", targets},
                        {"orders", st->lastOrders.size()},
                        {"failed", st->lastFailed},
@@ -1431,7 +1470,8 @@ json Engine::echoJson() const {
         std::sort(w.begin(), w.end(), [](const auto& a, const auto& b) { return std::fabs(a.second) > std::fabs(b.second); });
         for (const auto& [sym, x] : w) {
             const double px = r->prices.count(sym) ? r->prices.at(sym) : 0.0;
-            rows.push_back({{"symbol", sym}, {"weight", x}, {"usdt", x * r->money}, {"price", px}});
+            rows.push_back({{"symbol", sym}, {"weight", x}, {"usdt", x * r->money}, {"price", px},
+                            {"why", t.why.count(sym) ? echo::whyText(t.why.at(sym)) : std::string()}});
         }
         preview["rows"] = rows;
         preview["money"] = r->money;
@@ -1442,6 +1482,10 @@ json Engine::echoJson() const {
         preview["gross"] = t.gross;
         preview["scale"] = t.scale;
         preview["skipped"] = t.skipped;
+        preview["flowUsed"] = t.flowUsed;
+        preview["flowCoins"] = t.flowCoins;
+        preview["flowAsof"] = t.flowAsof;
+        preview["flowNote"] = t.flowNote;
         preview["finishedAt"] = r->finishedAt;
     }
     o["preview"] = preview;

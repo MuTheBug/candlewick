@@ -6,6 +6,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <zlib.h>
 
 #include <algorithm>
 #include <cmath>
@@ -41,6 +42,7 @@
 #include "bybit/parse.hpp"
 #include "bybit/rest.hpp"
 #include "core/util.hpp"
+#include "market/flow_data.hpp"
 #include "indicators/indicators.hpp"
 #include "indicators/compass.hpp"
 #include "indicators/levels.hpp"
@@ -5993,6 +5995,13 @@ TEST(echo_reconcile_rules) {
     ins["AUSDT"].minOrderQty = 1;
     orders = echo::reconcile({{"AUSDT", 0.33}}, 200, {}, px, ins, 5, 0.10);
     CHECK(orders.size() == 1 && std::fabs(orders[0].qty - 6) < 1e-9);  // 6.6 -> 6
+    // Rounded down to under the symbol's minimum order (1.9 -> 1, 4.2 USDT of 5): the exchange would
+    // refuse it, so it is not sent; shrinking a position may be that small.
+    px["AUSDT"] = 4.2;
+    ins["AUSDT"].minNotional = 5;
+    CHECK(echo::reconcile({{"AUSDT", 0.04}}, 200, {}, px, ins, 5, 0.10).empty());
+    orders = echo::reconcile({{"AUSDT", 0.04}}, 200, {{"AUSDT", 3.2}}, px, ins, 5, 0.10);
+    CHECK(orders.size() == 1 && orders[0].reduceOnly && std::fabs(orders[0].notional - 4.2) < 1e-9);
     // No price: left alone.
     orders = echo::reconcile({{"ZUSDT", 0.5}}, 200, {}, px, ins, 5, 0.10);
     CHECK(orders.empty());
@@ -6264,6 +6273,545 @@ TEST(echo_trader_locks_profit) {
               std::fabs(saved->trading - st.trading) < 1e-6);
     }
     std::remove(path.c_str());
+}
+
+// ---- Order flow: Binance's market-buy volumes and the book that trades them ------
+
+namespace {
+
+// A zip archive with one file in it, as Binance's archive serves them.
+std::string zipOf(const std::string& name, const std::string& text, bool deflated = true) {
+    std::string packed = text;
+    if (deflated) {
+        packed.assign(text.size() + 1024, '\0');
+        z_stream z{};
+        deflateInit2(&z, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY);
+        z.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(text.data()));
+        z.avail_in = static_cast<uInt>(text.size());
+        z.next_out = reinterpret_cast<Bytef*>(packed.data());
+        z.avail_out = static_cast<uInt>(packed.size());
+        deflate(&z, Z_FINISH);
+        packed.resize(z.total_out);
+        deflateEnd(&z);
+    }
+    auto le = [](uint32_t v, int bytes) {
+        std::string o;
+        for (int i = 0; i < bytes; ++i) o += static_cast<char>(v >> (8 * i) & 0xff);
+        return o;
+    };
+    const uint32_t crc = static_cast<uint32_t>(crc32(0, reinterpret_cast<const Bytef*>(text.data()), static_cast<uInt>(text.size())));
+    const std::string sizes = le(crc, 4) + le(static_cast<uint32_t>(packed.size()), 4) + le(static_cast<uint32_t>(text.size()), 4);
+    const std::string kind = le(deflated ? 8 : 0, 2) + le(0, 4);  // method, time and date
+    const std::string local = "PK\x03\x04" + le(20, 2) + le(0, 2) + kind + sizes + le(static_cast<uint32_t>(name.size()), 2) + le(0, 2) + name + packed;
+    const std::string dir = "PK\x01\x02" + le(20, 2) + le(20, 2) + le(0, 2) + kind + sizes + le(static_cast<uint32_t>(name.size()), 2) +
+                            le(0, 2) + le(0, 2) + le(0, 2) + le(0, 2) + le(0, 4) + le(0, 4) + name;
+    return local + dir + "PK\x05\x06" + le(0, 4) + le(1, 2) + le(1, 2) + le(static_cast<uint32_t>(dir.size()), 4) +
+           le(static_cast<uint32_t>(local.size()), 4) + le(0, 2);
+}
+
+// A local server that answers any number of requests, several at a time, by their path.
+struct RouteHttp {
+    std::function<std::pair<int, std::string>(const std::string&)> answer;
+    int fd = -1, port = 0;
+    std::mutex mu;
+    std::vector<std::string> seen;
+    std::thread th;
+    std::string start() {
+        fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        ::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof(a));
+        socklen_t len = sizeof(a);
+        ::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &len);
+        port = ntohs(a.sin_port);
+        ::listen(fd, 64);
+        th = std::thread([this] {
+            std::vector<std::thread> pool;
+            for (int c; (c = ::accept(fd, nullptr, nullptr)) >= 0;)
+                pool.emplace_back([this, c] {
+                    std::string req;
+                    char buf[4096];
+                    while (req.find("\r\n\r\n") == std::string::npos) {
+                        const ssize_t n = ::recv(c, buf, sizeof(buf), 0);
+                        if (n <= 0) break;
+                        req.append(buf, static_cast<size_t>(n));
+                    }
+                    const size_t a0 = req.find(' ') + 1;
+                    const std::string path = req.substr(a0, req.find(' ', a0) - a0);
+                    {
+                        std::lock_guard lock(mu);
+                        seen.push_back(path);
+                    }
+                    const auto [status, body] = answer(path);
+                    const std::string out = "HTTP/1.1 " + std::to_string(status) + " X\r\nContent-Length: " + std::to_string(body.size()) +
+                                            "\r\nConnection: close\r\n\r\n" + body;
+                    ::send(c, out.data(), out.size(), MSG_NOSIGNAL);
+                    ::close(c);
+                });
+            for (auto& t : pool) t.join();
+        });
+        return "http://127.0.0.1:" + std::to_string(port);
+    }
+    int count(const std::string& text) {
+        std::lock_guard lock(mu);
+        return static_cast<int>(std::count_if(seen.begin(), seen.end(), [&](const std::string& p) { return p.find(text) != std::string::npos; }));
+    }
+    void forget() {
+        std::lock_guard lock(mu);
+        seen.clear();
+    }
+    ~RouteHttp() {
+        if (fd >= 0) ::shutdown(fd, SHUT_RDWR);
+        if (th.joinable()) th.join();
+        if (fd >= 0) ::close(fd);
+    }
+};
+
+long dayNumber(int y, int m, int d) {
+    std::tm t{};
+    t.tm_year = y - 1900;
+    t.tm_mon = m - 1;
+    t.tm_mday = d;
+    return static_cast<long>(timegm(&t) / 86400);
+}
+
+// Binance as the tests see it: each symbol's first day, price level and daily market-buy share.
+struct FakeBinance {
+    struct Coin {
+        long first;
+        double price;
+    };
+    std::map<std::string, Coin> coins;
+    long today = 0;   // the day in progress
+    long posted = 0;  // the archive's newest day
+    int apiStatus = 200;
+    std::string brokenFor;  // the archive answers 500 for this symbol's daily files
+    std::atomic<int> apiLeft{1 << 30};  // candle requests answered before it says "too many"
+
+    static double share(const std::string& sym, long day) {
+        return 0.2 * std::sin(0.3 * static_cast<double>(day) + static_cast<double>(sym[0]));
+    }
+    static double close(const Coin& c, long day) { return c.price * (1 + 0.05 * std::sin(0.7 * static_cast<double>(day))); }
+    std::array<std::string, 12> row(const std::string& sym, const Coin& c, long day) const {
+        char q[40], tb[40], px[40];
+        const double vol = day % 50 == 7 ? 0.0 : 1e6 + static_cast<double>(day % 9) * 1e5;  // now and then a day without trades
+        std::snprintf(q, sizeof q, "%.8f", vol);
+        std::snprintf(tb, sizeof tb, "%.8f", vol * (1 + share(sym, day)) / 2);
+        std::snprintf(px, sizeof px, "%.10g", close(c, day));
+        return {std::to_string(day * 86400000LL), px, px, px, px, "1", std::to_string(day * 86400000LL + 86399999LL), q, "10", "1", tb, "0"};
+    }
+    std::string csv(const std::string& sym, const Coin& c, long a, long b) const {
+        std::string out = "open_time,open,high,low,close,volume,close_time,quote_volume,count,taker_buy_volume,taker_buy_quote_volume,ignore\n";
+        for (long d = a; d <= b; ++d) {
+            const auto r = row(sym, c, d);
+            for (size_t i = 0; i < r.size(); ++i) out += r[i] + (i + 1 < r.size() ? "," : "\n");
+        }
+        return out;
+    }
+    std::pair<int, std::string> answer(const std::string& path) {
+        auto part = [&](const std::string& a, const std::string& b) {
+            const size_t i = path.find(a) + a.size();
+            return path.substr(i, path.find(b, i) - i);
+        };
+        if (path.rfind("/fapi/", 0) == 0) {
+            if (apiStatus != 200) return {apiStatus, "{\"code\":0,\"msg\":\"Service unavailable from a restricted location\"}"};
+            if (apiLeft-- <= 0) return {429, "{\"code\":-1003,\"msg\":\"Too many requests\"}"};
+            const std::string sym = part("symbol=", "&");
+            const long n = std::stol(path.substr(path.find("limit=") + 6));
+            auto it = coins.find(sym);
+            if (it == coins.end()) return {400, "{\"code\":-1121,\"msg\":\"Invalid symbol.\"}"};
+            json rows = json::array();
+            for (long d = std::max(it->second.first, today - n + 1); d <= today; ++d) {
+                const auto r = row(sym, it->second, d);
+                rows.push_back({std::stoll(r[0]), r[1], r[2], r[3], r[4], r[5], std::stoll(r[6]), r[7], 10, r[9], r[10], r[11]});
+            }
+            return {200, rows.dump()};
+        }
+        const bool month = path.find("/monthly/") != std::string::npos;
+        const std::string sym = part("/klines/", "/"), stem = part("/1d/", ".zip"), date = stem.substr(stem.find("-1d-") + 4);
+        auto it = coins.find(sym);
+        if (sym == brokenFor && !month) return {500, "broken"};
+        const int y = std::stoi(date.substr(0, 4)), m = std::stoi(date.substr(5, 2));
+        const long a = dayNumber(y, m, month ? 1 : std::stoi(date.substr(8, 2)));
+        const long b = month ? dayNumber(m == 12 ? y + 1 : y, m == 12 ? 1 : m + 1, 1) - 1 : a;
+        if (it == coins.end() || b > posted || b < it->second.first) return {404, "<Error><Code>NoSuchKey</Code></Error>"};
+        return {200, zipOf(stem + ".csv", csv(sym, it->second, std::max(a, it->second.first), b))};
+    }
+};
+
+std::vector<Candle> bybitBars(const FakeBinance::Coin& c, long from, long to, double factor = 1) {
+    std::vector<Candle> v;
+    for (long d = from; d <= to; ++d) {
+        Candle k;
+        k.t = static_cast<double>(d) * 86400;
+        k.o = k.h = k.l = k.c = FakeBinance::close(c, d) * factor * (1 + 0.001 * static_cast<double>(d % 3));  // two exchanges never agree to the cent
+        k.turnover = 3e7;
+        v.push_back(k);
+    }
+    return v;
+}
+
+}  // namespace
+
+TEST(flow_data_reads_binance_candles) {
+    // Bybit's and Binance's names for the same coin.
+    auto has = [](const std::string& base, const std::string& name) {
+        const auto v = flow::binanceNames(base);
+        return std::find(v.begin(), v.end(), name) != v.end();
+    };
+    CHECK(flow::binanceNames("SOL").front() == "SOLUSDT");
+    CHECK(flow::binanceNames("1000PEPE").front() == "1000PEPEUSDT" && has("1000PEPE", "PEPEUSDT"));
+    CHECK(has("SHIB1000", "1000SHIBUSDT") && has("10000LADYS", "LADYSUSDT") && has("BONK", "1000BONKUSDT") && has("1000000MOG", "1000000MOGUSDT"));
+    CHECK(flow::binanceNames("1INCH").front() == "1INCHUSDT");
+    // The futures candles: share = (bought at market - sold at market) / volume.
+    std::string err;
+    auto d = flow::parseKlinesJson(
+        R"([[1772323200000,"1","2","0.5","1.5","10",1772409599999,"1000.0",5,"6","650.0","0"],[1772409600000,"1","2","0.5","1.6","0",1772495999999,"0",0,"0","0","0"],["bad"],[1772496000000,"1","2","0.5","1.7","10",1772582399999,"1000",5,"1","100","0"]])",
+        &err);
+    CHECK(err.empty() && d.size() == 3);
+    CHECK(d[0].t == 1772323200.0 && std::fabs(d[0].share - 0.3) < 1e-12 && d[0].close == 1.5);
+    CHECK(std::isnan(d[1].share) && d[1].close == 1.6);  // a day without trades says nothing
+    CHECK(std::fabs(d[2].share + 0.8) < 1e-12);
+    CHECK(flow::parseKlinesJson("{\"code\":-1121}", &err).empty() && !err.empty());
+    err.clear();
+    CHECK(flow::parseKlinesJson("<html>", &err).empty() && !err.empty());
+    // The archive's files, with and without a header row, in milli- or microseconds.
+    const std::string rows = "1772323200000,1,2,0.5,1.5,10,1772409599999,1000,5,6,650,0\n1772409600000000,1,2,0.5,1.6,10,1,1000,5,6,500,0\n";
+    d = flow::parseKlinesCsv("open_time,open,high,low,close,volume,close_time,quote_volume,count,taker_buy_volume,taker_buy_quote_volume,ignore\n" + rows);
+    CHECK(d.size() == 2 && d[0].t == 1772323200.0 && d[1].t == 1772409600.0);
+    CHECK(std::fabs(d[0].share - 0.3) < 1e-12 && std::fabs(d[1].share) < 1e-12);
+    CHECK(flow::parseKlinesCsv(rows).size() == 2);
+    // Zip files: packed, stored, damaged.
+    err.clear();
+    const std::string zip = zipOf("a.csv", rows);
+    CHECK(flow::unzipFirst(zip, &err) == rows && err.empty());
+    CHECK(flow::unzipFirst(zipOf("a.csv", rows, false), &err) == rows && err.empty());
+    std::string bad = zip;
+    bad[zip.find("a.csv") + 12] ^= 0x55;
+    CHECK(flow::unzipFirst(bad, &err).empty() && !err.empty());
+    for (size_t cut = 0; cut < zip.size(); cut += 7) {  // never reads past the end of a cut-off file
+        err.clear();
+        CHECK(flow::unzipFirst(zip.substr(0, cut), &err).empty() && !err.empty());
+    }
+    err.clear();
+    CHECK(flow::unzipFirst("<Error>NoSuchKey</Error> and some more text", &err).empty() && !err.empty());
+    // The same coin: closes match up to a power of ten.
+    const FakeBinance::Coin c{0, 2.5};
+    std::vector<flow::Day> there;
+    for (long i = 100; i < 130; ++i) there.push_back({static_cast<double>(i) * 86400, 0.0, FakeBinance::close(c, i)});
+    CHECK(flow::sameCoin(bybitBars(c, 100, 129), there));
+    CHECK(flow::sameCoin(bybitBars(c, 90, 125, 1000), there));
+    CHECK(!flow::sameCoin(bybitBars(c, 100, 129, 1.07), there));
+    CHECK(!flow::sameCoin(bybitBars(c, 100, 129, 300), there));
+    CHECK(!flow::sameCoin(bybitBars(c, 10, 60), there));  // no common days
+}
+
+TEST(flow_data_downloads_and_keeps) {
+    FakeBinance bin;
+    const long last = dayNumber(2026, 3, 20);
+    bin.coins = {{"BTCUSDT", {dayNumber(2020, 1, 1), 50000}}, {"AAAUSDT", {dayNumber(2024, 1, 1), 3}},  {"BBBUSDT", {dayNumber(2024, 1, 1), 0.002}},
+                 {"DDDUSDT", {dayNumber(2024, 1, 1), 7}},     {"NEWUSDT", {dayNumber(2026, 2, 10), 40}}, {"LATEUSDT", {dayNumber(2026, 3, 11), 1.5}}};
+    bin.today = last + 1;
+    bin.posted = last - 1;
+    RouteHttp web;
+    web.answer = [&](const std::string& p) { return bin.answer(p); };
+    const std::string at = web.start();
+    const flow::Hosts hosts{at, at};
+    auto barsTo = [&](long to) {
+        std::map<std::string, std::vector<Candle>> b;
+        b["AAA"] = bybitBars(bin.coins["AAAUSDT"], to - 200, to);
+        b["1000BBB"] = bybitBars(bin.coins["BBBUSDT"], to - 200, to, 1000);         // the same coin, a thousand to the contract
+        b["DDD"] = bybitBars({0, 0.4}, to - 200, to);                               // another coin with the same name
+        b["NONE"] = bybitBars({0, 9}, to - 200, to);                                // not on Binance
+        b["NEW"] = bybitBars(bin.coins["NEWUSDT"], dayNumber(2026, 1, 2), to);      // listed on Bybit first
+        b["LATE"] = bybitBars(bin.coins["LATEUSDT"], dayNumber(2025, 12, 2), to);
+        return b;
+    };
+    auto whole = [&](const flow::Data& d, const std::string& base, const std::string& sym, long from, long to) {
+        auto it = d.coins.find(base);
+        if (it == d.coins.end() || static_cast<long>(it->second.size()) != to - from + 1) return false;
+        for (size_t i = 0; i < it->second.size(); ++i) {
+            const long day = from + static_cast<long>(i);
+            const auto& x = it->second[i];
+            if (x.t != static_cast<double>(day) * 86400) return false;
+            if (day % 50 == 7 ? !std::isnan(x.share) : std::fabs(x.share - FakeBinance::share(sym, day)) > 1e-6) return false;
+        }
+        return true;
+    };
+    const std::string base = dataDir() + "/flow_";
+    const long from = last - 59;
+    {
+        // The futures candles answer: one request a coin, the day in progress left out.
+        const std::string path = base + "api.txt";
+        int told = 0, of = 0;
+        flow::Data d = flow::download(barsTo(last), static_cast<double>(last) * 86400, 60, nullptr,
+                                      [&](int n, int total) { told = std::max(told, n), of = total; }, hosts, path);
+        CHECK(d.source == "Binance" && d.error.empty() && d.failed == 0 && d.unlisted == 2);
+        CHECK(told == 6 && of == 6);
+        CHECK(d.coins.size() == 4 && d.newest == static_cast<double>(last) * 86400);
+        CHECK(whole(d, "AAA", "AAAUSDT", from, last) && whole(d, "1000BBB", "BBBUSDT", from, last));
+        CHECK(whole(d, "NEW", "NEWUSDT", dayNumber(2026, 2, 10), last) && whole(d, "LATE", "LATEUSDT", dayNumber(2026, 3, 11), last));
+        CHECK(web.count("/data/") == 0);
+        // Again on the same day: everything was kept.
+        web.forget();
+        flow::Data e = flow::download(barsTo(last), static_cast<double>(last) * 86400, 60, nullptr, {}, hosts, path);
+        CHECK(web.count("") == 0 && e.source.empty() && e.error.empty() && e.unlisted == 2 && e.coins.size() == 4);
+        CHECK(whole(e, "AAA", "AAAUSDT", from, last) && e.newest == d.newest);
+        // The next day: one short request a coin, none for those not on Binance.
+        bin.today = last + 2;
+        d = flow::download(barsTo(last + 1), static_cast<double>(last + 1) * 86400, 60, nullptr, {}, hosts, path);
+        CHECK(web.count("klines") == 5 && web.count("limit=3") == 5);  // BTCUSDT to see which source answers, then 4
+        CHECK(whole(d, "AAA", "AAAUSDT", from + 1, last + 1) && whole(d, "NEW", "NEWUSDT", dayNumber(2026, 2, 10), last + 1));
+        bin.today = last + 1;
+    }
+    {
+        // Blocked there (Binance answers 451): the archive, a day behind. Finished months come in one file each.
+        web.forget();
+        bin.apiStatus = 451;
+        const std::string path = base + "archive.txt";
+        flow::Data d = flow::download(barsTo(last), static_cast<double>(last) * 86400, 60, nullptr, {}, hosts, path);
+        CHECK(d.source == "Binance's archive" && d.error.empty() && d.failed == 0 && d.unlisted == 2);
+        CHECK(d.newest == static_cast<double>(last - 1) * 86400);
+        CHECK(whole(d, "AAA", "AAAUSDT", from, last - 1) && whole(d, "1000BBB", "BBBUSDT", from, last - 1));
+        CHECK(whole(d, "NEW", "NEWUSDT", dayNumber(2026, 2, 10), last - 1) && whole(d, "LATE", "LATEUSDT", dayNumber(2026, 3, 11), last - 1));
+        CHECK(web.count("/monthly/klines/AAAUSDT/") == 2 && web.count("/daily/klines/AAAUSDT/") == 19);  // January and February, 1-19 March
+        CHECK(web.count("/monthly/klines/NEWUSDT/") == 1);  // it stops at the listing
+        CHECK(web.count("/fapi/") == 1);                    // asked once, not once a coin
+        // The next day only the new day's files are asked for.
+        web.forget();
+        bin.posted = last;
+        d = flow::download(barsTo(last + 1), static_cast<double>(last + 1) * 86400, 60, nullptr, {}, hosts, path);
+        CHECK(web.count("/daily/klines/AAAUSDT/") == 1 && web.count("/monthly/") == 0 && web.count("/daily/klines/LATEUSDT/") == 1);
+        CHECK(whole(d, "AAA", "AAAUSDT", from + 1, last) && d.newest == static_cast<double>(last) * 86400);
+        bin.posted = last - 1;
+    }
+    {
+        // "Too many requests" half-way: the archive does the rest.
+        web.forget();
+        bin.apiStatus = 200;
+        bin.apiLeft = 3;  // BTCUSDT and two more
+        flow::Data d = flow::download(barsTo(last), static_cast<double>(last) * 86400, 60, nullptr, {}, hosts, base + "half.txt");
+        CHECK(d.error.empty() && d.failed == 0 && d.coins.size() == 4);
+        CHECK(whole(d, "AAA", "AAAUSDT", from, last) || whole(d, "AAA", "AAAUSDT", from, last - 1));
+        CHECK(web.count("/data/") > 0);
+        bin.apiLeft = 1 << 30;
+        bin.apiStatus = 451;
+        // One coin's files break: it is asked for again next time; what came is kept.
+        web.forget();
+        const std::string path = base + "broken.txt";
+        bin.brokenFor = "AAAUSDT";
+        d = flow::download(barsTo(last), static_cast<double>(last) * 86400, 60, nullptr, {}, hosts, path);
+        CHECK(d.failed == 1 && !d.coins.count("AAA") && whole(d, "1000BBB", "BBBUSDT", from, last - 1));
+        bin.brokenFor.clear();
+        d = flow::download(barsTo(last), static_cast<double>(last) * 86400, 60, nullptr, {}, hosts, path);
+        CHECK(d.failed == 0 && whole(d, "AAA", "AAAUSDT", from, last - 1));
+        // Nothing answers: what was kept, and why there is nothing new.
+        const flow::Hosts nowhere{"http://127.0.0.1:9", "http://127.0.0.1:9"};
+        d = flow::download(barsTo(last + 1), static_cast<double>(last + 1) * 86400, 60, nullptr, {}, nowhere, path);
+        CHECK(d.error == "neither Binance nor its archive can be reached" && d.source.empty());
+        CHECK(whole(d, "AAA", "AAAUSDT", from + 1, last - 1) && d.newest == static_cast<double>(last - 1) * 86400);
+        // Stopped by the user.
+        std::atomic<bool> stop{true};
+        d = flow::download(barsTo(last), static_cast<double>(last) * 86400, 60, &stop, {}, hosts, base + "stopped.txt");
+        CHECK(d.error == "cancelled" && d.coins.empty());
+    }
+    // The hosts can be pointed elsewhere.
+    setenv("CANDLEWICK_BINANCE_REST", "http://127.0.0.1:1", 1);
+    CHECK(flow::defaultHosts().api == "http://127.0.0.1:1" && flow::defaultHosts().archive == "https://data.binance.vision");
+    unsetenv("CANDLEWICK_BINANCE_REST");
+    CHECK(flow::defaultHosts().api == "https://fapi.binance.com");
+}
+
+namespace {
+
+// A deterministic panel with market-buy shares that tools/methods-study/live.py was run on for the
+// weights below: late starts, a coin that stopped (C06), coins under the volume line, coins that are
+// not on Binance, a coin with days without trades.
+echo::Panel flowSynthPanel(int lag = 0) {
+    const int N = 40, T = 200;
+    echo::Panel p;
+    for (int t = 0; t < T; ++t) p.days.push_back(1704067200.0 + t * 86400.0);  // from 2024-01-01
+    std::map<std::string, std::vector<flow::Day>> shares;
+    for (int j = 0; j < N; ++j) {
+        const double drift = 0.003 * ((j % 7) - 3);
+        const int start = j == 39 ? 150 : (j % 9 == 4 ? 25 : 0);
+        std::vector<double> c(T, kNaN), q(T, kNaN);
+        char name[8];
+        std::snprintf(name, sizeof name, "C%02d", j);
+        for (int t = start; t < (j == 6 ? 190 : T); ++t) {
+            c[t] = 50.0 * std::exp(drift * t + 0.04 * (std::sin(0.41 * t * (j % 11 + 1)) + 0.6 * std::sin(1.7 * t + j)));
+            q[t] = 40e6 * (1 + 0.4 * std::sin(0.13 * t + j)) * (j % 13 == 5 ? 0.3 : 1.0);
+            if (j % 10 == 7 || t >= T - lag) continue;
+            const double s = j == 12 && t % 17 == 0 ? kNaN : 0.12 * std::sin(0.05 * t + 1.3 * j) + 0.05 * std::cos(0.9 * t * (j % 5 + 1));
+            shares[name].push_back({p.days[t], s, c[t]});
+        }
+        p.coins.push_back(name);
+        p.close.push_back(c);
+        p.qvol.push_back(q);
+    }
+    echo::addShares(p, shares);
+    return p;
+}
+
+flow::Data flowsOf(const echo::Panel& p) {
+    flow::Data d;
+    d.source = "Binance";
+    for (size_t j = 0; j < p.coins.size(); ++j)
+        for (size_t t = 0; t < p.rows(); ++t)
+            if (!std::isnan(p.share[j][t])) d.coins[p.coins[j]].push_back({p.days[t], p.share[j][t], p.close[j][t]});
+    return d;
+}
+
+const std::map<std::string, double> kFlowDay199 = {
+    {"C00", -0.241982840233605}, {"C01", -0.315963168031057}, {"C04", 0.0838104051373786}, {"C08", 0.0555225162250654}, {"C09", 0.0165540423165566},
+    {"C11", -0.167694968980746}, {"C12", 0.167496801661618},  {"C13", 0.114054665227296},  {"C16", -0.079620703232502}, {"C21", -0.222770759312584},
+    {"C22", -0.229026002996774}, {"C23", 0.140279275299369},  {"C25", -0.0516945296232702}, {"C28", 0.0771203162045504}, {"C30", -0.0728785478763524},
+    {"C33", 0.351157642320478},  {"C34", 0.182935531198567},  {"C35", -0.109913896975641},  {"C36", -0.305463633552001}, {"C38", 0.0140597535945874}};
+
+}  // namespace
+
+TEST(echo_order_flow_matches_the_study) {
+    echo::Params prm;
+    prm.flow.on = true;
+    const std::set<std::string> gone = {"C06"};  // the study's live run leaves out coins that no longer trade
+    const echo::Panel p = flowSynthPanel();
+    CHECK(p.shareLag == 0);
+    std::vector<std::vector<double>> all;
+    echo::Book b = echo::targetWeights(p, prm, gone, &all);
+    CHECK(b.flowUsed);
+    checkWeights(b.weights, p, kFlowDay199);
+    checkWeights(all[170], p,
+                 {{"C00", -0.0672835731130159}, {"C01", -0.235042309121076}, {"C02", -0.150618894859315}, {"C03", -0.0368582905949743},
+                  {"C10", 0.0500640532298118},  {"C12", 0.033671633471656},  {"C13", 0.197811897456053},  {"C14", 0.0834463188350823},
+                  {"C19", 0.0982240259728105},  {"C21", -0.0540833950745823}, {"C22", -0.474181331565646}, {"C24", 0.148563085460524},
+                  {"C25", 0.333542553855776},   {"C26", -0.0907383386284348}, {"C29", 0.110523327285062},  {"C32", -0.0241319911737737},
+                  {"C33", 0.265301205131758},   {"C34", 0.415559378989771},   {"C36", -0.130354396180878}});
+    // Volumes that come a day late: the ranks of the day before, at today's prices.
+    const echo::Panel late = flowSynthPanel(1);
+    CHECK(late.shareLag == 1);
+    checkWeights(echo::targetWeights(late, prm, gone).weights, late,
+                 {{"C00", -0.246268405212439}, {"C01", -0.313101386446796}, {"C04", 0.0822950987778719}, {"C08", 0.043904256008504},
+                  {"C09", 0.0228232806896365}, {"C11", -0.161862946284558}, {"C12", 0.170398603279663},  {"C13", 0.109590412113002},
+                  {"C16", -0.076913185587798}, {"C21", -0.252216761642881}, {"C22", -0.233155568369038}, {"C23", 0.136843420261453},
+                  {"C25", -0.0318178658649992}, {"C28", 0.0755200847591499}, {"C30", -0.0687685483916253}, {"C33", 0.351234780374824},
+                  {"C34", 0.186221096365256},  {"C35", -0.105950634074808}, {"C36", -0.311342329391444}, {"C38", 0.0197713361042527}});
+    // What each position is held for adds up to it; small ones are not held.
+    double gross = 0;
+    for (size_t j = 0; j < p.coins.size(); ++j) {
+        gross += std::fabs(b.weights[j]);
+        CHECK(std::fabs(b.trendPart[j] + b.flowPart[j] - b.weights[j]) < 1e-9);
+        CHECK(b.weights[j] == 0 || std::fabs(b.weights[j]) >= prm.flow.drop);
+    }
+    CHECK(std::fabs(gross - 3.0) < 1e-9);
+    // The targets say what was used, and why each coin is held.
+    std::map<std::string, std::string> syms;
+    for (const auto& c : p.coins) syms[c] = c + "USDT";
+    echo::Targets t = echo::computeTargets(p, syms, prm, gone);
+    CHECK(t.flowUsed && t.flowNote.empty() && t.flowCoins == b.flowCoins && t.flowCoins >= 20 && t.flowAsof == t.asof);
+    CHECK(t.weights.size() == 20 && t.why.size() == 20);
+    CHECK(std::fabs(t.why["C33USDT"].trend + t.why["C33USDT"].flow - 0.351157642320478) < 1e-9);
+    CHECK(echo::computeTargets(late, syms, prm, gone).flowAsof < t.asof);
+    CHECK(echo::whyText({0.2, 0.01, 0.031}) == "its trend (buyers lead by 3.1% of its volume)");
+    CHECK(echo::whyText({0.0, -0.1, -0.052}) == "order flow (sellers lead by 5.2% of its volume)");
+    CHECK(echo::whyText({0.1, 0.08, 0.02}) == "its trend and order flow (buyers lead by 2.0% of its volume)");
+    CHECK(echo::whyText({0.1, -0.08, kNaN}) == "its trend, against order flow");
+    CHECK(echo::whyText({-0.05, 0.08, kNaN}) == "order flow, against its trend");
+    // Off, without volumes, with old ones or with too few coins: Echo's own book, and the reason.
+    const auto alone = echo::targetWeights(p, echo::Params{}, gone).weights;
+    CHECK(alone != b.weights);
+    echo::Panel none = p;
+    none.share.clear();
+    CHECK(echo::targetWeights(none, prm, gone).weights == alone);
+    CHECK(echo::computeTargets(none, syms, prm, gone).flowNote == "no market-buy volumes from Binance yet");
+    CHECK(echo::computeTargets(none, syms, echo::Params{}, gone).flowNote.empty());
+    const echo::Panel old = flowSynthPanel(6);
+    CHECK(old.shareLag == 6 && echo::targetWeights(old, prm, gone).weights == alone);
+    CHECK(echo::computeTargets(old, syms, prm, gone).flowNote == "the newest market-buy volumes are 6 days old");
+    CHECK(echo::targetWeights(flowSynthPanel(5), prm, gone).flowUsed);
+    echo::Panel few = p;
+    for (size_t j = 15; j < few.share.size(); ++j) few.share[j].assign(few.rows(), kNaN);
+    t = echo::computeTargets(few, syms, prm, gone);
+    CHECK(!t.flowUsed && t.flowNote == "fewer than 20 tradable coins have market-buy volumes" && t.why.empty());
+    CHECK(echo::targetWeights(few, prm, gone).weights == alone);
+    // The coins whose volumes are asked for: those that passed the volume line lately.
+    std::vector<Candle> bars(300);
+    for (size_t i = 0; i < bars.size(); ++i) bars[i].t = static_cast<double>(i) * 86400, bars[i].turnover = i < 150 ? 5e7 : 1e6;
+    CHECK(!echo::tradableLately(bars, prm, 120) && echo::tradableLately(bars, prm, 200));
+}
+
+TEST(echo_trader_trades_order_flow) {
+    const std::string path = EchoTrader::statePath(TradeEnv::Paper);
+    std::remove(path.c_str());
+    const echo::Panel p = flowSynthPanel();
+    EchoMarketData d = echoMarket(p);
+    d.bars.erase("C06");
+    d.symbols.erase("C06");
+    d.flows = flowsOf(p);
+    Config cfg;
+    cfg.echo.budget = 200;
+    CHECK(cfg.echo.flow);  // on unless a trader was already running
+    auto paper = std::make_shared<PaperBroker>("", 10000);
+    {
+        EchoTrader et(paper, "http://127.0.0.1:9", cfg, std::make_shared<SymbolClaims>());
+        et.testLoad();
+        CHECK(et.testRebalance(d));
+        EchoStatus st = et.status();
+        CHECK(st.targets.flowUsed && st.targets.flowAsof == st.targets.asof && st.targets.flowNote.empty());
+        CHECK(st.targets.weights.size() == 20);
+        for (const auto& [base, w] : kFlowDay199) CHECK(std::fabs(st.targets.weights[base + "USDT"] - w) < 1e-9);
+        // C38 and C09 (1.4% and 1.7% of 200 USDT) are under the 5 USDT minimum: not opened.
+        CHECK(st.holdings.size() == 18);
+        for (const auto& h : st.holdings) CHECK(h.symbol != "C38USDT" && h.symbol != "C09USDT" && st.targets.why.count(h.symbol));
+        CHECK(logHas(st, "order flow on " + std::to_string(st.targets.flowCoins) + " coins, volumes to 2024-07-18"));
+        CHECK(logHas(st, " and 12 smaller), positions"));  // the log names the 8 largest of 20
+        // Saved and read back, with the reasons.
+        et.testSave();
+        const auto saved = EchoTrader::savedStatus(TradeEnv::Paper, cfg.echo);
+        CHECK(saved && saved->targets.flowUsed && saved->targets.flowCoins == st.targets.flowCoins && saved->targets.flowAsof == st.targets.flowAsof);
+        CHECK(saved && saved->targets.why.size() == st.targets.why.size() &&
+              std::fabs(saved->targets.why.at("C33USDT").flow - st.targets.why.at("C33USDT").flow) < 1e-12);
+        // No volumes that day: its trend book alone, and why.
+        EchoMarketData dry = d;
+        dry.flows = {};
+        dry.flows.error = "neither Binance nor its archive can be reached";
+        CHECK(et.testRebalance(dry));
+        st = et.status();
+        CHECK(!st.targets.flowUsed && st.targets.why.empty() && st.holdings.size() == 8);
+        CHECK(st.targets.flowNote == "no market-buy volumes from Binance yet (neither Binance nor its archive can be reached)");
+        CHECK(logHas(st, "without order flow today: no market-buy volumes from Binance yet"));
+        // Turned off while it runs: said in the log, and gone at the next rebalance.
+        CHECK(et.testRebalance(d) && et.status().targets.flowUsed);
+        EchoSettings off = cfg.echo;
+        off.flow = false;
+        et.testApplySettings(off);
+        CHECK(logHas(et.status(), "order flow off: from the next rebalance it trades its trend book alone"));
+        CHECK(et.testRebalance(d));
+        st = et.status();
+        CHECK(!st.targets.flowUsed && st.targets.flowNote.empty() && st.holdings.size() == 8);
+    }
+    std::remove(path.c_str());
+    // The setting is saved; a trader that was running before it existed keeps its trend book alone.
+    const Config before = loadConfig();
+    Config c = before;
+    c.echo.flow = false;
+    saveConfig(c);
+    CHECK(!loadConfig().echo.flow);
+    c.echo.flow = true;
+    c.echo.on = true;
+    saveConfig(c);
+    CHECK(loadConfig().echo.flow);
+    const std::string file = configDir() + "/config.json";
+    auto without = [&](bool on) {
+        json j = json::parse(*readFile(file));
+        j["echo"].erase("flow");
+        j["echo"]["on"] = on;
+        writeFile(file, j.dump());
+        return loadConfig().echo.flow;
+    };
+    CHECK(!without(true));
+    CHECK(without(false));
+    saveConfig(before);
 }
 
 // ---- Trend rules only (docs/tuning-study.md) ------------------------------------

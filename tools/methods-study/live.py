@@ -1,7 +1,8 @@
 # Echo + order flow exactly as the app trades it: scaled without funding (the app has no funding
 # history), buy volumes possibly days late, positions under 1% of the money dropped, and what a
 # live run sees each day: the last 300 days of the coins listed that day.
-#   python3 live.py <echo data dir> <panel dir>
+#   python3 live.py <echo data dir> <panel dir> [<file>]    with a file: also writes the inputs and
+# targets of 40 live runs there, for live_check.cpp (the app's C++ against this).
 import sys
 from multiprocessing import Pool
 import numpy as np
@@ -22,8 +23,8 @@ def unit0(B, W, lb=60):
 
 def weights(B, r, on, lag=0, floor=0.01, tv=0.8, gross=3.0):
     """The targets of every day, from the closes, volumes and buy shares alone."""
-    mix = sum(ranks(B, ema(r, n, on)) for n in SPANS) / 3
-    if lag: mix = np.vstack([np.full((lag, mix.shape[1]), np.nan), mix[:-lag]])
+    late = lambda x: np.vstack([np.full((lag, x.shape[1]), np.nan), x[:-lag]]) if lag else x
+    mix = np.round(sum(ranks(B, late(ema(r, n, on))) / 3 for n in SPANS), 9)      # equal sums of ranks are ties
     W = unit0(B, echo(B)) + unit0(B, raw(B, sides(B, mix, 3, .2), (3, 5, 8), 0))
     net, _ = _simulate(W, B.R, np.zeros_like(B.F), 7e-4)
     return pr.drop(np.where(B.has, _target(W, net, tv, 30, 1e9, gross), 0.0), floor)
@@ -64,5 +65,14 @@ if __name__ == '__main__':
     G.update(B=B, r=r, on=on, T=weights(B, r, on), qv=pd.read_pickle(f'{sys.argv[1]}/qv.pkl')[B.cols])
     days = np.linspace(400, len(B.R) - 30, 60).astype(int)
     with Pool(4) as p: d = np.array(p.map(seen, days, chunksize=4))
+    if len(sys.argv) > 3:
+        with open(sys.argv[3], 'w') as out:
+            num = lambda x: 'nan' if x != x else repr(float(x))
+            for i, t in enumerate(np.linspace(420, len(B.R) - 1, 40).astype(int)):
+                w = Window(B, t); a = w.a; lag = i % 3; R, O = r[a:t + 1][:, w.j], on[a:t + 1][:, w.j]; T = weights(w, R, O, lag)[-1]
+                out.write(f'run {len(w.j)} {t + 1 - a} {lag} {int(B.index[a].timestamp())}\n')
+                C, Q = B.close.to_numpy()[a:t + 1][:, w.j], G['qv'].to_numpy()[a:t + 1][:, w.j]
+                for k, j in enumerate(w.j):
+                    out.write(f'{B.cols[j]} {num(T[k])}\n' + ' '.join(map(num, C[:, k])) + '\n' + ' '.join(map(num, Q[:, k])) + '\n' + ' '.join(num(x) if o else 'nan' for x, o in zip(R[:, k], O[:, k])) + '\n')
     print(f'what a live run sees (300 days, coins listed that day) against the full history, 60 days: largest difference of a target {d[:, 0].max():.4f}, on average {d[:, 0].mean():.4f}; '
           f'sum of differences {d[:, 3].mean():.3f} of a gross of {d[:, 2].mean():.2f}')

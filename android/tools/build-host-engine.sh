@@ -7,7 +7,7 @@
 #   ./gradlew testDebugUnitTest -PhostNative=$PWD/build/host-engine
 #   # images: app/screens/*.png
 #
-# Needs g++ (C++20) and a JDK (JAVA_HOME or the one on PATH).
+# Needs g++ (C++20), zlib and a JDK (JAVA_HOME or the one on PATH).
 set -e
 cd "$(dirname "$0")/.."
 ROOT=..
@@ -23,7 +23,7 @@ cat > "$OUT/stub/android/log.h" <<'H'
 #define __android_log_print(prio, tag, ...) std::fprintf(stderr, __VA_ARGS__)
 H
 CORE="core/util core/log net/crypto_portable bybit/parse bybit/rest indicators/indicators indicators/proof indicators/pulse indicators/tide indicators/compass indicators/odds indicators/forecast indicators/gainers indicators/levels indicators/patterns indicators/turtle indicators/elliott trading/paper_broker
- trading/bybit_broker trading/risk trading/risk_setup ai/api_client ai/prompt ai/autopilot ai/strategy market/market_data app/config
+ trading/bybit_broker trading/risk trading/risk_setup ai/api_client ai/prompt ai/autopilot ai/strategy market/market_data market/flow_data app/config
  backtest/bars backtest/spec backtest/engine backtest/library backtest/lab backtest/lab_store backtest/runner backtest/scanner news/news
  auto/auto_trader auto/odds_watch auto/echo auto/echo_trader auto/watchdog notify/notifier notify/feed engine/engine"
 GLUE="claude_cli_android jni_env http_android ws_android jni_bridge"
@@ -33,5 +33,5 @@ for f in $GLUE; do echo "app/src/main/cpp/$f.cpp"; done >> "$OUT/sources"
 # Object names keep the directory: src/backtest/engine.cpp and cpp/engine.cpp both exist.
 rm -f "$OUT"/obj/*.o
 xargs -P "$(nproc)" -I{} sh -c "g++ $FLAGS -c {} -o $OUT/obj/\$(echo {} | tr ./ __).o" < "$OUT/sources"
-g++ -shared -o "$OUT/libcandlewick.so" "$OUT"/obj/*.o -lpthread
+g++ -shared -o "$OUT/libcandlewick.so" "$OUT"/obj/*.o -lpthread -lz
 echo "built $OUT/libcandlewick.so"

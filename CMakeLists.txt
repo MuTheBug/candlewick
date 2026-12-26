@@ -12,6 +12,7 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(SDL3 REQUIRED IMPORTED_TARGET sdl3)
 find_package(CURL REQUIRED)
 find_package(OpenSSL REQUIRED)
+find_package(ZLIB REQUIRED)
 find_package(OpenGL REQUIRED)
 find_package(Threads REQUIRED)
 
@@ -50,11 +51,11 @@ add_library(candlewick_core STATIC
   src/indicators/elliott.cpp
   src/trading/paper_broker.cpp src/trading/bybit_broker.cpp src/trading/risk.cpp src/trading/risk_setup.cpp
   src/ai/claude_cli.cpp src/ai/api_client.cpp src/ai/prompt.cpp src/ai/autopilot.cpp src/ai/strategy.cpp
-  src/market/market_data.cpp src/app/config.cpp
+  src/market/market_data.cpp src/market/flow_data.cpp src/app/config.cpp
   src/backtest/bars.cpp src/backtest/spec.cpp src/backtest/engine.cpp src/backtest/library.cpp src/backtest/lab.cpp src/backtest/lab_store.cpp src/backtest/runner.cpp src/backtest/scanner.cpp
   src/news/news.cpp src/auto/auto_trader.cpp src/auto/odds_watch.cpp src/auto/watchdog.cpp src/auto/echo.cpp src/auto/echo_trader.cpp src/notify/notifier.cpp src/notify/feed.cpp)
 target_include_directories(candlewick_core PUBLIC src third_party)
-target_link_libraries(candlewick_core PUBLIC CURL::libcurl OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
+target_link_libraries(candlewick_core PUBLIC CURL::libcurl OpenSSL::SSL OpenSSL::Crypto ZLIB::ZLIB Threads::Threads)
 target_compile_options(candlewick_core PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
 # ---- App ------------------------------------------------------------------------
@@ -71,11 +72,10 @@ target_link_libraries(candlewick_tests PRIVATE candlewick_core)
 add_test(NAME unit COMMAND candlewick_tests)
 
 # ---- VPS server: the Android app's engine behind HTTPS ----------------------------
-find_package(ZLIB REQUIRED)
 add_executable(candlewick-server
   src/engine/engine.cpp src/server/identity.cpp src/server/https.cpp src/server/frame_delta.cpp
   src/server/server.cpp src/server/main.cpp)
-target_link_libraries(candlewick-server PRIVATE candlewick_core OpenSSL::SSL ZLIB::ZLIB)
+target_link_libraries(candlewick-server PRIVATE candlewick_core OpenSSL::SSL)
 target_compile_options(candlewick-server PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
 install(TARGETS candlewick RUNTIME DESTINATION bin)

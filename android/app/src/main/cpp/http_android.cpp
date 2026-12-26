@@ -3,6 +3,7 @@
 // thread starts a call, then polls it every 100 ms so a cancel flag set by
 // another thread (Stop, a closing window) aborts the transfer.
 #include <chrono>
+#include <vector>
 
 #include "jni_env.hpp"
 #include "net/http.hpp"
@@ -62,7 +63,17 @@ HttpResponse httpRequest(const std::string& method, const std::string& url, cons
             return v;
         };
         std::string status = get(0);
-        resp.body = get(1);
+        if (url.size() > 4 && url.compare(url.size() - 4, 4, ".zip") == 0) {
+            // NativeHttp.kt sends a zip file as one character per byte.
+            auto s = static_cast<jstring>(e->GetObjectArrayElement(res, 1));
+            const jsize n = s ? e->GetStringLength(s) : 0;
+            std::vector<jchar> u(static_cast<size_t>(n));
+            if (n > 0) e->GetStringRegion(s, 0, n, u.data());
+            resp.body.assign(u.begin(), u.end());
+            if (s) e->DeleteLocalRef(s);
+        } else {
+            resp.body = get(1);
+        }
         resp.error = get(2);
         resp.status = status.empty() ? 0 : std::stol(status);
         e->DeleteLocalRef(res);

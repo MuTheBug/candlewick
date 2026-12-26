@@ -39,6 +39,7 @@ add_library(candlewick SHARED
     ${CW_SRC}/ai/autopilot.cpp
     ${CW_SRC}/ai/strategy.cpp
     ${CW_SRC}/market/market_data.cpp
+    ${CW_SRC}/market/flow_data.cpp
     ${CW_SRC}/app/config.cpp
     ${CW_SRC}/backtest/bars.cpp
     ${CW_SRC}/backtest/spec.cpp
@@ -69,4 +70,4 @@ add_library(candlewick SHARED
 target_include_directories(candlewick PRIVATE ${CW_SRC} ${CW_ROOT}/third_party ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(candlewick PRIVATE CW_PORTABLE_CRYPTO=1 CW_ANDROID=1)
 target_compile_options(candlewick PRIVATE -Wall -Wno-unused-parameter -O2)
-target_link_libraries(candlewick android log)
+target_link_libraries(candlewick android log z)

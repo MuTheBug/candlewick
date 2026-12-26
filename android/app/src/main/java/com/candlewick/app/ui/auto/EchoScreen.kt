@@ -81,8 +81,9 @@ private fun signedUsd(v: Double): String = (if (v < 0) "-$" else "+$") + abs(v).
  * The Echo tab: the Echo trader, echobot's daily trend book on its own budget, beside the Auto,
  * Odds and Gainers traders. Once a day (00:05 UTC) it reads the daily closes of every USDT
  * perpetual, holds up to 8 of the strongest trends long or short, sized to 80% yearly volatility
- * with at most 3x its money in positions. Its money, positions, what the replay showed, a preview
- * of today's picks and its log.
+ * with at most 3x its money in positions. With order flow on, it also holds the coins bought most
+ * at market and shorts those sold most, in the same account at the same risk. Its money, positions,
+ * what the replay showed, a preview of today's picks and its log.
  */
 @Composable
 fun EchoScreen(state: AppState, beforeTrading: (() -> Unit) -> Unit = { it() }, onOpenChart: (String) -> Unit = {}) {
@@ -102,8 +103,8 @@ fun EchoScreen(state: AppState, beforeTrading: (() -> Unit) -> Unit = { it() }, 
         contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item(key = "eHeader") {
             Text("Echo trader", style = MaterialTheme.typography.titleLarge)
-            Text("echobot's trend book on a budget of its own: up to 8 coins long or short, sized to 80% yearly volatility and " +
-                "rebalanced once a day at 00:05 UTC. Separate from the Auto, Odds and Gainers traders.",
+            Text("echobot's trend book on a budget of its own, with an order-flow book beside it if you want: coins long or short, " +
+                "sized to 80% yearly volatility and rebalanced once a day at 00:05 UTC. Separate from the Auto, Odds and Gainers traders.",
                 color = Palette.Dim, style = MaterialTheme.typography.bodyMedium)
         }
         if (oldServer) {
@@ -117,8 +118,9 @@ fun EchoScreen(state: AppState, beforeTrading: (() -> Unit) -> Unit = { it() }, 
             return@LazyColumn
         }
         item(key = "eStatus") { EchoStatusPanel(e, state, beforeTrading) }
+        e?.let { cur -> item(key = "eFlow") { EchoFlowPanel(cur, serverVersion) } }
         e?.let { cur -> item(key = "eLock") { EchoLockPanel(cur, state, serverVersion) } }
-        item(key = "eMeasured") { EchoMeasuredPanel(e?.optJSONObject("measured")) }
+        item(key = "eMeasured") { if (e.flowOn()) EchoFlowMeasuredPanel(e?.optJSONObject("measuredFlow")) else EchoMeasuredPanel(e?.optJSONObject("measured")) }
         val st = e?.optJSONObject("status")
         val holdings = e?.optJSONArray("holdings").objects().sortedByDescending { abs(it.optDouble("usdt")) }
         if (holdings.isNotEmpty()) {
@@ -162,6 +164,7 @@ fun EchoScreen(state: AppState, beforeTrading: (() -> Unit) -> Unit = { it() }, 
                     "${preview.optDouble("gross").fixed(2)}x of ${usd(preview.optDouble("money"))}" +
                     (preview.optJSONArray("skipped")?.length()?.takeIf { it > 0 }?.let { " · $it skipped (smallest order too big for this money)" } ?: ""),
                     color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
+                FlowLine(preview, "Without order flow")
             }
             if (rows.isNotEmpty()) item(key = "ePreviewRows") {
                 Panel(padding = 12.dp) {
@@ -245,6 +248,7 @@ private fun EchoStatusPanel(e: JSONObject?, state: AppState, beforeTrading: (() 
                 val next = st.optDouble("nextRebalance")
                 Stat("Next rebalance", if (next > 0) next.time("dd MMM HH:mm") else "-", Modifier.weight(1.1f))
             }
+            FlowLine(st, "The last rebalance was without order flow")
             if (st.optInt("failed") > 0) Text("${st.optInt("failed")} orders failed at the last rebalance; see the log.", color = Palette.Warn,
                 style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
             if (st.optString("accountError").isNotEmpty()) Text(st.optString("accountError"), color = Palette.Warn,
@@ -306,11 +310,14 @@ private fun EchoStatusPanel(e: JSONObject?, state: AppState, beforeTrading: (() 
 
     if (confirmStart && budgetOk) {
         val live = state.env == TradeEnv.Live
+        val flow = e.flowOn()
         ConfirmDialog("Start the Echo trader?",
-            "It reads the daily closes of every USDT perpetual, holds up to 8 of the strongest trends long or short, sized to 80% " +
+            "It reads the daily closes of every USDT perpetual, holds " + (if (flow) "the 8 strongest trends and the coins bought or sold " +
+                "most at market (40 to 50 coins in all)" else "up to 8 of the strongest trends") + " long or short, sized to 80% " +
                 "yearly volatility with at most 3x its money in positions, and trades ${usd(budget!!)} of your ${state.env.label} " +
-                "account with market orders. It rebalances now, then every day at 00:05 UTC. There are no stops: in the replay its " +
-                "worst day lost 63% and it fell 54% from a high after April 2020. It runs " +
+                "account with market orders. It rebalances now, then every day at 00:05 UTC. There are no stops: in the replay " +
+                (if (flow) "it fell 45% from a high and its trend book lost 63% on one day in March 2020." else
+                    "its worst day lost 63% and it fell 54% from a high after April 2020.") + " It runs " +
                 (if (Repo.remote) "on your VPS, whatever this phone does," else "in the background, also after the app closes,") +
                 " until you stop it." + if (live) " This is REAL money." else "",
             if (live) "Start with real money" else "Start",
@@ -332,6 +339,45 @@ private fun EchoStatusPanel(e: JSONObject?, state: AppState, beforeTrading: (() 
     }
 }
 
+/** The order-flow book is on in the Echo trader's settings. */
+private fun JSONObject?.flowOn() = this?.optJSONObject("settings")?.optBoolean("flow") == true
+
+/** The coins the order-flow book ranked and how fresh its volumes were, or why it sat out ([o]: a status or a preview). */
+@Composable
+private fun FlowLine(o: JSONObject, without: String) {
+    val note = o.optString("flowNote")
+    if (o.optBoolean("flowUsed")) Text("Order flow: ${o.optInt("flowCoins")} coins ranked on Binance's volumes to ${o.optString("flowAsof")}.",
+        color = Palette.Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+    else if (note.isNotEmpty()) Text("$without: $note.", color = Palette.Warn, style = MaterialTheme.typography.bodySmall,
+        modifier = Modifier.padding(top = 6.dp))
+}
+
+/** The order-flow book beside the trend book: on or off, what it does and what it added in the replay. */
+@Composable
+private fun EchoFlowPanel(e: JSONObject, serverVersion: String) {
+    val m = e.optJSONObject("measuredFlow")
+    fun d(k: String, def: Double) = m?.optDouble(k, def) ?: def
+    Panel(Modifier.testTag("echoFlow")) {
+        Text("Order flow", style = MaterialTheme.typography.titleMedium)
+        if (Repo.remote && ServerVersion.older(serverVersion, ServerVersion.ECHO_FLOW)) {
+            Text("Your VPS runs $serverVersion; the order-flow book came with ${ServerVersion.ECHO_FLOW}.", color = Palette.Warn,
+                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+            com.candlewick.app.ui.settings.UpdateServer(serverVersion)
+            return@Panel
+        }
+        SwitchRow("Also trade order flow", e.flowOn(), { Repo.send("echoSettings", "echoFlow" to it) },
+            "Holds the fifth of the coins whose volume was bought most at market over the last 10 to 30 days, and shorts the fifth sold " +
+                "most, in the same account at the same risk. It takes effect at the next rebalance.", Modifier.testTag("echoFlowSwitch"))
+        Text("On \$200 in 2024-2026, which its choice never saw: ${d("heldOutYearlyPct", 253.0).fixed(0)}% a year with a worst fall of " +
+            "${abs(d("heldOutDrawdownPct", -38.0)).fixed(0)}%, against ${d("aloneHeldOutYearlyPct", 149.0).fixed(0)}% and " +
+            "${abs(d("aloneHeldOutDrawdownPct", -57.0)).fixed(0)}% for the trend book alone.",
+            color = Palette.Text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+        Text("It then holds 40 to 50 coins in smaller sizes. The volumes come from Binance (Bybit does not say who bought at market); on a day " +
+            "they can't be had, it trades its trend book alone.", color = Palette.Faint, style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(top = 6.dp))
+    }
+}
+
 /**
  * Profit lock: at each daily rebalance new profit can be set aside, never to be traded again, so a
  * later fall cannot take it back (and on a real Bybit account moved to the Funding wallet).
@@ -344,10 +390,15 @@ private fun EchoLockPanel(e: JSONObject, state: AppState, serverVersion: String)
     val toFunding = set?.optBoolean("lockToFunding") == true
     val budget = set?.optDouble("budget", 200.0) ?: 200.0
     val oldServer = Repo.remote && ServerVersion.older(serverVersion, ServerVersion.ECHO_LOCK)
+    val flow = e.flowOn()
+    val mf = e.optJSONObject("measuredFlow")
+    fun f(k: String, def: Double) = usd(Math.round(mf?.optDouble(k, def) ?: def).toDouble())
+    fun fall(k: String, def: Double) = "${abs(mf?.optDouble(k, def) ?: def).fixed(0)}%"
     Panel(Modifier.testTag("echoLock")) {
         Text("Lock profit", style = MaterialTheme.typography.titleMedium)
         Text("At each daily rebalance it can set new profit aside and never trade it again, so a later fall cannot take it back. " +
-            "It does not make every day a winner: in the replay half of all days and 4 months in 10 lost money.",
+            "It does not make every day a winner: in the replay " + (if (flow) "nearly half of all days and 1 month in 3" else
+                "half of all days and 4 months in 10") + " lost money.",
             color = Palette.Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
         if (oldServer) {
             Text("Your VPS runs $serverVersion; the profit lock came with ${ServerVersion.ECHO_LOCK}.", color = Palette.Warn,
@@ -382,7 +433,11 @@ private fun EchoLockPanel(e: JSONObject, state: AppState, serverVersion: String)
             if (share > 0) Text("New profit counts above ${usd(st.optDouble("lockMark", budget))}.", color = Palette.Faint,
                 style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp))
         }
-        Text("In the replay on ${usd(200.0)} from 2022 to November 2026: Off ended at \$10,711 after a 54% fall on the way; Half at " +
+        Text(if (flow) "In the replay with order flow on ${usd(200.0)} from 2022 to November 2026: Off ended at ${f("usd200End", 35090.0)} after a 39% " +
+            "fall on the way; Half at ${f("usd200HalfLocked", 5108.0)} with ${f("usd200HalfAside", 2491.0)} set aside (worst fall " +
+            "${fall("usd200HalfDrawdownPct", -23.0)}); All at ${f("usd200AllLocked", 1181.0)} with ${f("usd200AllAside", 986.0)} set aside (worst " +
+            "fall ${fall("usd200AllDrawdownPct", -15.0)}). Profit was set aside on about 1 day in 10."
+            else "In the replay on ${usd(200.0)} from 2022 to November 2026: Off ended at \$10,711 after a 54% fall on the way; Half at " +
             "\$2,863 with \$1,344 set aside (worst fall 37%); All at \$1,047 with \$850 set aside (worst fall 25%). Profit was set " +
             "aside on about 1 day in 20.", color = Palette.Faint, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 8.dp))
     }
@@ -426,9 +481,58 @@ private fun EchoMeasuredPanel(m: JSONObject?) {
     }
 }
 
+/** The replay with the order-flow book beside the trend book, next to the trend book alone. */
+@Composable
+private fun EchoFlowMeasuredPanel(m: JSONObject?) {
+    var open by rememberSaved("echo.measured", false)
+    fun d(k: String, def: Double) = m?.optDouble(k, def) ?: def
+    fun p(k: String, def: Double) = d(k, def).fixed(0) + "%"
+    Panel {
+        Row(Modifier.fillMaxWidth().clickable { open = !open }, verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("What the replay showed", style = MaterialTheme.typography.titleMedium)
+                Text("With order flow on \$200, Apr 2020 - Nov 2026, 7 bps costs and real funding · ${p("yearlyPct", 225.0)} a year · held out " +
+                    "2024-2026: ${p("heldOutYearlyPct", 253.0)} a year · worst drop ${p("maxDrawdownPct", -45.0)}",
+                    color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
+            }
+            Icon(if (open) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = Palette.Dim)
+        }
+        AnimatedVisibility(open) {
+            Column(Modifier.padding(top = 8.dp)) {
+                KeyValue("A year, Apr 2020 - Nov 2026", "${p("yearlyPct", 225.0)} · Sharpe ${d("sharpe", 2.11).fixed(2)}")
+                KeyValue("  the trend book alone", "${p("aloneYearlyPct", 150.0)} · Sharpe ${d("aloneSharpe", 1.47).fixed(2)}")
+                KeyValue("Held out (2024-2026)", "${p("heldOutYearlyPct", 253.0)} · Sharpe ${d("heldOutSharpe", 2.29).fixed(2)}")
+                KeyValue("  the trend book alone", "${p("aloneHeldOutYearlyPct", 149.0)} · Sharpe ${d("aloneHeldOutSharpe", 1.46).fixed(2)}")
+                KeyValue("Worst drop from a high", p("maxDrawdownPct", -45.0), valueColor = Palette.Down)
+                KeyValue("  the trend book alone", p("aloneDrawdownPct", -57.0), valueColor = Palette.Down)
+                KeyValue("Worst day", p("worstDayPct", -30.0), valueColor = Palette.Down)
+                SectionTitle("On \$200 since 2022")
+                KeyValue("A day on average, first month", "\$" + d("usd200PerDay", 0.66).fixed(2))
+                KeyValue("Days that made \$2 or more", p("usd200DaysOver2Pct", 35.0))
+                KeyValue("Made \$2+ within a month", "${p("usd200MonthsOver2Pct", 65.0)} of starts")
+                KeyValue("Worst day / worst month", "-\$${abs(d("usd200WorstDay", -26.0)).fixed(0)} / -\$${abs(d("usd200WorstMonth", -45.0)).fixed(0)}",
+                    valueColor = Palette.Down)
+                KeyValue("After a year (median)", "\$" + d("usd200AfterYear", 552.0).fixed(0))
+                Text("The order-flow book was chosen on 2020-2023 and read once on 2024-2026, where it did better than when it was chosen; do " +
+                    "not count on that again. About 3 days in 10 lost \$2 or more. Intraday swings and exchange risk limits were not " +
+                    "modelled, and Bybit has fewer coins above the volume line than Binance, where this was measured.",
+                    color = Palette.Faint, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+            }
+        }
+    }
+}
+
 @Composable
 private fun SidePill(weight: Double) {
     if (weight > 0) Pill("LONG", Palette.Up) else if (weight < 0) Pill("SHORT", Palette.Down) else Pill("OUT", Palette.Dim)
+}
+
+/** Which book holds a coin, and how its volume was bought or sold (with order flow on). */
+@Composable
+private fun WhyLine(o: JSONObject) {
+    val why = o.optString("why")
+    if (why.isNotEmpty()) Text("for $why", color = Palette.Faint, style = MaterialTheme.typography.labelSmall, maxLines = 2,
+        overflow = TextOverflow.Ellipsis)
 }
 
 @Composable
@@ -446,6 +550,7 @@ private fun EchoHoldingRow(h: JSONObject, onClick: () -> Unit) {
             Text(if (qty == 0.0) "not bought yet · target ${usd(abs(target))}"
                 else "${usd(abs(usdt))} now · target ${usd(abs(target))} · at ${h.optDouble("mark").price(if (h.optDouble("mark") < 1) 5 else 2)}",
                 color = Palette.Dim, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            WhyLine(h)
         }
         Spacer(Modifier.width(8.dp))
         if (qty != 0.0) Text(signedUsd(upnl), color = Palette.change(upnl), style = MaterialTheme.typography.titleSmall)
@@ -462,6 +567,7 @@ private fun EchoPickRow(r: JSONObject) {
             Text(r.optString("symbol"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
             val px = r.optDouble("price")
             if (px > 0) Text("at ${px.price(if (px < 1) 5 else 2)}", color = Palette.Faint, style = MaterialTheme.typography.labelSmall)
+            WhyLine(r)
         }
         Column(horizontalAlignment = Alignment.End) {
             Text(usd(abs(r.optDouble("usdt"))), style = MaterialTheme.typography.titleSmall)

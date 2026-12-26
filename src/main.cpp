@@ -202,6 +202,7 @@ AutoArgs parseAutoArgs(int argc, char** argv, int from, cw::Config& cfg) {
             cfg.echo.on = true;
             cfg.echo.budget = std::clamp(std::atof(val().c_str()), 10.0, 1e9);
         } else if (k == "--no-echo") cfg.echo.on = false;
+        else if (k == "--echo-flow") cfg.echo.flow = val() != "off";
         else if (k == "--no-scan") t.scanPairs = false;
         else if (k == "--no-watchdog") t.watchdog = false;
         else if (k == "--resume-paused") a.resumePaused = true;
@@ -306,9 +307,10 @@ int runAuto(int argc, char** argv, int from, bool scanOnly) {
                     fmt(t.gainers.minChance * 100, 0).c_str(), fmt(t.gainers.stopMoves, 2).c_str(), fmt(t.gainers.trailMoves, 2).c_str(),
                     t.gainers.holdHours, t.gainers.maxTrades, fmt(t.gainers.riskPct, 2).c_str());
     if (cfg.echo.on)
-        std::printf("  Echo trader (separate): echobot's daily trend book on a budget of %s USDT (%s%% target volatility, %d coins, "
+        std::printf("  Echo trader (separate): echobot's daily trend book%s on a budget of %s USDT (%s%% target volatility, %s, "
                     "rebalanced daily at 00:%02d UTC)\n",
-                    fmt(cfg.echo.budget, 2).c_str(), fmt(cfg.echo.targetVol * 100, 0).c_str(), cfg.echo.topN, cfg.echo.rebalanceMinute);
+                    cfg.echo.flow ? " and the order-flow book" : "", fmt(cfg.echo.budget, 2).c_str(), fmt(cfg.echo.targetVol * 100, 0).c_str(),
+                    cfg.echo.flow ? "40 to 50 coins" : (std::to_string(cfg.echo.topN) + " coins").c_str(), cfg.echo.rebalanceMinute);
     std::printf("  drawdown from the high: risk x0.5 at %s%%, x0.25 at %s%%, no new trades at %s%%; watchdog %s; Telegram %s\n",
                 fmt(t.ddHalfPct, 0).c_str(), fmt(t.ddQuarterPct, 0).c_str(), fmt(t.ddStopPct, 0).c_str(),
                 t.watchdog ? "on" : "off",
@@ -721,6 +723,7 @@ int main(int argc, char** argv) {
                         "        --gainers-trades 3 --gainers-risk 0.5 --gainers-stop 0.75 --gainers-trail 1.0 (day moves)\n"
                         "        --gainers-hold 24 (hours) --gainers-wait 48 (hours before a coin's next trade); --no-gainers\n"
                         "      --echo 200 (trade echobot's daily trend book with a budget of 200 USDT); --no-echo\n"
+                        "        --echo-flow on|off (the order-flow book beside it, from Binance's daily volumes; default on)\n"
                         "      --no-scan (no pair scanning: the Odds watch and the strategies you pinned only)\n"
                         "      --telegram-chat ID --test-alert   (bot token: CANDLEWICK_TELEGRAM_TOKEN or the app's Alerts settings)\n"
                         "      (defaults come from the app's Auto Trader settings)\n"

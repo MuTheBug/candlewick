@@ -1310,7 +1310,17 @@ void App::drawEchoTrader() {
         "10%% of that (on 200 USDT: BTC, ETH and a few others), and holds only coins no other trader holds. No stops: it rebalances daily.");
     ImGui::PopStyleColor();
     const auto& m = echo::kMeasured;
-    wrappedColored(warn, "echobot's replay on Binance USDT perpetuals (7 bps a side, real funding): " + fmt(m.yearlyPct, 0) + "% a year "
+    const auto& mf = echo::kMeasuredFlow;
+    if (e.flow)
+        wrappedColored(warn, "With order flow, replayed on Binance USDT perpetuals with a 200 USDT account (7 bps a side, real funding): " +
+                             fmt(mf.yearlyPct, 0) + "% a year from April 2020 with a worst fall of " + fmt(-mf.maxDrawdownPct, 0) + "%, and " +
+                             fmt(mf.heldOutYearlyPct, 0) + "% a year in 2024-26, which the choices never saw (Sharpe " + fmt(mf.heldOutSharpe, 2) +
+                             ", worst fall " + fmt(-mf.heldOutDrawdownPct, 0) + "%); the trend book alone made " + fmt(mf.aloneHeldOutYearlyPct, 0) +
+                             "% there and fell " + fmt(-mf.aloneHeldOutDrawdownPct, 0) + "%. From 2022 it made about " + fmt(mf.usd200PerDay, 2) +
+                             " USDT a day at first, 2 USDT or more on " + std::to_string(mf.usd200DaysOver2Pct) + "% of days; its worst day lost " +
+                             fmt(-mf.usd200WorstDay, 0) + " USDT. The past is no promise, and Bybit has fewer coins above the volume line.");
+    else
+        wrappedColored(warn, "echobot's replay on Binance USDT perpetuals (7 bps a side, real funding): " + fmt(m.yearlyPct, 0) + "% a year "
                          "from April 2020, " + fmt(m.heldOutYearlyPct, 0) + "% a year in 2025-26, which the choices never saw "
                          "(Sharpe " + fmt(m.heldOutSharpe, 2) + "), with falls of 54% from a high and a 63% loss in one day (March 2020). "
                          "A 200 USDT book since 2022 made about " + fmt(m.usd200PerDay, 2) + " USDT a day at first, 2 USDT or more on " +
@@ -1327,6 +1337,16 @@ void App::drawEchoTrader() {
         // Profit lock: new profit set aside at each daily rebalance and never traded again.
         int lockIdx = e.lockShare >= 1 ? 2 : e.lockShare > 0 ? 1 : 0;
         const char* lockNames[] = {"Off (it trades all it made)", "Half of each new profit", "All profit above its budget"};
+        ImGui::Checkbox("Also trade order flow", &e.flow);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("The volumes come from Binance: its futures candles, or its public archive (a day behind) where those are blocked.\n"
+                              "On a day they can't be had, or are over 5 days old, it trades its trend book alone.");
+        ImGui::PushStyleColor(ImGuiCol_Text, theme::v4(theme::kTextDim));
+        ImGui::TextWrapped(
+            "Order flow: in the same account and at the same risk it holds the fifth of the coins whose volume was bought most at market over "
+            "the last 10 to 30 days, and shorts the fifth sold most. It then holds 40 to 50 coins in smaller sizes. It takes effect at the "
+            "next rebalance.");
+        ImGui::PopStyleColor();
         ImGui::SetNextItemWidth(230);
         if (ImGui::Combo("Lock profit", &lockIdx, lockNames, 3)) e.lockShare = lockIdx == 2 ? 1.0 : lockIdx == 1 ? 0.5 : 0.0;
         if (e.lockShare > 0) {
@@ -1337,11 +1357,21 @@ void App::drawEchoTrader() {
                                   "the Funding wallet, where no order can use it. The API key needs the Account Transfer permission.");
         }
         ImGui::PushStyleColor(ImGuiCol_Text, theme::v4(theme::kTextDim));
-        ImGui::TextWrapped(
-            "Locking trades growth for safety; it does not make every day a winner: in the replay half of all days and 4 months in 10 lost. On "
-            "200 USDT from 2022 to November 2026, all its money kept trading grew to 10,711 USDT with a 54%% fall on the way; locking "
-            "half of each new profit ended at 2,863 (1,344 set aside, worst fall 37%%); locking all profit above 200 ended at 1,047 "
-            "(850 set aside, worst fall 25%%). Profit was set aside on about 1 day in 20.");
+        if (e.flow)
+            ImGui::TextWrapped(
+                "Locking trades growth for safety; it does not make every day a winner: in the replay nearly half of all days and 1 month in 3 "
+                "lost. With order flow, 200 USDT from 2022 to November 2026: all its money kept trading ended at %s USDT with a 39%% fall on the "
+                "way; locking half of each new profit at %s (%s set aside, worst fall %s%%); locking all profit above 200 at %s (%s set aside, "
+                "worst fall %s%%). Profit was set aside on about 1 day in 10.",
+                fmt(mf.usd200End, 0).c_str(), fmt(mf.usd200HalfLocked, 0).c_str(), fmt(mf.usd200HalfAside, 0).c_str(),
+                fmt(-mf.usd200HalfDrawdownPct, 0).c_str(), fmt(mf.usd200AllLocked, 0).c_str(), fmt(mf.usd200AllAside, 0).c_str(),
+                fmt(-mf.usd200AllDrawdownPct, 0).c_str());
+        else
+            ImGui::TextWrapped(
+                "Locking trades growth for safety; it does not make every day a winner: in the replay half of all days and 4 months in 10 lost. On "
+                "200 USDT from 2022 to November 2026, all its money kept trading grew to 10,711 USDT with a 54%% fall on the way; locking "
+                "half of each new profit ended at 2,863 (1,344 set aside, worst fall 37%%); locking all profit above 200 ended at 1,047 "
+                "(850 set aside, worst fall 25%%). Profit was set aside on about 1 day in 20.");
         ImGui::PopStyleColor();
     }
 
@@ -1360,8 +1390,11 @@ void App::drawEchoTrader() {
         ImGui::SameLine();
         if (running) {
             if (st->settings.budget != e.budget || st->settings.lockShare != e.lockShare ||
-                st->settings.lockToFunding != e.lockToFunding) {
-                if (ImGui::Button(st->settings.budget != e.budget ? "Apply the budget" : "Apply the profit lock")) echo_->setSettings(e);
+                st->settings.lockToFunding != e.lockToFunding || st->settings.flow != e.flow) {
+                if (ImGui::Button(st->settings.budget != e.budget ? "Apply the budget"
+                                  : st->settings.flow != e.flow   ? (e.flow ? "Turn order flow on" : "Turn order flow off")
+                                                                  : "Apply the profit lock"))
+                    echo_->setSettings(e);
                 ImGui::SameLine();
             }
             if (ImGui::Button("Rebalance now")) echo_->rebalanceNow();
@@ -1427,6 +1460,10 @@ void App::drawEchoTrader() {
                                 fmtTime(st->lastRebalance, true).c_str(), t.asof.c_str(), t.eligible, t.universe, t.longs, t.shorts,
                                 fmt(t.gross, 2).c_str(), fmt(t.scale, 2).c_str(),
                                 st->lastFailed ? (", " + std::to_string(st->lastFailed) + " orders FAILED").c_str() : "");
+        if (t.flowUsed)
+            ImGui::TextDisabled("Order flow: %d coins ranked on Binance's volumes to %s", t.flowCoins, t.flowAsof.c_str());
+        else if (!t.flowNote.empty())
+            ImGui::TextColored(theme::v4(theme::kWarn), "The last rebalance was without order flow: %s", t.flowNote.c_str());
         if (!t.skipped.empty()) {
             std::string list;
             for (size_t i = 0; i < t.skipped.size() && i < 12; ++i) list += (i ? ", " : "") + t.skipped[i];
@@ -1435,8 +1472,9 @@ void App::drawEchoTrader() {
         }
         if (running && st->nextRebalance > 0)
             ImGui::TextDisabled("Next rebalance %s", fmtTime(st->nextRebalance, true).c_str());
-        if (!st->holdings.empty() && ImGui::BeginTable("##echoholds", 5, tflags)) {
+        if (!st->holdings.empty() && ImGui::BeginTable("##echoholds", t.flowUsed ? 6 : 5, tflags)) {
             for (const char* h : {"Market", "Side", "Value (USDT)", "Target (USDT)", "P&L"}) ImGui::TableSetupColumn(h);
+            if (t.flowUsed) ImGui::TableSetupColumn("Held for", 0, 2.2f);
             ImGui::TableHeadersRow();
             for (const auto& h : st->holdings) {
                 ImGui::PushID(h.symbol.c_str());
@@ -1454,6 +1492,10 @@ void App::drawEchoTrader() {
                 ImGui::Text("%s", fmt(std::fabs(h.target * st->trading), 2).c_str());
                 ImGui::TableNextColumn();
                 ImGui::TextColored(theme::v4(h.upnl >= 0 ? theme::kUp : theme::kDown), "%s%s", h.upnl >= 0 ? "+" : "", fmt(h.upnl, 2).c_str());
+                if (t.flowUsed) {
+                    ImGui::TableNextColumn();
+                    if (auto w = t.why.find(h.symbol); w != t.why.end()) ImGui::TextDisabled("%s", echo::whyText(w->second).c_str());
+                }
                 ImGui::PopID();
             }
             ImGui::EndTable();
@@ -1477,8 +1519,13 @@ void App::drawEchoTrader() {
                                 t.asof.c_str(), t.eligible, t.universe, fmt(t.gross, 2).c_str(), fmt(t.scale, 2).c_str(), t.skipped.size());
             std::vector<std::pair<std::string, double>> w(t.weights.begin(), t.weights.end());
             std::sort(w.begin(), w.end(), [](const auto& a, const auto& b) { return std::fabs(a.second) > std::fabs(b.second); });
-            if (!w.empty() && ImGui::BeginTable("##echopicks", 3, tflags)) {
+            if (t.flowUsed)
+                ImGui::TextDisabled("Order flow: %d coins ranked on Binance's volumes to %s", t.flowCoins, t.flowAsof.c_str());
+            else if (!t.flowNote.empty())
+                ImGui::TextColored(theme::v4(theme::kWarn), "Without order flow: %s", t.flowNote.c_str());
+            if (!w.empty() && ImGui::BeginTable("##echopicks", t.flowUsed ? 4 : 3, tflags)) {
                 for (const char* h : {"Market", "Side", "Size (USDT)"}) ImGui::TableSetupColumn(h);
+                if (t.flowUsed) ImGui::TableSetupColumn("Held for", 0, 2.2f);
                 ImGui::TableHeadersRow();
                 for (const auto& [sym, x] : w) {
                     ImGui::TableNextRow();
@@ -1488,6 +1535,10 @@ void App::drawEchoTrader() {
                     ImGui::TextColored(theme::v4(x > 0 ? theme::kUp : theme::kDown), "%s", x > 0 ? "long" : "short");
                     ImGui::TableNextColumn();
                     ImGui::Text("%s", fmt(std::fabs(x) * r->money, 2).c_str());
+                    if (t.flowUsed) {
+                        ImGui::TableNextColumn();
+                        if (auto y = t.why.find(sym); y != t.why.end()) ImGui::TextDisabled("%s", echo::whyText(y->second).c_str());
+                    }
                 }
                 ImGui::EndTable();
             }

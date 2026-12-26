@@ -5,7 +5,7 @@
 #   make server     build ./build/candlewick-server (the engine for a VPS; no SDL3 or OpenGL needed)
 #   make clean
 #
-# Needs: g++ (C++20), pkg-config, SDL3, libcurl, OpenSSL, OpenGL.
+# Needs: g++ (C++20), pkg-config, SDL3, libcurl, OpenSSL, zlib, OpenGL.
 # The tests and the server need only libcurl, OpenSSL and zlib.
 
 CXX      ?= g++
@@ -15,13 +15,12 @@ CXXSTD   := -std=c++20
 WARN     := -Wall -Wextra -Wno-unused-parameter
 DEPFLAGS := -MMD -MP
 
-PKGS     := sdl3 libcurl libssl libcrypto
+PKGS     := sdl3 libcurl libssl libcrypto zlib
 PKG_CFLAGS := $(shell pkg-config --cflags $(PKGS) 2>/dev/null)
 PKG_LIBS   := $(shell pkg-config --libs $(PKGS) 2>/dev/null)
 GL_LIBS    := $(shell pkg-config --libs gl 2>/dev/null || echo -lGL)
 # Without SDL3 (a VPS, a test machine): the tests and the server still build.
-NET_LIBS    := $(shell pkg-config --libs libcurl libssl libcrypto 2>/dev/null || echo -lcurl -lssl -lcrypto)
-SERVER_LIBS := $(shell pkg-config --libs libcurl libssl libcrypto zlib 2>/dev/null || echo -lcurl -lssl -lcrypto -lz)
+NET_LIBS    := $(shell pkg-config --libs libcurl libssl libcrypto zlib 2>/dev/null || echo -lcurl -lssl -lcrypto -lz)
 
 INCLUDES := -Isrc -Ithird_party -Ithird_party/imgui -Ithird_party/imgui/backends -Ithird_party/implot
 
@@ -32,7 +31,7 @@ CORE_SRC := \
 	src/indicators/indicators.cpp src/indicators/proof.cpp src/indicators/pulse.cpp src/indicators/tide.cpp src/indicators/compass.cpp src/indicators/odds.cpp src/indicators/forecast.cpp src/indicators/gainers.cpp src/indicators/levels.cpp src/indicators/patterns.cpp src/indicators/turtle.cpp src/indicators/elliott.cpp \
 	src/trading/paper_broker.cpp src/trading/bybit_broker.cpp src/trading/risk.cpp src/trading/risk_setup.cpp \
 	src/ai/claude_cli.cpp src/ai/api_client.cpp src/ai/prompt.cpp src/ai/autopilot.cpp src/ai/strategy.cpp \
-	src/market/market_data.cpp src/app/config.cpp \
+	src/market/market_data.cpp src/market/flow_data.cpp src/app/config.cpp \
 	src/backtest/bars.cpp src/backtest/spec.cpp src/backtest/engine.cpp src/backtest/library.cpp src/backtest/lab.cpp src/backtest/lab_store.cpp src/backtest/runner.cpp src/backtest/scanner.cpp \
 	src/news/news.cpp src/auto/auto_trader.cpp src/auto/odds_watch.cpp src/auto/watchdog.cpp src/auto/echo.cpp src/auto/echo_trader.cpp src/notify/notifier.cpp src/notify/feed.cpp
 
@@ -74,7 +73,7 @@ $(BUILD)/candlewick_tests: $(CORE_OBJ) $(TESTED_SERVER_OBJ) $(TEST_OBJ)
 server: $(BUILD)/candlewick-server
 
 $(BUILD)/candlewick-server: $(CORE_OBJ) $(SERVER_OBJ)
-	$(CXX) $^ -o $@ $(SERVER_LIBS) -lpthread
+	$(CXX) $^ -o $@ $(NET_LIBS) -lpthread
 
 # Our code: warnings on.
 $(BUILD)/obj/src/%.o: src/%.cpp
