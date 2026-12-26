@@ -3,7 +3,8 @@
 # ones. For filters, votes and models.
 #   python3 mixdata.py <panel dir> <funding dir> <hours per bar> <out dir> [max volume rank] [processes]
 # Writes mix<tf>.npz: trig, coin, hour (signal bar's close, hours since 2020), side, rank, R (4 exits), C (their
-# controls), F (features; signed ones are multiplied by the trade's side, so + means "agrees"), and names.
+# controls), X (hour each exit is done by, entry price, distance to the stop), F (features; signed ones are
+# multiplied by the trade's side, so + means "agrees"), and names.
 import os, sys, time, zlib
 from multiprocessing import Pool
 import numpy as np
@@ -85,11 +86,12 @@ def one(j):
         keep = ok[L[0]]; L = [q[keep] for q in L]
         if len(L[0]) == 0:
             continue
-        R = np.zeros((len(L[0]), 4, 2))
-        outcomes(B.o, B.h, B.l, B.c, X.at, B.FA, B.FM, ok, *L, x, 1.0, SPAN, zlib.crc32(f'{B.sym}{ti}'.encode()), R)
+        R = np.zeros((len(L[0]), 4, 2)); E = np.zeros((len(L[0]), 6))
+        outcomes(B.o, B.h, B.l, B.c, X.at, B.FA, B.FM, ok, *L, x, 1.0, SPAN, zlib.crc32(f'{B.sym}{ti}'.encode()), R, E)
         g = np.isfinite(R[:, :, 0]).any(1); i, d = L[0][g], L[1][g]
         rows.append((np.full(len(i), ti, np.int8), np.full(len(i), j, np.int16), close[i].astype(np.int32), d.astype(np.int8),
                      rank[i].astype(np.int16), R[g, :, 0].astype(np.float32), R[g, :, 1].astype(np.float32),
+                     np.hstack([close[np.clip(E[g, :4], 0, B.n - 1).astype(int)], E[g, 4:]]).astype(np.float64),
                      np.concatenate([F[:, i] * d, U[:, i]]).T.astype(np.float16)))
     if not rows:
         return None
@@ -107,6 +109,6 @@ if __name__ == '__main__':
     names = got[0][0]
     cols = [np.concatenate(z) for z in zip(*(g[1] for g in got))]
     k = np.lexsort((cols[0], cols[1], cols[2]))
-    np.savez(f'{out}/mix{tf}.npz', **{q: c[k] for q, c in zip(('trig', 'coin', 'hour', 'side', 'rank', 'R', 'C', 'F'), cols)},
+    np.savez(f'{out}/mix{tf}.npz', **{q: c[k] for q, c in zip(('trig', 'coin', 'hour', 'side', 'rank', 'R', 'C', 'X', 'F'), cols)},
              names=np.array(names), trigs=np.array([f'{m}: {s} ({methods.SIZES[z]})' if m != 'Breakout' else f'{m}: {s}' for m, s, z in T]))
     print(f'{tf}h: {len(cols[0])} signals, {len(names)} features, {time.time() - t:.0f}s')

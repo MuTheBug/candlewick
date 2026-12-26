@@ -262,9 +262,10 @@ def simulate(o, h, l, c, at, FA, FM, liq, top, side200, month, idx, dr, stp, tgt
 
 
 @njit
-def outcomes(o, h, l, c, at, FA, FM, ok, idx, dr, stp, tgt, slp, mb, xs, min_atr, span, seed, out):
+def outcomes(o, h, l, c, at, FA, FM, ok, idx, dr, stp, tgt, slp, mb, xs, min_atr, span, seed, out, ex):
     """Every signal on its own (no waiting for the last trade to close), traded with each of the four
-    exits of simulate(), next to its control. out: [signal, exit, (R, control R)], NaN = no trade."""
+    exits of simulate(), next to its control. out: [signal, exit, (R, control R)], NaN = no trade.
+    ex: [signal, (exit bar of the four exits, entry price, distance to the stop)]."""
     n = len(c); np.random.seed(seed)
     for q in range(len(idx)):
         i = idx[q]; out[q] = np.nan
@@ -276,7 +277,7 @@ def outcomes(o, h, l, c, at, FA, FM, ok, idx, dr, stp, tgt, slp, mb, xs, min_atr
         risk = d * (px - st)
         if not risk > 0.0003 * px or (d > 0 and st <= 0):
             continue
-        k = i + 1 + int(np.random.random() * span)
+        k = i + 1 + int(np.random.random() * span); ex[q, 4] = px; ex[q, 5] = risk
         for m in range(4):
             tp = np.nan; sl = 0.0
             if m == 0:
@@ -287,8 +288,8 @@ def outcomes(o, h, l, c, at, FA, FM, ok, idx, dr, stp, tgt, slp, mb, xs, min_atr
             if tp == tp and (d * (tp - px) <= 0 or tp <= 0):
                 continue
             tr = 3.0 if m == 2 else 0.0
-            _, R, _ = walk(o, h, l, c, at, FA, FM, i, d, px, st, tp, sl, tr, xs, m == 3, mb[q])
-            out[q, m, 0] = min(10.0, max(-3.0, R))
+            j, R, op = walk(o, h, l, c, at, FA, FM, i, d, px, st, tp, sl, tr, xs, m == 3, mb[q])
+            out[q, m, 0] = min(10.0, max(-3.0, R)); ex[q, m] = j - 1 if op else j
             if k + 1 < n:
                 p2 = o[k + 1] * (1 + d * SLIP)
                 _, R, _ = walk(o, h, l, c, at, FA, FM, k, d, p2, p2 * (1 - d * risk / px), p2 * (1 + (tp - px) / px),

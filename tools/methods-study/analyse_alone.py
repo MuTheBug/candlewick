@@ -1,6 +1,6 @@
 # Tables for the setups traded on their own.
 #   python3 -I analyse_alone.py <dir of alone*.npy>            choosing: 2020-23 only
-#   python3 -I analyse_alone.py <dir> final <picks.json>       the frozen picks on 2024-26
+# (The frozen picks are read on 2024-26 by final.py.)
 # R = profit per trade in units of the money risked, after fees, slippage and funding, capped to
 # [-3, 10]. t = monthly t-statistic of the summed R. "ctl" = the same trades at a random bar in the
 # 30 days after.
