@@ -13,3 +13,24 @@ Asked for on 27 December 2026 ("Try adding and testing one of, mix of, maybe all
 7. What goes on is frozen here and gets **one test** on 2025-01..2026-11 at Max and Extreme, $5,000 and $200: more a month in 2026 and from June to November 2026 with both costs, in 2025 at most 3 points less, a Sharpe not lower than the app's, worst fall at most 3 points deeper ($200: 5), luck p <= .05 for the large account.
 
 ## Log
+**27 December 2026: the readings** (`rounds/j1.py`, 279 of them: SMC and ICT 34, market profile 30, Dow 25, harmonic patterns 18, Gann 19, volume spread 24, Ichimoku 24, point and figure 27, pitchfork 15, Wolfe waves 9, Renko 18, order flow 36). 53 drawn examples and comparisons with plain formulas (`rounds/j2.py`) agree: each harmonic pattern both ways, Wolfe waves until their target line, order blocks, gaps, sweeps, the volume spread bars, the profile, Ichimoku, columns and bricks. With the future cut off at 8 random hours all 1,689 lines stay exactly what they were.
+
+**Rule 3, each school on its own by its textbook** (`rounds/j3.py`; 99 rules, the rules of each school together and all twelve together, each with coins against each other and each coin by itself, after costs): **none has a Sharpe over 1.0 in both stretches.** Sharpe 2021-07..2023-12 | 2024:
+
+| School | Best rule (by its worse stretch) | its Sharpe | Rules that make money in both, before costs / after | All its rules together, each coin by itself |
+|---|---|---|---|---|
+| Point and figure | double tops and bottoms, box of a usual day, against each other | +.87, +1.41 | 10 / 3 of 18 | +.13, -.04 |
+| Ichimoku | cross on the right side of the cloud, out at Kijun, 4 h, each by itself | +1.17, +.98 | 16 / 5 of 18 | +.16, +.35 |
+| Renko | three large bricks in a row, each by itself | +.52, +.54 | 5 / 2 of 12 | -.24, -.04 |
+| Order flow | price and a day's delta part: against the price, each by itself | +.46, +.69 | 13 / 3 of 32 | -1.41, -.34 |
+| SMC, ICT | with the structure of daily bars, each by itself | +.32, +.48 | 3 / 1 of 26 | -1.51, -1.64 |
+| Market profile | outside the month's value and value follows, each by itself | +.32, +.26 | 6 / 2 of 18 | -2.20, -2.84 |
+| Wolfe waves | to the target line, large swings, against each other | +.26, +.95 | 3 / 2 of 6 | +.13, -.22 |
+| Harmonic patterns | the four patterns, large swings, against each other | +.25, +.34 | 1 / 1 of 12 | -2.32, -.58 |
+| Pitchfork | break of the outer line, small swings, each by itself | +.05, +.07 | 2 / 1 of 12 | -.85, -.61 |
+| Dow | with the trend the averages confirm, large swings, against each other | -.09, +.91 | 2 / 0 of 12 | -.44, +.06 |
+| Gann | above or below both 1x1 lines, 180 days, each by itself | +.05, -.17 | 3 / 0 of 14 | -1.45, -.97 |
+| Volume spread | all signals, 4 h, each by itself | -.71, -.20 | 3 / 0 of 18 | -2.19, -.74 |
+| All twelve with equal weights | | | | -1.29, -.40 |
+
+What pays at all is slow: the best rules hold for days or weeks and are trend following under other names.
