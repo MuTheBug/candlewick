@@ -53,3 +53,27 @@ What pays at all is slow: the best rules hold for days or weeks and are trend fo
 | Harmonic patterns | -2.1 +1.0 +.9 | -.5 +3.5 -3.5 | .0 | |
 | Gann | -3.3 -.5 +1.2 | +.4 -1.8 +1.0 | -.2 | |
 | Volume spread | -13.1 -6.6 -6.4 | -14.1 -10.9 -10.3 | -3.6 | hurts |
+
+**Rule 5, mixed.** All twelve together (366 readings): +27.1 +26.4 +12.9 | +32.4 +40.6 +6.2 over the yardstick, t 3.0. The three that help together: +31.8 +20.8 +14.8 | +44.3 +32.3 +13.3, t 3.1, the better one.
+
+**Rule 6, traded** (`rounds/j5.py`; at Max on the app's own kind of models, stages refitted every January, the forecasts kept as wide as the app's hour by hour; nine variants). Limit orders: a month and Sharpe in 2022, 2023, 2024, then the gain in Sharpe over the three years at equal swings (luck p) against the app and against the yardstick; money traded a day in 2022-23:
+
+| | 2022 | 2023 | 2024 | against the app | against the yardstick | traded |
+|---|---|---|---|---|---|---|
+| The app | +156.7%, 12.06 | +117.4%, 9.48 | +130.4%, 8.94 | | | 17.3x |
+| Yardstick | +162.1%, 12.34 | +126.3%, 10.10 | +135.2%, 8.96 | +.27 (.035) | | 16.0x |
+| **SMC, half weight** | +175.6%, 12.95 | +130.5%, 10.28 | +142.6%, 9.20 | **+.59 (.000)** | **+.32 (.002)** | 15.9x |
+| SMC, full weight | +161.1%, 12.14 | +114.4%, 9.63 | +146.6%, 9.20 | +.12 (.334) | -.14 | 14.1x |
+| The three in one, half | +172.4%, 12.74 | +132.3%, 10.41 | +144.6%, 9.06 | +.49 (.002) | +.22 (.042) | 15.6x |
+| The three in one, .75 | +167.8%, 12.34 | +127.0%, 10.28 | +147.9%, 9.06 | +.32 (.097) | +.06 (.377) | 14.5x |
+| The three in one, full | +159.1%, 11.92 | +116.0%, 9.76 | +147.0%, 8.96 | -.01 | -.28 | 13.4x |
+| Point and figure, half | +160.5%, 12.08 | +132.4%, 10.49 | +142.3%, 8.97 | +.29 (.049) | +.02 (.433) | 15.7x |
+| Renko, half | +160.7%, 12.10 | +126.8%, 10.16 | +140.0%, 8.97 | +.21 (.093) | -.06 | 15.9x |
+| Mean of the three stages, half | +169.5%, 12.56 | +129.7%, 10.26 | +141.5%, 9.05 | +.40 (.004) | +.13 (.054) | 16.0x |
+| Mean of SMC and the three in one, half | +173.6%, 12.83 | +132.1%, 10.38 | +143.6%, 9.14 | +.55 (.000) | +.29 (.007) | 15.8x |
+
+With orders filled only 2 bps through the price the order is the same (SMC, half weight: +.62 (.000), +.32 (.002)).
+
+**Tries to break it.** Other seeds: yardstick +.37, SMC +.58. A placebo, each coin given the smart money readings of another coin of the hour drawn by lot: +.33, like the yardstick. The second stage 1, 4 and 24 hours late: +.48, +.44, +.02. Point and figure and Renko also depend on the hour the history starts (the same reading from 240 days of candles and from all of them correlates .87 and .90); smart money's do not (1.000), so the app could read them as tested.
+
+**Frozen for the one test** (`rounds/j6.py`): the 34 readings of smart money and ICT, the 87 the models have and the forecast itself; four fits (values and places among the coins of the hour, seeds 1 and 2; `PAR` in `rounds/j4.py`) on the mean of the next 12 and 24 hours less what the forecast says of it, on all rows since July 2021 up to two days before each January; half of their mean added to the forecasts every 4 hours, then every hour's forecasts brought back to the width the app's have; everything else as in the app 0.29.0, at Max and Extreme.

@@ -2,7 +2,7 @@
 # usage: UNI=small DATA=data/new END=2026-12-22 j6.py rows | matrix (readings of the test years, nothing about what came of them) | j6.py fit END JOBS (END: 2025-01-01 or 2026-01-01; all fits of that January, JOBS at a time) | j6.py dry (2024 with the stages of rounds/j4.py fitted to the end of 2023, to check the script) | j6.py test
 import os, sys, time; os.environ.setdefault("UNI", "small"); os.environ.setdefault("DATA", "data/new"); os.environ.setdefault("END", "2026-12-22"); ARGS = sys.argv[1:]; sys.argv = sys.argv[:1]
 import numpy as np, pandas as pd, rounds.b1 as B1, rounds.a3 as A3, rounds.d1 as D1, rounds.g2 as G2, rounds.z41 as Z41, rounds.j4 as J4, engine2 as E2; from multiprocessing import get_context
-FROZEN = dict(name="", fits=(("raw", 1), ("raw", 2), ("place", 1), ("place", 2)), weight=.5)
+FROZEN = dict(name="SMC", fits=(("raw", 1), ("raw", 2), ("place", 1), ("place", 2)), weight=.5)
 CAPS = dict(mg=10., wide=.5, short=.1); LEVEL = {"Max": dict(target=.8, eta=.02, **CAPS), "Extreme": dict(target=1.2, eta=.02, **CAPS)}; COSTS = ("limit", "2 bps through"); OUT = f"{G2.Z.D}/j6_test.pkl"; R = "/dev/shm/j1"; O = J4.O; STAGES = {"new": FROZEN["name"], "yardstick": "had"}
 def rows():
     import rounds.z1 as Z1, rounds.j1 as J1

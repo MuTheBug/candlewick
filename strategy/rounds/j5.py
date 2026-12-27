@@ -1,10 +1,10 @@
 # twenty-second search (PROTOCOL22.md, rule 6): the app 0.29.0 with a second stage of rounds/j4.py on top of its own kind of models, stages refitted every January. The forecasts are kept as wide as the app's hour by hour: more risk is no gain. From January 2022. Choosing years only.
-# usage: UNI=all [LEVEL=Extreme] [PROCS=n] [WIDE=0: as they come] j5.py NAME:WEIGHT ...      (NAME: of YEARLY=1 j4.py fit; several second stages joined by / are averaged)
+# usage: UNI=all [LEVEL=Extreme] [PROCS=n] [WIDE=0: as they come] [LATE=h: the second stage h hours late] j5.py NAME:WEIGHT ...      (NAME: of YEARLY=1 j4.py fit; several second stages joined by / are averaged)
 import os, sys, time; os.environ.setdefault("UNI", "all"); ARGS = sys.argv[1:]; sys.argv = sys.argv[:1]
 import numpy as np, pandas as pd, rounds.a3 as A3, rounds.g2 as G2, rounds.j4 as J4, limits as L, engine2 as E2; from multiprocessing import get_context
 LEVEL = {**G2.MAX, **({"target": 1.2} if os.environ.get("LEVEL") == "Extreme" else {})}; START = {1: "2022-01-01", 2: "2024-01-01"}; COSTS = ("limit", "2 bps through"); WIDE = os.environ.get("WIDE", "1") != "0"
 def extra(q, name):      # what the second stage says, [hour, coin], in the units of the app's forecasts; known every 4 hours, kept for the three after
-    z = J4.I2.rows(); s = np.mean([J4.stage(n, J4.O + "y")[0] for n in name.split("/")], 0); m = z["mix"].astype(float); y = .5 * (np.nan_to_num(z["y12"]) + np.nan_to_num(z["y24"])); K = (y * m).sum() / (m * m).sum(); a = 0 if q == 1 else z["n"][0]; w = z["part"][q - 1]; o = np.full(_P[q].shape, np.nan); o[w["t"], w["i"]] = s[a:a + len(w["t"])] / K; return np.nan_to_num(pd.DataFrame(o).ffill(limit=3).values)
+    z = J4.I2.rows(); s = np.mean([J4.stage(n, J4.O + "y")[0] for n in name.split("/")], 0); m = z["mix"].astype(float); y = .5 * (np.nan_to_num(z["y12"]) + np.nan_to_num(z["y24"])); K = (y * m).sum() / (m * m).sum(); a = 0 if q == 1 else z["n"][0]; w = z["part"][q - 1]; o = np.full(_P[q].shape, np.nan); o[w["t"], w["i"]] = s[a:a + len(w["t"])] / K; late = int(os.environ.get("LATE", "0")); o = np.vstack([np.full((late, o.shape[1]), np.nan), o[:len(o) - late]]) if late else o; return np.nan_to_num(pd.DataFrame(o).ffill(limit=3).values)
 def width(G, p): m, U, v = E2.neutral(G, p * G["vol"]); return np.sqrt((np.where(U, m / v, 0.) ** 2).sum(1) / np.maximum(U.sum(1), 1))
 def one(j):
     n, q = j; X = _X[q]; G = X["G"]; p = _P[q]
