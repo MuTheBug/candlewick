@@ -34,3 +34,22 @@ Asked for on 27 December 2026 ("Try adding and testing one of, mix of, maybe all
 | All twelve with equal weights | | | | -1.29, -.40 |
 
 What pays at all is slow: the best rules hold for days or weeks and are trend following under other names.
+
+**One by one, beyond the forecasts.** Of 273 readings one says something the forecasts do not know at 12 and at 24 hours in both stretches with |t| >= 2: how far it is to the counted target of point and figure (box of a usual day); luck alone gives .3.
+
+**Rule 4, each school added to the forecasts** (`rounds/j4.py`; four fits each: values and places, two seeds; every half-year on the past alone; on top of the app's own kind of models at half weight). Correlation with the next 12 | 24 hours, 2022, 2023, 2024: the forecasts alone .0734 .0511 .0559 | .0592 .0436 .0583; the yardstick .0762 .0540 .0580 | .0633 .0473 .0613. Less the yardstick, times 10,000, and the t of the 36 months' differences:
+
+| School | 12 hours | 24 hours | t | |
+|---|---|---|---|---|
+| Point and figure | +11.3 +11.2 +6.9 | +20.0 +19.5 +3.6 | +2.6 | helps |
+| Renko | +4.5 +8.9 +4.1 | +8.6 +12.8 +4.6 | +2.3 | helps |
+| SMC, ICT | +15.4 +10.4 +17.6 | +20.6 +15.1 +15.9 | +2.1 | helps |
+| Market profile | +15.4 +11.5 +1.1 | +13.4 +6.8 -2.1 | +2.0 | not in 2024 |
+| Dow | +1.5 +7.8 +4.3 | +4.8 +14.5 +.3 | +1.3 | |
+| Ichimoku | +6.1 +4.7 -.1 | +8.7 +4.1 -3.8 | +1.0 | |
+| Wolfe waves | -3.7 +7.3 +1.5 | -2.4 +9.9 -.5 | +.9 | |
+| Pitchfork | +2.2 +1.8 -.3 | +5.1 +4.7 -1.8 | +.7 | |
+| Order flow | +4.0 +9.8 -2.4 | -.2 +9.7 -5.2 | +.7 | |
+| Harmonic patterns | -2.1 +1.0 +.9 | -.5 +3.5 -3.5 | .0 | |
+| Gann | -3.3 -.5 +1.2 | +.4 -1.8 +1.0 | -.2 | |
+| Volume spread | -13.1 -6.6 -6.4 | -14.1 -10.9 -10.3 | -3.6 | hurts |
