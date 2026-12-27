@@ -270,6 +270,20 @@ The twenty-first search (`PROTOCOL21.md`) put 60 readings of the classic indicat
 
 The extra money comes from more risk (the Sharpe is lower in all four accounts, the large one falls 34% instead of 30% at Extreme), may be luck (p .15), and is there without the new readings as well. It is not in the app.
 
+### Twelve schools of chart reading add nothing that lasts either
+The twenty-second search (`PROTOCOL22.md`) wrote 279 readings by the textbook for Smart Money Concepts and ICT, market profile, Dow, harmonic patterns, Gann, volume spread analysis, Ichimoku, point and figure, Andrews' pitchfork, Wolfe waves, Renko and order flow, checked them on 53 drawn examples and with the future cut off, and tried each alone and mixed:
+
+- **As strategies of their own**: 99 rules, none with a Sharpe over 1.0 in both choosing stretches. All twelve together lose.
+- **Added to the forecasts**: nine add nothing. Point and figure, Renko and smart money structure did in 2022-2024; smart money alone was best (Sharpe +.59 over the app, +.32 over the same model without it, also with other seeds).
+- **It failed the one test**, with the risk kept as it is:
+
+| 2025-01..2026-11, a month | the app | with smart money structure |
+|---|---|---|
+| Max, $200 | +53.1% | +52.5% |
+| Extreme, $200 | +74.0% | +72.5% |
+
+It is not in the app.
+
 ### The short guard in the app
 The learned engine has none. What follows is the daily book alone, with market orders.
 

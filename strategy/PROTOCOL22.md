@@ -77,3 +77,18 @@ With orders filled only 2 bps through the price the order is the same (SMC, half
 **Tries to break it.** Other seeds: yardstick +.37, SMC +.58. A placebo, each coin given the smart money readings of another coin of the hour drawn by lot: +.33, like the yardstick. The second stage 1, 4 and 24 hours late: +.48, +.44, +.02. Point and figure and Renko also depend on the hour the history starts (the same reading from 240 days of candles and from all of them correlates .87 and .90); smart money's do not (1.000), so the app could read them as tested.
 
 **Frozen for the one test** (`rounds/j6.py`): the 34 readings of smart money and ICT, the 87 the models have and the forecast itself; four fits (values and places among the coins of the hour, seeds 1 and 2; `PAR` in `rounds/j4.py`) on the mean of the next 12 and 24 hours less what the forecast says of it, on all rows since July 2021 up to two days before each January; half of their mean added to the forecasts every 4 hours, then every hour's forecasts brought back to the width the app's have; everything else as in the app 0.29.0, at Max and Extreme.
+
+**The one test, 27 December 2026: not passed.** 2025-01..2026-11, a month at limit orders' costs (`rounds/j6.py test`, run once):
+
+| | the app 0.29.0: all, 2025, 2026, Jun-Nov 2026, worst fall, Sharpe | with smart money structure | the yardstick |
+|---|---|---|---|
+| Max, $5,000 | +58.3%, +83.4, +34.9, +20.6, -24%, 6.95 | +58.6%, +81.3, +37.0, +27.5, -23%, 6.85, p .45 | +56.4%, 6.63 |
+| Extreme, $5,000 | +81.9%, +112.2, +53.7, +32.2, -30%, 6.98 | +78.2%, +103.7, +54.0, +38.3, -30%, 6.70, p .84 | +75.0%, 6.44 |
+| Max, $200 | +53.1%, +76.4, +31.1, +18.7, -26%, 6.17 | +52.5%, +71.2, +34.5, +26.2, -24%, 5.94, p .57 | +52.8%, 5.94 |
+| Extreme, $200 | +74.0%, +106.0, +44.8, +28.1, -35%, 6.20 | +72.5%, +99.8, +47.0, +34.7, -33%, 6.09, p .65 | +70.2%, 5.94 |
+
+With 2 basis points through the price the same picture. The Sharpe is lower than the app's in all four and nothing about the gain is beyond luck: **not in the app.** What the numbers say besides:
+
+- **At the same risk a second stage earns nothing in these two years.** By half-years it is better, worse, worse, better than the app; June to November 2026 looks good only next to the five months before, in which it made less.
+- **Smart money structure itself is not empty**: against the same second stage without it the Sharpe is .22 and .26 higher with $5,000 (p .10 and .07), .00 and .15 with $200. That is of the size it had in 2024 (+.24), and too small to pay for what the second stage loses.
+- Point and figure and Renko were not tested on these years; traded in 2022-24 they were no better than the yardstick.
