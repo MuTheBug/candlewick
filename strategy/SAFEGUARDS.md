@@ -1,4 +1,4 @@
-# The safeguards: hedge guard and emergency stop (0.27.0), stake and alarm (0.28.0)
+# The safeguards: hedge guard and emergency stop (0.27.0), stake and alarm (0.28.0), measured again for 0.30.0
 
 The book holds as much long as short, so a crash hurts it little: what the longs lose the shorts win. Two things can still ruin an account.
 
@@ -11,7 +11,7 @@ and it calls its owner when it cannot do its work.
 
 ## Hedge guard
 **Rule.** When the exchange closes 5% or more of one side by force, the same share of every position on the other side is closed at market, at once, the largest
-first. Its waiting orders are cancelled, and nothing is opened before the next full hour that is at least ten minutes away. Less than 5%: the next rebalance
+first. Its waiting orders are cancelled, and nothing is opened before the next rebalance that is at least ten minutes away. Less than 5%: the next rebalance
 evens it out. What the owner closes by hand is not a reason to act.
 
 **How it knows.** The app and the server read the account every three seconds. Bybit marks what it closed by itself: `execType` `AdlTrade` or `BustTrade`, or
@@ -31,6 +31,8 @@ of 1.00 at the end of the hour, in the worst minute of all, and the share of the
 
 With the better Max and with Extreme of 0.29.0 (`rounds/f1.py crash`) it is the same picture: with all shorts closed and no guard 17.8% | 19.8% of the minutes end at zero; with the guard none does, and the worst minute leaves 0.80 | 0.77 when it cuts at once,
 0.48 | 0.48 a minute later and 0.41 | 0.40 after two. As long as nothing is closed by force, the lowest minute of the twelve hours left 0.88 | 0.81.
+As 0.30.0 trades, ahead of the full hour (`rounds/k13.py crash`): 16.1% | 17.2% of the minutes end at zero without the guard, none with it; the worst minute leaves 0.76 | 0.70 when it cuts at once, 0.50 | 0.47 a minute later and
+0.27 | 0.32 after two; with nothing closed by force 0.84 | 0.79.
 
 - The same share of every long was better than as many USDT of the largest longs, which left nothing in some minutes at Max.
 - Seconds count: at Max a cut two minutes late can be too late.
@@ -68,6 +70,20 @@ or less budget moves the high by the same percentage. It does not give up until 
 | At -50%, Extreme | once, 0.36 | once, 0.42 | once, 0.42 | once, 0.40 | once, 0.43 | once, 0.42 | once, 0.42 |
 
 So 40% stays, at Extreme too: it acted once in five and a half years, in the crash of May 2022, where it cost about half of the final money because the money was back at its high within hours. A line at 50% cost more, and one that never acts (60%) guards little.
+
+**As 0.30.0 trades** (`rounds/k13.py read`), the crash of May 2022 cost less, and the deepest falls are those of November 2025 (and December 2024):
+
+| | $100 | $180 | $200 | $220 | $500 | $1,000 | $5,000 |
+|---|---|---|---|---|---|---|---|
+| Deepest fall at Max | -50% | -36% | -29% | -29% | -30% | -27% | -27% |
+| Deepest fall at Extreme | -51% | -43% | -43% | -42% | -41% | -40% | -39% |
+| At -30%, Max | 6 times, 0.70 | 5, 0.68 | never | never | never | never | never |
+| **At -40%, Max** | once, 1.00 | never | never | never | never | never | never |
+| At -30%, Extreme | 9 times, 0.27 | 6, 0.32 | 5, 0.39 | 5, 0.39 | 3, 0.93 | 3, 0.88 | 3, 0.88 |
+| **At -40%, Extreme** | 3 times, 1.01 | twice, 0.94 | twice, 0.93 | once, 1.00 | once, 0.95 | never | never |
+| At -50%, Extreme | twice, 0.78 | never | never | never | never | never | never |
+
+40% stays: it acts seldom, and where it does it costs next to nothing. $100 is too little for this book: it can hold so few coins that one decided a day (-45% in November 2025).
 - It is for a slow loss. A crash with the hedge gone is over sooner than five minutes: that is the hedge guard's.
 
 ## Taking the stake out
@@ -84,6 +100,7 @@ happens once; money added later has to double again. On until it is switched off
 | After 182 days, the $200 that are safe and the rest | $14,457 | $1,202 | $885 |
 
 That was the Max until 0.28.0. For the better Max | Extreme (`rounds/f1.py stake`), started in 2026: the stake is out after 55 | 37 days in the middle; after 182 days $1,530 | $4,212 with all left in, $935 | $2,176 with the stake out; after 30 days 17% | 13% of the starts were under $200, the worst at $158 | $142.
+As 0.30.0 trades (`rounds/k13.py stake`): out after 47 | 37 days; after 182 days $2,788 | $8,084 with all left in, $1,538 | $3,876 with the stake out; after 30 days 10% | 11% of the starts under $200, the worst at $167 | $156.
 
 - Half of the trading money leaves, so half of what it would have gone on to make does too. **This is an insurance, not a way to more profit.** In the backtest nobody needed it: after half a year no start was under $200 either way.
 - It is for what no backtest holds: a crash with the hedge gone while nobody is there, forecasts that stop working, an exchange that fails.
@@ -91,7 +108,7 @@ That was the Max until 0.28.0. For the better Max | Extreme (`rounds/f1.py stake
 
 ## The alarm
 Its positions have no stops, so somebody has to be there. What they did at Max when left alone, with the server or the key dead, from every seventh hour of January 2025 to November 2026 (`rounds/c3.py left`; at Normal about half of it): after a day one in a hundred
-had lost 9%, the worst 27%; after three days 21% and 46%; after a week 28%, and ten of 2,373 had lost everything. The better Max is much the same (10% and 23%; 24% and 53%; 34% and ten of 2,373), Extreme worse: 14% and 25% after a day, 29% after three, one of 2,387 with everything gone, 50% after a week and 14 of 2,373 (`rounds/f1.py left`). So the phone rings like an alarm clock:
+had lost 9%, the worst 27%; after three days 21% and 46%; after a week 28%, and ten of 2,373 had lost everything. The better Max is much the same (10% and 23%; 24% and 53%; 34% and ten of 2,373), Extreme worse: 14% and 25% after a day, 29% after three, one of 2,387 with everything gone, 50% after a week and 14 of 2,373 (`rounds/f1.py left`). With 0.30.0's positions (`rounds/k13.py left`) it is the same: at Max 10% and 20% after a day, 24% and 61% after three, 34% and 12 of 2,373 with nothing left after a week; at Extreme 14% and 24%, 29% and 3 of 2,387, 48% and 17 of 2,373. So the phone rings like an alarm clock:
 - when the server has not answered for five minutes while the phone itself is online (and again every hour), but only while it trades or holds positions. Asleep, the phone looks about every quarter of an hour;
 - when Bybit does not accept the key, the account cannot be read for ten minutes, no order goes through, a rebalance is 90 minutes late or the disk is full. A key that is not tied to an IP address ends after three months, which it says 14, 7, 3 and
   1 days before;

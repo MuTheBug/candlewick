@@ -1,9 +1,9 @@
 # Atlas: strategies, theories, platforms
 Collected on 30 December 2026 for the twenty-third search ([PROTOCOL23.md](PROTOCOL23.md)): what people trade on, why it should pay, what others found lately, and what became of it here. Search numbers are the `PROTOCOL` files. What others found is theirs and was not checked here unless it says so.
 
-**In short.** Nearly everything that can be read from a coin's own price and volume is in the bot already or was tried and adds nothing. The best recent sources say the same: what is left is thin, dies of costs, or needs data others do not look at. For this bot that leaves four things worth testing: **trading a few minutes sooner, trading cheaper, notices of exchanges, and more to learn from.**
+**In short.** Nearly everything that can be read from a coin's own price and volume is in the bot already or was tried and adds nothing. The best recent sources say the same: what is left is thin, dies of costs, or needs data others do not look at. For this bot that leaves four things worth testing: **trading a few minutes sooner, trading cheaper, notices of exchanges, and more to learn from.** Only the first of them passed; it is in the app since 0.30.0.
 
-Signs: ● in the app, ○ tried here without success, ► tested in search 23, – not tested here (and why).
+Signs: ● in the app, ○ tried here without success, – not tested here (and why).
 
 ## 1. Going on: trend and momentum
 | | Idea | Why it should pay | Found |
@@ -36,8 +36,8 @@ Signs: ● in the app, ○ tried here without success, ► tested in search 23, 
 ## 4. Who trades when: microstructure
 | | Idea | Why it should pay | Found |
 |---|---|---|---|
-| ► | **Being there before the crowd of the full hour** | thousands of bots act on closed hourly candles | 80% more trading in the first 10 seconds of an hour ([quarter-hour effect](https://arxiv.org/abs/2607.09426)); search 16: prices go the bot's way at once after the hour. **Passed**: three minutes before the hour, +65% instead of +53% a month in the backtest at Max with $200 in 2025-2026 |
-| ► | Where the order stands in the book | queue, spread | papers on fills ([1](https://arxiv.org/pdf/2607.28323), [2](https://arxiv.org/html/2612.43433), [3](https://arxiv.org/html/2502.18625v1), [4](https://arxiv.org/pdf/2307.04863)); order flow saves about 13% of slippage ([log](https://github.com/bryanvine/alpha-research)). **Holds**: a step better than the best bid or ask costs .7 bps less than a step better than the last price |
+| ● | **Being there before the crowd of the full hour** | thousands of bots act on closed hourly candles | 80% more trading in the first 10 seconds of an hour ([quarter-hour effect](https://arxiv.org/abs/2607.09426)); search 16: prices go the bot's way at once after the hour. **Passed** (23): three minutes before the hour, +65% instead of +53% a month in the backtest at Max with $200 in 2025-2026, and 3.4 bps cheaper in Bybit's own trades. In the app since 0.30.0 |
+| ○ | Where the order stands in the book | queue, spread | papers on fills ([1](https://arxiv.org/pdf/2607.28323), [2](https://arxiv.org/html/2612.43433), [3](https://arxiv.org/html/2502.18625v1), [4](https://arxiv.org/pdf/2307.04863)); order flow saves about 13% of slippage ([log](https://github.com/bryanvine/alpha-research)). A step better than the best bid or ask cost .7 bps less than a step better than the last price in 2021-2024, but nothing less in 2025-2026, on Binance and on Bybit (23) |
 | ○ | Buyers against sellers, trade counts, trade sizes | someone knows | no gain (15, 22) |
 | – | Buyers against sellers in the first seconds of each quarter hour | slow, large orders | half a basis point before costs in the [same paper](https://arxiv.org/abs/2607.09426): too thin |
 | ○ | The order book for the next hours | the same | no gain (15) |
@@ -47,8 +47,8 @@ Signs: ● in the app, ○ tried here without success, ► tested in search 23, 
 ## 5. Things that happen: events
 | | Idea | Why it should pay | Found |
 |---|---|---|---|
-| ► | **Notices of exchanges** (delisting, warning, listing) | holders must sell; news read late | much of the fall comes after the first hour: [study](https://getcoinsight.com/en/research/exchange-announcement-study), tables of dated notices [1](https://github.com/pianist161/crypto-exchange-listings), [2](https://github.com/ticklisting/crypto-exchange-listings), [listing pumps](https://github.com/jhonnyisaacc/listing-pump-study). Here: real, but some 30 a year, nothing left in the book |
-| ► | **Large token unlocks**, short in the week before | insiders sell | -7.6% against Bitcoin before unlocks of 10% and more ([study](https://github.com/nvinnikov/token-unlock-study), [paper](https://papers.ssrn.com/sol3/Delivery.cfm/6632838.pdf)); needs the dates |
+| ○ | **Notices of exchanges** (delisting, warning, listing) | holders must sell; news read late | much of the fall comes after the first hour: [study](https://getcoinsight.com/en/research/exchange-announcement-study), tables of dated notices [1](https://github.com/pianist161/crypto-exchange-listings), [2](https://github.com/ticklisting/crypto-exchange-listings), [listing pumps](https://github.com/jhonnyisaacc/listing-pump-study). Here: real, but some 30 a year, nothing left in the book (23) |
+| – | **Large token unlocks**, short in the week before | insiders sell | -7.6% against Bitcoin before unlocks of 10% and more ([study](https://github.com/nvinnikov/token-unlock-study), [paper](https://papers.ssrn.com/sol3/Delivery.cfm/6632838.pdf)); some 25 a year, too rare like the notices |
 | ○ | Shorting new listings | early holders sell | right on average, too noisy (2, 3, 9) |
 | ○ | Volatility and hours of the US session | news hours | volatility, no direction ([1](https://www.mdpi.com/1911-8074/19/9/707), [2](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7384239), [3](https://www.sciencedirect.com/science/article/pii/S1544612326014601)); hours and weekdays failed (4) |
 | – | Flows of the funds (ETF) | slow money | do not foretell weekends ([1](https://arxiv.org/pdf/2612.02319)); two coins only |
@@ -68,7 +68,7 @@ Signs: ● in the app, ○ tried here without success, ► tested in search 23, 
 | | Idea | Found |
 |---|---|---|
 | ● | Trees and networks on many readings, all coins together, learning every four hours | the engine of the app |
-| ► | More rows to learn from, more models of the same kind | search 14 saw a small gain and left it for the time it takes. Here: foresees a little more, earned less in 2022 and 2024 |
+| ○ | More rows to learn from, more models of the same kind | search 14 saw a small gain and left it for the time it takes. Here: foresees a little more, earned less in 2022 and 2024 (23) |
 | ○ | A second stage, other horizons, other kinds of networks, weekly refits | no gain (13, 15, 19, 21, 22) |
 | – | Formulas invented by a language model | Sharpe 1.55 in 2024-26 on small coins ([1](https://arxiv.org/html/2604.26747v1)), far below the engine |
 | – | One network from data to positions | [AllocFlow](https://arxiv.org/pdf/2611.19937); far more data and machines than here |
@@ -92,8 +92,9 @@ Signs: ● in the app, ○ tried here without success, ► tested in search 23, 
 From Bybit's own documentation of 29 December 2026 and its help pages.
 - **Fees**: .02% for orders that wait, .055% for those that take. VIP 1 (.018 / .04) needs volume or assets far above this account. The changes of December 2026 concern Pro accounts and market makers. **Paying fees in MNT gives 10% off, but not for orders sent by API** ([FAQ](https://www.bybit.com/en/help-center/article/FAQ-Paying-Trading-Fees-with-MNT)).
 - **What a basis point is worth**: at Max with $200 the bot trades 7.3 times its money a day; each basis point less per trade is about 2 to 3 points a month.
+- **What the bot's orders cost**: 1.1 bps more than on Binance, in Bybit's own trades of 1,063 coin-days of 2025 and 2026 ([PROTOCOL23.md](PROTOCOL23.md), item 5).
 - **Orders**: post-only, orders that the exchange puts at the best price itself (`bboSideType`), a limit on slippage, 500 open orders per coin. A delay for takers applies to some stock and metal contracts only.
-- **Data by websocket**: candles of all coins as they form, best prices, trades. The app asks for them one by one, a minute after the hour.
+- **Data by websocket**: candles of all coins as they form, best prices, trades. The app asks for them one by one, four minutes before the hour.
 - **Funding**: at the cap, payment becomes hourly. **Delisting** of a contract: about two days' notice, orders cancelled, positions closed at the mean index of the last half hour ([example](https://announcements.bybit.com/en/article/delisting-of-movrusdt-perpetual-contract--artb671785622e6/)).
 - **Interest on the money in the account**: USDT in Flexible Easy Earn can serve as margin ([BYUSDT](https://www.bybit.com/en/help-center/article/How-to-Trade-While-Earning-Yield-from-Flexible-Easy-Earn-BYUSDT-Token-Explained)): about 6.6% a year on the first 100 USDT and 1.6% on the rest, .3% a month with $200. Sure, and small.
 - **Being copied**: a lead trader gets 10-15% of followers' profits; needs a public record and followers ([1](https://trustswap.com/exchanges/bybit/copy-trading)).

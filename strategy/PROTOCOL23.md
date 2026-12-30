@@ -129,3 +129,24 @@ The user allowed Bybit's public archive (`public.bybit.com`, every single trade 
 - **The moment**: the same orders sent two minutes before the full hour and two minutes after it, a step (Bybit's) better than the last price, moved every minute, at market after 15 minutes, last in the queue, fees included, against the last price at minute 57. The same on Binance's trades of the same coin-days beside it. **Confirmed if sooner is cheaper on Bybit by t >= 2** over coin-days; if not, the change is not recommended.
 - **The place**: best bid and ask as the last sale and the last purchase show them. Confirmed if a step better than the best price (else at it) is cheaper by t >= 2 than a step better than the last price.
 - **Unlocks** are not asked for any more: some 25 a year, and a short may take 5% of the account; that is the arithmetic of the notices, which were too rare.
+
+### Item 5: read once, on 30 December 2026, when every file had been asked for
+1,300 coin-days drawn, 1,261 asked for (the rest are coins that Bybit's archive does not have by that name), 179 refused, 15 not there, 4 another coin of the same name: **4,949 orders on 1,063 coin-days of Bybit's own trades**, the same orders on Binance's trades of the same days beside them. What an order costs in bps, fees included, against the last price at minute 57, last in the queue (first in the queue below it):
+
+| orders sent | Bybit | Binance |
+|---|---|---|
+| **two minutes before the full hour** | **7.41** (5.58) | **6.33** (3.31) |
+| one minute before it | 8.11 (6.38) | 7.23 (4.23) |
+| at the full hour | 9.41 (7.41) | 8.45 (5.41) |
+| a minute after it | 10.25 (8.77) | 9.22 (6.28) |
+| **two minutes after it** | **10.81** (9.23) | **9.52** (6.59) |
+
+- **The moment is confirmed.** Two minutes before the hour is 3.40 +- 1.18 bps cheaper than two minutes after it on Bybit (t 2.9), 3.19 +- 1.17 on Binance (t 2.7). It is most of it 2025: 4.41 +- 1.37 on Bybit, in 2026 1.33 +- 2.26, which alone would prove nothing. The prices of both run away alike after the hour (4.0 and 3.9 bps in five minutes).
+- **The place is not.** A step better than the best price costs .05 +- .26 bps less than a step better than the last price on Bybit, .15 +- .21 on Binance. The .7 bps of the 5,639 orders of 2021-2024 do not show in these. Orders stay where they are: a step better than the last price.
+- **An order costs 1.1 bps more on Bybit than on Binance** (1.3 two minutes after the hour). Not because of price steps (1.35 and 1.32 bps in the middle) or the number of trades a day (alike); why, was not looked into. The backtest is on Binance's prices, so its numbers are that much too good: `rounds/k13.py bybit` counts it in.
+- So the change goes into the app, version 0.30.0: decided and traded before the full hour, a price of trading of 1.1. The place of the orders does not change.
+
+## In the app
+- **From nothing** the app works out its last 60 days hour by hour and goes on from there. Against the tested book, which has run since the start of its stretch (`rounds/k13.py replay`), it is off by 5.5% to 9.8% of the book in 2021-23, 6.9% to 7.4% in 2024 and 5.9% to 7.1% in 2025-26, at Normal, Max and Extreme; it holds .98 to 1.01 of its size, and what the next hour brings the two is alike to .992 to .999.
+- **C++ against Python**: forecasts before the full hour to 7e-8, positions to 3e-4 of the money.
+- **Real history served as Bybit serves it** (`rounds/z61.py live`), read, forecast and decided by the app's own code: 3 November 2026 for 13:00, 14:00 and 16:00 before the hour, for 15:00 after it as when a try has failed, 4 November for 00:00 (a new day) and 01:00 (the daily book moves). Candles, premium, open interest and accounts are those of the research. The positions differ by .004 to .037 of some 2.4 times the money, those for 01:00 read from nothing by .0035: read hour by hour the app remembers what it said when the hours were not over. The first time takes 120 s, the next hour 3 s here. Bybit answers slower: some 250 coins with up to five questions each, at most 60 questions a second.

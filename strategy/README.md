@@ -138,7 +138,7 @@ Chosen on 2021-2023, **it passed its one test**, by small accounts too. In the a
 | In the app, market orders with half the slippage assumed above | 12.0% / -15% | 10.5% / -21% | 9.3% / -23% |
 | **Limit orders, trading more** | **15.1% / -16%** | **12.8% / -22%** | 12.1% / -24% |
 
-About a third of the gain is the orders, two thirds the extra trading. Single trades show that small market orders slip about 1 bp on Binance, not the 5 assumed in every test above, so those tests were too strict on costs. How limit orders fill on Bybit itself is not known.
+About a third of the gain is the orders, two thirds the extra trading. Single trades show that small market orders slip about 1 bp on Binance, not the 5 assumed in every test above, so those tests were too strict on costs. On Bybit's own trades they cost 1.1 bps more than on Binance's (see 0.30.0).
 
 ### Both engines together, with limit orders
 A thirteenth search (`PROTOCOL13.md`) looked again, at the lower costs, at ideas earlier searches had dropped as too expensive. Deciding every hour adds next to nothing. The mean of both engines' forecasts, traded through one optimiser together with the daily book, adds a lot: 27.7% a month on 2021-2023 against 17.8%.
@@ -203,7 +203,7 @@ The app's own numbers are those of the last kind, with the rule as the app has i
 | Worst fall | -6% | -8% | **-11%** | -18% | -23% | -22% | -40% |
 | Worst day | -5% | -7% | **-10%** | -15% | -20% | -20% | -34% |
 
-Reasons for doubt: the seventh test on these two years; how limit orders fill on Bybit is not known from here; it made less every year (71%, 42%, 30%, 18% a month in 2021-23, 2024, 2025, 2026), and from June to November 2026 no more than 0.24.0 (10% a month both).
+Reasons for doubt: the seventh test on these two years; orders cost 1.1 bps more on Bybit than counted here (see 0.30.0); it made less every year (71%, 42%, 30%, 18% a month in 2021-23, 2024, 2025, 2026), and from June to November 2026 no more than 0.24.0 (10% a month both).
 
 ### The safeguards in the app since 0.27.0
 A **hedge guard** and an **emergency stop**, both on: `SAFEGUARDS.md`. When Bybit closes shorts by force in a crash, the same share of the longs is closed at once; and when its money stays 40% below its high for five
@@ -284,19 +284,59 @@ The twenty-second search (`PROTOCOL22.md`) wrote 279 readings by the textbook fo
 
 It is not in the app.
 
-### Sooner than the crowd of the full hour, and cheaper: passed, not in the app yet
-Thousands of bots act on closed hourly candles, so prices run away in the seconds after each full hour. The twenty-third search (`PROTOCOL23.md`; strategies, theories and platform rules collected in `ATLAS.md`) decides **three minutes before the full hour** and has its orders out two minutes before it, instead of two minutes after. A trade then costs about a fifth less (2.6 bps less in 4,502 orders replayed on single trades, t 3.0), so the optimiser may trade more: it asks a trade to bring back 1.1 times its cost, not 1.4. Chosen on 2021-2024, then the one test:
+### What 0.30.0 adds: sooner than the crowd of the full hour, and cheaper
+Thousands of bots act on closed hourly candles, so prices run away in the seconds after each full hour. The twenty-third search (`PROTOCOL23.md`; strategies, theories and platform rules collected in `ATLAS.md`) decides **three minutes before the full hour** and has its orders out two minutes before it, instead of two minutes after. A trade then costs about a fifth less (2.6 bps less in 4,502 orders replayed on single trades of Binance, t 3.0), so the optimiser may trade more: it asks a trade to bring back 1.1 times its cost, not 1.4. Chosen on 2021-2024, then the one test, **passed**:
 
-| 2025-01..2026-11, a month (worst fall) | the app | three minutes sooner |
+| 2025-01..2026-11, a month (worst fall) | the app 0.29.0 | three minutes sooner |
 |---|---|---|
 | Max, $200 | +53.1% (-26%) | **+65.0% (-27%)** |
 | Max, $5,000 | +58.3% (-24%) | **+72.2% (-25%)** |
 | Extreme, $200 | +74.0% (-35%) | +90.1% (-39%) |
 | Extreme, $5,000 | +81.9% (-30%) | +99.8% (-34%) |
 
-June to November 2026 at Max with $200: +18.7% to +28.1% a month. Beside it, in single trades only: an order that rests a step better than the best bid or ask, instead of a step better than the last price, costs another .7 bps less (5,639 orders, t 5.5).
+The app begins four minutes before the hour, because reading some 250 coins takes it one to two minutes. The hour that is not over counts as it stands, and the funding paid at its end is the rate Bybit announces. After a failure it tries again five minutes later, then with whole candles. The daily book moves along: its day is the one that ended before 01:00 UTC, traded at 00:56.
 
-Not good enough: notices of exchanges (a real effect, some 30 a year: too rare) and models that learned from the rows of every hour (they foresee a little more, and earned less in 2022 and 2024).
+**On Bybit's own trades** (`rounds/k12.py`, rules written before any was looked at): 4,949 of its orders on 1,063 coin-days of 2025 and 2026 cost **3.4 bps less** two minutes before the full hour than two minutes after it (t 2.9; 4.4 in 2025, but 1.3 +- 2.3 in 2026). So the change is confirmed there. They also cost 1.1 bps more than on Binance, whose prices the backtest uses. With that counted in (`rounds/k13.py bybit`):
+
+| 2025-01..2026-11 at Bybit's costs, a month (2026) | the app 0.29.0 | **0.30.0** |
+|---|---|---|
+| Max, $200 | +49.1% (+28.5%) | **+59.7% (+36.6%)** |
+| Max, large | +54.4% (+32.6%) | **+67.0% (+43.8%)** |
+| Extreme, $200 | +67.3% (+40.9%) | **+83.7% (+55.7%)** |
+| Extreme, large | +76.4% (+50.1%) | **+92.7% (+64.6%)** |
+
+An order that rests a step better than the best bid or ask, instead of a step better than the last price, looked .7 bps cheaper in 2021-2024. On Bybit's trades it is not (.05 +- .26), so orders stay where they were.
+
+The app's own numbers (`rounds/k13.py read`), models of January 2025 for all months, learning:
+
+| 2025-01..2026-11 | Low | Medium | **Normal** | High | **Max** | **Extreme** |
+|---|---|---|---|---|---|---|
+| Average month (compounded) | 13.8% | 21.2% | **28.9%** | 45.6% | **72.1%** | **99.8%** |
+| The same, price 2 bps through a limit order | 13.1% | 20.1% | 27.4% | 43.2% | 67.8% | 93.8% |
+| The same at Bybit's costs | 13.0% | 19.9% | 27.1% | 42.7% | 67.0% | 92.7% |
+| 2026 only | 10.5% | 16.0% | **21.7%** | 33.9% | **47.0%** | **69.3%** |
+| June to November 2026 | 7.6% | 11.5% | **15.6%** | 24.0% | **32.5%** | **47.1%** |
+| Worst month | -0.4% | -0.6% | **-0.8%** | -1.3% | **-2.3%** | **-4.0%** |
+| Worst fall | -7% | -10% | **-13%** | -20% | **-25%** | **-35%** |
+| Worst day | -6% | -8% | **-11%** | -17% | **-21%** | **-21%** |
+| Deepest fall hour by hour since July 2021 | -7% | -11% | **-15%** | -22% | **-28%** | **-40%** |
+
+| 2025-01..2026-11, small accounts | Normal, $100 | Normal, $200 | Max, $100 | **Max, $200** | Extreme, $100 | **Extreme, $200** |
+|---|---|---|---|---|---|---|
+| Average month (compounded) | 23.5% | 28.0% | 68.3% | **65.0%** | 92.3% | **90.1%** |
+| The same at Bybit's costs | 19.6% | 25.5% | 61.0% | **59.7%** | 84.7% | **83.7%** |
+| 2026 only | 18.6% | 22.0% | 50.7% | **39.1%** | 65.4% | **59.6%** |
+| June to November 2026 | 7.0% | 13.6% | 30.8% | **28.1%** | 49.4% | **39.2%** |
+| Worst month | -6% | -7% | **-33%** | -11% | **-30%** | -13% |
+| Worst fall | -34% | -22% | -47% | -27% | -46% | -39% |
+| Worst day | -32% | -20% | **-45%** | -22% | **-45%** | -24% |
+| Deepest fall hour by hour since July 2021 | -37% | -24% | -50% | -29% | -51% | -43% |
+
+22 of 23 months won at every level on a large account. With $100 the average is as good, but one coin on one day of November 2025 took 45%: the account is too small to spread. What a dollar traded costs, with fees: 5.3 to 5.5 bps (0.29.0: 5.7 to 6.1, `rounds/k13.py cost`).
+
+Reasons for doubt: the fourteenth look at these two years, though the change is one of timing, found on 2021-2024 and seen in single trades too; the orders have to be out before the full hour, and a server that is slow loses what is gained (two minutes sooner: +281% a month in 2021-23; one minute sooner +257%; on the hour +220%; a minute late +197%); when other bots do the same, the gain goes.
+
+Not good enough: notices of exchanges (a real effect, some 30 a year: too rare), unlocks of tokens (rarer still) and models that learned from the rows of every hour (they foresee a little more, and earned less in 2022 and 2024).
 
 ### The short guard in the app
 The learned engine has none. What follows is the daily book alone, with market orders.
@@ -316,7 +356,7 @@ The extra profit is five days' work and shrinks to 0.1-0.2 points a month when t
 deeper fall (-31% against -24%) at 08:00. Better left off.
 
 ## Reasons for doubt
-- **Not Bybit's own history**: prices and funding are Binance's, standing in for Bybit's. Bybit's turnover is assumed to be 35% of Binance's. Bybit's API could not be reached where this was built.
+- **Not Bybit's own history**: prices and funding are Binance's, standing in for Bybit's. Bybit's turnover is assumed to be 35% of Binance's. Bybit's API could not be reached where this was built; of its own trades 1,063 coin-days were (`PROTOCOL23.md`), and orders cost 1.1 bps more there.
 - **Holdout not clean**: it was not used to tune this version, but it had been looked at for an earlier one. The clean years (2017-12..2020-06, above) held, but without funding and with shorts that mostly could not be made then.
 - **The settings were picked on 2020-2023**, so those years are flattered. Settings picked on past years only earned about the same the year after as the average of all 2,900 trials.
 - **It is in a deep fall now**: November 2026 lost 22%, and on 1 December it was 26% below its September peak. The worst 30 days of 2020-2024 were -15%. On 13 November one short (AKE, 3.8% of the account) rose 365% in a day: -13.6%.
@@ -350,5 +390,6 @@ The learned engine in the app since 0.25.0 (`PROTOCOL14.md`, `PROTOCOL15.md`): `
 `limits.py` (limit orders minute by minute), `rounds/z41.py` (the test), `rounds/z58.py`, `rounds/z62.py` and `rounds/z63.py` (risk levels, older models, small accounts), `rounds/a13.py`, `rounds/a19.py`, `rounds/a20.py` and `rounds/a22.py` (learning as it goes: the forecasts, the test, outcomes from closes, the app's numbers), `appengine3.py` (as the app does it), `learn3.py` (fit to date, write, embed in the app), `test_vector_learned.py` and `rounds/z61.py` with `z61.cpp` (the C++ against it, and the app's own download and decision on the real past).
 The safeguards (`SAFEGUARDS.md`): `rounds/b1.py` (positions and minutes of the crash hours), `rounds/b2.py` (hedge guard), `rounds/b3.py` (emergency stop), `rounds/c3.py` (stake, positions left alone, what orders cost).
 The smaller coins (`PROTOCOL17.md`): `rounds/c1.py` (forecasts with a lower floor), `rounds/c2.py` (the test).
+Ahead of the full hour (`ATLAS.md`, `PROTOCOL23.md`): `rounds/k2.py` (the decision moved, minute by minute), `rounds/k10.py` (the test), `rounds/k12.py` (Bybit's own trades), `rounds/k13.py` (the app's numbers), `rounds/z61.py` and `rounds/z61.cpp` (real history served as Bybit does, read by the app's own code).
 The better Max (`PROTOCOL18.md`, `PROTOCOL19.md`): `rounds/a3.py` (the price on every dollar held), `rounds/d1.py` (small accounts and the filling up), `rounds/e6.py` (the tests), `rounds/e8.py` (seven sizes), `rounds/f1.py` (as the app runs it, and Extreme).
 Those of 0.23.0 and 0.24.0: `learn.py`, `rounds/v8.py`, `appengine.py`, `rounds/x7.py`, `rounds/x9.py`, `rounds/x10.py`; `second_fit.py`, `learn2.py`, `rounds/y2.py`, `appengine2.py`, `rounds/y3.py`, `rounds/y5.py`. The arguments of each step are at the top of its file.

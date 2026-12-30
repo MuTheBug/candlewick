@@ -1,6 +1,7 @@
 // The app's engine on real history, for z61.py.
 // z61 live URL OUT AT...    the app's own download and decision at past moments, against the exchange z61.py replays: OUT/AT.json (its targets
-//                           and its daily book) and OUT/AT.bin (the hours it read); its caches stay in $XDG_DATA_HOME
+//                           and its daily book) and OUT/AT.bin (the hours it read); its caches stay in $XDG_DATA_HOME. AT with an e behind it:
+//                           three minutes before that full hour
 // z61 window FILE OUT       the engine on a window packed by z61.py: OUT.x (readings of some hours), OUT.p (forecasts of all), OUT.c (correlations),
 //                           OUT.w (positions from the forecasts in FILE), OUT.l (the same at Max and Extreme), OUT.o (from its own)
 // build: make build/z61
@@ -23,7 +24,7 @@
 using namespace cw;
 using namespace cw::learned;
 
-// The clock stands a minute after the decision (linked with --wrap), and requests need no pause here.
+// The clock stands a minute after the full hour or three before it (linked with --wrap), and requests need no pause here.
 static double gNow = 0;
 extern "C" double __wrap__ZN2cw10nowSecondsEv() { return gNow; }
 extern "C" double __real__ZN2cw11monoSecondsEv();
@@ -47,7 +48,8 @@ static int live(int argc, char** argv) {
     const std::string url = argv[2], out = argv[3];
     const bybit::Rest rest(url);
     for (int a = 4; a < argc; ++a) {
-        gNow = std::atof(argv[a]) + 60;
+        const bool early = std::string(argv[a]).back() == 'e';
+        gNow = std::atof(std::string(argv[a], std::strlen(argv[a]) - early).c_str()) + (early ? -180 : 60);
         double began = clock_();
         if (httpRequest("GET", url + "/test/now?t=" + std::to_string(static_cast<long>(gNow))).status != 200) return 1;
         const auto d = flow::download(rest, {}, true, nullptr, nullptr);
@@ -59,7 +61,7 @@ static int live(int argc, char** argv) {
         std::ofstream(out + "/" + argv[a] + ".json") << nlohmann::json{{"error", d.error + t.error}, {"failed", d.failed}, {"eligible", t.eligible}, {"scale", t.scale}, {"note", t.note}, {"weights", t.weights}, {"coins", d.flow ? d.flow->coins : std::vector<std::string>{}}, {"book", book.path}, {"lastDay", d.flow ? d.flow->days.back() : 0.}};
         if (d.hours) {
             std::ofstream o(out + "/" + argv[a] + ".bin", std::ios::binary);
-            o << "CWPORT01";
+            o << (d.hours->early ? "CWPORT02" : "CWPORT01");
             put(o, static_cast<int64_t>(d.hours->at)), put(o, static_cast<uint32_t>(d.hours->coins.size())), put(o, static_cast<uint32_t>(d.hours->hours()));
             for (const auto& c : d.hours->coins) {
                 put(o, static_cast<uint8_t>(c.base.size()));
@@ -100,6 +102,7 @@ static int window(int argc, char** argv) {
     }
     at = 8;
     Market m;
+    m.early = all[7] == '2';
     m.at = static_cast<double>(get<int64_t>());
     const uint32_t N = get<uint32_t>(), n = get<uint32_t>();
     const size_t days = (n + 23) / 24, rows = decisions(m);
@@ -154,6 +157,7 @@ static int window(int argc, char** argv) {
             for (Coin& k : then.coins) {
                 for (auto* x : {&k.close, &k.high, &k.low, &k.turnover, &k.funding, &k.interest, &k.accounts}) x->resize(n - back);
                 k.premium.resize((n - back) / kBar);
+                k.member.resize((n - back + 23) / 24), k.adv.resize((n - back + 23) / 24);
             }
             lap();
             const auto f = forecasts(then, e, memory, "host");
