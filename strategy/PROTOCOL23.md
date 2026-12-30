@@ -47,9 +47,27 @@ One frozen candidate, once, on 2025-01..2026-11 (some 13 single tests have looke
 | **-3 / -2** | **+277.4%, 13.59, -20% (+252.2%, 13.10)** | **+139.4%, 10.73, -12% (+130.7%, 10.39)** |
 | -5 / -4 (premium read loosely) | +278.7%, 13.91, -20% (+255.6%, 13.45) | +138.4%, 10.50, -12% (+129.3%, 10.15) |
 
-- Luck of -3 / -2 against the app: p .000 | .004. With the app's own kind of models (those of January, learning), 2024: +130.4%, 8.94, -23% now, +143.3%, 9.75, -16% then (2 bps: 119.6%, 8.54 and 132.9%, 9.36), p .001.
+- Luck of -3 / -2 against the app: p .000 | .004.
+- *With the app's own kind of models* (those of each January, learning as they go), now and at -3 / -2, 2 bps through in brackets: 2022 +156.7%, 12.06, -17% and **+212.2%, 13.45, -21%** (11.26 and 12.86; p .003); 2023 +117.4%, 9.48, -23% and **+147.3%, 10.91, -23%** (9.07 and 10.56; p .000); 2024 +130.4%, 8.94, -23% and **+143.3%, 9.75, -16%** (8.54 and 9.36; p .001). Months better: 12, 11 and 10 of 12.
 - *Single trades*, last in the queue, fees included, against the price at the cut: 4,502 orders on 895 coin-days cost 4.91 bps when sent 2 minutes before the full hour and 7.52 two minutes after it: **-2.61 +- .87 (t 3.0; -2.25 +- 1.04 | -3.37 +- 1.57)**. At the full hour itself 6.75; every moment before it 4.7 to 5.0. The app's own trades of today: the price goes 1.4 bps their way in the 15 seconds after the full hour, 1.8 in 30, 2.4 in two minutes: the rush of everyone who acts on closed candles.
 - *As the app would read it* (whole candles of the past and one unfinished one, instead of hours cut at minute 57): 31,429 forecasts at 124 hours of 2024, .986 alike to those of the full hour three minutes later; correlation with the next 12 hours .0596, the full hour's .0596, the shifted hours' .0585. Nothing is lost.
+
+**Added when item 1 was known: a cheaper price of trading in the optimiser** (`KW=kap=` in `rounds/k2.py`, `k11.py`; three values looked at). The optimiser asks a trade to bring back 1.4 times its cost, a number from the time when a trade cost 5.6 bps; at the new time it costs 4.5, and that is worth a factor of 1.1. App's own kind of models, cut 3 minutes before, a month and Sharpe, 2 bps through in brackets:
+| | 2021-07..2023-12 | 2024 |
+|---|---|---|
+| 1.7 | +242.0%, 12.99 (+223.5%, 12.58) | |
+| 1.4 (the app) | +265.0%, 13.36 (+241.0%, 12.87) | +143.3%, 9.75 (+132.9%, 9.36) |
+| **1.1** | **+280.7%, 13.54 (+249.8%, 12.90)** | **+159.1%, 10.10 (+144.5%, 9.58)** |
+| 0.9 | +287.3%, 13.58 (+250.6%, 12.83) | +167.4%, 10.11 (+148.7%, 9.46) |
+
+More a month in each half-year of 2022 to 2024 at both costs, most of all in the last one (+140.8% to +163.7%). 1.1 is taken: it is what the costs ask for, and it is better at both costs.
+
+In accounts of the size that matters (`rounds/k11.py`, orders of 5 USDT at least), Max, a tick through:
+| | 2022 | 2023 | 2024 |
+|---|---|---|---|
+| $200, the app | +162.5%, 12.04, -17% | +118.7%, 9.34, -25% | +129.8%, 8.76, -27% |
+| $200, 3 minutes before | +213.2%, 13.22, -22% | +145.3%, 10.70, -25% | +147.5%, 9.59, -25% |
+| $200, 3 minutes before, 1.1 | +234.3%, 13.52, -22% | +156.6%, 10.58, -25% | +159.0%, 9.83, -22% |
 
 **Item 2, where the order stands** (`rounds/k6.py`; Binance's best bid and ask with single trades, 2023-05-17..2024-03-29; 3,305 orders of the app on 659 random coin-days; 12 ways). The spread is 3.1 bps (one price step in 80% of the cases). Costs with fees, against the last price at the moment of the order; an order that joins a price waits behind all that rests there:
 | | moved every 60 s, market after 15 min | every 10 s, 15 min | every 10 s, 5 min |
@@ -59,3 +77,12 @@ One frozen candidate, once, on 2025-01..2026-11 (some 13 single tests have looke
 | a step better than the best price where there is room, else at it | 4.28 (-0.51 +- 0.22) | 4.11 (-0.68 +- 0.28) | **3.96 (-0.83 +- 0.30)** |
 
 At market at once: 6.9.
+
+At the new time (the book decided at minute 58, orders a minute before the full hour; 5,639 orders on 1,123 other coin-days):
+| | moved every 60 s, market after 15 min | every 10 s, 15 min | every 10 s, 5 min |
+|---|---|---|---|
+| a step better than the last price (the app) | 4.44 | 4.44 (-0.00 +- 0.16) | 4.46 (+0.02 +- 0.16) |
+| at the best price | 3.74 (-0.70 +- 0.13) | 3.84 (-0.60 +- 0.17) | 3.85 (-0.59 +- 0.17) |
+| a step better than the best price where there is room, else at it | **3.73 (-0.71 +- 0.13)** | 3.81 (-0.63 +- 0.17) | 3.81 (-0.63 +- 0.17) |
+
+**Holds at both times** (t 2.3 and 5.5 for the simplest: the place alone changes, everything else as now). The last price sits half of the time on the own side of the book, and a step better than that is a step behind the queue. Moving more often adds nothing at the new time.

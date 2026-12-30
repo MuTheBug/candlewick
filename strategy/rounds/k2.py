@@ -8,12 +8,19 @@ def costs(k, mark, first):
     f = f"{OUT}/c_{k}_{mark}_{first}.npz"
     if not os.path.exists(f): pf, C = A6.make([mark], first=first, last=15, procs=4, stretches=(k,))[k]; np.savez(f, pf=pf[:, 0], cost=C[:, :, :, 0])
     return np.load(f)
+KW = {k: float(v) for k, v in (q.split("=") for q in os.environ.get("KW", "").split(",") if q)}; TAG = "".join(f"_{k}{v:g}" for k, v in KW.items())      # other settings of the optimiser, such as kap=1.1
 KIND = os.environ.get("KIND", "monthly")      # monthly: models fitted anew every month; app: those of each January, learning as they go (2022, 2023, 2024: rounds/i7.py, k7.py), months without them as monthly
 def whole(k): return (np.load(f"/dev/shm/i7_{k}.npy") if KIND == "app" else np.load(f"{Z.D}/a1_{k}.npz")["p"]).astype(float)
-def ahead(X, mark):      # the forecasts of rounds/k1.py for a full hour, made 60 - mark minutes before it: they stand in the row of the full hour before
+PRES = {"monthly": "", "app": "L", "every": "E", "all": "N", "other": "F"}; PRE = PRES.get(KIND)      # every: as app, with trees that learned from the rows of every hour; all: networks and jumps too
+SETS = {"both": ("every", "all"), "two": ("other", "all")}      # both: new trees, half of the networks (and jumps) as they are and half new; two: the same with trees from other seeds in the first half: twice as many models
+def width(G, p): m, U, v = E2.neutral(G, p * G["vol"]); return np.sqrt((np.where(U, m / v, 0.) ** 2).sum(1) / np.maximum(U.sum(1), 1))
+def said(X, mark):      # the forecasts of KIND; new ones kept as wide as the app's, hour by hour
+    if KIND in ("monthly", "app"): return ahead(X, mark, PRE)
+    r = np.mean([ahead(X, mark, PRES[k]) for k in SETS.get(KIND, (KIND,))], 0); p = ahead(X, mark, "L"); return r * np.nan_to_num(width(X["G"], p) / np.maximum(width(X["G"], r), 1e-12), nan=1.)[:, None]
+def ahead(X, mark, PRE):      # the forecasts of rounds/k1.py for a full hour, made 60 - mark minutes before it: they stand in the row of the full hour before
     G = X["G"]; o = np.full((G["n"], len(G["syms"])), np.nan, np.float32); at = {s: i for i, s in enumerate(G["syms"])}
     for m in pd.period_range(X["A"], pd.Timestamp(X["B"]) - pd.Timedelta(days=1), freq="M"):
-        f = f"{OUT}/{'L' if KIND == 'app' and m.year > 2021 else ''}{X['end']}_{mark:02d}_{m}.npz"
+        f = f"{OUT}/{PRE if m.year > 2021 else ''}{X['end']}_{mark:02d}_{m}.npz"
         if not os.path.exists(f): print("missing", f); continue
         z = np.load(f, allow_pickle=True); j = np.array([at.get(s, -1) for s in z["syms"]]); r = int(z["first"]) - X["lo"] - 1 + np.arange(len(z["p"])); w = (r >= 0) & (r < G["n"]); o[np.ix_(r[w], j[j >= 0])] = z["p"][w][:, j >= 0]
     return o.astype(float)
@@ -26,10 +33,10 @@ def moved(X, k, mark, first):      # the stretch with decisions at the mark: ret
     G = X["G"]; z = costs(k, mark, first); pf = np.where(np.isfinite(z["pf"]), z["pf"], G["pf"]).astype(float); r = np.zeros_like(G["r"]); r[:-1] = pf[1:] / pf[:-1] - 1; back = G["pf"][1:] / G["pf"][:-1] - 1; whole = np.isfinite(r[:-1]) & np.isfinite(back); r[:-1] = np.where(whole, r[:-1], G["r"][:-1]); r[-1] = G["r"][-1]
     P = {n: tuple(np.where(np.isfinite(z["cost"][i, u]), z["cost"][i, u], X["P"][n][u]).astype(np.float64) for u in (0, 1)) for i, n in enumerate(COSTS)}; return {**X, "P": P, "G": {**G, "r": np.nan_to_num(r), "pf": np.where(np.isfinite(G["pf"]), pf, np.nan), "t": pd.DatetimeIndex(G["t"]) + pd.Timedelta(minutes=mark), "vol": early(X, mark) if mark else G["vol"], "pay": G["pay"] if FUND == "new" or not mark else np.vstack([G["pay"][1:], G["pay"][-1:]])}}
 def one(j):      # the results are kept, so that a run can go on where it stopped
-    k, mark, first = j; f = f"{OUT}/o_{k}_{mark}_{first}_{os.environ.get('LEVEL', 'Max')}{'' if FUND == 'new' or not mark else '_old'}{'' if KIND == 'monthly' else '_app'}.pkl"
+    k, mark, first = j; f = f"{OUT}/o_{k}_{mark}_{first}_{os.environ.get('LEVEL', 'Max')}{'' if FUND == 'new' or not mark else '_old'}{'' if KIND == 'monthly' else '_' + KIND}{TAG}.pkl"
     if os.path.exists(f): return j, pd.read_pickle(f)
-    X = moved(_X[k], k, mark, first); p = whole(k) if mark == 0 else ahead(X, mark); W = np.nan_to_num(A3.trade(X, p, **{**G2.SET, **G2.MAX})); del p; o = {}; a, b = (int(np.searchsorted(X["G"]["t"], pd.Timestamp(X[q]))) for q in "AB")
-    for c in COSTS: net, _, tr = L.run(X["G"], W, *X["P"][c], .2, 1); q = tr[a:b]; cb, cs = (x[a:b] for x in X["P"][c]); o[c] = E2.day(X["G"], net, X["A"], X["B"]), float(np.where(q > 0, q * cb, -q * cs).sum() / np.abs(q).sum() * 1e4), float(np.abs(q).sum() / (b - a) * 24); c == "limit" and FUND == "new" and KIND == "monthly" and np.savez(f"{OUT}/w_{k}_{mark}_{first}.npz", Q=tr.astype(np.float32))
+    X = moved(_X[k], k, mark, first); p = whole(k) if mark == 0 else said(X, mark); W = np.nan_to_num(A3.trade(X, p, **{**G2.SET, **G2.MAX, **KW})); del p; o = {}; a, b = (int(np.searchsorted(X["G"]["t"], pd.Timestamp(X[q]))) for q in "AB")
+    for c in COSTS: net, _, tr = L.run(X["G"], W, *X["P"][c], .2, 1); q = tr[a:b]; cb, cs = (x[a:b] for x in X["P"][c]); o[c] = E2.day(X["G"], net, X["A"], X["B"]), float(np.where(q > 0, q * cb, -q * cs).sum() / np.abs(q).sum() * 1e4), float(np.abs(q).sum() / (b - a) * 24); c == "limit" and FUND == "new" and KIND == "monthly" and not TAG and np.savez(f"{OUT}/w_{k}_{mark}_{first}.npz", Q=tr.astype(np.float32))
     pd.to_pickle(o, f); return j, o
 if __name__ == "__main__":
     t0 = time.time(); V = [tuple(int(x) for x in a.split(":")) for a in ARGS[1:]]

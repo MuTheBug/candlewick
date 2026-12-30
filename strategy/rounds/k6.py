@@ -7,13 +7,23 @@ from fetch import S, B
 from spread_sample import day
 MARK = int(os.environ.get("MARK", 0)); TAG = ("" if "SEED" not in os.environ else os.environ["SEED"] + "_") + (f"m{MARK}_" if MARK else ""); OUT = "/dev/shm/k1"; WAYS = [(w, e, d) for w in ("last", "join", "better") for e in (10, 60) for d in (300, 900)]      # where, moved every so many seconds, at market after so many
 COLS = ["id", "bp", "bq", "ap", "aq", "t", "e"]
-def quotes(s, d, T):      # only from five minutes before each of the moments T (ms) to 16 minutes after it
+def quotes(s, d, T):      # only from five minutes before each of the moments T (ms) to 16 minutes after it; unpacked piece by piece, as a busy day has some gigabytes
     import pyarrow.csv as pc
+    when = lambda x: int(x.split(b",")[5])
     for n in range(4):
         try:
             r = S.get(f"{B}/data/futures/um/daily/bookTicker/{s}/{s}-bookTicker-{d}.zip", timeout=180)
             if r.status_code == 404: return None
-            r.raise_for_status(); z = zipfile.ZipFile(io.BytesIO(r.content)); raw = z.read(z.namelist()[0]); break
+            r.raise_for_status(); z = zipfile.ZipFile(io.BytesIO(r.content)); keep, rest, first = [], b"", True
+            with z.open(z.namelist()[0]) as g:
+                while True:
+                    c = g.read(1 << 24); x = rest + c
+                    if not x: break
+                    e = x.rfind(b"\n") + 1 if c else len(x); rest, x = x[e:], x[:e]
+                    if first: x = x[x.find(b"\n") + 1:]; first = False
+                    if x: q = x.rstrip(b"\n"); lo, hi = when(x[:x.find(b"\n")]), when(q[q.rfind(b"\n") + 1:]); any(lo <= t + 17 * 60000 and hi >= t - 360000 for t in T) and keep.append(x)
+                    if not c: break
+            raw = b"-\n" + b"".join(keep); del r, z, keep; break
         except Exception: time.sleep(1 + n)
     else: return None
     def find(t):      # where the first line at or after t begins
