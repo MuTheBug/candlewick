@@ -86,3 +86,14 @@ At the new time (the book decided at minute 58, orders a minute before the full 
 | a step better than the best price where there is room, else at it | **3.73 (-0.71 +- 0.13)** | 3.81 (-0.63 +- 0.17) | 3.81 (-0.63 +- 0.17) |
 
 **Holds at both times** (t 2.3 and 5.5 for the simplest: the place alone changes, everything else as now). The last price sits half of the time on the own side of the book, and a step better than that is a step behind the queue. Moving more often adds nothing at the new time.
+
+**Item 4, more to learn from: dropped** (`rounds/k9.py`, `k7.py`, `k2.py`; 4 tree models, the model of jumps and the networks with 1, 2 and 3 passes from the rows of every hour, which are there since July 2021; four mixes traded, at two prices of trading). They foresee more: correlation of the whole mix with the next 12 hours .0554 to .0588 in 2022, .0435 to .0447 in 2023, .0524 to .0548 in 2024 with the new trees (over 24 hours +13%, +6%, +4%); the new networks add in 2022 and 2024 and nothing in 2023, the jumps nothing. Traded at the new time it does not last: Sharpe 13.45 to 13.68, 10.91 to 11.36 and **9.75 to 9.44**, a month +212% to **+194%**, +147% to +155% and +143% to **+139%**; at the price of 1.1: 13.78 to 14.11, 10.83 to 11.58 and **10.10 to 9.69**. The app's models make up most of the difference by learning as they go. Twice as many models from other seeds was not traded, as the trees themselves had failed.
+
+## The candidate, frozen (30 December 2026, before any result of 2025 or 2026)
+The app 0.29.0 (its models, optimiser, limits, small-account rules) with two changes that the minutes can judge:
+1. the book is decided from the data of **3 minutes before the full hour**, orders go out a minute later, 2 minutes before it; moved every minute, the rest at market after 15 minutes, as now;
+2. the optimiser asks a trade to bring back **1.1 times** its cost instead of 1.4.
+
+And one that only single trades can judge, already settled there: orders rest a step better than the best bid (ask) where there is room, else at it, instead of a step better than the last price. It is not in the numbers of the test.
+
+The test: `rounds/k10.py test`, once, with the rules above.
