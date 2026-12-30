@@ -2,15 +2,18 @@
 # usage: UNI=all k2.py costs MARK:FIRST ...  (orders go out FIRST minutes after the mark; -> /dev/shm/k1/c_K_MARK_FIRST.npz) | k2.py show MARK:FIRST ...   (0:2 is the app)
 import os, sys, time; os.environ.setdefault("UNI", "all"); ARGS = sys.argv[1:]; sys.argv = sys.argv[:1]
 import numpy as np, pandas as pd, rounds.k1 as K1, rounds.z33 as Z, rounds.a3 as A3, rounds.a6 as A6, rounds.g2 as G2, limits as L, engine2 as E2
+FUND = os.environ.get("FUND", "new")      # the funding of the full hour that follows the cut: paid on what is bought just before it ("new", all of it) or on what was held ("old")
 OUT = "/dev/shm/k1"; COSTS = ("limit", "2 bps through")
 def costs(k, mark, first):
     f = f"{OUT}/c_{k}_{mark}_{first}.npz"
     if not os.path.exists(f): pf, C = A6.make([mark], first=first, last=15, procs=4, stretches=(k,))[k]; np.savez(f, pf=pf[:, 0], cost=C[:, :, :, 0])
     return np.load(f)
+KIND = os.environ.get("KIND", "monthly")      # monthly: models fitted anew every month; app: those of each January, learning as they go (2022, 2023, 2024: rounds/i7.py, k7.py), months without them as monthly
+def whole(k): return (np.load(f"/dev/shm/i7_{k}.npy") if KIND == "app" else np.load(f"{Z.D}/a1_{k}.npz")["p"]).astype(float)
 def ahead(X, mark):      # the forecasts of rounds/k1.py for a full hour, made 60 - mark minutes before it: they stand in the row of the full hour before
     G = X["G"]; o = np.full((G["n"], len(G["syms"])), np.nan, np.float32); at = {s: i for i, s in enumerate(G["syms"])}
     for m in pd.period_range(X["A"], pd.Timestamp(X["B"]) - pd.Timedelta(days=1), freq="M"):
-        f = f"{OUT}/{X['end']}_{mark:02d}_{m}.npz"
+        f = f"{OUT}/{'L' if KIND == 'app' and m.year > 2021 else ''}{X['end']}_{mark:02d}_{m}.npz"
         if not os.path.exists(f): print("missing", f); continue
         z = np.load(f, allow_pickle=True); j = np.array([at.get(s, -1) for s in z["syms"]]); r = int(z["first"]) - X["lo"] - 1 + np.arange(len(z["p"])); w = (r >= 0) & (r < G["n"]); o[np.ix_(r[w], j[j >= 0])] = z["p"][w][:, j >= 0]
     return o.astype(float)
@@ -21,12 +24,12 @@ def early(X, mark):      # each coin's volatility as it is known at the mark: fr
 def moved(X, k, mark, first):      # the stretch with decisions at the mark: returns from there to there (two minutes after it), costs against that price
     if mark == 0 and first == 2: return X
     G = X["G"]; z = costs(k, mark, first); pf = np.where(np.isfinite(z["pf"]), z["pf"], G["pf"]).astype(float); r = np.zeros_like(G["r"]); r[:-1] = pf[1:] / pf[:-1] - 1; back = G["pf"][1:] / G["pf"][:-1] - 1; whole = np.isfinite(r[:-1]) & np.isfinite(back); r[:-1] = np.where(whole, r[:-1], G["r"][:-1]); r[-1] = G["r"][-1]
-    P = {n: tuple(np.where(np.isfinite(z["cost"][i, u]), z["cost"][i, u], X["P"][n][u]).astype(np.float64) for u in (0, 1)) for i, n in enumerate(COSTS)}; return {**X, "P": P, "G": {**G, "r": np.nan_to_num(r), "pf": np.where(np.isfinite(G["pf"]), pf, np.nan), "t": pd.DatetimeIndex(G["t"]) + pd.Timedelta(minutes=mark), "vol": early(X, mark) if mark else G["vol"]}}
+    P = {n: tuple(np.where(np.isfinite(z["cost"][i, u]), z["cost"][i, u], X["P"][n][u]).astype(np.float64) for u in (0, 1)) for i, n in enumerate(COSTS)}; return {**X, "P": P, "G": {**G, "r": np.nan_to_num(r), "pf": np.where(np.isfinite(G["pf"]), pf, np.nan), "t": pd.DatetimeIndex(G["t"]) + pd.Timedelta(minutes=mark), "vol": early(X, mark) if mark else G["vol"], "pay": G["pay"] if FUND == "new" or not mark else np.vstack([G["pay"][1:], G["pay"][-1:]])}}
 def one(j):      # the results are kept, so that a run can go on where it stopped
-    k, mark, first = j; f = f"{OUT}/o_{k}_{mark}_{first}_{os.environ.get('LEVEL', 'Max')}.pkl"
+    k, mark, first = j; f = f"{OUT}/o_{k}_{mark}_{first}_{os.environ.get('LEVEL', 'Max')}{'' if FUND == 'new' or not mark else '_old'}{'' if KIND == 'monthly' else '_app'}.pkl"
     if os.path.exists(f): return j, pd.read_pickle(f)
-    X = moved(_X[k], k, mark, first); p = np.load(f"{Z.D}/a1_{k}.npz")["p"].astype(float) if mark == 0 else ahead(X, mark); W = np.nan_to_num(A3.trade(X, p, **{**G2.SET, **G2.MAX})); del p; o = {}; a, b = (int(np.searchsorted(X["G"]["t"], pd.Timestamp(X[q]))) for q in "AB")
-    for c in COSTS: net, _, tr = L.run(X["G"], W, *X["P"][c], .2, 1); q = tr[a:b]; cb, cs = (x[a:b] for x in X["P"][c]); o[c] = E2.day(X["G"], net, X["A"], X["B"]), float(np.where(q > 0, q * cb, -q * cs).sum() / np.abs(q).sum() * 1e4), float(np.abs(q).sum() / (b - a) * 24); c == "limit" and np.savez(f"{OUT}/w_{k}_{mark}_{first}.npz", Q=tr.astype(np.float32))
+    X = moved(_X[k], k, mark, first); p = whole(k) if mark == 0 else ahead(X, mark); W = np.nan_to_num(A3.trade(X, p, **{**G2.SET, **G2.MAX})); del p; o = {}; a, b = (int(np.searchsorted(X["G"]["t"], pd.Timestamp(X[q]))) for q in "AB")
+    for c in COSTS: net, _, tr = L.run(X["G"], W, *X["P"][c], .2, 1); q = tr[a:b]; cb, cs = (x[a:b] for x in X["P"][c]); o[c] = E2.day(X["G"], net, X["A"], X["B"]), float(np.where(q > 0, q * cb, -q * cs).sum() / np.abs(q).sum() * 1e4), float(np.abs(q).sum() / (b - a) * 24); c == "limit" and FUND == "new" and KIND == "monthly" and np.savez(f"{OUT}/w_{k}_{mark}_{first}.npz", Q=tr.astype(np.float32))
     pd.to_pickle(o, f); return j, o
 if __name__ == "__main__":
     t0 = time.time(); V = [tuple(int(x) for x in a.split(":")) for a in ARGS[1:]]
@@ -37,12 +40,12 @@ if __name__ == "__main__":
             del Z._X[k]
         sys.exit()
     from multiprocessing import get_context
-    _X, O = {}, {}
-    for k in (1, 2):
+    _X, O = {}, {}; KS = [int(x) for x in os.environ.get("ONLY", "12")]      # which stretches
+    for k in KS:
         _X = {k: Z.load(k)}
         with get_context("fork").Pool(int(os.environ.get("PROCS", "2")), maxtasksperchild=1) as Q: O.update(Q.imap_unordered(one, [(k, *v) for v in V]))
     print("Max; 2021-07..2023-12 | 2024: a month, Sharpe, worst fall; what a trade costs against the price two minutes after the mark, bps; traded a day; gain in Sharpe at equal swings against the first (luck p)")
     for c in COSTS:
         print(c)
-        for v in V: R = [O[(k, *v)][c] for k in (1, 2)]; B = [O[(k, *V[0])][c] for k in (1, 2)]; n = lambda d: d.set_axis(d.index.normalize()); print(f"   cut {60 - v[0] if v[0] else 0} min before, orders {'%d min before' % (60 - v[0] - v[1]) if v[0] and v[0] + v[1] < 60 else '%d min after' % ((v[0] + v[1]) % 60)}: " + " | ".join(f"{G2.month(d):+.1%} {d.mean() / d.std() * 365 ** .5:.2f} {-G2.T.fall(d):.0%}, {q:.2f} bps, {u:.1f}x" for d, q, u in R) + ("" if v == V[0] else " || " + " | ".join("%+.2f (%.3f)" % G2.T.luck(n(x[0]).iloc[:min(len(x[0]), len(y[0]))], n(y[0]).iloc[:min(len(x[0]), len(y[0]))]) for x, y in zip(R, B))), flush=True)
+        for v in V: R = [O[(k, *v)][c] for k in KS]; B = [O[(k, *V[0])][c] for k in KS]; n = lambda d: d.set_axis(d.index.normalize()); print(f"   cut {60 - v[0] if v[0] else 0} min before, orders {'%d min before' % (60 - v[0] - v[1]) if v[0] and v[0] + v[1] < 60 else '%d min after' % ((v[0] + v[1]) % 60)}: " + " | ".join(f"{G2.month(d):+.1%} {d.mean() / d.std() * 365 ** .5:.2f} {-G2.T.fall(d):.0%}, {q:.2f} bps, {u:.1f}x" for d, q, u in R) + ("" if v == V[0] else " || " + " | ".join("%+.2f (%.3f)" % G2.T.luck(n(x[0]).iloc[:min(len(x[0]), len(y[0]))], n(y[0]).iloc[:min(len(x[0]), len(y[0]))]) for x, y in zip(R, B))), flush=True)
     print(round(time.time() - t0), "s")

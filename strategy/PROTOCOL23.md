@@ -30,3 +30,17 @@ One frozen candidate, once, on 2025-01..2026-11 (some 13 single tests have looke
 1 to 21 December 2026 is only reported. Nothing goes into the app without being asked for.
 
 ## Log
+**Item 3, notices** (`rounds/k4_table.py`, `k4.py`, `k5.py`; 11 groups, 2 paths, 9 traded variants). 6,722 notices of 2017-2026 from two public tables, times alike to the minute for Binance and Upbit.
+- *A coin gets a won market* (Upbit, Bithumb; 36 | 60 notices on coins the app trades): it is up 17% | 13% in the day before the first decision after the notice, and then loses 5.1% | 2.6% in 24 hours and 10.4% | 6.3% in 168 beyond the market (t -4.3), 7.1% beyond what the models say (t -3.8). Where it had jumped by more than 10% in the two hours before: -13.6% | -14.1% in a week, 41 times. A real effect that the models do not know.
+- *A warning at Upbit or Bithumb* (13 | 6): -5.5% | -4.2% in 168 hours, beyond the models -4.8% (t -2.7).
+- The rest fails: delisted at Binance (+11% | -3%), listed at Coinbase (+2% | -3%), under watch at Binance (15 notices in 5 hours), and seven groups with too few notices.
+- Traded as a tilt of the forecast for 24, 72 or 168 hours: Sharpe -0.04 to +0.02, a month -4 to +1 points. There are about 30 such notices a year, a short may take 5% of the account, and the book is short of half of these coins anyway. **Too rare to be worth anything here: dropped.**
+
+**Item 2, where the order stands** (`rounds/k6.py`; Binance's best bid and ask with single trades, 2023-05-17..2024-03-29; 3,305 orders of the app on 659 random coin-days; 12 ways). The spread is 3.1 bps (one price step in 80% of the cases). Costs with fees, against the last price at the moment of the order; an order that joins a price waits behind all that rests there:
+| | moved every 60 s, market after 15 min | every 10 s, 15 min | every 10 s, 5 min |
+|---|---|---|---|
+| a step better than the last price (the app) | 4.80 | 4.35 (-0.45 +- 0.25) | 4.37 (-0.42 +- 0.27) |
+| at the best price | 4.51 (-0.29 +- 0.23) | 4.39 (-0.41 +- 0.28) | 4.24 (-0.56 +- 0.30) |
+| a step better than the best price where there is room, else at it | 4.28 (-0.51 +- 0.22) | 4.11 (-0.68 +- 0.28) | **3.96 (-0.83 +- 0.30)** |
+
+At market at once: 6.9.
