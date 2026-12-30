@@ -6,15 +6,28 @@ import numpy as np, pandas as pd, numba as nb, rounds.z33 as Z, limits as L
 from fetch import S, B
 from spread_sample import day
 MARK = int(os.environ.get("MARK", 0)); TAG = ("" if "SEED" not in os.environ else os.environ["SEED"] + "_") + (f"m{MARK}_" if MARK else ""); OUT = "/dev/shm/k1"; WAYS = [(w, e, d) for w in ("last", "join", "better") for e in (10, 60) for d in (300, 900)]      # where, moved every so many seconds, at market after so many
-def quotes(s, d):
+COLS = ["id", "bp", "bq", "ap", "aq", "t", "e"]
+def quotes(s, d, T):      # only from five minutes before each of the moments T (ms) to 16 minutes after it
+    import pyarrow.csv as pc
     for n in range(4):
         try:
             r = S.get(f"{B}/data/futures/um/daily/bookTicker/{s}/{s}-bookTicker-{d}.zip", timeout=180)
             if r.status_code == 404: return None
-            r.raise_for_status(); import pyarrow.csv as pc, pyarrow as pa
-            z = zipfile.ZipFile(io.BytesIO(r.content)); x = pc.read_csv(z.open(z.namelist()[0]), convert_options=pc.ConvertOptions(include_columns=["best_bid_price", "best_bid_qty", "best_ask_price", "best_ask_qty", "transaction_time"])); return [x[c].to_numpy() for c in ("transaction_time", "best_bid_price", "best_bid_qty", "best_ask_price", "best_ask_qty")]
+            r.raise_for_status(); z = zipfile.ZipFile(io.BytesIO(r.content)); raw = z.read(z.namelist()[0]); break
         except Exception: time.sleep(1 + n)
-    return None
+    else: return None
+    def find(t):      # where the first line at or after t begins
+        lo, hi = raw.find(b"\n") + 1, len(raw)
+        while hi - lo > 1:
+            m = (lo + hi) // 2; o = raw.rfind(b"\n", 0, m) + 1; e = raw.find(b"\n", o); e = len(raw) if e < 0 else e
+            if int(raw[o:e].split(b",")[5]) < t: lo = e + 1
+            else: hi = o
+            if lo >= hi: break
+        return max(min(lo, len(raw)), 0)
+    P = []
+    for t in sorted(T): a = max(find(t - 300000), P[-1][1] if P else 0); b = find(t + 16 * 60000 + 1); (P.append((a, b)) if b > a else None)
+    if not P: return None
+    x = pc.read_csv(io.BytesIO(b"".join(raw[a:b] for a, b in P)), read_options=pc.ReadOptions(column_names=COLS), convert_options=pc.ConvertOptions(include_columns=["t", "bp", "bq", "ap", "aq"])); return [x[c].to_numpy() for c in ("t", "bp", "bq", "ap", "aq")]
 @nb.njit(cache=True)
 def follow(t0, sd, tick, way, every, last, qt, bp, bq, ap, aq, tt, tp, tq, sold):      # -> price paid against the last price, seconds, limit fill?
     i = np.searchsorted(tt, t0) - 1; j = np.searchsorted(qt, t0) - 1; u = tp[i]; end = t0 + last * 1000; now = t0; P = 0.; ahead = 0.; best = False
@@ -42,12 +55,12 @@ def jobs(n):
 def one(a):
     s, d, rows = a; f = f"{L.HOME}/lim/{s}_{d[:7]}.npz"
     if not os.path.exists(f): return []
-    x = day(s, d); q = quotes(s, d) if x is not None else None
+    x = day(s, d); T0 = [pd.Timestamp(at).value // 10 ** 6 + (60000 if MARK else 120000) for at, _ in rows]; q = quotes(s, d, T0) if x is not None else None
     if q is None: return []
     t, p, z, sold = x; tick = float(np.load(f)["tick"]); qt, bp, bq, ap, aq = q; o = np.argsort(qt, kind="stable"); qt, bp, bq, ap, aq = (np.ascontiguousarray(v[o]) for v in (qt.astype(np.int64), bp.astype(float), bq.astype(float), ap.astype(float), aq.astype(float))); R = []
     for at, size in rows:
         t0 = pd.Timestamp(at).value // 10 ** 6 + (60000 if MARK else 120000); sd = 1. if size > 0 else -1.; i, j = np.searchsorted(t, t0), np.searchsorted(qt, t0)
-        if i == 0 or j == 0 or t[-1] < t0 + 16 * 60000 or qt[-1] < t0 + 16 * 60000: continue
+        if i == 0 or j == 0 or t[-1] < t0 + 15 * 60000 or qt[j - 1] < t0 - 300000: continue
         r = [size, p[i - 1], (ap[j - 1] - bp[j - 1]) / p[i - 1], tick / p[i - 1], sd * ((ap[j - 1] if sd > 0 else bp[j - 1]) / p[i - 1] - 1) + L.TAKER]
         for w, e, l in WAYS: c, n, m = follow(t0, sd, tick, ("last", "join", "better").index(w), e, l, qt, bp, bq, ap, aq, t, p, z, sold); r += [c + (L.MAKER if m else L.TAKER), n, float(m)]
         R.append(r)

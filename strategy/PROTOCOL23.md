@@ -36,6 +36,21 @@ One frozen candidate, once, on 2025-01..2026-11 (some 13 single tests have looke
 - The rest fails: delisted at Binance (+11% | -3%), listed at Coinbase (+2% | -3%), under watch at Binance (15 notices in 5 hours), and seven groups with too few notices.
 - Traded as a tilt of the forecast for 24, 72 or 168 hours: Sharpe -0.04 to +0.02, a month -4 to +1 points. There are about 30 such notices a year, a short may take 5% of the account, and the book is short of half of these coins anyway. **Too rare to be worth anything here: dropped.**
 
+**Item 1, before the full hour: holds** (`rounds/k1.py`, `k2.py`, `k3.py`, `k7.py`, `k8.py`; cuts 1, 2, 3 and 5 minutes before, orders a minute after the cut; beside them the full hour with orders at once and after a minute; the premium and the turnover of the unfinished candle read both loosely and strictly, only the strict way counts). Max, a month, Sharpe, worst fall; limit orders filled a tick through (2 bps through):
+| cut / orders, minutes to the full hour | 2021-07..2023-12 | 2024 |
+|---|---|---|
+| the app: 0 / +2 | +218.8%, 11.92, -18% (+196.1%, 11.33) | +129.3%, 10.10, -10% (+119.6%, 9.68) |
+| 0 / +1 | +227.7%, 12.03 | +132.2%, 10.25 |
+| 0 / 0 | +253.5%, 12.81 | +139.1%, 10.41 |
+| -1 / 0 | +226.8%, 12.46, -21% (+201.5%, 11.85) | +135.8%, 10.57, -11% (+124.5%, 10.09) |
+| -2 / -1 | +258.4%, 13.16, -23% (+234.3%, 12.69) | +139.9%, 10.52, -10% (+131.1%, 10.14) |
+| **-3 / -2** | **+277.4%, 13.59, -20% (+252.2%, 13.10)** | **+139.4%, 10.73, -12% (+130.7%, 10.39)** |
+| -5 / -4 (premium read loosely) | +278.7%, 13.91, -20% (+255.6%, 13.45) | +138.4%, 10.50, -12% (+129.3%, 10.15) |
+
+- Luck of -3 / -2 against the app: p .000 | .004. With the app's own kind of models (those of January, learning), 2024: +130.4%, 8.94, -23% now, +143.3%, 9.75, -16% then (2 bps: 119.6%, 8.54 and 132.9%, 9.36), p .001.
+- *Single trades*, last in the queue, fees included, against the price at the cut: 4,502 orders on 895 coin-days cost 4.91 bps when sent 2 minutes before the full hour and 7.52 two minutes after it: **-2.61 +- .87 (t 3.0; -2.25 +- 1.04 | -3.37 +- 1.57)**. At the full hour itself 6.75; every moment before it 4.7 to 5.0. The app's own trades of today: the price goes 1.4 bps their way in the 15 seconds after the full hour, 1.8 in 30, 2.4 in two minutes: the rush of everyone who acts on closed candles.
+- *As the app would read it* (whole candles of the past and one unfinished one, instead of hours cut at minute 57): 31,429 forecasts at 124 hours of 2024, .986 alike to those of the full hour three minutes later; correlation with the next 12 hours .0596, the full hour's .0596, the shifted hours' .0585. Nothing is lost.
+
 **Item 2, where the order stands** (`rounds/k6.py`; Binance's best bid and ask with single trades, 2023-05-17..2024-03-29; 3,305 orders of the app on 659 random coin-days; 12 ways). The spread is 3.1 bps (one price step in 80% of the cases). Costs with fees, against the last price at the moment of the order; an order that joins a price waits behind all that rests there:
 | | moved every 60 s, market after 15 min | every 10 s, 15 min | every 10 s, 5 min |
 |---|---|---|---|

@@ -3,7 +3,7 @@
 import os, sys, time, glob; os.environ.setdefault("UNI", "all"); ARGS = sys.argv[1:]; sys.argv = sys.argv[:1]
 import numpy as np, pandas as pd, rounds.z33 as Z, limits as L
 from spread_sample import day, limit
-OUT = "/dev/shm/k1"; LATE = (0, 15, 30, 60, 90, 120, 150, 180, 240, 300)      # seconds from the mark; mark 58: 60 is one minute before the full hour, 240 is when the app sends them today
+OUT = "/dev/shm/k1"; LATE = (0, 15, 30, 60, 90, 120, 150, 180, 240, 300)      # seconds from the mark; mark 57: 60 is two minutes before the full hour, 300 is when the app sends them today
 def jobs(mark, n):
     V = []
     for k in (1, 2):
@@ -32,7 +32,7 @@ if __name__ == "__main__":
                 if q % 25 == 24: np.savez(f"{OUT}/k3_{mark}_{i}.npz", r=np.array(R, float)); print(q + 1, len(R), round(time.time() - t0), "s", flush=True)
         np.savez(f"{OUT}/k3_{mark}_{i}.npz", r=np.array(R, float)); print("done", len(R), round(time.time() - t0), "s", flush=True)
     else:
-        r = np.vstack([np.load(f)["r"] for f in sorted(glob.glob(f"{OUT}/k3_{mark}_[0-9].npz"))]); base = LATE.index(240 if mark else 120); print(f"{len(r)} trades on {len(np.unique(r[:, -1]))} coin-days, decided at minute {mark}; seconds from the mark: the price has gone the trade's way | a limit order costs, last in the queue | first in the queue; bps from the price at the mark, against {LATE[base]} s (+- over coin-days)")
+        r = np.vstack([np.load(f)["r"] for f in sorted(glob.glob(f"{OUT}/k3_{mark}_[0-9].npz"))]); base = LATE.index((60 - mark) * 60 + 120 if mark else 120); print(f"{len(r)} trades on {len(np.unique(r[:, -1]))} coin-days, decided at minute {mark}; seconds from the mark: the price has gone the trade's way | a limit order costs, last in the queue | first in the queue; bps from the price at the mark, against {LATE[base]} s (+- over coin-days)")
         for k in (0, 1, 2):
             q = r if k == 0 else r[r[:, 0] == k]; w = np.minimum(np.abs(q[:, 1]), .04); x = np.clip(q[:, 2:-1].reshape(len(q), len(LATE), 3) * 1e4, -500, 500); g = pd.factorize(q[:, -1])[0]; W = np.bincount(g, w)
             def say(v, u): d = np.bincount(g, w * (v - u)) / w.sum(); return f"{np.average(v, weights=w):6.2f} ({np.average(v - u, weights=w):+.2f} +- {d.std() * len(d) ** .5:.2f})"
