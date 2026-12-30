@@ -97,3 +97,26 @@ The app 0.29.0 (its models, optimiser, limits, small-account rules) with two cha
 And one that only single trades can judge, already settled there: orders rest a step better than the best bid (ask) where there is room, else at it, instead of a step better than the last price. It is not in the numbers of the test.
 
 The test: `rounds/k10.py test`, once, with the rules above.
+
+## The result: PASSED (30 December 2026, run once)
+2025-01..2026-11, models of January 2025 learning as they go, orders filled a tick through (2 bps through in brackets):
+| | the app 0.29.0 | the candidate |
+|---|---|---|
+| Max, $5,000 | +58.3% a month, 6.95, -24% (+54.9%, 6.66, -24%) | **+72.2%, 7.90, -25% (+67.8%, 7.57, -25%)** |
+| Max, $200 | +53.1%, 6.17, -26% (+50.2%, 5.95, -26%) | **+65.0%, 6.86, -27% (+60.9%, 6.56, -26%)** |
+| Extreme, $5,000 | +81.9%, 6.98, -30% (+77.7%, 6.73, -31%) | +99.8%, 7.72, -34% (+93.6%, 7.41, -35%) |
+| Extreme, $200 | +74.0%, 6.20, -35% (+69.0%, 5.93, -37%) | +90.1%, 6.85, -39% (+84.4%, 6.57, -39%) |
+
+A month in 2025 | 2026 | June to November 2026, a tick through:
+| | the app 0.29.0 | the candidate |
+|---|---|---|
+| Max, $5,000 | +83.4 / +34.9 / +20.6% | +98.9 / +47.0 / +32.5% |
+| Max, $200 | +76.4 / +31.1 / +18.7% | +93.0 / +39.1 / +28.1% |
+| Extreme, $5,000 | +112.2 / +53.7 / +32.2% | +132.4 / +69.4 / +47.5% |
+| Extreme, $200 | +106.0 / +44.8 / +28.1% | +123.3 / +59.6 / +39.2% |
+
+- Every condition holds at Max with $5,000 and $200 at both costs: Sharpe +.61 to +.95, luck p .0000, fall .5 to 1.2 points deeper. Extreme was not part of the bar: its worst fall is 2 to 4 points deeper.
+- 1 to 21 December 2026 (reported only), Max $200: -1.5% now, +12.4% the candidate.
+- It is the 14th single test on these years. The p of .0000 is the luck of the days, not of the 14 looks; the change is one of timing, found on 2021-2024 and seen in single trades too.
+- Looked at again after the run, for a hidden advantage: what is bought just before the full hour pays that hour's funding in full; the daily book, the turnover and the correlations are those of the hour before; open interest and accounts are read an hour late; the premium's unfinished candle is left out. The funding rate of the coming full hour is taken as known at minute 57: live it is the predicted rate of the ticker, which differs a little for coins that pay every hour.
+- Not in these numbers: the better place of the orders (.7 bps cheaper in single trades). Not seen yet: Bybit's own trades (item 5); all prices here are Binance's.

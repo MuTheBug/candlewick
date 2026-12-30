@@ -284,6 +284,20 @@ The twenty-second search (`PROTOCOL22.md`) wrote 279 readings by the textbook fo
 
 It is not in the app.
 
+### Sooner than the crowd of the full hour, and cheaper: passed, not in the app yet
+Thousands of bots act on closed hourly candles, so prices run away in the seconds after each full hour. The twenty-third search (`PROTOCOL23.md`; strategies, theories and platform rules collected in `ATLAS.md`) decides **three minutes before the full hour** and has its orders out two minutes before it, instead of two minutes after. A trade then costs about a fifth less (2.6 bps less in 4,502 orders replayed on single trades, t 3.0), so the optimiser may trade more: it asks a trade to bring back 1.1 times its cost, not 1.4. Chosen on 2021-2024, then the one test:
+
+| 2025-01..2026-11, a month (worst fall) | the app | three minutes sooner |
+|---|---|---|
+| Max, $200 | +53.1% (-26%) | **+65.0% (-27%)** |
+| Max, $5,000 | +58.3% (-24%) | **+72.2% (-25%)** |
+| Extreme, $200 | +74.0% (-35%) | +90.1% (-39%) |
+| Extreme, $5,000 | +81.9% (-30%) | +99.8% (-34%) |
+
+June to November 2026 at Max with $200: +18.7% to +28.1% a month. Beside it, in single trades only: an order that rests a step better than the best bid or ask, instead of a step better than the last price, costs another .7 bps less (5,639 orders, t 5.5).
+
+Not good enough: notices of exchanges (a real effect, some 30 a year: too rare) and models that learned from the rows of every hour (they foresee a little more, and earned less in 2022 and 2024).
+
 ### The short guard in the app
 The learned engine has none. What follows is the daily book alone, with market orders.
 

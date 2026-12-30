@@ -36,8 +36,8 @@ Signs: ● in the app, ○ tried here without success, ► tested in search 23, 
 ## 4. Who trades when: microstructure
 | | Idea | Why it should pay | Found |
 |---|---|---|---|
-| ► | **Being there before the crowd of the full hour** | thousands of bots act on closed hourly candles | 80% more trading in the first 10 seconds of an hour ([quarter-hour effect](https://arxiv.org/abs/2607.09426)); search 16: prices go the bot's way at once after the hour |
-| ► | Where the order stands in the book | queue, spread | papers on fills ([1](https://arxiv.org/pdf/2607.28323), [2](https://arxiv.org/html/2612.43433), [3](https://arxiv.org/html/2502.18625v1), [4](https://arxiv.org/pdf/2307.04863)); order flow saves about 13% of slippage ([log](https://github.com/bryanvine/alpha-research)) |
+| ► | **Being there before the crowd of the full hour** | thousands of bots act on closed hourly candles | 80% more trading in the first 10 seconds of an hour ([quarter-hour effect](https://arxiv.org/abs/2607.09426)); search 16: prices go the bot's way at once after the hour. **Passed**: three minutes before the hour, +65% instead of +53% a month in the backtest at Max with $200 in 2025-2026 |
+| ► | Where the order stands in the book | queue, spread | papers on fills ([1](https://arxiv.org/pdf/2607.28323), [2](https://arxiv.org/html/2612.43433), [3](https://arxiv.org/html/2502.18625v1), [4](https://arxiv.org/pdf/2307.04863)); order flow saves about 13% of slippage ([log](https://github.com/bryanvine/alpha-research)). **Holds**: a step better than the best bid or ask costs .7 bps less than a step better than the last price |
 | ○ | Buyers against sellers, trade counts, trade sizes | someone knows | no gain (15, 22) |
 | – | Buyers against sellers in the first seconds of each quarter hour | slow, large orders | half a basis point before costs in the [same paper](https://arxiv.org/abs/2607.09426): too thin |
 | ○ | The order book for the next hours | the same | no gain (15) |
@@ -47,7 +47,7 @@ Signs: ● in the app, ○ tried here without success, ► tested in search 23, 
 ## 5. Things that happen: events
 | | Idea | Why it should pay | Found |
 |---|---|---|---|
-| ► | **Notices of exchanges** (delisting, warning, listing) | holders must sell; news read late | much of the fall comes after the first hour: [study](https://getcoinsight.com/en/research/exchange-announcement-study), tables of dated notices [1](https://github.com/pianist161/crypto-exchange-listings), [2](https://github.com/ticklisting/crypto-exchange-listings), [listing pumps](https://github.com/jhonnyisaacc/listing-pump-study) |
+| ► | **Notices of exchanges** (delisting, warning, listing) | holders must sell; news read late | much of the fall comes after the first hour: [study](https://getcoinsight.com/en/research/exchange-announcement-study), tables of dated notices [1](https://github.com/pianist161/crypto-exchange-listings), [2](https://github.com/ticklisting/crypto-exchange-listings), [listing pumps](https://github.com/jhonnyisaacc/listing-pump-study). Here: real, but some 30 a year, nothing left in the book |
 | ► | **Large token unlocks**, short in the week before | insiders sell | -7.6% against Bitcoin before unlocks of 10% and more ([study](https://github.com/nvinnikov/token-unlock-study), [paper](https://papers.ssrn.com/sol3/Delivery.cfm/6632838.pdf)); needs the dates |
 | ○ | Shorting new listings | early holders sell | right on average, too noisy (2, 3, 9) |
 | ○ | Volatility and hours of the US session | news hours | volatility, no direction ([1](https://www.mdpi.com/1911-8074/19/9/707), [2](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7384239), [3](https://www.sciencedirect.com/science/article/pii/S1544612326014601)); hours and weekdays failed (4) |
@@ -68,7 +68,7 @@ Signs: ● in the app, ○ tried here without success, ► tested in search 23, 
 | | Idea | Found |
 |---|---|---|
 | ● | Trees and networks on many readings, all coins together, learning every four hours | the engine of the app |
-| ► | More rows to learn from, more models of the same kind | search 14 saw a small gain and left it for the time it takes |
+| ► | More rows to learn from, more models of the same kind | search 14 saw a small gain and left it for the time it takes. Here: foresees a little more, earned less in 2022 and 2024 |
 | ○ | A second stage, other horizons, other kinds of networks, weekly refits | no gain (13, 15, 19, 21, 22) |
 | – | Formulas invented by a language model | Sharpe 1.55 in 2024-26 on small coins ([1](https://arxiv.org/html/2604.26747v1)), far below the engine |
 | – | One network from data to positions | [AllocFlow](https://arxiv.org/pdf/2611.19937); far more data and machines than here |
