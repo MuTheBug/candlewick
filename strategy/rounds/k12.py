@@ -59,7 +59,7 @@ def one(x, rows):      # each order: size, last price at minute 57, then for eac
         o.append(r)
     return o
 if __name__ == "__main__":
-    t0 = time.time(); f = f"{OUT}/k12.pkl"
+    t0 = time.time(); f = os.environ.get("K12", f"{OUT}/k12.pkl")
     if ARGS[0] == "orders": orders(); print(round(time.time() - t0), "s")
     elif ARGS[0] == "get":
         J = jobs(int(ARGS[1])); web = re.findall(r"^([A-Z0-9]+USDT)/$", open(f"{OUT}/k12_coins.txt").read(), re.M); assert len(web) > 500, f"no list of coins ({len(web)})"; N = names({s for s, *_ in J}, set(web)); R = pd.read_pickle(f) if os.path.exists(f) else {}; print(len(J), "coin-days, not at Bybit by name:", sorted(s for s, v in N.items() if not v)[:20], flush=True); last = 0.
@@ -72,3 +72,23 @@ if __name__ == "__main__":
             else: b = day(s, d); R[s, d] = dict(t=[a for a, _ in rows], by=one(x, rows), bi=one(b, rows) if b is not None else None, n=(len(x[0]), len(b[0]) if b is not None else 0))
             if j % 20 == 19: pd.to_pickle(R, f); v = list(R.values()); print(j + 1, "asked", len(v), "served", sum(isinstance(q, dict) for q in v), "refused", sum(isinstance(q, str) for q in v), "none", sum(q is None for q in v), round(time.time() - t0), "s", flush=True)
         pd.to_pickle(R, f); print("done", round(time.time() - t0), "s")
+    elif ARGS[0] == "read":      # the rules of PROTOCOL23.md, item 5: read once, when every file was asked for
+        R = pd.read_pickle(f); v = [(k, r) for k, r in R.items() if isinstance(r, dict)]; r, g, other, alone, when = [], [], [], 0, []
+        for j, ((s, d), x) in enumerate(v):
+            if x["bi"] is None: alone += 1; continue
+            b = [(a, c) for a, c in zip(x["by"], x["bi"]) if a is not None and c is not None]
+            if not b: alone += 1; continue
+            m = np.median([np.log10(a[1] / c[1]) for a, c in b])
+            if abs(m - round(m)) > np.log10(1.03): other.append((s, d)); continue      # another coin of the same name
+            r += b; g += [j] * len(b); when += [d] * len(b)
+        r = np.array(r, float); g = pd.factorize(np.array(g))[0]; when = np.array(when); print(f"{len(R)} coin-days asked for: {sum(isinstance(x, str) for x in R.values())} refused, {sum(x is None for x in R.values())} not there, {alone} without Binance's trades, {len(other)} another coin of the same name {sorted({s for s, _ in other})[:12]}; {len(r)} orders on {g.max() + 1} coin-days")
+        w0 = np.minimum(np.abs(r[:, 0, 0]), .04); X = np.clip(r[:, :, 3:] * 1e4, -500, 500); T = {}
+        def say(k, v, u):      # the mean of v, and v less u with its error over coin-days
+            h = pd.factorize(g[k])[0]; w = w0[k]; d = np.bincount(h, w * (v - u)[k]) / w.sum(); m, e = d.sum(), d.std() * len(d) ** .5; return f"{np.average(v[k], weights=w):6.2f} ({m:+.2f} +- {e:.2f})", m / e if e else 0.
+        for title, k in (("all", np.ones(len(r), bool)), ("2025", when < "2026"), ("2026", when >= "2026"), ("steps under 5 bps", r[:, 0, 2] < 5e-4), ("steps of 5 bps and more", r[:, 0, 2] >= 5e-4)):
+            if not k.any(): continue
+            print(f"{title}: {k.sum()} orders; seconds from minute 57: the price has gone the trade's way | a limit order costs, last in the queue | first in the queue; bps from the price at minute 57, against {LATE[5]} s (+- over coin-days)")
+            for j, D in enumerate(LATE): print(f"   {D:4d} s: " + " || ".join(n + " " + " | ".join(say(k, X[:, e, 3 * j + c], X[:, e, 15 + c])[0] for c in range(3)) for e, n in ((0, "Bybit"), (1, "Binance"))))
+            for q, D in ((18, 60), (21, 300)): print(f"   {D:4d} s, a step better than the last price | at the best price | a step better than the best price where there is room, else at it, against the first: " + " || ".join(n + " " + " | ".join(say(k, X[:, e, q + c], X[:, e, q])[0] for c in range(3)) for e, n in ((0, "Bybit"), (1, "Binance"))))
+            if title == "all": T = {(n, what): say(k, X[:, e, a], X[:, e, b])[1] for e, n in ((0, "Bybit"), (1, "Binance")) for what, a, b in (("moment", 4, 16), ("place", 20, 18))}
+        for what, text in (("moment", "two minutes before the full hour against two minutes after it"), ("place", "a step better than the best price against a step better than the last one")): print(f"{text}: t {T['Bybit', what]:+.2f} on Bybit, {T['Binance', what]:+.2f} on Binance: {'CONFIRMED' if T['Bybit', what] <= -2 else 'not confirmed'}")

@@ -967,8 +967,11 @@ void EchoTrader::guardHedge() {
                 after += qty * priceOf(h);
             }
             keep_[other] = keep_[weak];
-            // Nothing new in the middle of it: the next full hour that is at least ten minutes away.
-            resumeAt_ = (std::floor((nowSeconds() + 600) / 3600) + 1) * 3600 + 60;
+            // Nothing new in the middle of it: what it cut short goes on in the next hour that is at least ten minutes away, at the
+            // time it would trade at (a daily book: a minute past the hour).
+            auto t = times(st_.settings);
+            if (t.every > 3600) t = {3600, 60};
+            resumeAt_ = t.next(nowSeconds() + 600, t.slot(nowSeconds() + 600));
             const bool more = st_.hedge.at > 0 && st_.hedge.at > st_.lastRebalance;  // a second wave of the same event
             st_.hedge = {nowSeconds(), weak == 1, forced_[weak], 1 - keep_[weak], (more ? st_.hedge.cut : 0) + before - after, st_.hedge.times + (more ? 0 : 1)};
             guardTries_ = 0;

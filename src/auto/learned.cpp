@@ -314,8 +314,9 @@ const char* readingName(size_t i) { return i < kNames.size() ? kNames[i] : ""; }
 std::vector<std::vector<float>> readingsNow(const Market& m) {
     std::vector<std::vector<float>> x(m.coins.size());
     if (!fits(m)) return {};
-    const Table t = readings(m, Tide(m), m.hours() - 1, m.hours());
-    for (size_t q = 0; q < t.hours[0].coin.size(); ++q) x[t.hours[0].coin[q]].assign(t.hours[0].row[q], t.hours[0].row[q] + kReadings);
+    const Table t = readings(m, Tide(m), m.hours() - (m.barOpen() ? 2 : 1), m.hours());
+    const Table::Hour& now = t.hours.back();
+    for (size_t q = 0; q < now.coin.size(); ++q) x[now.coin[q]].assign(now.row[q], now.row[q] + kReadings);
     return x;
 }
 
@@ -577,6 +578,7 @@ std::shared_ptr<const Forecasts> forecasts(const Market& m, const Engines& engin
             size_t from = missing[a];
             for (const Mind& x : minds)
                 if (next(x) <= last) from = std::min(from, static_cast<size_t>(next(x) - kBehind - m.first() - 1));
+            if (m.barOpen() && missing[b - 1] + 1 == n) from = std::min(from, n - 2);
             const Table t = readings(m, tide, from, missing[b - 1] + 1, cancel);
             if (stop()) return nullptr;
             const auto at = [&](long hour) { return static_cast<size_t>(hour - m.first() - 1); };
@@ -761,8 +763,8 @@ Limits limitsFor(double targetVol) {
 
 namespace {
 
-constexpr double kFee = 5.5e-4;                    // as tested: strategy/rounds/z41.py, FROZEN
-constexpr double kBook = 0.2, kHurdle = 1.4, kRisk = 20, kCommon = 0.7;
+constexpr double kFee = 5.5e-4;                    // as tested: strategy/rounds/z41.py, FROZEN; the hurdle for trades: strategy/PROTOCOL23.md
+constexpr double kBook = 0.2, kHurdle = 1.1, kRisk = 20, kCommon = 0.7;
 constexpr double kUsual = 0.65, kLeast = 0.4, kMost = 2.0, kHold = 24;  // expected Sharpe ratio of a day at its usual risk; least and most risk; hours to half the weight
 constexpr double kBookVol = 0.40;                  // the daily book's own volatility
 constexpr double kFirst = 1.75;                    // the tested book's usual size for its yearly volatility: 0.7 at 40%

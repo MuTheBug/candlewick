@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -844,6 +845,17 @@ Table readings(const Market& m, const Tide& tide, size_t from, size_t to, const 
         const auto& p = premium[(from + h + 1) / kBar - 1 - bar0];
         among(rows[h], tide, from + h, p[0], p[1], p[2]);
     }, cancel);
+    if (m.barOpen() && to == m.hours() && H > 1) {  // of the premium index the last hour sees what the one before it saw
+        std::vector<const float*> before(N, nullptr);
+        for (size_t q = 0; q < rows[H - 2].size(); ++q) before[out.hours[H - 2].coin[q]] = rows[H - 2][q];
+        for (size_t c = 0; c < kReadings; ++c) {
+            if (!std::strstr(kNames[c], "premium")) continue;
+            for (size_t q = 0; q < rows[H - 1].size(); ++q) {
+                const float* x = before[out.hours[H - 1].coin[q]];
+                rows[H - 1][q][c] = x ? x[c] : static_cast<float>(kNaN);
+            }
+        }
+    }
 
     // What the peers explain. Hours that share the last closed bar and the coins share the work.
     std::vector<const Peer*> peers;

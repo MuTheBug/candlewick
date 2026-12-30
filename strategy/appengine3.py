@@ -1,9 +1,9 @@
-"""The fifteenth search's engine the way the app runs it from 0.25.0 on (reference for src/auto/learned.cpp): at each full hour, from the last 240 days of hourly candles, funding and premium, 150 days of open interest and of the share of accounts that are long, and the daily book's last weights.
+"""The fifteenth search's engine the way the app runs it from 0.25.0 on (reference for src/auto/learned.cpp): for each full hour, from 0.30.0 on a few minutes before it (early), from the last 240 days of hourly candles, funding and premium, 150 days of open interest and of the share of accounts that are long, and the daily book's last weights.
 1 the 211 readings of every coin over $1M a day (relearn.py, second.py, rounds/w4.py, z7.py, z9.py)  2 what nine models say of the next day, having learned from every outcome since they were fitted (learn3.py learning, from 0.26.0 on)  3 replay of the last 60 days, hour by hour: one optimiser for all coins together (rounds/z36.py), started from nothing.
 The app keeps the forecasts it has made and works out only the hours it has none for; everything else is worked out anew at every decision."""
 import os; os.environ.setdefault("UNI", "all")
 import numpy as np, pandas as pd, second as S2, tails as TL, relearn as RL, engine2 as E2, second_trade as ST, rounds.w4 as W4, rounds.z7 as Z7, rounds.z9 as Z9, rounds.z16 as Z16, rounds.z36 as Z36, rounds.z41 as Z41, rounds.a3 as A3
-DAYS, BACK, CROWD, SET, FIRST = 240, 60, 3600, Z41.FROZEN["set"], 1.75; np.seterr(all="ignore")
+DAYS, BACK, CROWD, SET, FIRST = 240, 60, 3600, {**Z41.FROZEN["set"], "kap": 1.1}, 1.75; np.seterr(all="ignore")
 def window(G, pr, crowd, i, days=DAYS, keep=None):      # G: tails.load(end, *UNIS["all"]), pr: relearn.premium(G), crowd: rounds.w4.crowd_data(G), i: the last closed hour. From 00:00 UTC `days` days before today on; turnover and open interest as on Bybit
     a = 24 * ((i + 1) // 24 - days); s = slice(a, i + 1); keep = np.where(G["U"][s].any(0) if keep is None else keep)[0]; W = {k: np.array(G[k][s][:, keep]) for k in ("live", "h", "l", "fund", "U", "adv", "age")}; left = np.arange(i + 1 - a)[::-1][:, None]; W["raw"] = np.where(W["live"], G["c"][s][:, keep], np.nan).astype(np.float32)
     W.update(qv=np.array(G["qv"][s][:, keep]) * np.float32(TL.LIQ), syms=np.array(G["syms"])[keep], t=G["t"][s], prem=np.asarray(pr[a // 4:(i + 1) // 4][:, keep]), age=np.maximum(W["age"][-1] - left, 1.), top=np.fmax.reduce(np.where(np.isfinite(G["h"][:a][:, keep]), G["h"][:a][:, keep], np.nan), 0), keep=keep, first=a, n=i + 1 - a)
@@ -16,7 +16,15 @@ def readings(W, s):      # of every coin over $1M a day at the hours s -> [row, 
     B = based(W); X, names, hi, ci, _ = RL.inputs(B, W["prem"], s); f, ti, cj, _ = S2.field(B, s, warm=10 ** 6); N = len(W["syms"]); k = np.searchsorted(hi.astype(np.int64) * N + ci, ti.astype(np.int64) * N + cj); Z = np.full((len(X), f.shape[1]), np.nan, np.float32); Z[k] = f; w = (W["interest"] / np.float32(TL.LIQ), W["accounts"]); P = [X, Z]; names = names + S2.FIELD
     clean = lambda F, lim: np.stack([np.where(np.isfinite(x), np.clip(x, -lim, lim), np.nan).astype(np.float32) for x in F.values()], 1)
     for F, lim in ((W4.crowd(B, hi, ci, w), np.inf), (Z7.more(B, hi, ci), 1e6), ({k: v for k, v in Z9.more2(B, hi, ci, w).items() if "8760h" not in k}, 1e6)): P.append(clean(F, lim)); names = names + list(F)
-    return np.hstack(P), names, hi, ci
+    X = np.hstack(P); return (older(X, names, hi, ci, W["n"] - 1) if W.get("early") and W["n"] % 4 == 0 else X), names, hi, ci
+def early(W):      # the window of a decision a few minutes before its full hour (from 0.30.0 on: PROTOCOL23.md): the last candle is what there is of it, the funding of that hour the rate announced, and the premium's four-hour candle that ends then is not whole yet
+    W = {**W, "early": True, "prem": np.array(W["prem"])}
+    if W["n"] % 4 == 0: W["prem"][-1] = np.nan
+    return W
+def older(X, names, hi, ci, i):      # so in the hour i the readings of the premium are those of the hour before
+    k = np.array(["premium" in n for n in names]); a, b = np.where(hi == i)[0], np.where(hi == i - 1)[0]; assert len(b), "the hour before is needed too"; at = dict(zip(ci[b], b)); X = np.array(X)
+    for r in a: X[r, k] = X[at[ci[r]], k] if ci[r] in at else np.nan
+    return X
 def plain(names): return np.array([not ("open" in x or "accounts" in x) for x in names])      # the readings of the models without open interest and accounts
 def outcomes(W, X, names, hi, ci, hours=(8, 12, 24)):      # what became of the coins of X in the next so many hours: their move from close to close less the funding paid, beyond the market, in usual sizes (as second.ahead and second_fit.label from the closes of the hours: rounds/a20.py)
     c = pd.DataFrame(W["raw"]).ffill(limit=72).values.astype(float); live = np.isfinite(W["raw"]); g = lambda n: X[:, names.index(n)].astype(float); Y = {}

@@ -26,6 +26,13 @@ std::string cachePath() { return dataDir() + "/flow_cache.bin"; }
 // What the engine learned from the real market stays there while someone looks at the testnet, which has prices of its own.
 std::string forecastsPath(const std::string& host) { return dataDir() + (host.find("testnet") == std::string::npos ? "/forecasts.bin" : "/forecasts_testnet.bin"); }
 
+// The learned engine decides for each full hour a few minutes before it: as tested its orders go out two minutes before the hour, sooner
+// than those of everyone who waits for its candle (strategy/PROTOCOL23.md). The download and the forecasts take one to two minutes.
+BookStrategy::Times hourly() {
+    const char* t = std::getenv("CANDLEWICK_EARLY_SECONDS");  // for the tests
+    return {kHour, t && *t ? -std::atof(t) : -240.0};
+}
+
 void put(std::string& out, const void* p, size_t n) { out.append(static_cast<const char*>(p), n); }
 template <class T>
 void put(std::string& out, T v) {
@@ -181,9 +188,10 @@ EchoMarketData download(const bybit::Rest& rest, const Params& prm, bool learned
         }
     const double now = nowSeconds();
     const long today = static_cast<long>(std::floor(now / kDay));
-    const double at = std::floor(now / kHour) * kHour;  // the learned engine decides at the full hour
+    const double at = hourly().slot(now);  // the full hour the learned engine decides for
+    bool early = false;                    // it is still to come
     if (learned)
-        if (const std::string wait = learned::notClosedYet(rest, at); !wait.empty()) {
+        if (const std::string wait = learned::notReady(rest, at, early); !wait.empty()) {
             d.error = wait;
             return d;
         }
@@ -242,7 +250,7 @@ EchoMarketData download(const bybit::Rest& rest, const Params& prm, bool learned
         for (const auto& [base, symbol] : d.symbols) byBase[base] = d.instruments.at(symbol);
         auto coins = learned::coinsFor(panel, at);
         for (auto& c : coins) c.listed = byBase.at(c.base).launch;
-        auto h = learned::download(rest, std::move(coins), byBase, at, cancel, [&](int n, int of) { tell(static_cast<double>(n) / of, 150, 750); });
+        auto h = learned::download(rest, std::move(coins), byBase, at, early, cancel, [&](int n, int of) { tell(static_cast<double>(n) / of, 150, 750); });
         if (!h.error.empty()) {
             d.error = h.error;
             return d;
@@ -292,7 +300,8 @@ echo::Targets mixTargets(const EchoMarketData& d, const Params& prm, const std::
         out.error = "the last hour's candles are not there yet";
         return out;
     }
-    // As it was held on each of the last days: decided at 00:00 on the days before.
+    // As it was held on each of the last days: decided at 00:00 on the days before. A few minutes before 00:00 the coming day's book is not
+    // known yet: until 01:00 the one before stands.
     std::vector<std::vector<double>> held(learned::kBack + 1, std::vector<double>(m.coins.size(), 0.0));
     const long lastDay = static_cast<long>(std::floor(p.days.back() / kDay + 0.5)), days = static_cast<long>(book.path.size());
     for (size_t j = 0; j < m.coins.size(); ++j) {
@@ -300,7 +309,7 @@ echo::Targets mixTargets(const EchoMarketData& d, const Params& prm, const std::
         if (it == p.coins.end()) continue;
         const auto col = static_cast<size_t>(it - p.coins.begin());
         for (int u = 0; u <= learned::kBack; ++u) {
-            const long row = days - 1 - (lastDay - (m.day() - learned::kBack + u - 1));
+            const long row = std::min(days - 1, days - 1 - (lastDay - (m.day() - learned::kBack + u - 1)));
             if (row >= 0 && row < days) held[static_cast<size_t>(u)][j] = book.path[static_cast<size_t>(row)][col];
         }
     }
@@ -360,8 +369,7 @@ BookStrategy book() {
         return (s.learned ? std::string("a daily long/short book and a learned engine (") : std::string("a daily long/short book (")) +
                fmt(s.targetVol * 100, 0) + "% target volatility";
     };
-    // The learned engine was tested two minutes after its decisions: a minute, and what the download takes.
-    b.times = [](const EchoSettings& s) { return s.learned ? BookStrategy::Times{kHour, 60} : BookStrategy::Times{kDay, s.rebalanceMinute * 60.0}; };
+    b.times = [](const EchoSettings& s) { return s.learned ? hourly() : BookStrategy::Times{kDay, s.rebalanceMinute * 60.0}; };
     // Limit orders one tick better than the last price, moved every minute; after 15 minutes the rest goes at market.
     b.limits = {900, 60, 5};
     if (const char* t = std::getenv("CANDLEWICK_LIMIT_SECONDS"); t && *t) {  // for the tests; 0: at market at once

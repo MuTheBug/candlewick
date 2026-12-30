@@ -11,3 +11,5 @@ export CANDLEWICK_LIMIT_SECONDS=6  # limit orders for 6 seconds instead of 15 mi
 export CANDLEWICK_STOP_SECONDS=3   # the emergency stop waits 3 seconds instead of 5 minutes
 sleep 1
 for step in before update resume stopped; do "$1" "$D" $step; done
+# Decided for the next full hour, however far away that is.
+CANDLEWICK_EARLY_SECONDS=3599.9 "$1" "$D" early

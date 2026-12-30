@@ -6586,11 +6586,13 @@ constexpr size_t kLearnedCoins = std::size(kFull);
 
 // The made-up market of strategy/test_vector_learned.py: gaps, a late listing, coins that come and go among the most traded.
 // Its first hour is always the same, whenever that is; with `one`, the market is that of kLearnedAt, seen at another time.
-learned::Market learnedSynthMarket(double at = kLearnedAt, bool one = false) {
+// `early`: a few minutes before that time, with less turnover in the last hour than a whole one has.
+learned::Market learnedSynthMarket(double at = kLearnedAt, bool one = false, bool early = false) {
     learned::Market m;
     m.at = kLearnedAt;
     const long origin = m.first();
     m.at = at;
+    m.early = early;
     const long first = m.first(), n = static_cast<long>(m.hours()), since = one ? first - origin : 0;
     const float none = static_cast<float>(kNaN);
     for (int j = 0; j < static_cast<int>(kLearnedCoins); ++j) {
@@ -6604,12 +6606,12 @@ learned::Market learnedSynthMarket(double at = kLearnedAt, bool one = false) {
             const double px = std::exp(std::log(100.0) + 0.00002 * ((j % 7) - 3) * i +
                                        0.03 * (std::sin(0.0131 * i * (1 + 0.1 * j)) + 0.5 * std::sin(0.37 * i + j) + 0.4 * std::sin(1.9 * i * (1 + 0.01 * j) + 2 * j)) +
                                        (0.5 + 0.05 * j) * (0.02 * std::sin(0.05 * i) + 0.05 * std::sin(0.004 * i)));
-            const bool early = j == 23 && u < 3000, off = early || (j == 7 && u % 311 < 3) || (j == 9 && u >= 4000 && u < 4010);
+            const bool later = j == 23 && u < 3000, off = later || (j == 7 && u % 311 < 3) || (j == 9 && u >= 4000 && u < 4010);
             c.close.push_back(off ? none : static_cast<float>(px));
             c.high.push_back(off ? none : static_cast<float>(px * (1.002 + 0.002 * std::sin(i + j))));
             c.low.push_back(off ? none : static_cast<float>(px * (0.998 - 0.002 * std::cos(2 * i + j))));
-            c.turnover.push_back(off ? none : static_cast<float>(1e6 * (1 + 0.5 * std::sin(0.13 * i + j)) * (1 + j / 10.0) * std::exp(0.3 * std::sin(2.3 * i + j))));
-            c.funding.push_back((first + h + 1) % 8 == 0 && !early ? static_cast<float>(1e-4 * (1 + std::sin(0.01 * i + j))) : 0.f);
+            c.turnover.push_back(off ? none : static_cast<float>((early && h == n - 1 ? 0.9 : 1) * 1e6 * (1 + 0.5 * std::sin(0.13 * i + j)) * (1 + j / 10.0) * std::exp(0.3 * std::sin(2.3 * i + j))));
+            c.funding.push_back((first + h + 1) % 8 == 0 && !later ? static_cast<float>(1e-4 * (1 + std::sin(0.01 * i + j))) : 0.f);
             const bool gone = (j == 5 && u % 97 < 2) || (j == 8 && u >= 4200 && u < 4300) || j == 21 || h < n - learned::kCrowdHours;
             c.interest.push_back(gone ? none : static_cast<float>(1e4 * (1 + j) * std::exp(0.2 * std::sin(0.0047 * i * (1 + 0.03 * j) + j) + 0.05 * std::sin(0.05 * i * (1 + 0.02 * j) + 3 * j) +
                                                                                             0.02 * std::sin(1.1 * i * (1 + 0.05 * j) + 2 * j))));
@@ -6617,6 +6619,7 @@ learned::Market learnedSynthMarket(double at = kLearnedAt, bool one = false) {
                                                                          0.03 * std::sin(0.7 * i * (1 + 0.02 * j) + j) + 0.2 * std::sin(0.003 * i))));
         }
         for (long g = 0; g < n / learned::kBar; ++g) c.premium.push_back(static_cast<float>(2e-4 * std::sin(0.02 * static_cast<double>(g + since / learned::kBar) + j)));
+        if (m.barOpen()) c.premium.back() = none;
         for (long k = since / 24; k < since / 24 + (n + 23) / 24; ++k) {
             c.member.push_back((j % 5 != 4 || k % 50 < 35) && !(j == 23 && k < 140) && !(j == 17 && k % 40 < 5));
             c.adv.push_back((j == 26 ? 1.2e6 : 2e7 * (1 + j / 10.0)) * (1 + 0.2 * std::sin(0.1 * static_cast<double>(k) + j)));
@@ -6871,6 +6874,55 @@ TEST(learned_learns_the_same_in_pieces) {
     learned::Memory other(path);
     CHECK(!learned::forecasts(learnedSynthMarket(), learned::Engines::builtin(), other, {}, true, &cancelled) && other.mind(true).steps == 0 && other.size() == 0);
     std::remove(path.c_str());
+}
+
+// Decided a few minutes before a full hour at which funding is paid and a bar of the premium index ends (strategy/PROTOCOL23.md): as the Python does.
+TEST(learned_decides_before_the_hour) {
+    const double at = kLearnedAt + 3 * 3600;  // 08:00 UTC
+    const learned::Market m = learnedSynthMarket(at, false, true);
+    CHECK(m.barOpen() && !learnedSynthMarket(at).barOpen() && !learnedSynthMarket(at - 3600, false, true).barOpen());
+    learned::Memory memory;
+    const auto f = learned::forecasts(m, learned::Engines::builtin(), memory);
+    CHECK(f && f->full.size() == kLearnedCoins);
+    if (!f) return;
+    const learned::Decision d = learned::decide(m, *f, learnedSynthBook(), {});
+    CHECK(d.weights.size() == kLearnedCoins);
+    const auto x = learned::readingsNow(m), before = learned::readingsNow(learnedSynthMarket(at - 3600)), closed = learned::readingsNow(learnedSynthMarket(at));
+    double off = 0, weights = 0;
+    for (size_t j = 0; j < kLearnedCoins; ++j) {
+        CHECK(std::isnan(f->full[j].back()) == std::isnan(kEarly[j]));
+        if (!std::isnan(kEarly[j])) off = std::max(off, std::fabs(f->full[j].back() - kEarly[j]));
+        weights = std::max(weights, std::fabs(d.weights[j] - kEarlyWeights[j]));
+    }
+    printf("    early forecasts off by %.2g at most, weights by %.2g\n", off, weights);
+    CHECK(off < 3e-4 && weights < 5e-4);
+    int premium = 0;
+    CHECK(x[8].size() == learned::kReadings && before[8].size() == learned::kReadings && closed[8].size() == learned::kReadings);
+    for (size_t i = 0; i < x[8].size(); ++i) {
+        const double got = x[8][i], want = kEarlyReadings8[i];
+        CHECK(std::isnan(want) ? std::isnan(got) : std::fabs(got - want) < 2e-4 * std::max(0.1, std::fabs(want)));
+        if (!std::strstr(learned::readingName(i), "premium")) continue;
+        CHECK(x[8][i] == before[8][i]);
+        premium += x[8][i] != closed[8][i];
+    }
+    CHECK(premium > 10);
+    // Hour by hour, each decided before it was over: what it learns is the same, for by then those hours are whole.
+    const learned::Engines e = taughtEngines();
+    learned::Memory pieces, whole;
+    std::shared_ptr<const learned::Forecasts> a;
+    for (int back = 30; back >= 0; back -= back > 6 ? 12 : 1) a = learned::forecasts(learnedSynthMarket(at - back * 3600.0, true, true), e, pieces);
+    const auto b = learned::forecasts(learnedSynthMarket(at, true, true), e, whole);
+    CHECK(a && b && a->made == 1 && a->steps == b->steps && pieces.mind(true).at == whole.mind(true).at && pieces.mind(true).at == static_cast<long>(at / 3600));
+    if (!a || !b) return;
+    const auto c = learned::forecasts(m, e, memory);  // the window of the Python, a few hours on
+    double learned = 0, apart = 0;
+    for (size_t j = 0; j < kLearnedCoins; ++j) {
+        if (std::isnan(kEarlyTaught[j])) continue;
+        learned = std::max(learned, std::fabs(c->full[j].back() - kEarlyTaught[j]));
+        apart = std::max(apart, static_cast<double>(std::fabs(a->full[j].back() - b->full[j].back())));
+    }
+    printf("    learning too by %.2g, hour by hour by %.2g\n", learned, apart);
+    CHECK(learned < 1e-3 && apart < 3e-3);
 }
 
 // Open interest that is missing, or means something else than what the engine learned from: it decides without it.
@@ -7291,12 +7343,13 @@ TEST(learned_reads_the_coins_it_needs) {
 
 TEST(learned_trades_every_hour) {
     const BookStrategy::Times day{86400, 3600}, hourly = flow::book().times(flowDefaults());
-    CHECK(hourly.every == 3600 && hourly.after == 60);
+    CHECK(hourly.every == 3600 && hourly.after == -240);
     const double mid = 1796083200;  // 2026-12-01 00:00 UTC
     CHECK(day.slot(mid + 3599) == mid - 86400 && day.slot(mid + 3600) == mid);
-    CHECK(hourly.slot(mid + 59) == mid - 3600 && hourly.slot(mid + 60) == mid && hourly.slot(mid + 3659) == mid);
-    CHECK(hourly.next(mid + 100, mid) == mid + 3660 && hourly.next(mid + 100, mid - 3600) == mid + 60);  // done; due
-    CHECK(hourly.next(mid + 30, mid) == mid + 3660);                                                      // asked for by hand in the first minute
+    // For each full hour four minutes before it, and until four minutes before the next one should it have failed.
+    CHECK(hourly.slot(mid - 241) == mid - 3600 && hourly.slot(mid - 240) == mid && hourly.slot(mid + 3359) == mid && hourly.slot(mid + 3360) == mid + 3600);
+    CHECK(hourly.next(mid - 100, mid) == mid + 3360 && hourly.next(mid + 100, mid - 3600) == mid - 240);  // done; due
+    CHECK(hourly.next(mid + 100, mid) == mid + 3360);
     CHECK(day.next(mid + 7200, mid + 3600 * 16) == mid + 86400 + 3600);                                   // the engine switched off that day
     CHECK(hourly.slot(mid + 50000) > mid);                                                                // and on: due at once
     EchoSettings max = flowDefaults();
@@ -7356,6 +7409,26 @@ TEST(learned_trades_every_hour) {
     early.coins[0].close.back() = static_cast<float>(kNaN);
     none.hours = std::make_shared<const learned::Market>(early);
     CHECK(!flow::book().targets(none, flowDefaults(), {}, 1000).error.empty());
+
+    // Decided at 23:56 for 00:00: the book of the day that begins is not known yet, the one before stands (strategy/PROTOCOL23.md).
+    {
+        EchoMarketData night = flowMarket(flowSynthPanel());  // it ends with 17 September, the day before the last whole one
+        night.hours = std::make_shared<const learned::Market>(learnedSynthMarket(kLearnedAt + 19 * 3600, false, true));
+        learned::Memory own;
+        night.forecasts = learned::forecasts(*night.hours, learned::Engines::builtin(), own);
+        std::vector<std::vector<double>> before(held.begin() + 1, held.end());  // each day's book, the last one twice
+        before.push_back(held.back());
+        const auto want = learned::decide(*night.hours, *night.forecasts, before, {});
+        const echo::Targets got = flow::mixTargets(night, prm, {});
+        CHECK(got.error.empty() && got.asofTime == kLearnedAt + 19 * 3600 && want.weights.size() == night.hours->coins.size());
+        double gross = 0;
+        for (size_t j = 0; j < want.weights.size(); ++j) {
+            const auto w = got.weights.find(night.hours->coins[j].base + "USDT");
+            CHECK(std::fabs((w == got.weights.end() ? 0.0 : w->second) - want.weights[j]) < 1.1e-6);
+            gross += std::fabs(want.weights[j]);
+        }
+        CHECK(gross > 0.1);
+    }
 
     // A day with it. The short guard is the daily book's: switched on in the settings, it stays out of this.
     auto paper = std::make_shared<PaperBroker>("", 10000);

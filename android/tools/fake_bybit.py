@@ -23,13 +23,15 @@ IV = {"1": 60, "3": 180, "5": 300, "15": 900, "30": 1800, "60": 3600, "120": 720
       "720": 43200, "D": 86400, "W": 604800, "M": 2592000}
 NBARS = 12000
 cache = {}
+ahead = [0.0]  # see /test/clock
+def clock(): return time.time() + ahead[0]
 
 def series(sym, iv):
     key = (sym, iv)
     if key in cache: return cache[key]
     p0, tick, _ = SYMBOLS[sym]
     rng = random.Random(int(hashlib.md5(f"{sym}{iv}".encode()).hexdigest()[:8], 16))
-    now = int(time.time()) // iv * iv
+    now = int(clock()) // iv * iv
     start = now - (NBARS - 1) * iv
     vol = 0.0055 * math.sqrt(iv / 3600)
     px = p0 * math.exp(-0.15)  # end near p0
@@ -73,7 +75,7 @@ def live_step():
     rng = random.Random()
     while True:
         time.sleep(0.5)
-        now = time.time()
+        now = clock()
         with live_lock:
             for sym in SYMBOLS:
                 if sym not in live_px: live_px[sym] = SYMBOLS[sym][0]
@@ -99,7 +101,7 @@ def start_live():
 def kline_item(b, iv_name, iv, tick, confirm):
     return {"start": b[0] * 1000, "end": (b[0] + iv) * 1000 - 1, "interval": iv_name, "open": fmt(b[1], tick),
             "close": fmt(b[4], tick), "high": fmt(b[2], tick), "low": fmt(b[3], tick), "volume": f"{b[5]:.4f}",
-            "turnover": f"{b[6]:.2f}", "confirm": confirm, "timestamp": int(time.time() * 1000)}
+            "turnover": f"{b[6]:.2f}", "confirm": confirm, "timestamp": int(clock() * 1000)}
 
 def fmt(x, tick):
     d = max(0, -int(math.floor(math.log10(tick))))
@@ -110,7 +112,7 @@ no_crowd = set()  # see /test/nocrowd
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def send(self, result, code=0, msg="OK"):
-        body = json.dumps({"retCode": code, "retMsg": msg, "result": result, "time": int(time.time() * 1000)}).encode()
+        body = json.dumps({"retCode": code, "retMsg": msg, "result": result, "time": int(clock() * 1000)}).encode()
         self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(body)))
         self.end_headers(); self.wfile.write(body)
     def do_POST(self):
@@ -161,7 +163,7 @@ class H(BaseHTTPRequestHandler):
                         if sym not in SYMBOLS: continue
                         tick = SYMBOLS[sym][1]
                         with live_lock: px = live_px.get(sym, SYMBOLS[sym][0])
-                        ts = int(time.time() * 1000)
+                        ts = int(clock() * 1000)
                         if parts[0] == "kline":
                             iv = IV.get(parts[1], 60); bars = series(sym, iv)
                             with live_lock:
@@ -219,7 +221,7 @@ class H(BaseHTTPRequestHandler):
         if self.headers.get("Upgrade", "").lower() == "websocket" and u.path.startswith("/v5/public/"):
             return self.websocket()
         if u.path == "/v5/market/time":
-            return self.send({"timeSecond": str(int(time.time())), "timeNano": str(time.time_ns())})
+            return self.send({"timeSecond": str(int(clock())), "timeNano": str(int(clock() * 1e9))})
         if u.path == "/v5/market/kline":
             sym = q.get("symbol", "BTCUSDT")
             if sym not in SYMBOLS: return self.send({"list": []})
@@ -231,7 +233,7 @@ class H(BaseHTTPRequestHandler):
             return self.send({"symbol": sym, "category": cat, "list": [[str(b[0] * 1000), fmt(b[1], tick), fmt(b[2], tick), fmt(b[3], tick),
                 fmt(b[4], tick), f"{b[5]:.4f}", f"{b[6]:.2f}"] for b in reversed(rows)]})
         if u.path == "/v5/market/premium-index-price-kline":
-            iv = IV.get(q.get("interval", "240"), 14400); end = int(q.get("end", str(int(time.time() * 1000)))) // 1000 // iv * iv; sym = q.get("symbol", "B")
+            iv = IV.get(q.get("interval", "240"), 14400); end = int(q.get("end", str(int(clock() * 1000)))) // 1000 // iv * iv; sym = q.get("symbol", "B")
             x = lambda t: 0.0003 * math.sin(t / iv / 11 + len(sym) + ord(sym[0]))
             return self.send({"symbol": sym, "category": cat, "list": [[str(t * 1000)] + [f"{x(t) + d:.8f}" for d in (0, 1e-4, -1e-4, 1e-5)]
                               for t in range(end, end - iv * min(1000, int(q.get("limit", 200))), -iv)]})
@@ -250,10 +252,10 @@ class H(BaseHTTPRequestHandler):
                             "price24hPcnt": f"{last / prev - 1:.4f}", "highPrice24h": fmt(max(b[2] for b in d[-24:]), tick),
                             "lowPrice24h": fmt(min(b[3] for b in d[-24:]), tick), "volume24h": f"{sum(b[5] for b in d[-24:]):.2f}",
                             "turnover24h": f"{sum(b[6] for b in d[-24:]):.2f}", "fundingRate": "0.0001", "openInterest": "1000",
-                            "bid1Price": fmt(last - tick, tick), "ask1Price": fmt(last + tick, tick), "nextFundingTime": str((int(time.time()) // 28800 + 1) * 28800000)})
+                            "bid1Price": fmt(last - tick, tick), "ask1Price": fmt(last + tick, tick), "nextFundingTime": str((int(clock()) // 28800 + 1) * 28800000)})
             return self.send({"category": cat, "list": lst})
         if u.path == "/v5/market/funding/history":
-            end = int(q.get("endTime", str(int(time.time() * 1000)))); lst = []
+            end = int(q.get("endTime", str(int(clock() * 1000)))); lst = []
             t = end // 28800000 * 28800000
             for k in range(200):
                 ts = t - k * 28800000; rate = 0.0002 * math.sin(ts / 28800000 / 9 + len(q.get("symbol", "")) + ord(q.get("symbol", "B")[0]))
@@ -261,7 +263,7 @@ class H(BaseHTTPRequestHandler):
             return self.send({"category": "linear", "list": lst})
         if u.path in ("/v5/market/open-interest", "/v5/market/account-ratio"):  # by the hour, newest first
             oi = u.path.endswith("open-interest"); sym = q.get("symbol", "B"); k = len(sym) + ord(sym[0])
-            now = int(time.time()) // 3600; a = max(now - 9600, -(-int(q.get("startTime", "0")) // 3600000)); b = min(now, int(q.get("endTime", str(now * 3600000))) // 3600000)
+            now = int(clock()) // 3600; a = max(now - 9600, -(-int(q.get("startTime", "0")) // 3600000)); b = min(now, int(q.get("endTime", str(now * 3600000))) // 3600000)
             hours = range(b, a - 1, -1)[:min(200 if oi else 500, int(q.get("limit", "50")))]
             if sym in no_crowd: return self.send({}, 10016, "Internal error")
             if sym == "LINKUSDT": hours = [h for h in hours if not now - 2000 <= h <= now - 1200]  # a gap longer than a page
@@ -273,6 +275,11 @@ class H(BaseHTTPRequestHandler):
             return self.send({})
         if u.path == "/test/fail":  # not Bybit's: these candles fail, for tests (?symbols=XRPUSDT,SUIUSDT&interval=60&status=500)
             failing.clear(); failing.update({s: (q.get("interval", "60"), int(q.get("status", "500"))) for s in q.get("symbols", "").split(",")})
+            return self.send({})
+        if u.path == "/test/clock":  # not Bybit's: its clock runs so many seconds ahead, for tests (?ahead=3600); not to be turned back
+            start_live()
+            with live_lock: ahead[0] = float(q.get("ahead", "0"))
+            time.sleep(1)  # the bars that began meanwhile
             return self.send({})
         if u.path == "/test/move":  # not Bybit's: the price of a coin, or of several, jumps, for tests (?symbol=XRPUSDT,SUIUSDT&by=1.6)
             start_live()

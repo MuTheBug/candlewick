@@ -188,11 +188,13 @@ std::vector<Coin> coinsFor(const flow::Panel& p, double at) {
     return out;
 }
 
-std::string notClosedYet(const bybit::Rest& rest, double at) {
+std::string notReady(const bybit::Rest& rest, double at, bool& early) {
     std::string err;
     const auto bars = rest.klines(Category::Linear, "BTCUSDT", "60", 0, 2, &err);
     if (!err.empty()) return "Bybit did not answer: " + err;
-    if (bars.empty() || bars.back().t < at - 1) return "the last hour has not closed on Bybit yet (is this device's clock right?)";
+    if (bars.empty() || bars.back().t < at - 3601) return "the last hour has not begun on Bybit yet (is this device's clock right?)";
+    early = bars.back().t < at - 1;
+    if (early) return "";
     // Funding is paid at 00:00, 08:00 and 16:00 (by some coins more often) and published a little later.
     if (hourOf(at) % 8 == 0 && nowSeconds() < at + 600) {
         const auto ms = static_cast<int64_t>(at) * 1000;
@@ -344,9 +346,21 @@ bool Cache::save(const std::string& path, const std::string& path2, const std::s
     return true;
 }
 
-Hours download(const bybit::Rest& rest, std::vector<Coin> coins, const std::map<std::string, Instrument>& instruments, double at,
+Hours download(const bybit::Rest& rest, std::vector<Coin> coins, const std::map<std::string, Instrument>& instruments, double at, bool early,
                const std::atomic<bool>* cancel, const std::function<void(int, int)>& progress) {
     Hours d;
+    // The funding that will be paid at `at`, as announced by now.
+    std::map<std::string, double> announced;
+    if (early) {
+        std::string err;
+        const auto all = rest.tickers(Category::Linear, &err);
+        if (all.empty()) {
+            d.error = "could not load the funding rates" + (err.empty() ? std::string() : ": " + err);
+            return d;
+        }
+        for (const Ticker& t : all)
+            if (std::fabs(t.nextFundingTime - at) < 60) announced[t.symbol] = t.fundingRate;
+    }
     Market window;
     window.at = at;
     const long first = window.first(), end = hourOf(at);
@@ -391,10 +405,16 @@ Hours download(const bybit::Rest& rest, std::vector<Coin> coins, const std::map<
             Known& k = *j.known;
             const std::string& symbol = j.ins->symbol;
             std::string err;
+            const long whole = early && j.until == end ? end - 1 : j.until;  // its hours that are over
             j.ok = (k.candles >= j.until || readCandles(rest, symbol, k, first, j.until, j.changed, stopped, err)) &&
                    (k.top || readTop(rest, symbol, k, first, stopped, err)) &&
-                   (!j.lately || (readFunding(rest, symbol, k, first, j.until, j.ins->fundingMinutes, j.changed, stopped, err) &&
-                                  readPremium(rest, symbol, k, first, j.until, j.changed, stopped, err)));
+                   (!j.lately || (readFunding(rest, symbol, k, first, whole, j.ins->fundingMinutes, j.changed, stopped, err) &&
+                                  readPremium(rest, symbol, k, first, whole, j.changed, stopped, err)));
+            if (whole < j.until) {
+                k.candles = std::min(k.candles, whole);  // the last one is read again
+                const auto it = announced.find(symbol);
+                k.hours.funding[static_cast<size_t>(whole - first)] = it == announced.end() ? 0.f : static_cast<float>(it->second);
+            }
             // Without these the engine can still decide.
             if (j.ok && j.lately && !readCrowd(rest, symbol, k, first, j.until, j.changed, stopped, err)) ++noCrowd;
             if (bybit::refused(err)) refused = true;
@@ -429,6 +449,7 @@ Hours download(const bybit::Rest& rest, std::vector<Coin> coins, const std::map<
     d.noCrowd = noCrowd;
     auto m = std::make_shared<Market>();
     m->at = at;
+    m->early = early;
     for (size_t k = 0; k < coins.size(); ++k) {
         Coin c = std::move(jobs[k].known->hours);
         c.base = coins[k].base;

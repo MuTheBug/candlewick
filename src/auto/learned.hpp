@@ -41,7 +41,7 @@ inline constexpr int kCrowdHours = 3600;  // the hours of open interest and acco
 inline constexpr size_t kReadings = 211;  // what the models see of a coin
 inline constexpr int kLongest = 24;       // hours the models that learn look ahead at most
 
-// One coin's hours, oldest first; the last one closed at the decision. NaN where nothing is known.
+// One coin's hours, oldest first; the last one closes at the decision (Market::early). NaN where nothing is known.
 struct Coin {
     std::string base;
     std::vector<float> close, high, low, turnover;  // Market::hours()
@@ -57,10 +57,14 @@ struct Coin {
 
 struct Market {
     double at = 0;  // the decision, unix seconds: a full hour
+    // Decided a few minutes before it (strategy/PROTOCOL23.md): the last hour is what there is of it by then, the funding at its end is the
+    // rate announced, and a bar of the premium index that ends with it is not known yet.
+    bool early = false;
     std::vector<Coin> coins;
     long day() const { return static_cast<long>(at / 86400 + 1e-9); }   // the day of the decision, since 1970
     long first() const { return (day() - kDays) * 24; }                 // the number of the first hour
     size_t hours() const { return static_cast<size_t>(static_cast<long>(at / 3600 + 1e-6) - first()); }
+    bool barOpen() const { return early && hours() % kBar == 0; }
 };
 
 // Boosted trees, one after the other.

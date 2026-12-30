@@ -1,6 +1,6 @@
 // The app's engine end to end against the simulated exchange (android/tools/fake_bybit.py), on
 // the paper account: an update from a version with the old strategies, then the new one's life.
-// Run by tests/test_engine.sh, one process per app start: test_engine DIR before|update|resume|stopped
+// Run by tests/test_engine.sh, one process per app start: test_engine DIR before|update|resume|stopped|early
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -116,7 +116,7 @@ int main(int argc, char** argv) {
         CHECK(all > 0 && maker > 0.3 * all && now["orders"].empty());
         // The learned engine trades every hour, on hours and forecasts it keeps.
         const double next = s["status"].value("nextRebalance", 0.0), wait = next - cw::nowSeconds();
-        CHECK(s["settings"].value("learned", false) && s.value("learnedTo", 0.0) > 1.79e9 && s.value("learns", false) && std::fmod(next, 3600) == 60 && wait > -5 && wait < 3665);
+        CHECK(s["settings"].value("learned", false) && s.value("learnedTo", 0.0) > 1.79e9 && s.value("learns", false) && std::fmod(next, 3600) == 3360 && wait > -5 && wait < 3605);
         CHECK(s["status"].value("asof", "").find(" UTC") != std::string::npos && s["status"].value("eligible", 0) >= 8);
         CHECK(s["status"].value("note", "").find("open interest ") == 0);
         CHECK(cw::readFile(data + "hours_cache.bin").value_or("").size() > 1000000 && cw::readFile(data + "forecasts.bin").value_or("").size() > 100000);
@@ -134,7 +134,7 @@ int main(int argc, char** argv) {
                 int n = 0;
                 for (char x : d.symbols.at(c.base)) n += x;
                 CHECK(c.listed == 1584230400.0 + 86400.0 * (n % 700));
-                // Every number stands in its hour: the last row is the hour that closed at the decision.
+                // Every number stands in its hour: the last row is the hour that closes at the decision.
                 const auto bars = cw::bybit::Rest(exchange).klines(cw::Category::Linear, d.symbols.at(c.base), "60", static_cast<int64_t>(at) * 1000 - 1, 3, nullptr);
                 CHECK(bars.size() == 3 && bars[2].t == at - 3600);
                 for (size_t i = 0; i < bars.size(); ++i) CHECK(c.close[size - 3 + i] == static_cast<float>(bars[i].c) && c.high[size - 3 + i] == static_cast<float>(bars[i].h));
@@ -259,9 +259,11 @@ int main(int argc, char** argv) {
         CHECK(op("strategySettings", {{"stopAt", 0.02}, {"hedgeGuard", false}}).value("ok", false));
         s = op("strategyStatus")["settings"];
         CHECK(s.value("stopAt", 0.0) == 0.1 && !s.value("hedgeGuard", true));  // closer than 10% it does not go
+        const double asked = cw::nowSeconds();
         CHECK(op("strategyStart").value("ok", false) && op("strategyRebalance").value("ok", false));
-        CHECK(until(60, [&] { return op("strategyStatus")["holdings"].size() >= 4; }));
+        CHECK(until(60, [&] { return op("strategyStatus")["status"].value("lastRebalance", 0.0) >= asked; }));  // all of its orders are done
         s = op("strategyStatus");
+        CHECK(s["holdings"].size() >= 4);
         const double money = s["status"].value("value", 0.0), line = s["status"].value("stopLine", 0.0);
         CHECK(std::fabs(line - 0.9 * s["status"].value("stopHigh", 0.0)) < 1e-6 && line < money && line > 0.85 * money && s["status"]["stopped"].value("at", 1.0) == 0);
         std::string longs;
@@ -295,6 +297,63 @@ int main(int argc, char** argv) {
         CHECK(until(60, [&] { return op("strategyStatus")["holdings"].size() >= 4; }));
         s = op("strategyStatus")["status"];
         CHECK(s["stopped"].value("at", 1.0) == 0 && std::fabs(s.value("stopHigh", 0.0) - left) < 0.02 * left);
+    }
+    if (step == "early") {
+        // It decides for a full hour before that has come (here up to an hour before it, CANDLEWICK_EARLY_SECONDS).
+        const std::string exchange = std::getenv("CANDLEWICK_BYBIT_REST");
+        for (const char* f : {"hours_cache.bin", "hours_today.bin", "forecasts.bin"}) std::remove((data + f).c_str());
+        const auto load = [&] { return cw::flow::download(cw::bybit::Rest(exchange), {}, true, nullptr, nullptr); };
+        const double at = std::floor(cw::nowSeconds() / 3600) * 3600 + 3600;
+        const bool barEnds = std::fmod(at, 14400) == 0, paid = std::fmod(at, 28800) == 0;
+        const auto bars = [&](const std::string& s) { return cw::bybit::Rest(exchange).klines(cw::Category::Linear, s, "60", static_cast<int64_t>(at) * 1000 - 1, 3, nullptr); };
+        const auto rate = [](const std::string& s, double t) { return 0.0002 * std::sin(t / 28800 / 9 + static_cast<double>(s.size()) + s[0]); };
+        const auto a = load();
+        CHECK(a.error.empty() && a.hours && a.hours->early && a.hours->at == at && a.forecasts && a.forecasts->made > 1000);
+        std::map<std::string, cw::learned::Coin> before;
+        if (a.hours)
+            for (const auto& c : a.hours->coins) {
+                before[c.base] = c;
+                const std::string& s = a.symbols.at(c.base);
+                const size_t n = a.hours->hours();
+                const auto b = bars(s);
+                // The hour that is running, as it stands; of the funding paid at its end what is announced (its history has another number).
+                CHECK(b.size() == 3 && b[2].t == at - 3600 && c.close[n - 2] == static_cast<float>(b[1].c) && std::fabs(c.close[n - 1] / b[2].c - 1) < 0.02 && c.turnover[n - 1] > 0);
+                CHECK(std::fabs(c.funding[n - 1] - (paid ? 1e-4 : 0)) < 1e-9);
+                CHECK(std::isnan(c.interest[n - 1]) && !std::isnan(c.interest[n - 2]) && !std::isnan(c.accounts[n - 2]));
+                CHECK(std::isnan(c.premium.back()) == barEnds);
+            }
+        // The whole strategy trades on it, and next for the hour after.
+        CHECK(op("strategySettings", {{"learned", true}}).value("ok", false) && op("strategyStart").value("ok", false) && op("strategyRebalance").value("ok", false));
+        CHECK(until(60, [&] { return op("strategyStatus")["status"].value("asof", std::string()) == cw::fmtTime(at, false, false) + " UTC" && op("strategyStatus")["holdings"].size() >= 4; }));
+        CHECK(until(20, [&] { return op("strategyStatus")["status"].value("nextRebalance", 0.0) > at - 5; }));
+        CHECK(op("strategyPause").value("ok", false));
+        // That hour has come on the exchange: what was still running is read again, what was forecast stands.
+        CHECK(cw::httpRequest("GET", exchange + "/test/clock?ahead=3600").status == 200);
+        const auto b = load();
+        CHECK(b.error.empty() && b.hours && !b.hours->early && b.hours->at == at && b.forecasts && b.forecasts->made == 0);
+        int moved = 0;
+        if (b.hours)
+            for (const auto& c : b.hours->coins) {
+                const std::string& s = b.symbols.at(c.base);
+                const size_t n = b.hours->hours();
+                const auto now = bars(s);
+                CHECK(now.size() == 3 && now[2].t == at - 3600 && c.close[n - 1] == static_cast<float>(now[2].c) && c.high[n - 1] == static_cast<float>(now[2].h) &&
+                      c.turnover[n - 1] == static_cast<float>(now[2].turnover));
+                CHECK(std::fabs(c.funding[n - 1] - (paid ? rate(s, at) : 0)) < 1e-8 && !std::isnan(c.premium.back()));
+                moved += before.count(c.base) && c.close[n - 1] != before[c.base].close[n - 1];
+            }
+        CHECK(moved > 4);
+        // Decided early again, for the hour after: the one before is whole there too, and its funding the one that was paid.
+        setenv("CANDLEWICK_EARLY_SECONDS", "7199.9", 1);
+        const auto c = load();
+        CHECK(c.error.empty() && c.hours && c.hours->early && c.hours->at == at + 3600 && c.forecasts && c.forecasts->made == 1);
+        if (b.hours && c.hours && c.hours->coins.size() == b.hours->coins.size())
+            for (size_t j = 0; j < b.hours->coins.size(); ++j) {
+                const auto &x = b.hours->coins[j], &y = c.hours->coins[j];
+                const size_t n = c.hours->hours();
+                CHECK(x.base == y.base && x.close.back() == y.close[n - 2] && x.funding.back() == y.funding[n - 2] && y.funding[n - 1] == 0 && !std::isnan(y.interest[n - 2]));
+            }
+        std::printf("    decided %.0f s before its hour, %d prices moved until then\n", at - cw::nowSeconds(), moved);
     }
     Engine::get().shutdown();
     std::printf("%s: %d checks, %d failed\n", step.c_str(), checks, failed);

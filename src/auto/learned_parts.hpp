@@ -144,6 +144,7 @@ struct Table {
     std::vector<Hour> hours;
     std::vector<std::vector<float>> seen;   // the rows, coin by coin
 };
+// With Market::barOpen() and the last hour the one before it is needed too.
 Table readings(const Market& m, const Tide& tide, size_t from, size_t to, const std::atomic<bool>* cancel = nullptr);
 
 bool fits(const Market& m);  // its columns have the lengths they should, and Bitcoin and Ether are there

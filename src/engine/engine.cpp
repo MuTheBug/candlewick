@@ -320,8 +320,8 @@ std::unique_ptr<EchoTrader> Engine::makeStrategy() {
 void Engine::stopStrategy(const std::string& reason) {
     if (!strategy_) return;
     if (strategy_->running() && !reason.empty()) logInfo("strategy stopped: " + reason);
-    strategyLast_ = strategy_->status();
     strategy_->stop();
+    strategyLast_ = strategy_->status();  // after it: one that started a moment ago reads its positions only in its own thread
     strategy_.reset();
 }
 
@@ -545,8 +545,9 @@ json Engine::strategyPause() {
     e.on = false;
     saveConfig(cfg_);
     savedConfig_ = serializeConfig(cfg_);
-    const size_t held = strategy_ ? strategy_->status().holdings.size() : EchoTrader::savedOpenSymbols(cfg_.env, "flow").size();
+    const bool ran = strategy_ != nullptr;
     stopStrategy("paused by you");
+    const size_t held = ran && strategyLast_ ? strategyLast_->holdings.size() : EchoTrader::savedOpenSymbols(cfg_.env, "flow").size();
     forgetStrategyRunning();
     notice("The strategy stopped. " +
            (held ? std::to_string(held) + " positions stay open without stops: start it again to carry on, or close them."

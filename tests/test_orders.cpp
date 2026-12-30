@@ -335,6 +335,7 @@ struct Told {
     std::map<std::string, double> weights;  // base -> share of its money
     std::map<std::string, double> prices;   // symbol -> price
     double at = 0;                          // its decision; 0: each one new
+    BookStrategy::Times times{86400, 0};    // when it trades
     std::atomic<int> slow{0};               // milliseconds its download takes
     std::atomic<bool> fails{false};
     EchoMarketData data() const {
@@ -350,7 +351,7 @@ struct Told {
     BookStrategy book(LimitRule limits) const {
         BookStrategy b = flow::book();
         b.limits = limits;
-        b.times = [](const EchoSettings&) { return BookStrategy::Times{86400, 0}; };
+        b.times = [t = times](const EchoSettings&) { return t; };
         b.download = [this](const bybit::Rest&, const EchoSettings&, const std::atomic<bool>* cancel, const BookStrategy::Progress&) {
             for (int ms = 0; ms < slow && !*cancel; ms += 10) std::this_thread::sleep_for(std::chrono::milliseconds(10));
             EchoMarketData d = data();
@@ -952,8 +953,9 @@ static void hedge_guard_stays_out() {
 }
 
 // It strikes in the middle of a rebalance, whose limit orders still wait: they come off, and the book is even.
-static void hedge_guard_in_a_rebalance() {
+static void guardInARebalance(BookStrategy::Times times, double past) {
     Setup s(30);
+    s.told.times = times;
     s.cfg.flow.hedgeGuard = true;
     auto rng = std::make_shared<std::mt19937>(6);
     s.ex->onPrices = jitter(rng, {"C10USDT", "C11USDT", "C12USDT", "C13USDT", "C14USDT", "C15USDT", "C16USDT", "C17USDT"});  // these do not fill
@@ -974,11 +976,16 @@ static void hedge_guard_in_a_rebalance() {
     std::this_thread::sleep_for(std::chrono::milliseconds(1500));
     const EchoStatus st = tr->status();
     CHECK(st.lastRebalance == 0 && st.holdings.size() == 22 && s.ex->openOf("flow") == 0 && st.phase.find("paused after the hedge guard acted; next rebalance in ") == 0);
-    // Not before the next full hour that is ten minutes away or more.
-    CHECK(st.nextRebalance > nowSeconds() + 580 && st.nextRebalance < nowSeconds() + 4300 && std::fmod(st.nextRebalance, 3600) == 60);
+    // It goes on in the next hour that is ten minutes away or more, at the time it would trade at.
+    CHECK(st.nextRebalance > nowSeconds() + 580 && st.nextRebalance < nowSeconds() + 4300 && std::fmod(st.nextRebalance, 3600) == past);
     tr->stop(false);
     s.agrees(*tr, 10000);
     for (const auto& l : tr->status().log) CHECK(l.find("changed outside") == std::string::npos);
+}
+
+static void hedge_guard_in_a_rebalance() {
+    guardInARebalance({86400, 0}, 60);
+    guardInARebalance({3600, -240}, 3360);
 }
 
 // The list of fills is behind the positions, or the positions behind the fills; the exchange turns the orders down; the app is off or killed.
@@ -1021,6 +1028,7 @@ static void hedge_guard_cut_off() {
         CHECK(before.left(s, true) == 1);
         s.ex->oldPositions = false;
         CHECK(until(20, [&] { return std::fabs(before.left(s, true) - 0.6) < 0.03; }));
+        CHECK(until(10, [&] { return tr->status().log.back().find("was closed too") != std::string::npos; }));  // it has read its fills
         tr->stop(false);
         s.agrees(*tr, 10000);
     }

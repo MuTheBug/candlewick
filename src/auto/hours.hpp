@@ -21,9 +21,10 @@ namespace cw::learned {
 // are and the turnover are filled in, not the hours.
 std::vector<Coin> coinsFor(const flow::Panel& p, double at);
 
-// The hour before `at` has closed on Bybit, whatever this device's clock says, and the funding paid at `at` is published
-// (waited for ten minutes at most). Empty, or why not.
-std::string notClosedYet(const bybit::Rest& rest, double at);
+// Empty when a decision for `at` can be made, or why not. By Bybit's clock, whatever this device's says: `early` when the hour before
+// `at` is still running there (Market::early); once it has closed, the funding paid at `at` has to be published first (waited for ten
+// minutes at most).
+std::string notReady(const bybit::Rest& rest, double at, bool& early);
 
 struct Hours {
     std::shared_ptr<const Market> market;  // null with an error
@@ -32,8 +33,9 @@ struct Hours {
     std::string error;
     bool whole() const { return failed.empty() && noCrowd == 0; }
 };
-// `instruments`: by base. Known hours are kept in dataDir()/hours_cache.bin, those of the day in hours_today.bin.
-Hours download(const bybit::Rest& rest, std::vector<Coin> coins, const std::map<std::string, Instrument>& instruments, double at,
+// `instruments`: by base. Known hours are kept in dataDir()/hours_cache.bin, those of the day in hours_today.bin. `early`: the last hour
+// is still running; it is read as it stands, and again next time.
+Hours download(const bybit::Rest& rest, std::vector<Coin> coins, const std::map<std::string, Instrument>& instruments, double at, bool early,
                const std::atomic<bool>* cancel, const std::function<void(int, int)>& progress);
 
 // ---- Exposed for the tests.
