@@ -1,0 +1,12 @@
+# the future deleted: for hours drawn by lot, all data after the hour is dropped before anything is computed (candles, funding, premium, open interest); the 211 readings of every coin are worked out from what is left and compared with those the backtest used for that hour
+import sys, time; ARG=sys.argv[1:]; sys.argv=["x","none"]
+import numpy as np, pandas as pd, tails as TL, relearn as RL, appengine3 as A3, rounds.w4 as W4, rounds.z21 as Z21, rounds.k7 as K7
+bt=np.load('/dev/shm/fr_p29.npz',allow_pickle=True); P29,LO,S29=bt['p'],int(bt['lo']),{str(q):i for i,q in enumerate(bt['syms'])}
+SEED,PART,OF,N=(int(x) for x in ARG); t0=time.time(); rng=np.random.default_rng(SEED); a,b=(int((pd.Timestamp(d)-TL.T0).total_seconds()//3600) for d in ("2025-01-02","2026-12-01")); hrs=np.sort(rng.choice(np.arange(a,b),N,replace=False))[PART::OF]; out=[]
+for h in hrs:      # row h: the candle that closed at T0 + h + 1 hours; nothing later exists
+    end=TL.T0+pd.Timedelta(hours=int(h)+1); G=TL.load(end,*TL.UNIS["all"]); assert len(G["c"])==h+1; pr=RL.premium(G); n1=24*-(-len(G['c'])//24); cr=[x[:h+1].copy() for x in W4.crowd_data(dict(syms=G['syms'],c=np.broadcast_to(np.float32(0),(n1,G['c'].shape[1]))))]; W=A3.window(G,pr,cr,int(h)); X,names,hi,ci=A3.readings(W,np.array([W["n"]-1])); s=[str(x) for x in np.array(W["syms"])[ci]]
+    f=K7.forecast("2025-2026",X.astype(np.float32),hi+W["first"],hi+W["first"]); j=np.array([S29.get(q,-1) for q in s]); q=P29[h-LO]; y=np.where(j>=0,q[j],np.nan); w=np.isfinite(y)&np.isfinite(f); only=int(np.isfinite(q).sum()-w.sum()),int((~np.isfinite(y)).sum()); line=f"forecasts: {w.sum()} coins, alike {np.corrcoef(f[w],y[w])[0,1]:.6f}, usual difference {np.median(np.abs(f[w]-y[w]))/y[w].std():.5f} of their spread; only one has it {only}"; A=B=None
+    if (h+1)%4==0:
+        T=Z21.table(0); r=np.where(T[0]==h)[0]; Y=Z21.some(T,r); z=np.load("data/s2a_2026-12-22_rows.npz",allow_pickle=True); u=[str(x) for x in z["syms"][z["ci"][r]]]; at={q:i for i,q in enumerate(u)}; k=np.array([at.get(q,-1) for q in s]); m=k>=0; A,B=X[m].astype(float),Y[k[m]].astype(float); sd=np.nanstd(B,0)+1e-9; e=np.abs(A-B)/sd; line+=f" | readings: same coins {set(s)==set(u)}, within a hundredth of their spread {np.nanmean(e<.01):.4f}, a tenth {np.nanmean(e<.1):.4f}, there on one side only {(np.isfinite(A)!=np.isfinite(B)).mean():.4f}"
+    out.append((h,A,B,f,y)); print(end,line,round(time.time()-t0),"s",flush=True); del G,W
+pd.to_pickle((names,out),f"/dev/shm/fr_cut_{SEED}_{PART}.pkl")

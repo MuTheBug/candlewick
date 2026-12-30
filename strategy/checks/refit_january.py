@@ -1,0 +1,13 @@
+# is the bot's stored model of January 2025 what it says it is? Fitted again by the same recipe on rows whose outcome ended before 2025, outcomes from the raw closes by new code; if the stored one had seen 2025 or 2026 it would do much better there than the new one
+import sys; sys.argv=["x","none"]
+import time, numpy as np, pandas as pd, lightgbm as lgb, rounds.z21 as Z21
+t0=time.time(); say=lambda *a: print(*a,round(time.time()-t0),"s",flush=True); T0=pd.Timestamp("2020-01-01"); row=lambda d:int((pd.Timestamp(d)-T0).total_seconds()//3600)-1
+T=Z21.table(0); ti=np.asarray(T[0]); z=np.load("data/s2a_2026-12-22_rows.npz",allow_pickle=True); ci=z["ci"]; sy=[str(s) for s in z["syms"]]; hs=[str(s) for s in np.load("data/new/panel.npz",allow_pickle=True)["syms"]]; at={s:i for i,s in enumerate(hs)}; cj=np.array([at.get(s,-1) for s in sy])[ci]
+H=12; s0=row("2025-01-01"); old=np.where(ti+H+2<s0)[0]; lab=np.clip(z[f"y{H}"]/(z["vol"]*H**.5),-4,4); c=np.asarray(np.load("data/new/h_c.npy",mmap_mode="r")[:],np.float32); i=old[::7]; i=i[cj[i]>=0]; mine=c[ti[i]+H,cj[i]]/c[ti[i],cj[i]]-1; w=np.isfinite(mine)&np.isfinite(z[f"y{H}"][i]); say("stored outcomes against the raw closes: likeness",round(float(np.corrcoef(mine[w],z[f"y{H}"][i][w])[0,1]),4)); del c
+old=old[np.isfinite(lab[old])]; k=old if len(old)<=900000 else np.sort(np.random.default_rng(0).choice(old,900000,replace=False)); X=np.empty((len(k),211),np.float32)
+for a in range(0,len(k),50000): X[a:a+50000]=Z21.some(T,k[a:a+50000])
+say("rows",len(k),"of",len(old),"last outcome ends",T0+pd.Timedelta(hours=int(ti[old].max())+H+1)); P={**Z21.PAR,"num_threads":3,"max_bin":63}; M=lgb.train(P,lgb.Dataset(X,lab[k],params=P),200); del X; say("fitted")
+S=lgb.Booster(model_file="data/models/z10a_2026-12-22_qm_y12_2025-01-01.txt"); new=np.where((ti>=row("2024-10-20"))&(ti<row("2026-12-01")))[0]; A,B=np.empty(len(new),np.float32),np.empty(len(new),np.float32)
+for a in range(0,len(new),50000): x=Z21.some(T,new[a:a+50000]); A[a:a+50000]=M.predict(x,num_threads=3); B[a:a+50000]=S.predict(x,num_threads=3)
+np.savez("/dev/shm/fr_refit2.npz",t=ti[new],c=ci[new],syms=np.array(sy),fresh=A,stored=B); y=lab[new]; w=np.isfinite(y); t=ti[new]; say("alike",round(float(np.corrcoef(A,B)[0,1]),4)); d=pd.DataFrame({"t":t,"A":A,"B":B,"y":y})[w]
+for n,q in (("2025",(d.t>=s0)&(d.t<row("2026-01-01"))),("2026",d.t>=row("2026-01-01"))): g=d[q].groupby("t"); say(n,"rank likeness with the next 12 hours: fitted anew",round(g.apply(lambda x:x.A.corr(x.y,method="spearman")).mean(),4),"stored",round(g.apply(lambda x:x.B.corr(x.y,method="spearman")).mean(),4))

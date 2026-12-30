@@ -356,6 +356,8 @@ The extra profit is five days' work and shrinks to 0.1-0.2 points a month when t
 deeper fall (-31% against -24%) at 08:00. Better left off.
 
 ## Reasons for doubt
+- **It lives on cheap orders** (`CHECKS.md`): .08% more a trade than the .065% measured would take June to November 2026 from 24% to 3% a month at Max, and to nothing at Normal.
+- **Thin coins earn it** (`CHECKS.md`): 42% of 2026's profit at Max came from coins of Bybit's Innovation Zone; with only coins over $10M a day it made 8% a month in 2026 and 3% since June instead of 36% and 24%.
 - **Not Bybit's own history**: prices and funding are Binance's, standing in for Bybit's. Bybit's turnover is assumed to be 35% of Binance's. Bybit's API could not be reached where this was built; of its own trades 1,063 coin-days were (`PROTOCOL23.md`), and orders cost 1.1 bps more there.
 - **Holdout not clean**: it was not used to tune this version, but it had been looked at for an earlier one. The clean years (2017-12..2020-06, above) held, but without funding and with shorts that mostly could not be made then.
 - **The settings were picked on 2020-2023**, so those years are flattered. Settings picked on past years only earned about the same the year after as the average of all 2,900 trials.
@@ -368,6 +370,7 @@ deeper fall (-31% against -24%) at 08:00. Better left off.
 Expect the holdout row or worse.
 
 ## Checks passed
+- **An outside opinion, checked** (`CHECKS.md`): the future deleted or replaced by garbage at every stage changes nothing before it; 15 minutes late at market 0.29.0 still made 47% a month at Max instead of 52%; another simulator gives the same profit; charged with the double fees of Bybit's Innovation Zone 0.30.0 makes 59.4% a month at Max with $200 instead of 59.7%.
 - Deleting 2025+ changes no earlier weight (largest difference 2e-16).
 - The C++ port of the daily book gives the same weights as the Python version on real candles, to 1e-6, at 20%, 40%, 60% and 80% volatility.
 - 300 days of history is what the app downloads. With 250 days the book differs by 1.1%, with 200 days by 3.3%.
