@@ -142,6 +142,8 @@ everything when the strategy's money stays 40% below its high. A strategy that i
 orders cost.
 0.29.0 brings a better Max and a risk level above it, Extreme. A strategy that is running at Max takes the better one up at its next full hour, which trades a
 part of the book once; Extreme only when you choose it.
+0.30.0 decides four minutes before every full hour instead of a minute after it, so that its orders are there before everyone else's. A strategy that is
+running does so from the next full hour on. The server's clock has to be right (`timedatectl` should say that it is synchronized): when it is late, the strategy trades after the hour, as before.
 On older servers, newer charts and indicators offer the update command instead.
 
 `git pull` updates the branch your copy was cloned from. If the server's code came from

@@ -658,13 +658,13 @@ class ScreensTest {
             compose.onNodeWithTag("riskLow").performClick()
             assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").optDouble("targetVol") == 0.2 })
             settle(2500)
-            compose.onAllNodesWithText("11.6% a month on average, worst month -2%", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("13.8% a month on average, worst month -0.4%", substring = true).onFirst().assertExists()
             // More than its normal risk is asked first, with what it can cost.
             compose.onNodeWithTag("riskMax").performClick()
             settle(1000)
             assertEquals(0.2, call("strategyStatus").getJSONObject("settings").optDouble("targetVol"), 0.0)
-            compose.onAllNodesWithText("up to 10x its money. In the backtest it made 58.6% a month on average, but lost 20% in one day, and at its worst since 2021 " +
-                "was 38% below its high. Live can be worse.", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("up to 10x its money. In the backtest it made 72.1% a month on average, but lost 21% in one day, and at its worst since 2021 " +
+                "was 28% below its high. Live can be worse.", substring = true).onFirst().assertExists()
             compose.onNodeWithText("Use Max").performClick()
             assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").let { it.optDouble("targetVol") == 0.8 && it.optInt("leverage") == 20 } })
             settle(2500)
@@ -672,22 +672,24 @@ class ScreensTest {
             // The level above it: more is asked first, the emergency stop included.
             compose.onNodeWithTag("riskExtreme").performClick()
             settle(1000)
-            compose.onAllNodesWithText("Half again the risk of Max, still at most 10x its money. In the backtest it made 82.3% a month on average, but lost 19% in one day, " +
-                "and at its worst since 2021 was 52% below its high: the emergency stop at 40% would have closed everything. Live can be worse.").onFirst().assertExists()
+            compose.onAllNodesWithText("Half again the risk of Max, still at most 10x its money. In the backtest it made 99.8% a month on average, but lost 21% in one day, " +
+                "and at its worst since 2021 was 40% below its high. Live can be worse.").onFirst().assertExists()
             captureScreenRoboImage("screens/72_strategy_extreme.png")
             assertEquals(0.8, call("strategyStatus").getJSONObject("settings").optDouble("targetVol"), 0.0)
             compose.onNodeWithText("Use Extreme").performClick()
             assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").let { it.optDouble("targetVol") == 1.2 && it.optInt("leverage") == 20 } })
             settle(2500)
-            compose.onAllNodesWithText("82.3% a month on average, worst month -18%, worst day -19%", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("99.8% a month on average, worst month -4%, worst day -21%", substring = true).onFirst().assertExists()
             compose.onRoot().captureRoboImage("screens/73_strategy_risk_extreme.png")
             // Its own months are the backtest shown; small accounts at this level are named.
             compose.onNode(hasScrollAction()).performScrollToKey("measured")
             settle(1000)
-            compose.onAllNodesWithText("Extreme risk, Jan 2025 - Nov 2026, after costs · 82.3% a month on average, 32% in the last six · worst month -18%").onFirst().assertExists()
+            compose.onAllNodesWithText("Extreme risk, Jan 2025 - Nov 2026, after costs · 99.8% a month on average, 47% in the last six · worst month -4%").onFirst().assertExists()
             compose.onAllNodesWithText("What the backtest showed").onFirst().performClick()
             settle(1500)
             compose.onAllNodesWithText("Deepest fall since 2021").onFirst().assertExists()
+            compose.onAllNodesWithText("With Bybit's own order costs").onFirst().assertExists()
+            compose.onAllNodesWithText("93% a month · 2026 65%").onFirst().assertExists()
             compose.onRoot().captureRoboImage("screens/74_strategy_backtest_extreme.png")
             compose.onAllNodesWithText("What the backtest showed").onFirst().performClick()
             // A server that does not know it is not given it.
@@ -702,7 +704,7 @@ class ScreensTest {
                 compose.onNode(hasScrollAction()).performScrollToKey("risk")
                 settle(2500)
                 compose.onAllNodesWithTag("riskExtreme").assertCountEquals(if (on) 1 else 0)
-                compose.onAllNodesWithText("${if (on) "58.6" else "10.2"}% a month on average", substring = true).onFirst().assertExists()
+                compose.onAllNodesWithText("${if (on) "72.1" else "10.2"}% a month on average", substring = true).onFirst().assertExists()
             }
             compose.onNodeWithTag("riskNormal").performClick()
             assertTrue(waitFor(20_000) { call("strategyStatus").getJSONObject("settings").let { it.optDouble("targetVol") == 0.4 && it.optInt("leverage") == 10 } })
@@ -730,7 +732,7 @@ class ScreensTest {
             // The learned engine: on from the start, and the short guard is the daily book's. Without the engine the backtest shown is that book's.
             compose.onNode(hasScrollAction()).performScrollToKey("learned")
             settle(1000)
-            compose.onAllNodesWithText("24.1% a month on average with it, 5.4% without", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("28.9% a month on average with it, 5.4% without", substring = true).onFirst().assertExists()
             compose.onAllNodesWithText("It learned from prices up to 22 Dec 2026 and learns on", substring = true).onFirst().assertExists()
             compose.onRoot().captureRoboImage("screens/63_strategy_learned.png")
             compose.onAllNodesWithTag("guardSwitch").assertCountEquals(0)
@@ -776,7 +778,7 @@ class ScreensTest {
             compose.onNodeWithTag("strategyStart").performClick()
             settle(1000)
             compose.onAllNodesWithText("Start the strategy?").onFirst().assertExists()
-            compose.onAllNodesWithText("which have no stops. If its money stays 40% below its high, everything is closed. At Normal risk it lost 10% on its worst day in " +
+            compose.onAllNodesWithText("which have no stops. If its money stays 40% below its high, everything is closed. At Normal risk it lost 11% on its worst day in " +
                 "the backtest, and at its worst since 2021 was 15% below its high; it can lose more than that.", substring = true).onFirst().assertExists()
             compose.onAllNodesWithText("now, then every hour", substring = true).onFirst().assertExists()
             captureScreenRoboImage("screens/57_strategy_start.png")
@@ -813,8 +815,8 @@ class ScreensTest {
             compose.onNode(hasScrollAction()).performScrollToKey("costs")
             settle(1000)
             compose.onAllNodesWithText("What its orders cost").onFirst().assertExists()
-            compose.onAllNodesWithText("6.0¢").onFirst().assertExists()
-            compose.onAllNodesWithText("than the backtest counted", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("5.4¢").onFirst().assertExists()
+            compose.onAllNodesWithText("than the backtest counted. In Bybit's own trades", substring = true).onFirst().assertExists()
             compose.onRoot().captureRoboImage("screens/68_strategy_costs.png")
             // The stake goes out once its trading money has doubled.
             compose.onNode(hasScrollAction()).performScrollToKey("stake")
@@ -845,6 +847,7 @@ class ScreensTest {
             settle(1500)
             compose.onAllNodesWithText("Not a promise", substring = true).onFirst().assertExists()
             compose.onAllNodesWithText("it is the best of some twenty ideas tried", substring = true).onFirst().assertExists()
+            compose.onAllNodesWithText("27% a month · 2026 20%").onFirst().assertExists()
             compose.onRoot().captureRoboImage("screens/54_strategy_backtest.png")
             compose.onAllNodesWithText("a year", substring = true).assertCountEquals(0)
 
@@ -936,10 +939,11 @@ class ScreensTest {
     fun a53_the_safeguards_acted() {
         // What the tab says while the emergency stop closes everything, after it, and with a server that has no safeguards yet.
         val now = System.currentTimeMillis() / 1000.0
-        fun json(running: Boolean, safeguards: Boolean = true, mostVol: Boolean = true) = org.json.JSONObject().put("running", running).put("holdings", org.json.JSONArray())
+        fun json(running: Boolean, safeguards: Boolean = true, mostVol: Boolean = true, early: Boolean = true) = org.json.JSONObject().put("running", running).put("holdings", org.json.JSONArray())
             .put("settings", org.json.JSONObject().put("budget", 200.0).put("targetVol", 0.8).put("learned", true)
                 .apply { if (safeguards) put("hedgeGuard", true).put("stopAt", 0.4) }
-                .apply { if (mostVol) put("mostVol", 1.2) })
+                .apply { if (mostVol) put("mostVol", 1.2) }
+                .apply { if (early) put("early", true) })
             .put("status", org.json.JSONObject().put("value", 143.2).put("budget", 200.0).put("pnl", -56.8).put("pnlPct", -28.4).put("drawdownPct", 41.3)
                 .put("highValue", 244.0).put("closing", running && safeguards).put("phase", if (running) "closing its positions" else "stopped")
                 .apply { if (safeguards) {
@@ -973,17 +977,39 @@ class ScreensTest {
         // What small accounts made at the level it is at.
         compose.onNode(hasScrollAction()).performScrollToKey("status")
         settle(1000)
-        compose.onAllNodesWithText("At Max risk \$100 made about 54% a month in the backtest and lost 24% in one day, \$200 made 53%, \$1,000 58%.", substring = true).onFirst().assertExists()
-        // A server from before the better Max: its own numbers, and no level above it.
-        status.value = json(running = false, mostVol = false)
-        settle(2500)
-        compose.onAllNodesWithText("At Normal risk \$100 made about 21% a month in the backtest and lost 34% in one day", substring = true).onFirst().assertExists()
+        compose.onAllNodesWithText("At Max risk \$100 made about 68% a month in the backtest and lost 45% in one day, \$200 made 65%, \$1,000 71%.", substring = true).onFirst().assertExists()
+        // More risk with so little: what small accounts went through is said too.
         compose.onNode(hasScrollAction()).performScrollToKey("risk")
         settle(1000)
-        compose.onAllNodesWithText("52.1% a month on average, worst month -11%", substring = true).onFirst().assertExists()
-        compose.onAllNodesWithText("need 0.29.0 on your VPS", substring = true).onFirst().assertExists()
+        compose.onNodeWithTag("riskOldServer").assertDoesNotExist()
+        compose.onNodeWithTag("riskExtreme").performClick()
+        settle(1000)
+        compose.onAllNodesWithText("at its worst since 2021 was 40% below its high. With \$200 it was 43% below its high, more than the emergency stop allows, with \$100 51%. " +
+            "Live can be worse.", substring = true).onFirst().assertExists()
+        captureScreenRoboImage("screens/75_strategy_extreme_small.png")
+        compose.onNodeWithText("Cancel").performClick()
+        settle(1000)
+        // A server that still trades after the full hour: its own numbers, and what the update brings.
+        status.value = json(running = false, early = false)
+        settle(2500)
+        compose.onAllNodesWithText("58.6% a month on average, worst month -11%", substring = true).onFirst().assertExists()
+        compose.onAllNodesWithText("Update your VPS to 0.30.0: it then trades just before each full hour, not after it. At Max that made 72.1% a month on average.").onFirst().assertExists()
+        compose.onNodeWithTag("riskExtreme").assertExists()
+        compose.onRoot().captureRoboImage("screens/76_strategy_older_server.png")
+        compose.onNode(hasScrollAction()).performScrollToKey("measured")
+        settle(1000)
+        compose.onAllNodesWithText("Max risk with 0.30.0, Jan 2025 - Nov 2026, after costs · 72.1% a month on average", substring = true).onFirst().assertExists()
+        // One from before the level above Max.
+        status.value = json(running = false, mostVol = false, early = false)
+        settle(2500)
+        compose.onNode(hasScrollAction()).performScrollToKey("status")
+        settle(1000)
+        compose.onAllNodesWithText("At Max risk \$100 made about 68% a month in the backtest with 0.30.0 and lost 45% in one day", substring = true).onFirst().assertExists()
+        compose.onNode(hasScrollAction()).performScrollToKey("risk")
+        settle(1000)
+        compose.onAllNodesWithText("It also brings Extreme, above Max.", substring = true).onFirst().assertExists()
         compose.onNodeWithTag("riskExtreme").assertDoesNotExist()
-        status.value = json(running = true, safeguards = false, mostVol = false)
+        status.value = json(running = true, safeguards = false, mostVol = false, early = false)
         settle(2500)
         compose.onNode(hasScrollAction()).performScrollToKey("safety")
         settle(1000)
@@ -1540,7 +1566,7 @@ class ScreensTest {
             assertTrue(c.post("/v1/call", """{"op":"strategyStart","budget":1000}""", "test-start-1").json().optBoolean("ok"))
             val ev = org.json.JSONObject(String(c.get("/v1/events?since=$seq0&wait=15").body))
             assertTrue("no alert in $ev", RemoteLink.items(ev).isNotEmpty())
-            assertTrue(waitFor(60_000) {
+            assertTrue(waitFor(120_000) {  // it first works out its last 60 days
                 val sum = ServerSummary.parse(org.json.JSONObject(String(c.get("/v1/events?since=-1&wait=0").body)).optJSONObject("summary"))
                 sum.running && sum.trading && sum.open > 0 && sum.line().startsWith("Strategy on PAPER")
             })

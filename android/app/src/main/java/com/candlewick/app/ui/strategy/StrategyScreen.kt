@@ -86,7 +86,7 @@ private val BUDGETS = listOf(200.0, 500.0, 1000.0, 2000.0)
 
 /**
  * What the backtest made from January 2025 to November 2026, percent: a loss is below zero in [worstMonth], above it in [fall] and [day].
- * [deepest]: the deepest fall hour by hour since July 2021, where it was measured (strategy/rounds/b3.py, f1.py).
+ * [deepest]: the deepest fall hour by hour since July 2021, where it was measured (strategy/rounds/k13.py).
  */
 private class Tested(val month: Double, val worstMonth: Double, val fall: Int, val day: Int, val deepest: Int = 0) {
     /** The worst month in words: a decimal only where it is needed to tell a small gain from a small loss. */
@@ -103,42 +103,51 @@ private class Guarded(val plain: Tested, val guard: Tested) {
     fun of(shortGuard: Boolean) = if (shortGuard) guard else plain
 }
 
-/** Accounts of $100, $200 and $1,000 with the learned engine at a level: percent a month in the same time, and the worst day of the smaller two (strategy/rounds/b3.py, f1.py). */
-private class Small(val month100: Int, val month200: Int, val month1000: Int, val day100: Int, val day200: Int)
+/** Accounts of $100, $200 and $1,000 with the learned engine at a level: percent a month in the same time; of the smaller two also the worst day, and the
+ *  deepest fall hour by hour since July 2021 (strategy/rounds/k13.py). */
+private class Small(val month100: Int, val month200: Int, val month1000: Int, val day100: Int, val day200: Int, val deepest100: Int, val deepest200: Int) {
+    /** How far those two were below a high, in words; [stop]: where the emergency stop acts. */
+    fun down(stop: Double) = "With \$200 it was $deepest200% below its high" + (if (stop > 0 && deepest200 > stop * 100) ", more than the emergency stop allows" else "") +
+        ", with \$100 $deepest100%. "
+}
 
 /** A backtest month by month, January 2025 to November 2026, percent: one column, or the daily book's two; and what else to know, each a line. */
 private class Backtest(val columns: List<Pair<String, List<Double>>>, val also: List<Pair<String, String>>)
 
 /**
- * A risk level: the yearly volatility it sizes to, and its backtest with the learned engine (strategy/rounds/z58.py, from Max on f1.py) and without
- * (strategy/rounds/y5.py; Extreme is the learned engine's alone: without it Max is the most). [before]: as a server before 0.29.0 trades it.
+ * A risk level: the yearly volatility it sizes to, and its backtest with the learned engine (strategy/rounds/k13.py) and without
+ * (strategy/rounds/y5.py; Extreme is the learned engine's alone: without it Max is the most). [before]: as 0.29.0 trades it, which decides
+ * at the full hour instead of before it (strategy/rounds/z58.py, from Max on f1.py).
  */
-private class Risk(val label: String, val vol: Double, val learned: Tested, val daily: Guarded, val before: Tested = learned, val small: Small? = null,
+private class Risk(val label: String, val vol: Double, val learned: Tested, val before: Tested, val daily: Guarded, val small: Small? = null,
     val months: Backtest? = null) {
     val high get() = vol > 0.401
     val extreme get() = vol > 0.801
-    fun engine(e: JSONObject?) = if (mostVol(e) > 0) learned else before
+    fun engine(e: JSONObject?) = if (early(e)) learned else before
     fun tested(e: JSONObject?) = if (learned(e)) engine(e) else daily.of(shortGuard(e))
 
     /** The most it has in positions, as a multiple of its money: "2.5x". It stops at Max. */
     fun most(e: JSONObject?) = (minOf(vol, 0.80) / 0.40).let { if (learned(e)) 5.0 * it else 3.0 * maxOf(1.0, it) }.fixed(2).trimEnd('0').trimEnd('.') + "x"
 }
 
+// One set of models for all 23 months, learning as it goes: what the app does (strategy/rounds/k13.py). ON_BYBIT: with what the same orders cost in
+// Bybit's own trades (strategy/rounds/k12.py), 1.1 basis points more than in Binance's.
+private const val ON_BYBIT = "With Bybit's own order costs"
 private val WITH_ENGINE = Backtest(
-    listOf("" to listOf(17.9, 20.6, 31.5, 37.7, 72.1, 37.1, 36.9, 35.4, 31.1, 30.4, 4.0, 32.7, 27.7, 19.9, 18.1, 30.1, 26.2, 4.5, 43.6, 8.0, 8.0, -5.0, 9.4)),
-    // One set of models for all 23 months, learning as it goes: what the app does (strategy/rounds/a22.py).
-    listOf("If it did not learn" to "13% a month · fall -21%", "New models monthly" to "24.5% a month · fall -13%",
-        "On a \$100 account" to "21% a month · fall -40%", "On a \$200 account" to "23% a month · fall -22%",
-        "Years it was built on" to "2022 58% a month, 2023-24 42%"))
-// The better Max of 0.29.0 and the level above it (strategy/rounds/f1.py).
+    listOf("" to listOf(21.7, 21.2, 30.7, 47.5, 83.4, 42.7, 38.0, 36.8, 32.2, 42.5, 8.5, 37.1, 32.4, 25.0, 15.3, 41.4, 34.7, 9.9, 51.3, 8.9, 18.3, -0.8, 12.4)),
+    listOf("On a \$100 account" to "24% a month · fall -34%", "On a \$200 account" to "28% a month · fall -22%",
+        ON_BYBIT to "27% a month · 2026 20%", "As 0.29.0 traded it" to "24% a month · fall -11%", "Deepest fall since 2021" to "-15%, June 2022",
+        "Years it was built on" to "2022 76% a month, 2023-24 49%"))
 private val AT_MAX = Backtest(
-    listOf("" to listOf(45.9, 42.6, 71.2, 123.1, 230.4, 98.3, 115.9, 114.1, 79.9, 86.0, 4.6, 76.0, 65.0, 47.4, 38.9, 63.1, 58.0, 5.6, 104.1, 15.9, 16.4, -10.8, 19.0)),
-    listOf("On a \$100 account" to "54% a month · fall -42%", "On a \$200 account" to "53% a month · fall -26%",
-        "Deepest fall since 2021" to "-38%, May 2022", "Years it was built on" to "2022 178%, 2023-24 125%"))
+    listOf("" to listOf(46.5, 48.6, 74.9, 158.8, 271.1, 127.8, 133.9, 125.0, 83.2, 115.3, 16.5, 89.6, 76.8, 56.3, 35.0, 93.0, 78.0, 18.2, 128.1, 18.8, 38.3, -2.3, 25.2)),
+    listOf("On a \$100 account" to "68% a month · fall -47%", "On a \$200 account" to "65% a month · fall -27%",
+        ON_BYBIT to "67% a month · 2026 44%", "As 0.29.0 traded it" to "59% a month · fall -24%", "Deepest fall since 2021" to "-28%, November 2025",
+        "Years it was built on" to "2022 232%, 2023-24 158%"))
 private val AT_EXTREME = Backtest(
-    listOf("" to listOf(63.3, 44.3, 94.8, 146.8, 308.7, 159.1, 156.5, 168.8, 95.6, 112.7, 7.7, 130.8, 77.5, 83.9, 49.2, 124.0, 93.9, 10.4, 170.5, 21.2, 35.9, -17.6, 32.3)),
-    listOf("On a \$100 account" to "76% a month · fall -41%", "On a \$200 account" to "74% a month · fall -35%",
-        "Deepest fall since 2021" to "-52%, May 2022", "Years it was built on" to "2022 202%, 2023-24 157%"))
+    listOf("" to listOf(57.7, 62.6, 93.3, 166.6, 354.4, 197.3, 173.2, 200.4, 138.6, 149.8, 16.5, 145.1, 95.4, 97.1, 38.8, 170.7, 123.2, 22.4, 213.5, 26.2, 60.2, -4.0, 36.1)),
+    listOf("On a \$100 account" to "92% a month · fall -46%", "On a \$200 account" to "90% a month · fall -39%",
+        ON_BYBIT to "93% a month · 2026 65%", "As 0.29.0 traded it" to "82% a month · fall -30%", "Deepest fall since 2021" to "-40%, November 2025",
+        "Years it was built on" to "2022 275%, 2023-24 189%"))
 private val DAILY_ONLY = Backtest(
     listOf("Without guard" to listOf(19.5, 1.9, -2.5, 1.3, 8.5, 6.5, 23.6, 2.4, -8.0, 14.4, 10.4, 10.5, 0.1, -2.0, 6.4, -1.6, 16.2, -5.1, 4.9, 59.7, 2.3, -2.0, -21.9),
         "With guard" to listOf(14.7, 1.6, -2.4, 2.1, 10.0, 6.7, 19.4, 2.9, 0.7, 10.7, 9.6, 13.0, 1.3, -2.0, 5.5, -0.9, 14.6, -7.6, 3.9, 62.0, 3.9, -2.3, -3.9)),
@@ -146,12 +155,13 @@ private val DAILY_ONLY = Backtest(
 
 private val DAILY_AT_MAX = Guarded(Tested(10.2, -42.0, 48, 27), Tested(12.2, -14.0, 29, 14))
 private val RISKS = listOf(
-    Risk("Low", 0.20, Tested(11.6, -2.46, 6, 5, 8), Guarded(Tested(2.9, -11.0, 14, 7), Tested(3.3, -4.0, 8, 3))),
-    Risk("Medium", 0.30, Tested(17.9, -3.7, 8, 7, 11), Guarded(Tested(4.2, -17.0, 20, 10), Tested(4.9, -5.0, 12, 5))),
-    Risk("Normal", 0.40, Tested(24.1, -5.0, 11, 10, 15), Guarded(Tested(5.4, -22.0, 26, 14), Tested(6.4, -8.0, 16, 7)), small = Small(21, 23, 23, 34, 20), months = WITH_ENGINE),
-    Risk("High", 0.60, Tested(37.7, -7.49, 18, 15, 22), Guarded(Tested(8.1, -32.0, 37, 20), Tested(9.5, -10.0, 22, 10))),
-    Risk("Max", 0.80, Tested(58.6, -10.8, 24, 20, 38), DAILY_AT_MAX, before = Tested(52.1, -10.6, 23, 20, 29), small = Small(54, 53, 58, 24, 21), months = AT_MAX),
-    Risk("Extreme", 1.20, Tested(82.3, -17.6, 30, 19, 52), DAILY_AT_MAX, small = Small(76, 74, 82, 27, 23), months = AT_EXTREME))
+    Risk("Low", 0.20, Tested(13.8, -0.39, 7, 6, 7), Tested(11.6, -2.46, 6, 5, 8), Guarded(Tested(2.9, -11.0, 14, 7), Tested(3.3, -4.0, 8, 3))),
+    Risk("Medium", 0.30, Tested(21.2, -0.63, 10, 8, 11), Tested(17.9, -3.7, 8, 7, 11), Guarded(Tested(4.2, -17.0, 20, 10), Tested(4.9, -5.0, 12, 5))),
+    Risk("Normal", 0.40, Tested(28.9, -0.84, 13, 11, 15), Tested(24.1, -5.0, 11, 10, 15), Guarded(Tested(5.4, -22.0, 26, 14), Tested(6.4, -8.0, 16, 7)),
+        small = Small(24, 28, 28, 32, 20, 37, 24), months = WITH_ENGINE),
+    Risk("High", 0.60, Tested(45.6, -1.33, 20, 17, 22), Tested(37.7, -7.49, 18, 15, 22), Guarded(Tested(8.1, -32.0, 37, 20), Tested(9.5, -10.0, 22, 10))),
+    Risk("Max", 0.80, Tested(72.1, -2.3, 25, 21, 28), Tested(58.6, -10.8, 24, 20, 38), DAILY_AT_MAX, small = Small(68, 65, 71, 45, 22, 50, 29), months = AT_MAX),
+    Risk("Extreme", 1.20, Tested(99.8, -4.0, 35, 21, 40), Tested(82.3, -17.6, 30, 19, 52), DAILY_AT_MAX, small = Small(92, 90, 100, 45, 24, 51, 43), months = AT_EXTREME))
 
 /** From this age of its models on, the app says so. Those that learn as they go were good for two years in the backtest, longer was not tried;
  *  those of a server before 0.26.0, which do not learn, made a fifth less at 3 to 6 months, two fifths less at 12. */
@@ -170,16 +180,28 @@ private fun learned(e: JSONObject?) = e?.optJSONObject("settings")?.optBoolean("
 /** Where the emergency stop acts, as a share of its high (0: off, or a server without one). */
 private fun stopAt(e: JSONObject?) = e?.optJSONObject("settings")?.optDouble("stopAt", 0.0) ?: 0.0
 
-/** The highest volatility it can be set to now (0: a server before 0.29.0, with the Max from before and nothing above it). */
+/** Its learned engine decides before the full hour. A server before 0.30.0 does at the hour, and made less in the backtest. */
+private fun early(e: JSONObject?) = e == null || e.optJSONObject("settings")?.optBoolean("early") == true
+
+/** Behind a figure of the engine that decides before the full hour, when it is not the one that trades. */
+private fun ofNew(e: JSONObject?) = if (early(e)) "" else " with ${ServerVersion.EARLY}"
+
+/** The hour it decided for, or the daily close it decided on. */
+private fun decided(asof: String) = if (asof.endsWith("UTC")) "for $asof" else "from the $asof close"
+
+/** The highest volatility it can be set to now (0: a server before 0.29.0, with nothing above Max). */
 private fun mostVol(e: JSONObject?) = e?.optJSONObject("settings")?.optDouble("mostVol", 0.0) ?: 0.0
+
+/** The money it trades with, or is to. */
+private fun tradingMoney(e: JSONObject?): Double = e?.optJSONObject("status")?.optDouble("trading", 0.0)?.takeIf { it > 0 } ?: e?.optJSONObject("settings")?.optDouble("budget", 1000.0) ?: 1000.0
 
 private fun riskOf(e: JSONObject?): Risk? {
     val vol = e?.optJSONObject("settings")?.optDouble("targetVol", 0.40) ?: 0.40
     return RISKS.firstOrNull { abs(it.vol - vol) < 1e-6 }
 }
 
-/** The level it is at if [has] says so of it, as the server trades it; otherwise Normal. */
-private fun riskWith(e: JSONObject?, has: (Risk) -> Any?): Risk = riskOf(e)?.takeIf { has(it) != null && (it.before === it.learned || mostVol(e) > 0) } ?: RISKS[2]
+/** The level it is at if [has] says so of it; otherwise Normal. */
+private fun riskWith(e: JSONObject?, has: (Risk) -> Any?): Risk = riskOf(e)?.takeIf { has(it) != null } ?: RISKS[2]
 
 /** "$200" for whole dollars, "$212.40" otherwise. */
 private fun usd(v: Double): String = (if (v < 0) "-$" else "$") + abs(v).let { if (abs(it - Math.round(it)) < 0.005 && it >= 100) it.price(0) else it.price(2) }
@@ -261,7 +283,7 @@ fun StrategyScreen(state: AppState, beforeTrading: (() -> Unit) -> Unit = { it()
         val holdings = e?.optJSONArray("holdings").objects().sortedByDescending { abs(it.optDouble("usdt")) }
         if (holdings.isNotEmpty()) {
             item(key = "holdTitle") {
-                SectionTitle("Its positions" + (st?.optString("asof")?.takeIf { it.isNotEmpty() }?.let { " · targets from the $it close" } ?: ""))
+                SectionTitle("Its positions" + (st?.optString("asof")?.takeIf { it.isNotEmpty() }?.let { " · targets ${decided(it)}" } ?: ""))
             }
             val all = allHeld || holdings.size <= FEW + 3
             for ((n, part) in (if (all) holdings else holdings.take(FEW)).chunked(PART).withIndex()) item(key = if (n == 0) "holdings" else "holdings$n") {
@@ -296,7 +318,7 @@ fun StrategyScreen(state: AppState, beforeTrading: (() -> Unit) -> Unit = { it()
         val rows = preview?.optJSONArray("rows").objects()
         if (preview != null && preview.has("finishedAt")) {
             item(key = "previewTitle") {
-                SectionTitle("Today's picks · closes to ${preview.optString("asof").ifEmpty { "-" }}")
+                SectionTitle("Today's picks" + (preview.optString("asof").takeIf { it.isNotEmpty() }?.let { " · ${decided(it)}" } ?: ""))
                 if (preview.optString("error").isNotEmpty())
                     Text(preview.optString("error"), color = Palette.Down, style = MaterialTheme.typography.bodySmall)
                 else Text("From ${preview.optInt("eligible")} of ${preview.optInt("universe")} coins · positions worth " +
@@ -416,7 +438,7 @@ private fun CostsPanel(c: JSONObject) {
             Stat("Limit orders", "${(c.optDouble("waited", 0.0) / value * 100).fixed(0)}%", Modifier.weight(0.9f))
         }
         Text("The last ${c.optInt("days", 30)} days: ${usd(cost)} on ${usd(value)} traded, fees and worse prices together. That is ${usd(abs(more))} " +
-            (if (more > 0) "more" else "less") + " than the backtest counted.", color = Palette.Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+            (if (more > 0) "more" else "less") + " than the backtest counted. In Bybit's own trades of 2025 and 2026 such orders cost some 1.2¢ more than that.", color = Palette.Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
     }
 }
 
@@ -543,7 +565,7 @@ private fun StatusPanel(e: JSONObject?, state: AppState, beforeTrading: (() -> U
             if (budgetOk && budget!! < 500) Text((if (budget >= 55) "" else "Under ${usd(55.0)} it cannot sell any coin short" +
                     (if (learned(e)) ", so it holds next to nothing: use more. " else ": use more. ")) +
                 "Small budgets follow the strategy less closely: many coins' smallest order is too big. " +
-                (if (learned(e)) riskWith(e) { it.small }.let { r -> "At ${r.label} risk \$100 made about ${r.small!!.month100}% a month in the backtest and lost " +
+                (if (learned(e)) riskWith(e) { it.small }.let { r -> "At ${r.label} risk \$100 made about ${r.small!!.month100}% a month in the backtest${ofNew(e)} and lost " +
                     "${r.small.day100}% in one day, \$200 made ${r.small.month200}%, \$1,000 ${r.small.month1000}%." }
                 else "At Normal risk \$200 made about 5% a month in the backtest, no less than \$2,000."),
                 color = if (budget < 55) Palette.Warn else Palette.Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp).testTag("smallBudget"))
@@ -643,8 +665,10 @@ private fun RiskPanel(e: JSONObject, serverVersion: String) {
             modifier = Modifier.padding(top = 8.dp))
         else Text("Sized to ${((e.optJSONObject("settings")?.optDouble("targetVol") ?: 0.0) * 100).fixed(0)}% yearly volatility.",
             color = Palette.Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
-        if (mostVol(e) <= 0 && !ServerVersion.older(serverVersion, ServerVersion.HOURLY)) {
-            Text("The better Max, and Extreme above it, need ${ServerVersion.EXTREME} on your VPS.", color = Palette.Warn,
+        if (learned(e) && !early(e) && !ServerVersion.older(serverVersion, ServerVersion.HOURLY)) {
+            Text("Update your VPS to ${ServerVersion.EARLY}: it then trades just before each full hour, not after it." +
+                (if (now != null) " At ${now.label} that made ${now.learned.month.fixed(1)}% a month on average." else "") +
+                (if (mostVol(e) <= 0) " It also brings Extreme, above Max." else ""), color = Palette.Warn,
                 style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp).testTag("riskOldServer"))
             // On an even older one the panels below ask for the update already.
             if (e.optJSONObject("settings")?.has("stakeOut") == true) com.candlewick.app.ui.settings.UpdateServer(serverVersion)
@@ -654,7 +678,8 @@ private fun RiskPanel(e: JSONObject, serverVersion: String) {
         val t = r.tested(e)
         ConfirmDialog("Use ${r.label} risk?", (if (r.extreme) "Half again the risk of Max, still at most ${r.most(e)} its money. "
             else "The same coins in bigger positions, up to ${r.most(e)} its money. ") + "In the backtest it made ${t.month.fixed(1)}% a month on average, but lost " +
-            "${t.day}% in one day, and ${t.down(stopAt(e))}. Live can be worse.",
+            "${t.day}% in one day, and ${t.down(stopAt(e))}. " + (if (early(e) && learned(e) && tradingMoney(e) < 300) r.small?.down(stopAt(e)).orEmpty() else "") +
+            "Live can be worse.",
             "Use ${r.label}", { use(r) }, { ask = null }, color = if (r.extreme) Palette.Down else Palette.Warn)
     }
 }
@@ -877,7 +902,7 @@ private fun MeasuredPanel(e: JSONObject?) {
         Row(Modifier.fillMaxWidth().clickable { open = !open }, verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("What the backtest showed", style = MaterialTheme.typography.titleMedium)
-                Text("${risk.label} risk${if (guard) " with the short guard" else ""}, Jan 2025 - Nov 2026, after costs · " +
+                Text("${risk.label} risk${if (guard) " with the short guard" else ""}${if (engine) ofNew(e) else ""}, Jan 2025 - Nov 2026, after costs · " +
                     "${t[at].month.fixed(1)}% a month on average" + (if (engine) ", ${average(shown.takeLast(6)).fixed(0)}% in the last six" else "") +
                     " · worst month ${t[at].worst}", color = Palette.Dim, style = MaterialTheme.typography.bodySmall)
             }

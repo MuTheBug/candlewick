@@ -25,15 +25,15 @@
 // Two safeguards (strategy/SAFEGUARDS.md). Hedge guard (EchoSettings::hedgeGuard): in a crash an exchange may close
 // winning shorts by force to cover other traders' losses, and the longs then fall with nothing against them. It is
 // seen within seconds; the same share of every position on the other side is closed at market at once, its open
-// orders are cancelled, and nothing is opened before the next full hour. Emergency stop (EchoSettings::stopAt): when
+// orders are cancelled, and nothing is opened for ten minutes at least. Emergency stop (EchoSettings::stopAt): when
 // its trading money stays so far below its high for five minutes, it closes everything and stops until it is started again.
 //
 // It watches itself (checkHealth): a key Bybit no longer accepts, an account it cannot read, a rebalance that does not come
 // about, a full disk. Its positions are then on their own, so the phone rings.
 //
 // The Flow strategy (auto/flow_trader.hpp) trades through the same class with its own data, targets and
-// times: with its learned engine it rebalances every hour. The first rebalance of a UTC day is then the
-// "daily" one: it sets profit aside, lists its orders and sends the summary.
+// times: with its learned engine it rebalances for every full hour, a few minutes before it. The rebalance for
+// 00:00 UTC (or the first after it) is then the "daily" one: it sets profit aside, lists its orders and sends the summary.
 //
 // State (its money, positions, last rebalance, value history, log) is saved to
 // echo_state_<env>.json, so a restart carries on where it stopped.

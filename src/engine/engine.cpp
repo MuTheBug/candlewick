@@ -591,6 +591,7 @@ json Engine::strategyJson() const {
                 {"lockToFunding", e.lockToFunding},
                 {"shortGuard", e.shortGuard},
                 {"learned", e.learned},
+                {"early", true},  // its learned engine decides before the full hour: since 0.30.0
                 {"hedgeGuard", e.hedgeGuard},
                 {"stopAt", e.stopAt},
                 {"stakeOut", e.stakeOut}}}};

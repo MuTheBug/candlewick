@@ -241,7 +241,7 @@ class H(BaseHTTPRequestHandler):
             lst = []
             for s, (p, tick, step) in SYMBOLS.items():
                 lst.append({"symbol": s, "status": "Trading", "baseCoin": s[:-4], "quoteCoin": "USDT", "symbolType": "",
-                            "launchTime": str(1584230400000 + 86400000 * (sum(map(ord, s)) % 700)), "priceFilter": {"tickSize": str(tick)}, "lotSizeFilter": {"qtyStep": step, "minOrderQty": step,
+                            "launchTime": str(1584230400000 + 86400000 * (sum(map(ord, s)) % 700)), "priceFilter": {"tickSize": f"{tick:.10f}".rstrip("0").rstrip(".")}, "lotSizeFilter": {"qtyStep": step, "minOrderQty": step,
                             "maxOrderQty": "1000000", "minNotionalValue": "5"}, "leverageFilter": {"maxLeverage": "50"}})
             return self.send({"category": cat, "list": lst, "nextPageCursor": ""})
         if u.path == "/v5/market/tickers":

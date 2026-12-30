@@ -1639,7 +1639,7 @@ bool EchoTrader::rebalanceWith(const EchoMarketData& d) {
             picks += (picks.empty() ? "" : ", ") + std::string(w[i].second > 0 ? "long " : "short ") + w[i].first;
         if (shown < w.size()) picks += " and " + std::to_string(w.size() - shown) + " more";
     }
-    std::string text = "rebalanced on the " + t.asof + " close: " + std::to_string(t.longs) + " long, " + std::to_string(t.shorts) +
+    std::string text = "rebalanced " + (d.hours ? "for " + t.asof : "on the " + t.asof + " close") + ": " + std::to_string(t.longs) + " long, " + std::to_string(t.shorts) +
                        " short" + (picks.empty() ? "" : " (" + picks + ")") + ", positions " + fmt(t.gross, 2) +
                        "x its " + (done.locked > 0 ? "trading " : "") + "money " + usd(sized) + cut + ", " +
                        (d.forecasts ? "risk " : "volatility scale ") + fmt(t.scale, 2) + ", " + std::to_string(orders.size()) + " orders" +
