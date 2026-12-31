@@ -305,6 +305,15 @@ The app begins four minutes before the hour, because reading some 250 coins take
 | Extreme, $200 | +67.3% (+40.9%) | **+83.7% (+55.7%)** |
 | Extreme, large | +76.4% (+50.1%) | **+92.7% (+64.6%)** |
 
+**Corrected on 31 December 2026** (`CHECKS.md`, second round). The tables above and below charge the funding of the full hour on orders that fill only after it (put right in `rounds/k2.py`; less than a point a month), and take it that Bybit has every coin Binance has, with 35% of its turnover. 25 of the 628 coins were never there, others came later, and thin coins trade about a quarter. With all that, and the double fees of Bybit's Innovation Zone:
+
+| $200, 2025-01..2026-11, a month (three draws of the turnover) | Normal | Max | Extreme |
+|---|---|---|---|
+| All 23 months | **+18 to +23%** | **+41 to +52%** | **+57 to +72%** |
+| 2026 | +11 to +16% | +20 to +31% | +32 to +49% |
+| June to November 2026 | +7 to +11% | +18 to +24% | +24 to +36% |
+| Worst fall | -12 to -20% | -18 to -29% | -30 to -36% |
+
 An order that rests a step better than the best bid or ask, instead of a step better than the last price, looked .7 bps cheaper in 2021-2024. On Bybit's trades it is not (.05 +- .26), so orders stay where they were.
 
 The app's own numbers (`rounds/k13.py read`), models of January 2025 for all months, learning:
@@ -357,8 +366,8 @@ deeper fall (-31% against -24%) at 08:00. Better left off.
 
 ## Reasons for doubt
 - **It lives on cheap orders** (`CHECKS.md`): .08% more a trade than the .065% measured would take June to November 2026 from 24% to 3% a month at Max, and to nothing at Normal.
-- **Thin coins earn it** (`CHECKS.md`): 42% of 2026's profit at Max came from coins of Bybit's Innovation Zone; with only coins over $10M a day it made 8% a month in 2026 and 3% since June instead of 36% and 24%.
-- **Not Bybit's own history**: prices and funding are Binance's, standing in for Bybit's. Bybit's turnover is assumed to be 35% of Binance's. Bybit's API could not be reached where this was built; of its own trades 1,063 coin-days were (`PROTOCOL23.md`), and orders cost 1.1 bps more there.
+- **Thin coins earn it** (`CHECKS.md`): 42% of 2026's profit at Max came from coins of Bybit's Innovation Zone; with only coins over $10M a day it made 8% a month in 2026 and 3% since June instead of 36% and 24%. In the 38 most traded coins its forecast has been worth nothing since June 2026 (rank correlation with the next 12 hours .005, .087 early in 2025); in thin coins it is as good as ever.
+- **Not Bybit's own history**: prices and funding are Binance's, standing in for Bybit's. Bybit's turnover is assumed to be 35% of Binance's (measured: 31% in the middle, 25% in thin coins). Bybit's API could not be reached where this was built; of its own trades 1,063 coin-days were (`PROTOCOL23.md`), and orders cost 1.1 bps more there. `checks/on_the_server.py`, run on the server that trades, lays Bybit's own 2026 beside the test's.
 - **Holdout not clean**: it was not used to tune this version, but it had been looked at for an earlier one. The clean years (2017-12..2020-06, above) held, but without funding and with shorts that mostly could not be made then.
 - **The settings were picked on 2020-2023**, so those years are flattered. Settings picked on past years only earned about the same the year after as the average of all 2,900 trials.
 - **It is in a deep fall now**: November 2026 lost 22%, and on 1 December it was 26% below its September peak. The worst 30 days of 2020-2024 were -15%. On 13 November one short (AKE, 3.8% of the account) rose 365% in a day: -13.6%.
@@ -370,7 +379,7 @@ deeper fall (-31% against -24%) at 08:00. Better left off.
 Expect the holdout row or worse.
 
 ## Checks passed
-- **An outside opinion, checked** (`CHECKS.md`): the future deleted or replaced by garbage at every stage changes nothing before it; 15 minutes late at market 0.29.0 still made 47% a month at Max instead of 52%; another simulator gives the same profit; charged with the double fees of Bybit's Innovation Zone 0.30.0 makes 59.4% a month at Max with $200 instead of 59.7%.
+- **An outside opinion, checked** (`CHECKS.md`): the future deleted or replaced by garbage at every stage changes nothing before it; 15 minutes late at market 0.29.0 still made 47% a month at Max instead of 52%; another simulator gives the same profit; charged with the double fees of Bybit's Innovation Zone 0.30.0 makes 59.4% a month at Max with $200 instead of 59.7%. Every order an hour late, at market, for 25 bps in the zone, 10 in coins under $10M a day and 6.5 in the others: still 35% a month at Max, 6% since June 2026.
 - Deleting 2025+ changes no earlier weight (largest difference 2e-16).
 - The C++ port of the daily book gives the same weights as the Python version on real candles, to 1e-6, at 20%, 40%, 60% and 80% volatility.
 - 300 days of history is what the app downloads. With 250 days the book differs by 1.1%, with 200 days by 3.3%.

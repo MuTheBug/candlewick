@@ -2,12 +2,33 @@
 # usage: UNI=all k2.py costs MARK:FIRST ...  (orders go out FIRST minutes after the mark; -> /dev/shm/k1/c_K_MARK_FIRST.npz) | k2.py show MARK:FIRST ...   (0:2 is the app)
 import os, sys, time; os.environ.setdefault("UNI", "all"); ARGS = sys.argv[1:]; sys.argv = sys.argv[:1]
 import numpy as np, pandas as pd, rounds.k1 as K1, rounds.z33 as Z, rounds.a3 as A3, rounds.a6 as A6, rounds.g2 as G2, limits as L, engine2 as E2
-FUND = os.environ.get("FUND", "new")      # the funding of the full hour that follows the cut: paid on what is bought just before it ("new", all of it) or on what was held ("old")
+FUND = os.environ.get("FUND", "right")      # the funding of the full hour that follows the cut: paid on what is held then ("right": an order that fills after it neither pays nor gets it), on all that was ordered ("new": so the numbers of 0.30.0 were made; CHECKS.md, second round) or on what was held before ("old")
 OUT = "/dev/shm/k1"; COSTS = ("limit", "2 bps through")
 def costs(k, mark, first):
     f = f"{OUT}/c_{k}_{mark}_{first}.npz"
     if not os.path.exists(f): pf, C = A6.make([mark], first=first, last=15, procs=4, stretches=(k,))[k]; np.savez(f, pf=pf[:, 0], cost=C[:, :, :, 0])
     return np.load(f)
+def _late(a):      # a coin's month: are the orders that go out at the mark still open at the full hour? [rule, buying or selling, hour]
+    s, i, m, mark, first = a; z = A6.A.minutes(s, m)
+    if z is None: return None
+    x, tick = z; c = pd.Series(x[:, 2]).ffill(limit=120).values.astype(float); t0, a0, b0 = _L; H = len(x) // 60; t = int((pd.Timestamp(m + "-01") - t0).total_seconds() // 3600) + np.arange(H); w = (t >= a0) & (t < b0); t, j = t[w], np.arange(H)[w] * 60
+    if not len(t): return None
+    p0 = np.r_[c, np.full(60, np.nan)][j + mark + first - 1]; ok = np.isfinite(p0); o = np.ones((len(COSTS), 2, len(t)), bool); pad = np.vstack([x, np.full((60, 3), np.nan, x.dtype)])
+    if ok.any():
+        W = np.stack([pad[b:b + first + 15] for b in j[ok] + mark]).astype(np.float32)
+        for r, n in enumerate(COSTS):
+            off, every, last, th = A6.RULES[n]
+            for u, sd in enumerate((1., -1.)): _, lim, mins = L.fill(W, p0[ok], np.full(ok.sum(), tick), np.full(ok.sum(), sd), off, every, last, th, first); o[r, u, ok] = ~lim | (mark + first + mins - 1 >= 60)      # its minute is mark + first + mins - 1
+    return i, t, o
+def late(k, mark, first):      # -> [rule, side, hour, coin]: filled only after the full hour (or not known)
+    global _L; f = f"{OUT}/late_{k}_{mark}_{first}.npy"
+    if os.path.exists(f): return np.load(f, mmap_mode="r")
+    from multiprocessing import get_context
+    X = Z._X.get(k) or Z.load(k); G = X["G"]; n = G["n"]; _L = (pd.Timestamp(G["t"][0]), int(np.searchsorted(G["t"], pd.Timestamp(X["A"]))), min(int(np.searchsorted(G["t"], pd.Timestamp(X["B"]))), n)); o = np.ones((len(COSTS), 2, n, len(G["syms"])), bool); J = [(s, i, str(m), mark, first) for m in pd.period_range(X["A"], pd.Timestamp(X["B"]) - pd.Timedelta(days=1), freq="M") for i, s in enumerate(G["syms"])]
+    with get_context("fork").Pool(3) as Q:
+        for r in Q.imap_unordered(_late, J, chunksize=20):
+            if r is not None: i, t, x = r; o[:, :, t, i] = x
+    np.save(f, o); return o
 KW = {k: float(v) for k, v in (q.split("=") for q in os.environ.get("KW", "").split(",") if q)}; TAG = "".join(f"_{k}{v:g}" for k, v in KW.items())      # other settings of the optimiser, such as kap=1.1
 KIND = os.environ.get("KIND", "monthly")      # monthly: models fitted anew every month; app: those of each January, learning as they go (2022, 2023, 2024: rounds/i7.py, k7.py), months without them as monthly
 def whole(k): return (np.load(f"/dev/shm/i7_{k}.npy") if KIND == "app" else np.load(f"{Z.D}/a1_{k}.npz")["p"]).astype(float)
@@ -31,12 +52,14 @@ def early(X, mark):      # each coin's volatility as it is known at the mark: fr
 def moved(X, k, mark, first):      # the stretch with decisions at the mark: returns from there to there (two minutes after it), costs against that price
     if mark == 0 and first == 2: return X
     G = X["G"]; z = costs(k, mark, first); pf = np.where(np.isfinite(z["pf"]), z["pf"], G["pf"]).astype(float); r = np.zeros_like(G["r"]); r[:-1] = pf[1:] / pf[:-1] - 1; back = G["pf"][1:] / G["pf"][:-1] - 1; whole = np.isfinite(r[:-1]) & np.isfinite(back); r[:-1] = np.where(whole, r[:-1], G["r"][:-1]); r[-1] = G["r"][-1]
-    P = {n: tuple(np.where(np.isfinite(z["cost"][i, u]), z["cost"][i, u], X["P"][n][u]).astype(np.float64) for u in (0, 1)) for i, n in enumerate(COSTS)}; return {**X, "P": P, "G": {**G, "r": np.nan_to_num(r), "pf": np.where(np.isfinite(G["pf"]), pf, np.nan), "t": pd.DatetimeIndex(G["t"]) + pd.Timedelta(minutes=mark), "vol": early(X, mark) if mark else G["vol"], "pay": G["pay"] if FUND == "new" or not mark else np.vstack([G["pay"][1:], G["pay"][-1:]])}}
+    P = {n: tuple(np.where(np.isfinite(z["cost"][i, u]), z["cost"][i, u], X["P"][n][u]).astype(np.float64) for u in (0, 1)) for i, n in enumerate(COSTS)}
+    if FUND == "right" and mark: q = late(k, mark, first); P = {n: (P[n][0] - G["pay"] * q[i, 0], P[n][1] + G["pay"] * q[i, 1]) for i, n in enumerate(COSTS)}      # "pay" is taken from the whole new position: what was bought too late gets it back, what was sold too late pays it
+    return {**X, "P": P, "G": {**G, "r": np.nan_to_num(r), "pf": np.where(np.isfinite(G["pf"]), pf, np.nan), "t": pd.DatetimeIndex(G["t"]) + pd.Timedelta(minutes=mark), "vol": early(X, mark) if mark else G["vol"], "pay": G["pay"] if FUND != "old" or not mark else np.vstack([G["pay"][1:], G["pay"][-1:]])}}
 def one(j):      # the results are kept, so that a run can go on where it stopped
-    k, mark, first = j; f = f"{OUT}/o_{k}_{mark}_{first}_{os.environ.get('LEVEL', 'Max')}{'' if FUND == 'new' or not mark else '_old'}{'' if KIND == 'monthly' else '_' + KIND}{TAG}.pkl"
+    k, mark, first = j; f = f"{OUT}/o_{k}_{mark}_{first}_{os.environ.get('LEVEL', 'Max')}{'' if FUND == 'new' or not mark else '_' + FUND}{'' if KIND == 'monthly' else '_' + KIND}{TAG}.pkl"
     if os.path.exists(f): return j, pd.read_pickle(f)
     X = moved(_X[k], k, mark, first); p = whole(k) if mark == 0 else said(X, mark); W = np.nan_to_num(A3.trade(X, p, **{**G2.SET, **G2.MAX, **KW})); del p; o = {}; a, b = (int(np.searchsorted(X["G"]["t"], pd.Timestamp(X[q]))) for q in "AB")
-    for c in COSTS: net, _, tr = L.run(X["G"], W, *X["P"][c], .2, 1); q = tr[a:b]; cb, cs = (x[a:b] for x in X["P"][c]); o[c] = E2.day(X["G"], net, X["A"], X["B"]), float(np.where(q > 0, q * cb, -q * cs).sum() / np.abs(q).sum() * 1e4), float(np.abs(q).sum() / (b - a) * 24); c == "limit" and FUND == "new" and KIND == "monthly" and not TAG and np.savez(f"{OUT}/w_{k}_{mark}_{first}.npz", Q=tr.astype(np.float32))
+    for c in COSTS: net, _, tr = L.run(X["G"], W, *X["P"][c], .2, 1); q = tr[a:b]; cb, cs = (x[a:b] for x in X["P"][c]); o[c] = E2.day(X["G"], net, X["A"], X["B"]), float(np.where(q > 0, q * cb, -q * cs).sum() / np.abs(q).sum() * 1e4), float(np.abs(q).sum() / (b - a) * 24); c == "limit" and FUND != "old" and KIND == "monthly" and not TAG and np.savez(f"{OUT}/w_{k}_{mark}_{first}.npz", Q=tr.astype(np.float32))
     pd.to_pickle(o, f); return j, o
 if __name__ == "__main__":
     t0 = time.time(); V = [tuple(int(x) for x in a.split(":")) for a in ARGS[1:]]

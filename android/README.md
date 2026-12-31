@@ -150,6 +150,8 @@ better than that. The Strategy tab warns when the models are over two years old 
 **On Bybit expect somewhat less.** The prices are Binance's history standing in for Bybit's. Bybit's own trades of 1,063 days of single coins say that the same orders
 cost 1.1 cents more there for each $100 traded. That takes Max from 72% to 67% a month and Extreme from 100% to 93%; with $200 it takes Max from 65% to 60% (2026: 39% to 37%)
 and Extreme from 90% to 84% (2026: 60% to 56%).
+Not all coins are on Bybit, and thin ones trade less there than the backtest took for granted. With that and the double fees of its Innovation Zone, $200 would have made
+about 18 to 23% a month at Normal, 41 to 52% at Max and 57 to 72% at Extreme; since June 2026 7 to 11%, 18 to 24% and 24 to 36% ([how it was checked](../strategy/CHECKS.md)).
 
 Do not take any of that as a promise. A limit order counts as filled only when the price went past it, but real ones may still fill worse; the engine is the best of some twenty ideas, fourteen of them tested on these
 two years, so part of its lead may be luck; and it made less every year (at Normal 76% a month in 2022 and 49% in 2023 and 2024, which it was built on,
