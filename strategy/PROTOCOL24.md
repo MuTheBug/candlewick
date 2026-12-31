@@ -56,7 +56,7 @@ Filled 2 bps through, the picture is the same. Luck: own learners .83 (.80), tru
 - Taking the biggest coins out would have cost 45 to 62 points a month in these years.
 
 ### Seen after the decision, forecasts only (`l1.py later`)
-What the formula of item 3 would have said since: the big coins' forecasts would have counted .9 to 1.0 in 2025, .80 early in 2026, .56 in March, .52 in May, .4 from July to October and .66 since November. It would have seen the crack, half a year late.
+What the formula of item 3 would have said since: the big coins' forecasts would have counted .84 to 1.0 in 2025, .80 in January and February 2026, .5 to .6 from March to June, .4 from July to October and .66 since November. It would have seen the crack, half a year late.
 
 ### Left standing
 The five variants stay in `rounds/l1.py` as they are. Whether one of them does better from 1 January 2027 on can be read from data that nobody has seen; that would be a proof.
