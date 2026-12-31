@@ -305,14 +305,15 @@ The app begins four minutes before the hour, because reading some 250 coins take
 | Extreme, $200 | +67.3% (+40.9%) | **+83.7% (+55.7%)** |
 | Extreme, large | +76.4% (+50.1%) | **+92.7% (+64.6%)** |
 
-**Corrected on 31 December 2026** (`CHECKS.md`, second round). The tables above and below charge the funding of the full hour on orders that fill only after it (put right in `rounds/k2.py`; less than a point a month), and take it that Bybit has every coin Binance has, with 35% of its turnover. 25 of the 628 coins were never there, others came later, and thin coins trade about a quarter. With all that, and the double fees of Bybit's Innovation Zone:
+**Corrected on 31 December 2026** (`CHECKS.md`, section 17). The tables above and below charge the funding of the full hour on orders that fill only after it (put right in `rounds/k2.py`; less than a point a month), and take it that Bybit has every coin Binance has, with 35% of its turnover. 25 of the 628 coins were never there, others came later, and in the middle Bybit has 27 to 30% of Binance's turnover, thin coins less. So the bot has 160 coins to trade in 2026, not 188. With Bybit's own turnover of every coin and day (read on the server that trades), and the double fees of its Innovation Zone:
 
-| $200, 2025-01..2026-11, a month (three draws of the turnover) | Normal | Max | Extreme |
+| $200, 2025-01..2026-11, a month | Normal | Max | Extreme |
 |---|---|---|---|
-| All 23 months | **+18 to +23%** | **+41 to +52%** | **+57 to +72%** |
-| 2026 | +11 to +16% | +20 to +31% | +32 to +49% |
-| June to November 2026 | +7 to +11% | +18 to +24% | +24 to +36% |
-| Worst fall | -12 to -20% | -18 to -29% | -30 to -36% |
+| All 23 months | **+20.3%** | **+42.0%** | **+55.0%** |
+| 2026 | +10.8% | +17.0% | +27.8% |
+| June to November 2026 | +6.7% | +11.2% | +14.6% |
+| Worst month | -8% | -16% | -24% |
+| Worst fall | -20% | -27% | -35% |
 
 An order that rests a step better than the best bid or ask, instead of a step better than the last price, looked .7 bps cheaper in 2021-2024. On Bybit's trades it is not (.05 +- .26), so orders stay where they were.
 
@@ -365,9 +366,9 @@ The extra profit is five days' work and shrinks to 0.1-0.2 points a month when t
 deeper fall (-31% against -24%) at 08:00. Better left off.
 
 ## Reasons for doubt
-- **It lives on cheap orders** (`CHECKS.md`): .08% more a trade than the .065% measured would take June to November 2026 from 24% to 3% a month at Max, and to nothing at Normal.
+- **It lives on cheap orders** (`CHECKS.md`): .05% more a trade than the .065% measured would take June to November 2026 from 11% to 2% a month at Max and from 7% to 1% at Normal; .08% more, and it loses.
 - **Thin coins earn it** (`CHECKS.md`): 42% of 2026's profit at Max came from coins of Bybit's Innovation Zone; with only coins over $10M a day it made 8% a month in 2026 and 3% since June instead of 36% and 24%. In the 38 most traded coins its forecast has been worth nothing since June 2026 (rank correlation with the next 12 hours .005, .087 early in 2025); in thin coins it is as good as ever. Its own learning is not to blame: models that learned nothing since January 2025 lost as much there. The twenty-fourth search (`PROTOCOL24.md`) tried five ways to treat the big coins differently on 2022 to 2024; none passed.
-- **Not Bybit's own history**: prices and funding are Binance's, standing in for Bybit's. Bybit's turnover is assumed to be 35% of Binance's (measured: 31% in the middle, 25% in thin coins). Bybit's API could not be reached where this was built; of its own trades 1,063 coin-days were (`PROTOCOL23.md`), and orders cost 1.1 bps more there. `checks/on_the_server.py`, run on the server that trades, lays Bybit's own 2026 beside the test's.
+- **Not Bybit's own history**: prices and funding are Binance's, standing in for Bybit's; Bybit's own of 2026 give the same profit within a point a month (`checks/on_the_server.py`, run on the server that trades). Its turnover is less than the tables take for granted, 27 to 30% of Binance's instead of 35%: the correction above has it right. Of its own trades 1,063 coin-days were read (`PROTOCOL23.md`), and orders cost 1.1 bps more there.
 - **Holdout not clean**: it was not used to tune this version, but it had been looked at for an earlier one. The clean years (2017-12..2020-06, above) held, but without funding and with shorts that mostly could not be made then.
 - **The settings were picked on 2020-2023**, so those years are flattered. Settings picked on past years only earned about the same the year after as the average of all 2,900 trials.
 - **It is in a deep fall now**: November 2026 lost 22%, and on 1 December it was 26% below its September peak. The worst 30 days of 2020-2024 were -15%. On 13 November one short (AKE, 3.8% of the account) rose 365% in a day: -13.6%.
@@ -403,6 +404,7 @@ The learned engine in the app since 0.25.0 (`PROTOCOL14.md`, `PROTOCOL15.md`): `
 The safeguards (`SAFEGUARDS.md`): `rounds/b1.py` (positions and minutes of the crash hours), `rounds/b2.py` (hedge guard), `rounds/b3.py` (emergency stop), `rounds/c3.py` (stake, positions left alone, what orders cost).
 The smaller coins (`PROTOCOL17.md`): `rounds/c1.py` (forecasts with a lower floor), `rounds/c2.py` (the test).
 Ahead of the full hour (`ATLAS.md`, `PROTOCOL23.md`): `rounds/k2.py` (the decision moved, minute by minute), `rounds/k10.py` (the test), `rounds/k12.py` (Bybit's own trades), `rounds/k13.py` (the app's numbers), `rounds/z61.py` and `rounds/z61.cpp` (real history served as Bybit does, read by the app's own code).
+What Bybit really has (`CHECKS.md`, section 17): `checks/on_the_server.py` and `checks/turnover_on_the_server.py` (to be run where Bybit answers), `checks/real_turnover.py` (the test with Bybit's own turnover), `checks/live_holes.py` (what if orders fill worse), `checks/odds.py`.
 The big coins (`PROTOCOL24.md`): `checks/learner_by_size.py` (who learned what), `rounds/a13.py` with `@big` and `@small` (learners of their own), `rounds/l1.py` (the five variants).
 The better Max (`PROTOCOL18.md`, `PROTOCOL19.md`): `rounds/a3.py` (the price on every dollar held), `rounds/d1.py` (small accounts and the filling up), `rounds/e6.py` (the tests), `rounds/e8.py` (seven sizes), `rounds/f1.py` (as the app runs it, and Extreme).
 Those of 0.23.0 and 0.24.0: `learn.py`, `rounds/v8.py`, `appengine.py`, `rounds/x7.py`, `rounds/x9.py`, `rounds/x10.py`; `second_fit.py`, `learn2.py`, `rounds/y2.py`, `appengine2.py`, `rounds/y3.py`, `rounds/y5.py`. The arguments of each step are at the top of its file.

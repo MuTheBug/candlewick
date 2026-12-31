@@ -1,5 +1,5 @@
 # An outside opinion, checked (30 and 31 December 2026)
-**The second round is at the end; it corrects the numbers of 0.30.0** (sections 6 and 9).
+**What 0.30.0 would have made on Bybit stands in section 17**: +20% a month at Normal, +42% at Max, +55% at Extreme with $200, and +7%, +11%, +15% since June 2026. The older numbers above it are too high.
 Another AI was asked what is wrong with the backtest. It did not believe it, gave three reasons (a peek of a minute or two into the future, orders that fill too well on thin coins, tuning and crashes) and
 five tests that should kill it. They were run on 0.30.0, or on 0.29.0 where the tables of 0.30.0 are not kept (said so each time). Nothing was changed or chosen by them.
 Scripts: `checks/` (run from `strategy/` with `PYTHONPATH=. UNI=all DATA=data/new END=2026-12-22`; big tables in `/dev/shm`). Test months: 2025-01..2026-11. "A month" is the compounded average.
@@ -96,13 +96,13 @@ No step jumps. Most comes from staying fresh, then from sizing by what moves tog
 | a quarter | 1% / 2% | 10% / 40% | 21% / 74% |
 | none (it just pays its costs) | 14% / 25% | 50% / 85% | 60% / 96% |
 
-His 65 to 80% at Max needs forecasts that are worthless live: then the costs alone take 20 to 27% a month at Max. A forced close, or the exchange failing, is in none of these numbers.
+His 65 to 80% at Max needs forecasts that are worthless live: then the costs alone take 20 to 27% a month at Max. A forced close, or the exchange failing, is in none of these numbers. With Bybit's own turnover the odds are worse: section 17.
 
 ## What stays true of his doubts
 1. The 23 test months were looked at 14 times. Luck does not explain a Sharpe of 6, but the size of the profit is flattered.
 2. The edge shrinks (2025, 2026, since June 2026), and since June the longs have earned nothing.
 3. The emergency stop at 40% does not limit the loss to 40% when positions are closed by force or prices jump.
-4. Nobody has seen it trade real money for long. Only live fills can settle that: what its orders cost per $100 (the app shows it; about 7 cents are expected, more than about 14 leave nothing at what it earned since June 2026), and its days against the backtest's of the same days.
+4. Nobody has seen it trade real money for long. Only live fills can settle that: what its orders cost per $100 (the app shows it; about 7 cents are expected, more than about 13 leave nothing at what it earned since June 2026, section 17), and its days against the backtest's of the same days.
 
 ---
 
@@ -158,7 +158,7 @@ The same costs with limit orders and $200 (`coin_costs.py`; measured: zone 11.1,
 
 ## 8. The $200 account
 - **Not reset** (`real_account.py`): the test puts the money back to $200 every hour, for the sake of the smallest orders. $200 left alone for 90 days, begun on the 1st of 21 months: Normal $388 in the middle (the test's way $397), worst $239 ($221); Max $726 ($678), worst $246 ($252); Extreme $1,148 ($1,114), worst $312 ($298). Lowest on the way $163. Coarser order steps for other dear coins change it by 4% at most. It hides nothing.
-- **Margin** (`margin.py`): the bot asks for 20x at Max (10x at Normal), or what the coin allows. If the zone's coins allowed only 5x: at most 58% of the money tied up at Normal, 80% at Max, 88% at Extreme. If every coin under $10M a day allowed only 5x: Normal still fits (90%), Max and Extreme would not (over 100% in most hours). The zone's coins are 6 to 8% of what it holds. What Bybit really allows can only be read there (section 12).
+- **Margin** (`margin.py`): the bot asks for 20x at Max (10x at Normal), or what the coin allows. If the zone's coins allowed only 5x: at most 58% of the money tied up at Normal, 80% at Max, 88% at Extreme. If every coin under $10M a day allowed only 5x: Normal still fits (90%), Max and Extreme would not (over 100% in most hours). The zone's coins are 6 to 8% of what it holds. What Bybit really allows has been read since (section 17): it is enough.
 
 ## 9. Coins that Bybit has
 - **Which coins** (`on_bybit_only.py`, from Bybit's public archive, one file a day for each contract; `bybit_days.json`): 603 of the 628 coins were there at some time, nine of them under another name (each checked by a day's prices). Of what Max held, 2.8% was in coins that Bybit did not have then, or for less than two weeks (3.4% in 2026).
@@ -171,7 +171,7 @@ The same costs with limit orders and $200 (`coin_costs.py`; measured: zone 11.1,
 | only what Bybit traded then | +22.5% (+17.0%, +10.1%; -21%) | +51.3% (+32.5%, +22.6%; -23%) | +67.2% (+46.5%, +29.5%; -29%) |
 | **and with Bybit's uneven turnover, three draws** | **+18 to +23%** (+11 to +16%, +7 to +11%; -12 to -20%) | **+41 to +52%** (+20 to +31%, +18 to +24%; -18 to -29%) | **+57 to +72%** (+32 to +49%, +24 to +36%; -30 to -36%) |
 
-The last line is the best answer there is now to what 0.30.0 would have made on Bybit.
+The draws were guesses. Bybit's own turnover of every coin has been read since, and it is less kind: section 17.
 
 ## 10. Where the edge still is: he is right about the crack
 Is it the forecast that got worse, or do prices only move less? Rank correlation of the forecast with the next 12 hours among coins of like size (`skill_by_size.py`):
@@ -200,7 +200,7 @@ The bot holds as much long as short; rallies move coins apart, and that pays. It
 
 - A good mark, far better than the profit: a fortnight at Normal makes +10% in the middle, and one in ten loses (three in ten since June 2026).
 - One fortnight in ten looks dead though the bot is as tested. So "dead" needs two marks at once: the forecast and what the orders cost.
-- **What only the user's own server can tell**, as Bybit does not answer where the tests are run: `python3 strategy/checks/on_the_server.py`. It reads public data (no key, no order) and lays Bybit's own prices, funding, turnover, smallest orders and highest leverage of 2026 beside the test's.
+- **What only the user's own server can tell**, as Bybit does not answer where the tests are run: `python3 strategy/checks/on_the_server.py`. It reads public data (no key, no order) and lays Bybit's own prices, funding, turnover, smallest orders and highest leverage of 2026 beside the test's. Done: section 17.
 
 # The third round (31 December 2026)
 The same AI read the second round, went through the repaired funding line by line, and asked whether the bot broke its own big coins. $200, 2025-01..2026-11, a month compounded, as Bybit charges, the funding put right, unless said otherwise.
@@ -229,21 +229,73 @@ Tested by the rules of `PROTOCOL24.md`, written first, on 2022, 2023 and 2024 (`
 
 ## 16. What no past trade can prove about live orders
 - **How many orders** (`live_holes.py orders`): with $200 usually 11 an hour, not 100 to 165; one hour in 20 has more than 26, the busiest had 225. They leave one after another, nine a second: 3 seconds, at most 25. From $5,000 on usually 25 an hour. Bybit's "too many visits" is answered with up to five tries.
-- **Picked off while waiting:** the test has that. An order fills because the price runs through it, and at the end of that minute the price stands 3.0 bps beyond it (zone 3.5), five minutes later 1.4. What Bybit's own trades cost on top of that is counted too (section 7). His +1 to +8 bps would come on top of both.
+- **Picked off while waiting:** the test has that. An order fills because the price runs through it, and at the end of that minute the price stands 2.9 bps beyond it (zone 3.6), five minutes later 1.4. What Bybit's own trades cost on top of that is counted too (section 7). His +1 to +8 bps would come on top of both.
 - **Last price or bid and ask:** the app, the test and the measurement on Bybit's own trades all put the order a step better than the last price, and in the app never across the book. Measured, a step better than the best price is no cheaper (.05 +- .26 bps).
 - **Filled in part:** the app sees it from the position and goes on with the rest; what is left after 15 minutes goes at market, or stays undone until the next hour if it is under Bybit's smallest order.
 
-What if it is worse all the same (`live_holes.py run`)? A month (June to November 2026):
+What if it is worse all the same (`live_holes.py run`, with Bybit's own turnover of section 17)? A month (June to November 2026):
 
 | | Normal | Max | Extreme |
 |---|---|---|---|
-| as tested: 98% filled in the book | +25.1% (+10.9%) | +58.6% (+23.9%) | +80.8% (+33.7%) |
-| picked off, his middle: +2 bps, zone +5.5 | +20.3% (+8.9%) | +47.7% (+16.4%) | +66.3% (+23.2%) |
-| one order in five misses, by chance | +19.4% (+8.2%) | +46.1% (+16.1%) | +63.4% (+23.1%) |
-| both | +15.4% (+4.8%) | +38.7% (+11.0%) | +52.9% (+15.1%) |
-| half of the orders filled only in part | +21.0% (+9.8%) | +47.2% (+17.4%) | +67.2% (+22.6%) |
-| filled only when the price runs 10 bps through | +6.9% (-.7%) | +23.5% (+2.1%) | +32.0% (+1.7%) |
-| filled only when it runs 20 bps through (73% are) | | -2.1% (-12.3%) | |
-| none filled in the book, all at market after 15 minutes | | +4.7% (-9.1%) | |
+| as tested: 98% filled in the book | +20.3% (+6.7%) | +42.0% (+11.2%) | +55.0% (+14.6%) |
+| picked off, his middle: +2 bps, zone +5.5 | +15.9% (+3.7%) | +33.7% (+6.8%) | +42.9% (+7.0%) |
+| one order in five misses, by chance | +15.6% (+4.2%) | +32.3% (+6.5%) | +42.0% (+9.2%) |
+| both | +12.1% (+1.6%) | +25.7% (+2.5%) | +32.8% (+2.7%) |
+| half of the orders filled only in part | +12.4% (+3.8%) | +34.7% (+6.9%) | +45.4% (+10.2%) |
+| filled only when the price runs 10 bps through | +4.9% (-3.2%) | +12.5% (-5.3%) | +15.3% (-9.2%) |
+| filled only when it runs 20 bps through (72% are) | | -7.8% (-16.5%) | |
+| none filled in the book, all at market after 15 minutes | | +.8% (-12.0%) | |
 
-He is right that this is the cliff. How many orders miss matters less than which: one in five by chance costs a fifth of the profit; fills that come only when the price is already 10 bps past the order cost more than half of it, and nearly all of it since June 2026.
+He is right that this is the cliff. How many orders miss matters less than which: one in five by chance costs a quarter of the profit; fills that come only when the price is already 10 bps past the order cost two thirds of it, and since June 2026 more than all of it.
+
+## 17. Read on the server that trades: Bybit has less turnover than the test took for granted
+He had said so in his second round; the draws of section 9 were kinder than the truth. Two scripts ran on 31 December 2026 where Bybit answers (public data, no key, no order).
+
+**`on_the_server.py`** lays Bybit's own prices, funding, smallest orders and highest leverage beside the test's positions of 2026 ($200, to 20 December). Its last line leaves out what the bot may not trade there and puts nothing in its place:
+
+| A month in 2026 (since June) | Normal | Max | Of what it held |
+|---|---|---|---|
+| Binance's prices, all coins | +18.0% (+9.4%) | +33.2% (+21.1%) | 100% |
+| the same, only where Bybit has prices | +14.4% (+8.2%) | +28.4% (+20.3%) | 95% |
+| Bybit's own prices and funding | +14.7% (+8.5%) | +28.1% (+19.4%) | 95% |
+| and only when the bot may trade the coin there | +10.2% (+5.1%) | +17.9% (+11.6%) | 81% |
+
+- **Prices and funding:** Bybit's own make the same profit, within a point a month. That doubt is gone.
+- **Smallest orders:** more than $5.50 in 5 of the 154 coins it held last (BTC $51, ETH $16, ZEC $10, SOL and SUI $6). **Leverage:** 5x to under 10x in 5 of them, 10x to under 20x in 6, more in 143. Tied up as margin: usually 28% of the money at Normal (at most 54%), 32% at Max (57%). $200 is enough.
+
+**`turnover_on_the_server.py`** asks for every coin and day whether the usual day of the last 30 reached the bot's floor of $1.5M on Bybit (`bybit_turnover_2025_2026.txt`):
+
+| Bybit's turnover as a share of Binance's, in the middle; taken for granted: .35 | 2025 | 2026 | since June |
+|---|---|---|---|
+| coins taken for $1.5M to $3M a day | .22 | .27 | .25 |
+| $3M to $10M | .25 | .31 | .29 |
+| $10M to $30M | .33 | .33 | .31 |
+| over $30M | .36 | .33 | .33 |
+| Coins to trade on a day, as assumed | 309 | 188 | 168 |
+| **by Bybit's own turnover** | **253** | **160** | **137** |
+
+**`real_turnover.py`** lets 0.30.0 choose anew, every day among the coins that it may trade on Bybit. (Checked two ways: fed with 35% of Binance's turnover it gives the old numbers back within a point a month; and the server's last line comes out again from the second download, +9.8% (+5.4%) and +17.7% (+12.7%).)
+
+| $200, 2025-01..2026-11, a month | Normal | Max | Extreme |
+|---|---|---|---|
+| **All 23 months** | **+20.3%** | **+42.0%** | **+55.0%** |
+| 2025 | +29.6% | +69.4% | +85.0% |
+| 2026 | +10.8% | +17.0% | +27.8% |
+| June to November 2026 | +6.7% | +11.2% | +14.6% |
+| Worst month | -8% | -16% | -24% |
+| Worst fall | -20% | -27% | -35% |
+| Months won | 20 of 23 | 19 of 23 | 19 of 23 |
+
+**These are the numbers to go by.** They take the place of the ranges in section 9: the middle of the range at Normal, its low end at Max, below it at Extreme, and since June 2026 half of it at Max and Extreme.
+
+- **More risk pays less than it did.** Since June Extreme has made only twice what Normal has, with falls nearly twice as deep.
+- **What orders may cost** (`live_holes.py`): 5 bps more a trade leaves +1.1% a month at Normal since June, +2.2% at Max, +.8% at Extreme; 8 bps more loses at every level. In the app's words: about 7 cents per $100 are expected, more than about 13 leave nothing.
+- **Odds within a year** (`odds.py`; below half of the start / half lost from a high), if the year is made of the months since June only:
+
+| Edge left live | Normal | Max | Extreme |
+|---|---|---|---|
+| as tested | 0% / 0% | 3% / 13% | 9% / 39% |
+| half | 0% / 0% | 16% / 39% | 26% / 67% |
+| none (it just pays its costs) | 3% / 5% | 44% / 70% | 52% / 87% |
+
+- **What it cannot tell:** the bot may also trade coins that only Bybit lists. The test has none of them.

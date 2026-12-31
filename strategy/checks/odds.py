@@ -1,8 +1,9 @@
 # the odds of losing half or all within a year: a year made of blocks of 10 days drawn from the bot's 23 months (0.30.0, $200, at Bybit's costs), with the edge as tested, a half, a quarter of it and none. No stop is reckoned with; a forced close counts from what the hours show, not from what could be worse
-import pickle, numpy as np, pandas as pd
-rng=np.random.default_rng(1); R=pickle.load(open("data/crash/k13_3.pkl","rb")); T={"Normal":(5.5,7.8,4.3),"Max":(5.5,12.4,7.3),"Extreme":(5.5,14.3,9.5)}
+# usage: odds.py | odds.py /dev/shm/l1/real_small.pkl [2026-06]      (what real_turnover.py leaves: with Bybit's own turnover, its costs already in; from that month on only)
+import pickle, sys, numpy as np, pandas as pd
+rng=np.random.default_rng(1); own=len(sys.argv)>1; R=pickle.load(open(sys.argv[1] if own else "data/crash/k13_3.pkl","rb")); T={"Normal":(5.5,7.8,4.3),"Max":(5.5,12.4,7.3),"Extreme":(5.5,14.3,9.5)}
 for l in ("Normal","Max","Extreme"):
-    h=pd.Series(R["small"][l,200.][0]).astype(float)["2025":"2026-11-30"]; d=(1+h).resample("D").prod()-1; y=d.index.year; d=d-1.1e-4*np.where(y==2025,T[l][1],T[l][2]); g=np.log1p(d.clip(lower=-.95)).values; low=np.log(((1+h).groupby(h.index.floor("D")).cumprod()).groupby(h.index.floor("D")).min().values.clip(.02)); mean=g.mean(); n=len(g); o=[]
+    h=pd.Series(R["small"][l,200.][0]).astype(float)[sys.argv[2] if len(sys.argv)>2 else "2025":"2026-11-30"]; d=(1+h).resample("D").prod()-1; y=d.index.year; d=d-(0. if own else 1.1e-4*np.where(y==2025,T[l][1],T[l][2])); g=np.log1p(d.clip(lower=-.95)).values; low=np.log(((1+h).groupby(h.index.floor("D")).cumprod()).groupby(h.index.floor("D")).min().values.clip(.02)); mean=g.mean(); n=len(g); o=[]
     for e,name in ((1.,"as tested"),(.5,"half the edge"),(.25,"a quarter"),(0.,"none")):
         s=rng.integers(0,n-10,(20000,37)); ix=(s[:,:,None]+np.arange(10)).reshape(20000,-1)[:,:365]; x=g[ix]-(1-e)*mean if e else g[ix]-mean-.5*0; c=np.cumsum(x,1); lo=(np.hstack([np.zeros((20000,1)),c[:,:-1]])+np.minimum(low[ix],0)).min(1); peak=np.maximum.accumulate(np.hstack([np.zeros((20000,1)),c]),1)[:,1:]; f=(c-peak).min(1); o.append(f"{name}: below half of the start {np.mean(lo<np.log(.5)):.0%}, below a fifth {np.mean(lo<np.log(.2)):.0%}, half from a top {np.mean(f<np.log(.5)):.0%}, ends lower than it began {np.mean(c[:,-1]<0):.0%}, middle end x{np.exp(np.median(c[:,-1])):.2g}")
     print(l,"| mean day",f"{np.expm1(mean):+.2%}, spread {d.std():.1%}\n    "+"\n    ".join(o))
