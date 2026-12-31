@@ -201,3 +201,49 @@ The bot holds as much long as short; rallies move coins apart, and that pays. It
 - A good mark, far better than the profit: a fortnight at Normal makes +10% in the middle, and one in ten loses (three in ten since June 2026).
 - One fortnight in ten looks dead though the bot is as tested. So "dead" needs two marks at once: the forecast and what the orders cost.
 - **What only the user's own server can tell**, as Bybit does not answer where the tests are run: `python3 strategy/checks/on_the_server.py`. It reads public data (no key, no order) and lays Bybit's own prices, funding, turnover, smallest orders and highest leverage of 2026 beside the test's.
+
+# The third round (31 December 2026)
+The same AI read the second round, went through the repaired funding line by line, and asked whether the bot broke its own big coins. $200, 2025-01..2026-11, a month compounded, as Bybit charges, the funding put right, unless said otherwise.
+
+## 13. The repaired funding: his three questions
+| Question | Answer (`edge_cases.py`) |
+|---|---|
+| Which minute is minute 0? If it began at :58, the repair would be off by one | It begins at :57. The close of the hour is that of minute 59 of the files in all of 7,438 hours of five coins. The first minute after the full hour is 60, as `rounds/k2.py` has it |
+| The corrected costs must never reach the optimiser | They do not. All 25 inputs of the optimiser are the same to the last bit with the repair and without it |
+| Printed costs are now slightly wrong when the funding is large | Right: by .01 bps a trade on average. The app's figure was made before the repair |
+
+## 14. "Its own learner bent itself to thin coins and broke the big ones": no
+Three quarters of the rows it learns from are coins under $10M a day, 12% are coins over $30M; that is so. But models that have learned **nothing** since January 2025 lost as much (`learner_by_size.py`; rank correlation with the next 12 hours in the coins over $30M a day):
+
+| | January 2025's models, left as they were | the same, learning (the app) | fitted anew every month |
+|---|---|---|---|
+| 2025 January to June | .093 | .089 | .091 |
+| 2025 July to December | .055 | .056 | .064 |
+| 2026 January to May | .028 | .031 | .050 |
+| 2026 June to November | .031 | .013 (-.018 +- .017) | .017 |
+
+The big coins changed, not the bot. In 2022 learning helped them as much as the small ones (+.028 +- .005).
+
+## 15. His remedies: none passes
+Tested by the rules of `PROTOCOL24.md`, written first, on 2022, 2023 and 2024 (`rounds/l1.py`): learners of their own for big and small coins; the big ones by January's models; the biggest without a forecast; none of the biggest held; and trust by size, his formula as he gave it (two groups, 60 days, never below 0), with ten random groupings beside it. Each of them fell short of the app in at least one of the three years. So nothing was tried on 2025 and 2026, and nothing changes in the app.
+
+## 16. What no past trade can prove about live orders
+- **How many orders** (`live_holes.py orders`): with $200 usually 11 an hour, not 100 to 165; one hour in 20 has more than 26, the busiest had 225. They leave one after another, nine a second: 3 seconds, at most 25. From $5,000 on usually 25 an hour. Bybit's "too many visits" is answered with up to five tries.
+- **Picked off while waiting:** the test has that. An order fills because the price runs through it, and at the end of that minute the price stands 3.0 bps beyond it (zone 3.5), five minutes later 1.4. What Bybit's own trades cost on top of that is counted too (section 7). His +1 to +8 bps would come on top of both.
+- **Last price or bid and ask:** the app, the test and the measurement on Bybit's own trades all put the order a step better than the last price, and in the app never across the book. Measured, a step better than the best price is no cheaper (.05 +- .26 bps).
+- **Filled in part:** the app sees it from the position and goes on with the rest; what is left after 15 minutes goes at market, or stays undone until the next hour if it is under Bybit's smallest order.
+
+What if it is worse all the same (`live_holes.py run`)? A month (June to November 2026):
+
+| | Normal | Max | Extreme |
+|---|---|---|---|
+| as tested: 98% filled in the book | +25.1% (+10.9%) | +58.6% (+23.9%) | +80.8% (+33.7%) |
+| picked off, his middle: +2 bps, zone +5.5 | +20.3% (+8.9%) | +47.7% (+16.4%) | +66.3% (+23.2%) |
+| one order in five misses, by chance | +19.4% (+8.2%) | +46.1% (+16.1%) | +63.4% (+23.1%) |
+| both | +15.4% (+4.8%) | +38.7% (+11.0%) | +52.9% (+15.1%) |
+| half of the orders filled only in part | +21.0% (+9.8%) | +47.2% (+17.4%) | +67.2% (+22.6%) |
+| filled only when the price runs 10 bps through | +6.9% (-.7%) | +23.5% (+2.1%) | +32.0% (+1.7%) |
+| filled only when it runs 20 bps through (73% are) | | -2.1% (-12.3%) | |
+| none filled in the book, all at market after 15 minutes | | +4.7% (-9.1%) | |
+
+He is right that this is the cliff. How many orders miss matters less than which: one in five by chance costs a fifth of the profit; fills that come only when the price is already 10 bps past the order cost more than half of it, and nearly all of it since June 2026.
